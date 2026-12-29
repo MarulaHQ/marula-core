@@ -162,6 +162,25 @@ pub async fn get(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<Sc
     schedule_from_row(&row).map_err(DbError::from)
 }
 
+/// Reads one schedule under a row lock so concurrent PATCH/DELETE handlers
+/// serialize before computing next_run_at and the replacement field set.
+pub async fn get_for_update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<ScheduleRow> {
+    let sql = format!(
+        "SELECT {SCHEDULE_COLUMNS} FROM workflow_schedules WHERE org_id = $1 AND id = $2 FOR UPDATE"
+    );
+    let row = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    schedule_from_row(&row).map_err(DbError::from)
+}
+
 pub async fn list_for_org(conn: &mut PgConnection, org_id: Uuid) -> DbResult<Vec<ScheduleRow>> {
     let sql = format!(
         "SELECT {SCHEDULE_COLUMNS} FROM workflow_schedules
@@ -338,7 +357,7 @@ pub async fn claim_due(
                 "trigger_kind": "schedule",
                 "schedule_id": schedule.id,
                 "schedule_slot": slot.to_rfc3339(),
-                "subject_kind": schedule.subject_kind,
+                "subject_kind": schedule.subject_kind.as_deref().unwrap_or("organization"),
                 "subject_id": schedule.subject_id,
             });
             let dedupe_key = format!("workflow.schedule:{}:{}", schedule.id, slot.timestamp());

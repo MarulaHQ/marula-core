@@ -318,6 +318,7 @@ async fn ensure_task_entitled(
 
 async fn validate_completion_files(
     conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
     org_id: Uuid,
     files: &[Uuid],
 ) -> ApiResult<()> {
@@ -327,10 +328,28 @@ async fn validate_completion_files(
             .map_err(|_| {
                 ApiError::Validation(format!("file {id} is not an attachment in this org"))
             })?;
+        if let Some(ticket_id) = attachment.ticket_id {
+            if let Ok(ticket) = core_db::tickets::get_ticket(&mut *conn, org_id, ticket_id).await {
+                if let Some(client_id) = ticket.client_id {
+                    if crate::routes::clients::require_client_visible(
+                        &mut *conn, org_id, client_id, principal,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return Err(ApiError::Validation(format!(
+                            "file {id} is outside your client scope"
+                        )));
+                    }
+                }
+            }
+        }
         if let Ok(Some(scan)) =
             core_db::attachment_scans::get(&mut *conn, org_id, &attachment.sha256).await
         {
-            if scan.status == core_domain::entities::email::ScanStatus::Infected {
+            if scan.status == core_domain::entities::email::ScanStatus::Infected
+                && scan.released_at.is_none()
+            {
                 return Err(ApiError::Validation(format!(
                     "file {id} is quarantined by the malware scan"
                 )));
@@ -405,6 +424,10 @@ pub async fn complete_task(
                     task.status.as_str()
                 )));
             }
+            let now = Utc::now();
+            if now >= task.expires_at {
+                return Err(ApiError::Conflict("task has expired".into()));
+            }
             let form: Vec<FormField> = serde_json::from_value(task.form.clone()).map_err(|e| {
                 ApiError::Internal(anyhow::anyhow!("stored task form invalid: {e}"))
             })?;
@@ -419,8 +442,26 @@ pub async fn complete_task(
             };
             workflow_tasks::validate_completion(&form, &evidence, &completion)
                 .map_err(ApiError::Validation)?;
-            validate_completion_files(&mut ctx.tx, org_id, &req.files).await?;
-            let now = Utc::now();
+            // Attachment-valued form fields are evidence too: validate every
+            // referenced attachment (org, scan and client scope) alongside
+            // `completion.files`.
+            let mut evidence_files = req.files.clone();
+            for field in &form {
+                if field.kind != workflow_tasks::FormFieldKind::Attachment {
+                    continue;
+                }
+                if let Some(items) = req.fields.get(&field.key).and_then(Value::as_array) {
+                    for item in items {
+                        if let Some(id) = item.as_str().and_then(|s| Uuid::parse_str(s).ok()) {
+                            if !evidence_files.contains(&id) {
+                                evidence_files.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+            validate_completion_files(&mut ctx.tx, &authed.principal, org_id, &evidence_files)
+                .await?;
             let files_json = serde_json::to_value(&req.files).unwrap_or_else(|_| json!([]));
             let fields_json = serde_json::to_value(&req.fields).unwrap_or_else(|_| json!({}));
             let updated = core_db::workflow_tasks::complete_task(

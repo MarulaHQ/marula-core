@@ -315,7 +315,10 @@ async fn human_task_iterates_inside_foreach_with_one_task_per_item() {
                 {
                     "id": "f",
                     "node_type": "flow.foreach",
-                    "params": { "collection": "items", "maxItems": 10 }
+                    "params": {
+                        "collection": { "$ref": { "from": "nodes", "node": "items", "path": "value" } },
+                        "maxItems": 10
+                    }
                 },
                 {
                     "id": "task",

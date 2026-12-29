@@ -1673,12 +1673,10 @@ pub fn parse_param_ref(value: &Value) -> Result<Option<ParamRef<'_>>, &'static s
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or("a $ref body must be {node, path} or {from, path}")?;
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or("a node $ref needs a non-empty path")?;
-            if body.len() != 2 {
+            // Legacy references may omit `path` or use "" for the whole
+            // node output (param_ref_parts always accepted that shape).
+            let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+            if body.len() > 2 || body.keys().any(|key| key != "node" && key != "path") {
                 return Err("a node $ref carries only node and path");
             }
             Ok(Some(ParamRef::Node { node, path }))
@@ -1722,12 +1720,12 @@ pub fn parse_param_ref(value: &Value) -> Result<Option<ParamRef<'_>>, &'static s
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or("a nodes $ref needs a node id")?;
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or("a nodes $ref needs a non-empty path")?;
-            if body.len() != 3 {
+            let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+            if body.len() > 3
+                || body
+                    .keys()
+                    .any(|key| key != "from" && key != "node" && key != "path")
+            {
                 return Err("a nodes $ref carries only from, node and path");
             }
             Ok(Some(ParamRef::Node { node, path }))

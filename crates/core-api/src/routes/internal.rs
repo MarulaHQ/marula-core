@@ -3424,6 +3424,7 @@ async fn ai_decision_ask(
             })
         });
     let request_id = ai_request_id(context, "decision.ask");
+    let inventories = crate::routes::decision_config::org_inventories(&mut ctx.tx, org_id).await;
     let run = crate::routes::decision_edge::decide(
         state,
         crate::routes::decision_edge::DecisionAsk {
@@ -3434,7 +3435,7 @@ async fn ai_decision_ask(
             entity_id,
             state: composed_state,
             request_id: request_id.clone(),
-            inventories: std::collections::HashMap::new(),
+            inventories: inventories.clone(),
         },
     )
     .await?;
@@ -3442,11 +3443,8 @@ async fn ai_decision_ask(
         Ok(run) => run,
         Err(quiet) => return Err(ai_quiet_refusal(surface, &quiet)),
     };
-    let answers = crate::routes::decision_edge::answers_to_json(
-        &run.config,
-        &run.response,
-        &std::collections::HashMap::new(),
-    );
+    let answers =
+        crate::routes::decision_edge::answers_to_json(&run.config, &run.response, &inventories);
     let verdicts = decision_verdicts(&run);
     let question_ids: Vec<String> = run.config.questions.iter().map(|q| q.id.clone()).collect();
     let ai_meta = json!({
@@ -3604,6 +3602,12 @@ async fn ai_transcription(
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| ApiError::Validation("ai.transcription: attachmentId is required".into()))?;
     let principal = seam_principal(&mut ctx.tx, org_id, ctx.user_id).await?;
+    // Match the direct transcription route's tickets:view matrix permission
+    // before reading the attachment.
+    require_permission(
+        &principal,
+        crate::routes::attachments::tickets(Action::View),
+    )?;
     let attachment = core_db::attachments::get(&mut *ctx.tx, org_id, attachment_id).await?;
     if let Some(ticket_id) = attachment.ticket_id {
         let ticket = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, ticket_id).await?;

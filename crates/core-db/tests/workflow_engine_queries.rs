@@ -196,12 +196,14 @@ async fn schedule_claims_fire_once_skip_missed_and_preserve_ledger() {
     assert!(ledger[0]["job_id"].as_str().is_some());
     // The queue row is the existing resume job kind.
     let job_id = a.job_id.expect("job id");
-    let kind: String = sqlx::query_scalar("SELECT kind FROM jobs WHERE id = $1")
-        .bind(job_id)
-        .fetch_one(&mut *tx)
-        .await
-        .expect("job");
+    let (kind, subject_kind): (String, Option<String>) =
+        sqlx::query_as("SELECT kind, payload->>'subject_kind' FROM jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("job");
     assert_eq!(kind, core_domain::workflow_runs::WORKFLOW_RESUME_JOB);
+    assert_eq!(subject_kind.as_deref(), Some("organization"));
     // RLS: another org cannot read the schedule.
     let mut tx2 = org_tx(&db.app, org2).await;
     assert!(

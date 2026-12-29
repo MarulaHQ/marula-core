@@ -318,7 +318,7 @@ pub async fn complete_task(
          SET status = 'completed', completed_at = $3, completed_by = $4,
              completion_note = $5, completion_fields = $6, completion_files = $7,
              updated_at = now()
-         WHERE org_id = $1 AND id = $2 AND status = 'open'
+         WHERE org_id = $1 AND id = $2 AND status = 'open' AND expires_at > $3
          RETURNING {TASK_COLUMNS}"
     );
     let row = sqlx::query(&sql)
@@ -349,7 +349,7 @@ pub async fn waive_task(
         "UPDATE workflow_tasks
          SET status = 'waived', completed_at = $3, completed_by = $4,
              waiver_reason = $5, updated_at = now()
-         WHERE org_id = $1 AND id = $2 AND status = 'open'
+         WHERE org_id = $1 AND id = $2 AND status = 'open' AND expires_at > $3
          RETURNING {TASK_COLUMNS}"
     );
     let row = sqlx::query(&sql)

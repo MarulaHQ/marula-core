@@ -34,6 +34,7 @@ COMMENT ON COLUMN automation_rules.trigger_filter IS
 -- 2) workflow runs: subject, typed inputs, explicit owner and schedule origin --
 ALTER TABLE workflow_runs
   ADD COLUMN owner_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN owner_recorded boolean NOT NULL DEFAULT false,
   ADD COLUMN subject_kind text,
   ADD COLUMN subject_id uuid,
   ADD COLUMN inputs jsonb NOT NULL DEFAULT '{}'::jsonb,

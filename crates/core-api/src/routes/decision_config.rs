@@ -819,7 +819,7 @@ async fn load_alert_snapshot(
 /// Org board names + the granted MCP tool capability inventory: the
 /// decision_tool_routing Choice set (the gate NARROWS the
 /// already-granted inventory — never widens it).
-async fn org_inventories(
+pub(crate) async fn org_inventories(
     exec: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> std::collections::HashMap<String, Vec<String>> {

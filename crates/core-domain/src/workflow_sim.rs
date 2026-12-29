@@ -406,15 +406,16 @@ fn simulate_node(
             return;
         }
         FLOW_FOREACH => {
-            let collection = params
-                .get("collection")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let items = cursor
-                .outputs
-                .get(collection)
-                .map(collection_items_sim)
-                .unwrap_or_default();
+            let collection = params.get("collection");
+            let items = match collection {
+                Some(Value::Array(items)) => items.clone(),
+                Some(Value::String(name)) => cursor
+                    .outputs
+                    .get(name)
+                    .map(collection_items_sim)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let cap = params
                 .get("maxItems")
                 .and_then(Value::as_i64)
@@ -426,7 +427,7 @@ fn simulate_node(
                 status: "would_run".into(),
                 iteration,
                 detail: Some(json!({
-                    "collection": collection,
+                    "collection": collection.cloned().unwrap_or(Value::Null),
                     "items": items.len(),
                     "previewedItems": items.len().min(cap),
                     "note": "each item executes separately; the preview expands at most 20",

@@ -1457,6 +1457,10 @@ pub struct ForeachResume {
     pub item_index: usize,
     /// The item value the saved sub-cursor was bound to.
     pub item: Value,
+    /// The resolved collection at first entry, so a wake after event or
+    /// subject changes iterates the exact same items.
+    #[serde(default)]
+    pub collection: Vec<Value>,
     /// The body walk state (executed nodes, outputs, completed edges).
     pub sub: WorkflowCursor,
     /// The workflow_run_steps row of the foreach node itself.

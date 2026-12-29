@@ -70,6 +70,10 @@ pub struct RunRow {
     /// starts this is the rule's author; for a manual start it is the rule's
     /// author while `trigger_user_id` records the starter.
     pub owner_user_id: Option<Uuid>,
+    /// True for runs created after migration 0278 recorded an explicit owner:
+    /// a NULL owner on such a row means the owner user was deleted and must
+    /// not silently fall back to the manual starter at execution time.
+    pub owner_recorded: bool,
     pub subject_kind: Option<String>,
     pub subject_id: Option<Uuid>,
     pub inputs: Value,
@@ -185,7 +189,7 @@ pub struct RunFilter {
 /// The run's ledger columns, in the order every read selects them.
 const RUN_COLUMNS: &str = "id, org_id, rule_id, rule_name, rule_version, rule_definition, \
      catalogue_version, status, trigger_kind, trigger_event_id, trigger_job_id, \
-     trigger_user_id, owner_user_id, subject_kind, subject_id, inputs, schedule_id, \
+     trigger_user_id, owner_user_id, owner_recorded, subject_kind, subject_id, inputs, schedule_id, \
      schedule_slot, resumed_from, retry_of, resume_cursor, wake_at, wake_on, \
      error_code, error, started_at, finished_at, created_at, updated_at";
 
@@ -217,10 +221,10 @@ pub async fn insert_run(
         "INSERT INTO workflow_runs
             (id, org_id, rule_id, rule_name, rule_version, rule_definition,
              catalogue_version, status, trigger_kind, trigger_event_id,
-             trigger_job_id, trigger_user_id, owner_user_id, subject_kind,
+              trigger_job_id, trigger_user_id, owner_user_id, owner_recorded, subject_kind,
              subject_id, inputs, schedule_id, schedule_slot, resumed_from, resume_cursor)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 $15, $16, $17, $18, $19, $20)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 ($13::uuid IS NOT NULL), $14, $15, $16, $17, $18, $19, $20)
          RETURNING {RUN_COLUMNS}"
     ))
     .bind(id)
@@ -575,6 +579,18 @@ pub async fn park_run(
 /// `resumed_from` and the cursor it continues from. The parked row is not
 /// touched — this is the function that makes A2 true, so it deliberately
 /// contains no statement that could edit it.
+/// The execution owner a continuation/retry inherits. A recorded owner is
+/// authoritative even when NULL (deleted user -> refuse, never switch to the
+/// manual starter); only legacy rows without the owner_recorded marker fall
+/// back to trigger_user_id.
+fn resolved_owner(run: &RunRow) -> Option<Uuid> {
+    if run.owner_recorded {
+        run.owner_user_id
+    } else {
+        run.owner_user_id.or(run.trigger_user_id)
+    }
+}
+
 pub async fn begin_resumed(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -602,6 +618,7 @@ pub async fn begin_resumed(
         )));
     }
     let parent = get_run(&mut *conn, org_id, parent_run_id).await?;
+    let owner_user_id = resolved_owner(&parent);
     // The parked row carries the state the continuation continues from; a
     // parent that is not parked has nothing to continue.
     if parent.status != RunStatus::Waiting {
@@ -625,7 +642,7 @@ pub async fn begin_resumed(
             // Carry the manual starter forward: a continuation that parks
             // again must still resolve `assignee.kind = starter`.
             trigger_user_id: parent.trigger_user_id,
-            owner_user_id: parent.owner_user_id.or(parent.trigger_user_id),
+            owner_user_id,
             subject_kind: parent.subject_kind.clone(),
             subject_id: parent.subject_id,
             inputs: parent.inputs.clone(),
@@ -748,11 +765,11 @@ pub async fn retry_run(
         "INSERT INTO workflow_runs
             (id, org_id, rule_id, rule_name, rule_version, rule_definition,
              catalogue_version, status, trigger_kind, trigger_event_id,
-             trigger_job_id, trigger_user_id, owner_user_id, subject_kind,
+             trigger_job_id, trigger_user_id, owner_user_id, owner_recorded, subject_kind,
              subject_id, inputs, schedule_id, schedule_slot, retry_of,
              resume_cursor, wake_at, wake_on)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'waiting', 'operator_retry', $8,
-                 $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, now(), 'queue')
+                 $9, $10, $11, true, $12, $13, $14, $15, $16, $17, $18, now(), 'queue')
          RETURNING {RUN_COLUMNS}"
     ))
     .bind(id)
@@ -765,7 +782,7 @@ pub async fn retry_run(
     .bind(run.trigger_event_id)
     .bind(trigger_job_id)
     .bind(actor_id)
-    .bind(run.owner_user_id.or(run.trigger_user_id))
+    .bind(resolved_owner(&run))
     .bind(run.subject_kind.as_deref())
     .bind(run.subject_id)
     .bind(&run.inputs)
@@ -892,6 +909,7 @@ fn run_from_row(row: &sqlx::postgres::PgRow) -> (RunRow, bool, bool) {
         trigger_job_id: row.get("trigger_job_id"),
         trigger_user_id: row.get("trigger_user_id"),
         owner_user_id: row.get("owner_user_id"),
+        owner_recorded: row.get("owner_recorded"),
         subject_kind: row.get("subject_kind"),
         subject_id: row.get("subject_id"),
         inputs: row.get("inputs"),

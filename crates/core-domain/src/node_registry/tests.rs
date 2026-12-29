@@ -748,3 +748,38 @@ fn every_executable_effect_node_declares_on_error() {
         );
     }
 }
+
+#[test]
+fn node_param_refs_accept_legacy_empty_and_nodes_from_forms() {
+    assert_eq!(
+        parse_param_ref(&json!({ "$ref": { "node": "items" } })).expect("parses"),
+        Some(ParamRef::Node {
+            node: "items",
+            path: ""
+        })
+    );
+    assert_eq!(
+        parse_param_ref(&json!({ "$ref": { "node": "items", "path": "" } })).expect("parses"),
+        Some(ParamRef::Node {
+            node: "items",
+            path: ""
+        })
+    );
+    assert_eq!(
+        parse_param_ref(&json!({ "$ref": { "from": "nodes", "node": "items" } }))
+            .expect("parses nodes form"),
+        Some(ParamRef::Node {
+            node: "items",
+            path: ""
+        })
+    );
+    assert!(
+        parse_param_ref(&json!({ "$ref": { "node": "items", "extra": 1 } })).is_err(),
+        "unknown keys remain refused"
+    );
+    assert!(
+        parse_param_ref(&json!({ "$ref": { "from": "nodes", "node": "items", "extra": 1 } }))
+            .is_err(),
+        "unknown keys remain refused on the nodes form"
+    );
+}

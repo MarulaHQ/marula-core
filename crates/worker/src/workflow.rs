@@ -363,7 +363,10 @@ async fn process_start<E: EffectApi>(
     };
     let rule = match core_db::automations::get_workflow(&mut *conn, job.org_id, rule_id).await {
         Ok(rule) => rule,
-        Err(_) => return JobResult::dead("workflow rule missing or not a workflow document"),
+        Err(core_db::DbError::NotFound) => {
+            return JobResult::dead("workflow rule missing or not a workflow document")
+        }
+        Err(error) => return JobResult::retry(format!("workflow rule lookup failed: {error}")),
     };
     // A workflow runs as its owner/author; no owner means no safe principal.
     let Some(owner) = rule.created_by else {
@@ -405,7 +408,12 @@ async fn process_start<E: EffectApi>(
         .await
         {
             Ok(doc) => doc,
-            Err(_) => return JobResult::dead("scheduled start refused: workflow missing"),
+            Err(core_db::DbError::NotFound) => {
+                return JobResult::dead("scheduled start refused: workflow missing")
+            }
+            Err(error) => {
+                return JobResult::retry(format!("workflow lookup failed: {error}"));
+            }
         };
         if workflow_doc.trigger_event != core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER
         {
@@ -423,11 +431,12 @@ async fn process_start<E: EffectApi>(
                     "scheduled start refused: schedule is disabled or belongs to another workflow",
                 )
             }
-            Err(_) => {
+            Err(core_db::DbError::NotFound) => {
                 return JobResult::dead(
                     "scheduled start refused: schedule does not exist in this org",
                 )
             }
+            Err(error) => return JobResult::retry(format!("schedule lookup failed: {error}")),
         }
     }
     let subject_kind = job
@@ -469,8 +478,13 @@ async fn process_start<E: EffectApi>(
         .await
         {
             Ok(subject) => Some(subject),
-            Err(_) if trigger == RunTrigger::Event => None,
-            Err(_) => return JobResult::dead("workflow subject is missing"),
+            Err(core_db::DbError::NotFound) if trigger == RunTrigger::Event => None,
+            Err(core_db::DbError::NotFound) => {
+                return JobResult::dead("workflow subject is missing")
+            }
+            Err(error) => {
+                return JobResult::retry(format!("workflow subject lookup failed: {error}"));
+            }
         },
     };
     let subject_snapshot = resolved_subject
@@ -485,19 +499,22 @@ async fn process_start<E: EffectApi>(
             Value::Object(obj)
         });
     let subject_owner_id = resolved_subject.as_ref().and_then(|s| s.owner_user_id);
-    let inputs_val = job
+    let raw_inputs = job
         .payload
         .get("inputs")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let inputs: BTreeMap<String, Value> = inputs_val
-        .as_object()
-        .map(|map| {
-            map.iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
+    // Event starts carry `{}`; apply declared defaults and reject malformed
+    // inputs identically to the manual API so `inputs.<key>` never sees a
+    // missing default.
+    let inputs =
+        match core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(&raw_inputs)) {
+            Ok(values) => values,
+            Err(error) => {
+                return JobResult::dead(format!("workflow inputs do not validate: {error}"));
+            }
+        };
+    let inputs_val = Value::Object(inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
     let starter = job
         .payload
         .get("starter_user_id")
@@ -661,13 +678,25 @@ async fn process_resume<E: EffectApi>(
     };
     let parent = match runs_db::get_run(&mut tx, job.org_id, parent_id).await {
         Ok(run) => run,
-        Err(_) => return JobResult::dead("parked run missing"),
+        Err(core_db::DbError::NotFound) => return JobResult::dead("parked run missing"),
+        Err(error) => return JobResult::retry(format!("run lookup failed: {error}")),
     };
+    if parent.status == RunStatus::Running {
+        // A task completion can race the run's own park (the task row commits
+        // before the run becomes waiting). Retry the wake instead of settling
+        // this job as a no-op.
+        return JobResult::retry("run is still running; retry the wake");
+    }
     if parent.status != RunStatus::Waiting {
-        // Already resumed by another wake: nothing to do.
+        // Already resumed by another wake or terminal: nothing to do.
         return JobResult::done();
     }
-    let Some(author) = parent.owner_user_id.or(parent.trigger_user_id) else {
+    let owner = if parent.owner_recorded {
+        parent.owner_user_id
+    } else {
+        parent.owner_user_id.or(parent.trigger_user_id)
+    };
+    let Some(author) = owner else {
         return JobResult::dead("parked run has no owner; refusing to resume as a system user");
     };
     // The document and the continuation state ride the PARENT: `begin_resumed`
@@ -1397,8 +1426,9 @@ async fn run_one_node<E: EffectApi>(
     };
 
     // A foreach node is intercepted before the effect dispatch: it runs its
-    // body as a sub-walk.
-    if node.node_type == FLOW_FOREACH {
+    // body as a sub-walk. An unresolved reference falls through to the normal
+    // failure handler so `onError` still applies.
+    if node.node_type == FLOW_FOREACH && resolved.is_ok() {
         return run_foreach(
             conn,
             effects,
@@ -1669,7 +1699,7 @@ async fn notify_task_assigned(
     ctx: &RunContext,
     task: &core_db::workflow_tasks::TaskRow,
 ) {
-    let recipients = if let Some(user_id) = task.assignee_user_id {
+    let candidates = if let Some(user_id) = task.assignee_user_id {
         vec![user_id]
     } else if let Some(role) = task.assignee_role.as_deref() {
         core_db::workflow_tasks::role_recipient_ids(&mut *conn, ctx.org_id, role)
@@ -1677,6 +1707,39 @@ async fn notify_task_assigned(
             .unwrap_or_default()
     } else {
         Vec::new()
+    };
+    // A notification carries the task title and instructions, so its
+    // recipients must pass the same client-scope check the inbox and task
+    // detail routes enforce.
+    let recipients = match task.client_id {
+        None => candidates,
+        Some(client_id) => {
+            let restricted = core_db::clients::get_client(&mut *conn, ctx.org_id, client_id)
+                .await
+                .map(|client| client.restricted_to)
+                .unwrap_or_default();
+            let mut allowed = Vec::new();
+            for user_id in candidates {
+                if restricted.is_empty() || restricted.contains(&user_id) {
+                    allowed.push(user_id);
+                    continue;
+                }
+                let roles =
+                    core_db::users::effective_roles_for_user(&mut *conn, user_id, ctx.org_id)
+                        .await
+                        .unwrap_or_default();
+                if roles.iter().any(|role| {
+                    matches!(
+                        role.builtin,
+                        Some(core_domain::policy::BuiltinRole::Owner)
+                            | Some(core_domain::policy::BuiltinRole::Admin)
+                    )
+                }) {
+                    allowed.push(user_id);
+                }
+            }
+            allowed
+        }
     };
     let ticket_id = notification_ticket_id(ctx);
     let body = task.instructions.as_deref();
@@ -2149,24 +2212,35 @@ async fn run_foreach<E: EffectApi>(
     step_id: uuid::Uuid,
     resumed: bool,
 ) -> NodeFlow {
-    let collection = node
-        .params
-        .get("collection")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let items = cursor
-        .outputs
-        .get(collection)
-        .map(collection_items)
-        .or_else(|| {
-            // collections can also come from a node id whose output carries
-            // `items`, or from a `$ref`-resolved array parameter
-            node.params
-                .get("collection")
-                .and_then(Value::as_array)
-                .cloned()
-        })
-        .unwrap_or_default();
+    let saved = if resumed {
+        cursor.foreach_resume.remove(&node.id).map(|b| *b)
+    } else {
+        None
+    };
+    let items = if let Some(resume) = &saved {
+        // A wake iterates the exact collection resolved at first entry, even
+        // if the event/subject/input source changed while the body parked.
+        resume.collection.clone()
+    } else {
+        let collection = node
+            .params
+            .get("collection")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        cursor
+            .outputs
+            .get(collection)
+            .map(collection_items)
+            .or_else(|| {
+                // collections can also come from a node id whose output carries
+                // `items`, or from a `$ref`-resolved array parameter
+                node.params
+                    .get("collection")
+                    .and_then(Value::as_array)
+                    .cloned()
+            })
+            .unwrap_or_default()
+    };
     let cap = node
         .params
         .get("maxItems")
@@ -2193,11 +2267,6 @@ async fn run_foreach<E: EffectApi>(
 
     let body = doc.foreach_body(&node.id);
     let body_doc = body_document(doc, &body);
-    let saved = if resumed {
-        cursor.foreach_resume.remove(&node.id).map(|b| *b)
-    } else {
-        None
-    };
     let (start_index, mut saved_sub, saved_item) = match saved {
         Some(resume) => (resume.item_index, Some(resume.sub), Some(resume.item)),
         None => (0, None, None),
@@ -2252,6 +2321,7 @@ async fn run_foreach<E: EffectApi>(
                         Box::new(ForeachResume {
                             item_index: i,
                             item: item.clone(),
+                            collection: items.clone(),
                             sub,
                             step_id: step_id.to_string(),
                         }),

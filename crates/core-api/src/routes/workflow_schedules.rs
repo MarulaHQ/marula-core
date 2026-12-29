@@ -180,19 +180,6 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-struct EffectiveFields {
-    name: String,
-    cadence: String,
-    time_of_day: String,
-    day_of_week: Option<i16>,
-    day_of_month: Option<i16>,
-    timezone: String,
-    scope_kind: String,
-    subject_kind: Option<String>,
-    subject_id: Option<Uuid>,
-    enabled: bool,
-}
-
 fn parse_time_of_day(raw: &str) -> Result<NaiveTime, ApiError> {
     let trimmed = raw.trim();
     NaiveTime::parse_from_str(trimmed, "%H:%M:%S")
@@ -623,7 +610,7 @@ pub async fn update(
                 }
                 instant::InstantClaim::Fresh => {}
             }
-            let current = core_db::workflow_schedules::get(&mut ctx.tx, org_id, id)
+            let current = core_db::workflow_schedules::get_for_update(&mut ctx.tx, org_id, id)
                 .await
                 .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
             let current_spec = current
@@ -815,7 +802,7 @@ pub async fn delete(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
-        let current = core_db::workflow_schedules::get(&mut ctx.tx, org_id, id)
+        let current = core_db::workflow_schedules::get_for_update(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let current_spec = current
