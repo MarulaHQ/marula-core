@@ -48,9 +48,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::node_registry::{self, DomainOp, ExecutorPath, NodeRegistryError, PluginNodeKind};
+use crate::node_registry::{
+    self, DomainOp, ExecutorPath, NodeRegistryError, ParamRef, PluginNodeKind,
+};
 use crate::policy::{self, Action, Module, Permission};
 use crate::settings::WORKFLOW_DISABLED_NODE_KINDS;
+use crate::workflow_subjects::{validate_input_defs, WorkflowInputDef};
 
 /// The document version this build understands. Bumped when the shape
 /// changes in a way an older reader could misread.
@@ -86,6 +89,10 @@ pub const FLOW_DEADLINE: &str = "flow.deadline";
 pub const FLOW_WAIT_FOR: &str = "flow.waitFor";
 pub const FLOW_WAIT_FOR_ALL: &str = "flow.waitForAll";
 pub const FLOW_AWAIT_APPROVAL: &str = "flow.awaitApproval";
+/// First-class human work: a task with instructions, due date, form/evidence
+/// rules, completion, waiver and expiry. Distinct from `flow.awaitApproval`
+/// (a yes/no approval decision over an agent proposal).
+pub const HUMAN_TASK: &str = "human.task";
 
 /// The edge label a `flow.foreach`'s body root is entered by.
 pub const BODY_LABEL: &str = "body";
@@ -118,6 +125,50 @@ pub struct WorkflowDocument {
     /// at author time (spec item D).
     #[serde(default = "default_loop_depth")]
     pub loop_max_depth: u32,
+    /// Typed inputs declared by the workflow for manual and scheduled runs.
+    /// Optional and additive: documents written before inputs existed carry
+    /// an empty list and stay valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<WorkflowInputDef>,
+    /// Explicit deterministic / AI-augmented mode. When omitted, the mode
+    /// is derived from the nodes (any AI node means AI-augmented); when set
+    /// it must agree with the nodes so metadata and execution cannot drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<WorkflowExecutionMode>,
+}
+
+/// The two execution postures of a workflow, explicit in the document and
+/// API. Deterministic workflows contain no AI node and run with AI off.
+/// AI-augmented workflows opt in at named AI nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowExecutionMode {
+    Deterministic,
+    AiAugmented,
+}
+
+impl WorkflowExecutionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deterministic => "deterministic",
+            Self::AiAugmented => "ai_augmented",
+        }
+    }
+}
+
+/// What an AI node needs from the org before it can run. Exposed so the
+/// studio/templates can label deterministic vs AI-assisted workflows and
+/// show the required surfaces. This is metadata, never an admission bypass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiNodeRequirement {
+    pub node_id: String,
+    pub node_type: String,
+    /// The surface key the node asks for, when fixed by the node type.
+    pub surface: Option<String>,
+    /// True when the surface is authored in the node params.
+    pub surface_from_params: bool,
+    pub idempotent: bool,
 }
 
 fn default_loop_depth() -> u32 {
@@ -279,6 +330,16 @@ pub enum WorkflowDocError {
         node_type: String,
         detail: String,
     },
+    #[error("workflow inputs are invalid: {0}")]
+    InputInvalid(String),
+    #[error("node {id:?} ({node_type}) conflicts with execution_mode: {detail}")]
+    ModeConflict {
+        id: String,
+        node_type: String,
+        detail: String,
+    },
+    #[error("node {id:?} human.task params are invalid: {detail}")]
+    InvalidHumanTask { id: String, detail: String },
 }
 
 impl From<WorkflowDocError> for crate::error::DomainError {
@@ -403,7 +464,124 @@ impl WorkflowDocument {
             }
         }
 
+        // (8) typed inputs and human-task shape.
+        validate_input_defs(&self.inputs).map_err(WorkflowDocError::InputInvalid)?;
+        for node in &self.nodes {
+            if node.node_type == HUMAN_TASK && !contains_param_ref(&node.params) {
+                crate::workflow_tasks::HumanTaskSpec::from_params(&node.params).map_err(|e| {
+                    WorkflowDocError::InvalidHumanTask {
+                        id: node.id.clone(),
+                        detail: e.to_string(),
+                    }
+                })?;
+            }
+        }
+
+        // (9) explicit execution mode must agree with the nodes.
+        let derived = self.derived_execution_mode();
+        if let Some(declared) = self.execution_mode {
+            if declared != derived {
+                let offender = self
+                    .ai_nodes()
+                    .first()
+                    .map(|n| (n.id.clone(), n.node_type.clone()))
+                    .unwrap_or_else(|| ("(none)".into(), "(no AI node)".into()));
+                return Err(WorkflowDocError::ModeConflict {
+                    id: offender.0,
+                    node_type: offender.1,
+                    detail: format!(
+                        "declared {} but the document evaluates to {}",
+                        declared.as_str(),
+                        derived.as_str()
+                    ),
+                });
+            }
+        }
+
         Ok(())
+    }
+
+    /// The AI nodes in this document, in declaration order.
+    pub fn ai_nodes(&self) -> Vec<&WorkflowNode> {
+        self.nodes
+            .iter()
+            .filter(|node| {
+                matches!(
+                    node_registry::get(&node.node_type).map(|d| d.executor),
+                    Some(ExecutorPath::Ai(_))
+                )
+            })
+            .collect()
+    }
+
+    /// True when the document contains at least one AI node.
+    pub fn uses_ai(&self) -> bool {
+        !self.ai_nodes().is_empty()
+    }
+
+    /// The mode derived from the nodes themselves.
+    pub fn derived_execution_mode(&self) -> WorkflowExecutionMode {
+        if self.uses_ai() {
+            WorkflowExecutionMode::AiAugmented
+        } else {
+            WorkflowExecutionMode::Deterministic
+        }
+    }
+
+    /// The effective mode: explicit when set (validated to agree), derived
+    /// otherwise.
+    pub fn effective_execution_mode(&self) -> WorkflowExecutionMode {
+        self.execution_mode
+            .unwrap_or_else(|| self.derived_execution_mode())
+    }
+
+    /// The AI requirements a template/studio labels this workflow with.
+    pub fn ai_requirements(&self) -> Vec<AiNodeRequirement> {
+        self.ai_nodes()
+            .into_iter()
+            .map(|node| {
+                let surface = node
+                    .params
+                    .get("surface")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let (surface_from_params, surface) = match node.node_type.as_str() {
+                    "decision.ask" => (true, surface),
+                    "ai.completion" => (false, Some("general_chat".to_string())),
+                    "ai.transcription" => (false, Some("transcription".to_string())),
+                    _ => (false, surface),
+                };
+                AiNodeRequirement {
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.clone(),
+                    surface,
+                    surface_from_params,
+                    idempotent: node_registry::get(&node.node_type)
+                        .map(|d| d.idempotent)
+                        .unwrap_or(false),
+                }
+            })
+            .collect()
+    }
+
+    /// The metadata API/studio uses to label a workflow deterministic vs
+    /// AI-augmented and list its AI requirements.
+    pub fn execution_metadata(&self) -> Value {
+        serde_json::json!({
+            "mode": self.effective_execution_mode().as_str(),
+            "uses_ai": self.uses_ai(),
+            "ai_nodes": self
+                .ai_requirements()
+                .into_iter()
+                .map(|r| serde_json::json!({
+                    "nodeId": r.node_id,
+                    "nodeType": r.node_type,
+                    "surface": r.surface,
+                    "surfaceFromParams": r.surface_from_params,
+                    "idempotent": r.idempotent,
+                }))
+                .collect::<Vec<_>>(),
+        })
     }
 
     /// Enforces the `$ref` value-reference contract (Wave 43 lane 20, item
@@ -416,34 +594,53 @@ impl WorkflowDocument {
             let mut stack: Vec<&Value> = vec![&node.params];
             while let Some(value) = stack.pop() {
                 if node_registry::is_param_ref(value) {
-                    let Some((target, path)) = node_registry::param_ref_parts(value) else {
-                        return Err(WorkflowDocError::BadReference {
+                    let parsed = node_registry::parse_param_ref(value).map_err(|_| {
+                        WorkflowDocError::BadReference {
                             id: node.id.clone(),
-                        });
-                    };
-                    // The target must be a node in this document that runs
-                    // BEFORE the referencing node.
-                    if self.node(target).is_none()
-                        || !self.reachable_from([target.to_string()]).contains(&node.id)
-                    {
-                        return Err(WorkflowDocError::ReferenceNotUpstream {
-                            id: node.id.clone(),
-                            target: target.to_string(),
-                        });
-                    }
-                    // The path must be one the target's output declares. The
-                    // ref names a node ID, so resolve its TYPE first.
-                    let target_type = self
-                        .node(target)
-                        .map(|n| n.node_type.as_str())
-                        .unwrap_or_default();
-                    let output = node_registry::output_schema(target_type).unwrap_or(Value::Null);
-                    if !schema_declares_path(&output, path) {
-                        return Err(WorkflowDocError::ReferencePathUnknown {
-                            id: node.id.clone(),
-                            target: target.to_string(),
-                            path: path.to_string(),
-                        });
+                        }
+                    })?;
+                    match parsed {
+                        Some(ParamRef::Node { node: target, path }) => {
+                            if self.node(target).is_none()
+                                || !self.reachable_from([target.to_string()]).contains(&node.id)
+                            {
+                                return Err(WorkflowDocError::ReferenceNotUpstream {
+                                    id: node.id.clone(),
+                                    target: target.to_string(),
+                                });
+                            }
+                            let target_type = self
+                                .node(target)
+                                .map(|n| n.node_type.as_str())
+                                .unwrap_or_default();
+                            let output =
+                                node_registry::output_schema(target_type).unwrap_or(Value::Null);
+                            if !schema_declares_path(&output, path) {
+                                return Err(WorkflowDocError::ReferencePathUnknown {
+                                    id: node.id.clone(),
+                                    target: target.to_string(),
+                                    path: path.to_string(),
+                                });
+                            }
+                        }
+                        Some(ParamRef::Inputs { path }) => {
+                            let key = path.split('.').next().unwrap_or(path);
+                            if !self.inputs.iter().any(|def| def.key == key) {
+                                return Err(WorkflowDocError::ReferencePathUnknown {
+                                    id: node.id.clone(),
+                                    target: "inputs".to_string(),
+                                    path: path.to_string(),
+                                });
+                            }
+                        }
+                        Some(ParamRef::Event { path }) | Some(ParamRef::Subject { path }) => {
+                            if path.chars().any(char::is_whitespace) {
+                                return Err(WorkflowDocError::BadReference {
+                                    id: node.id.clone(),
+                                });
+                            }
+                        }
+                        None => {}
                     }
                     continue;
                 }
@@ -672,9 +869,12 @@ impl WorkflowDocument {
                     if n.node_type == FLOW_FOREACH {
                         return Err(WorkflowDocError::NestedForeach(n.id.clone()));
                     }
-                    // No parking inside a body: the iteration cannot be
-                    // resumed mid-item.
-                    if is_parking_node(&n.node_type) {
+                    // `human.task` is allowed in a body: each item gets its
+                    // own task (assignment/due per item) and the foreach
+                    // resumes from its saved per-item cursor. Every other
+                    // parking node stays refused because the iteration cannot
+                    // resume mid-item for them.
+                    if is_parking_node(&n.node_type) && n.node_type != HUMAN_TASK {
                         return Err(WorkflowDocError::ForeachBodyParks(n.id.clone()));
                     }
                 }
@@ -759,6 +959,20 @@ pub fn awaited_events(node: &WorkflowNode) -> Vec<String> {
     }
 }
 
+/// True when a params tree carries any `$ref` object. Used to defer
+/// literal-param validation (for example human.task title/assignee) to run
+/// time when a value is resolved from context instead of authored as data.
+pub fn contains_param_ref(value: &Value) -> bool {
+    if node_registry::is_param_ref(value) {
+        return true;
+    }
+    match value {
+        Value::Object(map) => map.values().any(contains_param_ref),
+        Value::Array(items) => items.iter().any(contains_param_ref),
+        _ => false,
+    }
+}
+
 /// True for the nodes that PARK the run rather than hold a worker.
 pub fn is_parking_node(node_type: &str) -> bool {
     matches!(
@@ -769,6 +983,7 @@ pub fn is_parking_node(node_type: &str) -> bool {
             | FLOW_WAIT_FOR
             | FLOW_WAIT_FOR_ALL
             | FLOW_AWAIT_APPROVAL
+            | HUMAN_TASK
     )
 }
 
@@ -1216,6 +1431,36 @@ pub struct WorkflowCursor {
     /// `proposal_id` is not this value satisfies a different gate.
     #[serde(default)]
     pub approvals: BTreeMap<String, String>,
+    /// For `human.task`: the task row each task node created, per node id.
+    /// The wake path reads the task row's own state, never the job payload.
+    #[serde(default)]
+    pub tasks: BTreeMap<String, String>,
+    /// Per-foreach in-flight state when a body containing `human.task`
+    /// parked. Keyed by the foreach node id; the saved sub-cursor carries
+    /// the item currently waiting and the step id of the foreach itself.
+    #[serde(default)]
+    pub foreach_resume: BTreeMap<String, Box<ForeachResume>>,
+    /// Typed manual/schedule inputs for this run, carried across resumes so
+    /// `inputs.<key>` refs resolve identically after every wake.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, Value>,
+    /// The last routed node failure, so `flow.errorHandler` can report the
+    /// failing node id, its error class and the step's input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<Value>,
+}
+
+/// Saved continuation of a `flow.foreach` whose body parked on a human task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForeachResume {
+    /// Index of the item currently waiting (0-based).
+    pub item_index: usize,
+    /// The item value the saved sub-cursor was bound to.
+    pub item: Value,
+    /// The body walk state (executed nodes, outputs, completed edges).
+    pub sub: WorkflowCursor,
+    /// The workflow_run_steps row of the foreach node itself.
+    pub step_id: String,
 }
 
 /// Which outgoing edges of a node fire after it succeeds. Most nodes fire
@@ -1388,6 +1633,8 @@ mod tests {
             ],
             edges: vec![edge("a", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         }
     }
 
@@ -1432,6 +1679,8 @@ mod tests {
             ],
             edges: vec![edge("a", "b", None), edge("b", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         }
     }
 
@@ -1573,6 +1822,8 @@ mod tests {
             ],
             edges: vec![edge("t", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         assert!(matches!(
             with_key.validate(),
@@ -1591,6 +1842,8 @@ mod tests {
             ],
             edges: vec![edge("t", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         assert!(matches!(
             with_expr.validate(),
@@ -1614,6 +1867,8 @@ mod tests {
             ],
             edges: vec![edge("t", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         doc.validate().expect("a template is not code");
     }
@@ -1641,6 +1896,8 @@ mod tests {
             ],
             edges: vec![edge("w", "x", None), edge("x", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         match doc.validate() {
             Err(WorkflowDocError::LoopRefusal(_)) => {}
@@ -1662,6 +1919,8 @@ mod tests {
             ],
             edges: vec![edge("w", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         doc.validate()
             .expect("nobody in this document emits quote.accepted");
@@ -1687,6 +1946,8 @@ mod tests {
                 edge("j", "z", None),
             ],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         doc.validate().expect("a diamond is legal");
         let mut cursor = WorkflowCursor::start();
@@ -1718,6 +1979,8 @@ mod tests {
             ],
             edges: vec![edge("p", "a", None), edge("p", "b", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         doc.validate().expect("a fan-out is legal");
         let mut cursor = WorkflowCursor::start();
@@ -1752,6 +2015,8 @@ mod tests {
                 edge("f", "z", None),
             ],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         doc.validate().expect("a capped foreach is legal");
         let body = doc.foreach_body("f");
@@ -1777,6 +2042,8 @@ mod tests {
             ],
             edges: vec![edge("f", "z", Some(BODY_LABEL)), edge("f", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         // The declared input schema caps `maxItems` at the ceiling and the
         // engine keeps its own copy; either refusal is the ceiling doing its
@@ -1804,6 +2071,8 @@ mod tests {
                 edge("b", "a", None),
             ],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         match doc.validate() {
             Err(WorkflowDocError::Cycle(_)) => {}
@@ -1825,6 +2094,8 @@ mod tests {
             ],
             edges: vec![edge("a", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         };
         match doc.validate() {
             Err(WorkflowDocError::RouteWithoutErrorEdge(_)) => {}
@@ -1866,6 +2137,8 @@ mod tests {
             ],
             edges: vec![edge("a", "z", None)],
             loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
         }
     }
 
@@ -2134,5 +2407,143 @@ mod tests {
             disabled_node_kinds_from_setting(Some(&json!(["ticket.update"]))),
             vec!["ticket.update".to_string()]
         );
+    }
+
+    #[test]
+    fn execution_mode_must_agree_with_the_ai_nodes_it_contains() {
+        let ai_doc = |mode: Option<&str>| {
+            let mut doc = json!({
+                "version": DOCUMENT_VERSION,
+                "nodes": [
+                    {
+                        "id": "ask",
+                        "node_type": "decision.ask",
+                        "params": {
+                            "surface": "decision_ticket_triage",
+                            "questionSet": { "source": "workflow" }
+                        }
+                    },
+                    { "id": "stop", "node_type": "flow.stop", "params": {} }
+                ],
+                "edges": [{ "from": "ask", "to": "stop" }]
+            });
+            if let Some(mode) = mode {
+                doc["execution_mode"] = json!(mode);
+            }
+            doc
+        };
+        // Derived when omitted: an AI node makes the document ai_augmented.
+        let derived = WorkflowDocument::parse(&ai_doc(None)).expect("derives");
+        assert_eq!(derived.effective_execution_mode().as_str(), "ai_augmented");
+        assert!(derived.uses_ai());
+        assert_eq!(
+            derived.execution_metadata()["ai_nodes"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        // Declaring deterministic while carrying an AI node is refused.
+        assert!(WorkflowDocument::parse(&ai_doc(Some("deterministic"))).is_err());
+        assert!(WorkflowDocument::parse(&ai_doc(Some("ai_augmented"))).is_ok());
+
+        // Declaring ai_augmented with no AI node is also refused: metadata
+        // and execution cannot drift in either direction.
+        let no_ai = json!({
+            "version": DOCUMENT_VERSION,
+            "execution_mode": "ai_augmented",
+            "nodes": [{ "id": "stop", "node_type": "flow.stop", "params": {} }]
+        });
+        assert!(WorkflowDocument::parse(&no_ai).is_err());
+    }
+
+    #[test]
+    fn typed_inputs_and_context_refs_validate_at_author_time() {
+        let doc = json!({
+            "version": DOCUMENT_VERSION,
+            "inputs": [
+                { "key": "period", "type": "text", "required": true },
+                { "key": "count", "type": "number", "default": 3 }
+            ],
+            "nodes": [
+                {
+                    "id": "update",
+                    "node_type": "ticket.update",
+                    "params": {
+                        "fields": {
+                            "title": { "$ref": { "from": "inputs", "path": "period" } }
+                        }
+                    }
+                },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [{ "from": "update", "to": "stop" }]
+        });
+        let parsed = WorkflowDocument::parse(&doc).expect("inputs and refs validate");
+        assert_eq!(parsed.inputs.len(), 2);
+
+        // A ref to an undeclared input is refused at author time.
+        let mut bad = doc.clone();
+        bad["nodes"][0]["params"]["fields"]["title"] =
+            json!({ "$ref": { "from": "inputs", "path": "missing" } });
+        assert!(WorkflowDocument::parse(&bad).is_err());
+
+        // An unknown ref namespace is refused rather than resolved to null.
+        let mut bad_ns = doc;
+        bad_ns["nodes"][0]["params"]["fields"]["title"] =
+            json!({ "$ref": { "from": "sql", "path": "x" } });
+        assert!(WorkflowDocument::parse(&bad_ns).is_err());
+    }
+
+    #[test]
+    fn human_task_is_work_not_an_approval_gate_and_may_iterate() {
+        let task = json!({
+            "id": "task",
+            "node_type": "human.task",
+            "params": {
+                "title": "Collect sign-off",
+                "assignee": { "kind": "any" },
+                "expiresIn": "24h",
+                "fields": [
+                    { "key": "signed_by", "type": "text", "required": true }
+                ],
+                "evidence": { "requireNote": true, "minAttachments": 0 }
+            }
+        });
+        let doc = json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                task,
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [{ "from": "task", "to": "stop" }]
+        });
+        assert!(WorkflowDocument::parse(&doc).is_ok());
+
+        // The same task inside a foreach body is allowed: each item gets its
+        // own task and the body parks/resumes per item.
+        let foreach = json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                {
+                    "id": "f",
+                    "node_type": "flow.foreach",
+                    "params": { "collection": "tickets" }
+                },
+                task,
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [
+                { "from": "f", "to": "task", "label": "body" },
+                { "from": "task", "to": "stop" },
+                { "from": "f", "to": "stop" }
+            ]
+        });
+        assert!(WorkflowDocument::parse(&foreach).is_ok());
+
+        // A malformed task shape is refused with the node id named.
+        let mut bad = doc;
+        bad["nodes"][0]["params"]["assignee"] = json!({ "kind": "role" });
+        let err = WorkflowDocument::parse(&bad).expect_err("missing role");
+        assert!(err.to_string().contains("task"), "{err}");
     }
 }

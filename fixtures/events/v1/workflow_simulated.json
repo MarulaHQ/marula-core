@@ -1,0 +1,12 @@
+{
+  "event_type": "workflow.simulated",
+  "entity": "workflow",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "workflow_id": "00000000-0000-0000-0000-000000000027",
+    "subject_kind": "organization",
+    "steps": 3
+  }
+}

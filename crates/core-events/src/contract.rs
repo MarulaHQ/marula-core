@@ -1871,6 +1871,112 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         variant: "deleted",
         shape: untyped_shape!(["deleted"], serde_json::json!({ "deleted": true })),
     },
+    // -- workflow engine expansion (issue #525) ----------------------------
+    PublishedEvent {
+        event_type: types::WORKFLOW_STARTED,
+        entity: "workflow_run",
+        variant: "default",
+        shape: untyped_shape!(
+            ["run_id", "workflow_id", "trigger"],
+            serde_json::json!({
+                "run_id": su(1).to_string(),
+                "workflow_id": su(27).to_string(),
+                "trigger": "manual",
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_SIMULATED,
+        entity: "workflow",
+        variant: "default",
+        shape: untyped_shape!(
+            ["workflow_id", "subject_kind", "steps"],
+            serde_json::json!({
+                "workflow_id": su(27).to_string(),
+                "subject_kind": "organization",
+                "steps": 3,
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_TASK_ASSIGNED,
+        entity: "workflow_task",
+        variant: "default",
+        shape: untyped_shape!(
+            ["task_id", "run_id", "assignee_kind", "title"],
+            serde_json::json!({
+                "task_id": su(1).to_string(),
+                "run_id": su(2).to_string(),
+                "assignee_kind": "role",
+                "title": "Confirm backup restore",
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_TASK_COMPLETED,
+        entity: "workflow_task",
+        variant: "default",
+        shape: untyped_shape!(
+            ["task_id", "run_id", "completed_by"],
+            serde_json::json!({
+                "task_id": su(1).to_string(),
+                "run_id": su(2).to_string(),
+                "completed_by": su(5).to_string(),
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_TASK_WAIVED,
+        entity: "workflow_task",
+        variant: "default",
+        shape: untyped_shape!(
+            ["task_id", "run_id", "waived_by", "reason"],
+            serde_json::json!({
+                "task_id": su(1).to_string(),
+                "run_id": su(2).to_string(),
+                "waived_by": su(5).to_string(),
+                "reason": "Client deferred the visit",
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_TASK_EXPIRED,
+        entity: "workflow_task",
+        variant: "default",
+        shape: untyped_shape!(
+            ["task_id", "run_id"],
+            serde_json::json!({
+                "task_id": su(1).to_string(),
+                "run_id": su(2).to_string(),
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_SCHEDULE_FIRED,
+        entity: "workflow_schedule",
+        variant: "default",
+        shape: untyped_shape!(
+            ["schedule_id", "workflow_id", "slot"],
+            serde_json::json!({
+                "schedule_id": su(1).to_string(),
+                "workflow_id": su(27).to_string(),
+                "slot": "2026-01-31T18:00:00Z",
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::WORKFLOW_SCHEDULE_MISSED,
+        entity: "workflow_schedule",
+        variant: "default",
+        shape: untyped_shape!(
+            ["schedule_id", "workflow_id", "slot"],
+            serde_json::json!({
+                "schedule_id": su(1).to_string(),
+                "workflow_id": su(27).to_string(),
+                "slot": "2026-01-31T18:00:00Z",
+            })
+        ),
+    },
     // -- settings & org ------------------------------------------------------
     PublishedEvent {
         event_type: types::SETTING_UPDATED,

@@ -140,6 +140,16 @@ pub mod types {
     pub const TIME_ENTRY_FIXED: &str = "time_entry.fixed";
     pub const TIME_ENTRY_APPROVAL_REJECTED: &str = "time_entry.approval_rejected";
     pub const NOTIFICATION_CREATED: &str = "notification.created";
+    // Workflow engine expansion (issue #525): explicit workflow lifecycle,
+    // human task and schedule-origin events.
+    pub const WORKFLOW_STARTED: &str = "workflow.started";
+    pub const WORKFLOW_SIMULATED: &str = "workflow.simulated";
+    pub const WORKFLOW_TASK_ASSIGNED: &str = "workflow.task_assigned";
+    pub const WORKFLOW_TASK_COMPLETED: &str = "workflow.task_completed";
+    pub const WORKFLOW_TASK_WAIVED: &str = "workflow.task_waived";
+    pub const WORKFLOW_TASK_EXPIRED: &str = "workflow.task_expired";
+    pub const WORKFLOW_SCHEDULE_FIRED: &str = "workflow.schedule_fired";
+    pub const WORKFLOW_SCHEDULE_MISSED: &str = "workflow.schedule_missed";
     /// Emitted when a user marks notifications read (single, bulk, or all).
     pub const NOTIFICATION_READ: &str = "notification.read";
     /// Emitted when a user overrides one preference row.

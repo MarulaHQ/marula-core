@@ -267,14 +267,17 @@ pub enum RunTrigger {
     OperatorRetry,
     /// An operator ran the document directly.
     Manual,
+    /// A workflow schedule fired for a due slot.
+    Schedule,
 }
 
 impl RunTrigger {
-    pub const ALL: [RunTrigger; 4] = [
+    pub const ALL: [RunTrigger; 5] = [
         RunTrigger::Event,
         RunTrigger::Resume,
         RunTrigger::OperatorRetry,
         RunTrigger::Manual,
+        RunTrigger::Schedule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -283,6 +286,7 @@ impl RunTrigger {
             RunTrigger::Resume => "resume",
             RunTrigger::OperatorRetry => "operator_retry",
             RunTrigger::Manual => "manual",
+            RunTrigger::Schedule => "schedule",
         }
     }
 

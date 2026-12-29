@@ -67,6 +67,18 @@ pub struct RunView {
     pub trigger_event_id: Option<Uuid>,
     pub trigger_job_id: Option<Uuid>,
     pub trigger_user_id: Option<Uuid>,
+    /// The workflow owner/author the nodes execute as.
+    pub owner_user_id: Option<Uuid>,
+    /// The closed subject kind and record id this run acts on (null for
+    /// legacy rows that predate subject recording).
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
+    /// Typed manual/schedule inputs validated before the run started.
+    #[schema(value_type = Object)]
+    pub inputs: serde_json::Value,
+    /// Schedule slot origin when a schedule fired this run.
+    pub schedule_id: Option<Uuid>,
+    pub schedule_slot: Option<DateTime<Utc>>,
     /// The parked run this row continues. A row is an EXECUTION ATTEMPT;
     /// a resume is a new row, never an edit of the parked one.
     pub resumed_from: Option<Uuid>,
@@ -101,6 +113,10 @@ pub struct RunStepView {
     pub output: Option<serde_json::Value>,
     pub error_code: Option<String>,
     pub error: Option<String>,
+    /// Per-step AI evidence (surface/provider/model, tokens/cost, decision
+    /// answers/verdicts, or a typed refusal). Absent for non-AI steps.
+    #[schema(value_type = Option<Object>)]
+    pub ai: Option<serde_json::Value>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
@@ -113,6 +129,9 @@ pub struct RunDetailView {
     #[serde(flatten)]
     pub run: RunView,
     pub rule_definition: serde_json::Value,
+    /// Deterministic vs AI-augmented metadata derived from the snapshot.
+    #[schema(value_type = Object)]
+    pub execution_metadata: serde_json::Value,
     pub resume_cursor: Option<serde_json::Value>,
     /// The whole trace in execution order.
     pub steps: Vec<RunStepView>,
@@ -158,6 +177,12 @@ pub struct RunListQuery {
     /// Optional rule filter: only that workflow's runs.
     #[serde(default)]
     pub rule_id: Option<Uuid>,
+    /// Optional subject-kind filter.
+    #[serde(default)]
+    pub subject_kind: Option<String>,
+    /// Optional subject-id filter.
+    #[serde(default)]
+    pub subject_id: Option<Uuid>,
     /// Cursor from the previous page's `next_cursor`.
     #[serde(default)]
     pub cursor: Option<String>,
@@ -192,9 +217,17 @@ pub async fn get(
         .map_err(ApiError::from)?;
     let run = core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
     let steps = core_db::workflow_runs::steps_for_run(&mut tx, org_id, id).await?;
+    let execution_metadata = core_domain::workflow_document::WorkflowDocument::parse(
+        &run.rule_definition,
+    )
+    .map(|doc| doc.execution_metadata())
+    .unwrap_or_else(
+        |_| serde_json::json!({ "mode": "deterministic", "uses_ai": false, "ai_nodes": [] }),
+    );
     Ok(Json(RunDetailView {
         run: RunView::from_row(run.clone(), false, false),
         rule_definition: run.rule_definition,
+        execution_metadata,
         resume_cursor: run.resume_cursor,
         steps: steps.into_iter().map(RunStepView::from_row).collect(),
     }))
@@ -258,6 +291,13 @@ pub async fn list(
         ),
         None => None,
     };
+    if let Some(kind) = q.subject_kind.as_deref() {
+        if core_domain::automations::AutomationSubjectKind::parse(kind).is_none() {
+            return Err(ApiError::Validation(format!(
+                "unknown subject_kind {kind:?}"
+            )));
+        }
+    }
     let cursor_parts = decode_cursor(q.cursor.as_deref())?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
@@ -278,6 +318,8 @@ pub async fn list(
         &core_db::workflow_runs::RunFilter {
             status,
             rule_id: q.rule_id,
+            subject_kind: q.subject_kind.clone(),
+            subject_id: q.subject_id,
             cursor,
         },
         q.limit.unwrap_or(50),
@@ -562,6 +604,12 @@ impl RunView {
             trigger_event_id: row.trigger_event_id,
             trigger_job_id: row.trigger_job_id,
             trigger_user_id: row.trigger_user_id,
+            owner_user_id: row.owner_user_id,
+            subject_kind: row.subject_kind,
+            subject_id: row.subject_id,
+            inputs: row.inputs,
+            schedule_id: row.schedule_id,
+            schedule_slot: row.schedule_slot,
             resumed_from: row.resumed_from,
             retry_of: row.retry_of,
             superseded,
@@ -592,6 +640,7 @@ impl RunStepView {
             output: row.output,
             error_code: row.error_code,
             error: row.error,
+            ai: row.ai,
             started_at: row.started_at,
             finished_at: row.finished_at,
         }

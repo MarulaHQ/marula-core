@@ -1617,12 +1617,27 @@ pub fn automation_action_node(tag: &str) -> Option<&'static str> {
 // Value references (Wave 43 lane 20, item F)
 // ---------------------------------------------------------------------------
 
-/// True when a params value is a value-reference object:
-/// `{"$ref": {"node": "<id>", "path": "<dotted.path>"}}`.
+/// The typed `$ref` shapes a workflow parameter may carry.
 ///
-/// This is the shape one step's output travels to a later step's input in.
-/// It is deliberately NOT a templating string — the document bans `${`,
-/// `<%`, `javascript:` and `eval(`, and typed slots (`{"format":"uuid"}`)
+/// Supported forms:
+/// * `{"node": "<id>", "path": "<dotted.path>"}` — an upstream node output;
+/// * `{"from": "nodes", "node": "<id>", "path": "<dotted.path>"}` — the same
+///   with an explicit namespace;
+/// * `{"from": "inputs", "path": "<key>"}` — a manual/schedule input;
+/// * `{"from": "event", "path": "<dotted.path>"}` — the triggering payload;
+/// * `{"from": "subject", "path": "<dotted.path>"}` — the run subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamRef<'a> {
+    Node { node: &'a str, path: &'a str },
+    Inputs { path: &'a str },
+    Event { path: &'a str },
+    Subject { path: &'a str },
+}
+
+/// True when a params value is a value-reference object:
+/// `{"$ref": ...}`. This is the shape one step's output travels to a later
+/// step's input in. It is deliberately NOT a templating string — the
+/// document bans `${`, `<%`, `javascript:` and `eval(`, and typed slots
 /// would reject a `{{…}}` literal anyway. `$ref` is data, so it survives
 /// the code scan and the schema validator treats it as satisfying any slot.
 pub fn is_param_ref(value: &Value) -> bool {
@@ -1632,18 +1647,93 @@ pub fn is_param_ref(value: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// The `(node, path)` a value reference names, when its body is well formed.
-/// A `{"$ref": …}` whose body is not `{node, path}` returns `None`; the
-/// author-time validator turns that into a typed refusal rather than a
-/// silent `null`.
+/// The `(node, path)` a legacy node reference names, when its body is the
+/// original `{node, path}` shape.
 pub fn param_ref_parts(value: &Value) -> Option<(&str, &str)> {
-    if !is_param_ref(value) {
-        return None;
+    match parse_param_ref(value) {
+        Ok(Some(ParamRef::Node { node, path })) => Some((node, path)),
+        _ => None,
     }
-    let body = value.get("$ref")?;
-    let node = body.get("node")?.as_str()?;
-    let path = body.get("path").and_then(Value::as_str).unwrap_or("");
-    Some((node, path))
+}
+
+/// Parses a `$ref` body. `Ok(None)` is not a `$ref` at all; `Err` is a
+/// malformed `$ref` the author-time validator refuses typed.
+pub fn parse_param_ref(value: &Value) -> Result<Option<ParamRef<'_>>, &'static str> {
+    if !is_param_ref(value) {
+        return Ok(None);
+    }
+    let Some(body) = value.get("$ref").and_then(Value::as_object) else {
+        return Err("a $ref body must be an object");
+    };
+    let from = body.get("from").and_then(Value::as_str);
+    match from {
+        None => {
+            let node = body
+                .get("node")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("a $ref body must be {node, path} or {from, path}")?;
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("a node $ref needs a non-empty path")?;
+            if body.len() != 2 {
+                return Err("a node $ref carries only node and path");
+            }
+            Ok(Some(ParamRef::Node { node, path }))
+        }
+        Some("inputs") => {
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("an inputs $ref needs a non-empty path")?;
+            if body.len() != 2 {
+                return Err("an inputs $ref carries only from and path");
+            }
+            Ok(Some(ParamRef::Inputs { path }))
+        }
+        Some("event") => {
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("an event $ref needs a non-empty path")?;
+            if body.len() != 2 {
+                return Err("an event $ref carries only from and path");
+            }
+            Ok(Some(ParamRef::Event { path }))
+        }
+        Some("subject") => {
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("a subject $ref needs a non-empty path")?;
+            if body.len() != 2 {
+                return Err("a subject $ref carries only from and path");
+            }
+            Ok(Some(ParamRef::Subject { path }))
+        }
+        Some("nodes") => {
+            let node = body
+                .get("node")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("a nodes $ref needs a node id")?;
+            let path = body
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or("a nodes $ref needs a non-empty path")?;
+            if body.len() != 3 {
+                return Err("a nodes $ref carries only from, node and path");
+            }
+            Ok(Some(ParamRef::Node { node, path }))
+        }
+        Some(_) => Err("a $ref `from` must be nodes, inputs, event or subject"),
+    }
 }
 
 #[cfg(test)]

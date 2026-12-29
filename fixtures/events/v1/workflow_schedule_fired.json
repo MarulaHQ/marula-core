@@ -1,0 +1,12 @@
+{
+  "event_type": "workflow.schedule_fired",
+  "entity": "workflow_schedule",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "schedule_id": "00000000-0000-0000-0000-000000000001",
+    "workflow_id": "00000000-0000-0000-0000-000000000027",
+    "slot": "2026-01-31T18:00:00Z"
+  }
+}

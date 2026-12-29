@@ -43,21 +43,27 @@ use crate::effects::{EffectApi, EffectOutcome};
 use core_db::queue::{ClaimedJob, NewJob};
 use core_db::workflow_runs as runs_db;
 use core_db::workflow_runs::NewStep;
+use core_domain::automations::AutomationSubjectKind;
 use core_domain::entities::{Actor, AuditEvent};
+use core_domain::node_registry::ParamRef;
 use core_domain::node_registry::{self, ExecutorPath};
 use core_domain::policy::Permission;
 use core_domain::workflow_approvals::{self, GateRequest};
 use core_domain::workflow_document::{
-    self, EdgeOutcome, OrgNodePolicy, WorkflowCursor, WorkflowDocError, WorkflowDocument,
-    WorkflowNode, DEFAULT_FALSE_LABEL, DEFAULT_TRUE_LABEL, ERROR_LABEL, FLOW_ABANDON,
-    FLOW_AWAIT_APPROVAL, FLOW_BRANCH, FLOW_DEADLINE, FLOW_DELAY, FLOW_FAIL, FLOW_FOREACH,
-    FLOW_JOIN, FLOW_PARALLEL, FLOW_STOP, FLOW_SWITCH, FLOW_WAIT_FOR, FLOW_WAIT_FOR_ALL,
-    FLOW_WAIT_UNTIL,
+    self, EdgeOutcome, ForeachResume, OrgNodePolicy, WorkflowCursor, WorkflowDocError,
+    WorkflowDocument, WorkflowNode, DEFAULT_FALSE_LABEL, DEFAULT_TRUE_LABEL, ERROR_LABEL,
+    FLOW_ABANDON, FLOW_AWAIT_APPROVAL, FLOW_BRANCH, FLOW_DEADLINE, FLOW_DELAY, FLOW_FAIL,
+    FLOW_FOREACH, FLOW_JOIN, FLOW_PARALLEL, FLOW_STOP, FLOW_SWITCH, FLOW_WAIT_FOR,
+    FLOW_WAIT_FOR_ALL, FLOW_WAIT_UNTIL, HUMAN_TASK,
 };
 use core_domain::workflow_runs::{RunStatus, RunTrigger, StepStatus, WORKFLOW_RESUME_JOB};
+use core_domain::workflow_subjects;
+use core_domain::workflow_subjects::WorkflowTriggerFilter;
+use core_domain::workflow_tasks::{self, AssigneeKind, HumanTaskSpec, TaskStatus};
 use core_events::Envelope;
 use serde_json::{json, Value};
 use sqlx::{Connection, PgPool};
+use std::collections::BTreeMap;
 use tokio::sync::watch;
 
 pub(crate) const CONSUMER_GROUP: &str = "workflows";
@@ -115,6 +121,7 @@ impl JobResult {
 struct RunContext {
     org_id: uuid::Uuid,
     run_id: uuid::Uuid,
+    rule_id: Option<uuid::Uuid>,
     /// The author the run executes as (spec item B).
     actor_user_id: uuid::Uuid,
     /// The triggering envelope's PAYLOAD (Wave 43 lane 20, item A) — the
@@ -130,6 +137,17 @@ struct RunContext {
     /// The triggering event's entity name (`ticket`, `client`, …), so a
     /// condition may name a subject field (`ticket.priority`).
     event_entity: Option<String>,
+    /// The member who started a manual run; for event/schedule starts this
+    /// is the workflow owner. `actor_user_id` stays the owner whose
+    /// authority every node re-checks.
+    starter_user_id: Option<uuid::Uuid>,
+    subject_kind: Option<AutomationSubjectKind>,
+    subject_id: Option<uuid::Uuid>,
+    /// The minimal subject snapshot exposed as `subject.<path>`.
+    subject: Value,
+    subject_owner_id: Option<uuid::Uuid>,
+    /// Manual/schedule typed inputs, carried across resumes.
+    inputs: BTreeMap<String, Value>,
     /// True when this attempt CONTINUES a parked run: a park node the run
     /// stops at re-evaluates rather than parking again blindly.
     resumed: bool,
@@ -192,6 +210,27 @@ async fn match_envelope(pool: &PgPool, envelope: &Envelope) -> anyhow::Result<()
     )
     .await?;
     for rule in rules {
+        let kind = rule.subject_kind;
+        let filter = match WorkflowTriggerFilter::from_value(Some(&rule.trigger_filter)) {
+            Ok(filter) => filter,
+            Err(error) => {
+                tracing::warn!(rule_id = %rule.id, %error, "workflow trigger_filter invalid; rule skipped");
+                continue;
+            }
+        };
+        // Subject-scoped matching: a subject that needs an id fires only when
+        // this envelope identifies one of its kind; organization-wide rules
+        // match every event their trigger names. The closed filter then
+        // narrows by board/client/exact payload fields.
+        if kind != AutomationSubjectKind::Organization
+            && workflow_subjects::event_subject_id(kind, &event).is_none()
+        {
+            continue;
+        }
+        if !filter.matches(kind, &event) {
+            continue;
+        }
+        let subject_id = workflow_subjects::event_subject_id(kind, &event);
         let payload = json!({
             "op": "start",
             "rule_id": rule.id,
@@ -199,6 +238,10 @@ async fn match_envelope(pool: &PgPool, envelope: &Envelope) -> anyhow::Result<()
             "event": event.clone(),
             "event_type": envelope.event_type,
             "event_entity": envelope.entity,
+            "trigger_kind": "event",
+            "subject_kind": kind.as_str(),
+            "subject_id": subject_id,
+            "inputs": {},
         });
         if let Err(error) = enqueue_resume(
             &mut *tx,
@@ -322,15 +365,149 @@ async fn process_start<E: EffectApi>(
         Ok(rule) => rule,
         Err(_) => return JobResult::dead("workflow rule missing or not a workflow document"),
     };
-    // A workflow runs as its author; no author means no safe principal.
-    let Some(author) = rule.created_by else {
-        return JobResult::dead("workflow has no author; refusing to run as a system user");
+    // A workflow runs as its owner/author; no owner means no safe principal.
+    let Some(owner) = rule.created_by else {
+        return JobResult::dead("workflow has no owner; refusing to run as a system user");
     };
     // Validate the document before a single step runs.
     let doc = match WorkflowDocument::parse(&rule.definition) {
         Ok(doc) => doc,
         Err(error) => return JobResult::dead(format!("invalid workflow document: {error}")),
     };
+    let trigger_kind = job
+        .payload
+        .get("trigger_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("event");
+    let trigger = match trigger_kind {
+        "manual" => RunTrigger::Manual,
+        "schedule" => RunTrigger::Schedule,
+        _ => RunTrigger::Event,
+    };
+    let schedule_id = job
+        .payload
+        .get("schedule_id")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+    let schedule_slot = job
+        .payload
+        .get("schedule_slot")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+    // `trigger.schedule` is wired to a real schedule row: a scheduled start
+    // with no valid, enabled schedule for this workflow is refused rather
+    // than running an orphaned wake.
+    if trigger == RunTrigger::Schedule {
+        let workflow_doc = match core_db::automations::get_workflow_document(
+            &mut *conn, job.org_id, rule_id,
+        )
+        .await
+        {
+            Ok(doc) => doc,
+            Err(_) => return JobResult::dead("scheduled start refused: workflow missing"),
+        };
+        if workflow_doc.trigger_event != core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER
+        {
+            return JobResult::dead(
+                "scheduled start refused: workflow trigger_event is not trigger.schedule",
+            );
+        }
+        let Some(schedule_id) = schedule_id else {
+            return JobResult::dead("scheduled start refused: schedule_id missing");
+        };
+        match core_db::workflow_schedules::get(&mut *conn, job.org_id, schedule_id).await {
+            Ok(schedule) if schedule.workflow_id == rule.id && schedule.enabled => {}
+            Ok(_) => {
+                return JobResult::dead(
+                    "scheduled start refused: schedule is disabled or belongs to another workflow",
+                )
+            }
+            Err(_) => {
+                return JobResult::dead(
+                    "scheduled start refused: schedule does not exist in this org",
+                )
+            }
+        }
+    }
+    let subject_kind = job
+        .payload
+        .get("subject_kind")
+        .and_then(Value::as_str)
+        .and_then(AutomationSubjectKind::parse)
+        .unwrap_or(rule.subject_kind);
+    let subject_id = job
+        .payload
+        .get("subject_id")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .or_else(|| workflow_subjects::event_subject_id(subject_kind, &event));
+    if subject_kind != AutomationSubjectKind::Organization && subject_id.is_none() {
+        if trigger != RunTrigger::Event {
+            return JobResult::dead("manual/scheduled run has no subject id");
+        }
+    }
+    // Resolve the subject snapshot. Manual and schedule starts were
+    // validated by the API/sweep, so a vanished record is a dead job; an
+    // event start falls back to the envelope payload (the record may have
+    // been deleted after the event was published).
+    let resolved_subject = match (
+        subject_kind != AutomationSubjectKind::Organization,
+        subject_id,
+    ) {
+        (false, _) | (true, None) => {
+            core_db::workflow_subjects::resolve_subject(&mut *conn, job.org_id, subject_kind, None)
+                .await
+                .ok()
+        }
+        (true, Some(id)) => match core_db::workflow_subjects::resolve_subject(
+            &mut *conn,
+            job.org_id,
+            subject_kind,
+            Some(id),
+        )
+        .await
+        {
+            Ok(subject) => Some(subject),
+            Err(_) if trigger == RunTrigger::Event => None,
+            Err(_) => return JobResult::dead("workflow subject is missing"),
+        },
+    };
+    let subject_snapshot = resolved_subject
+        .as_ref()
+        .map(|s| s.snapshot.clone())
+        .unwrap_or_else(|| {
+            let mut obj = event.as_object().cloned().unwrap_or_default();
+            if let Some(id) = subject_id {
+                obj.insert("id".into(), json!(id));
+                obj.insert(subject_kind.as_str().to_string(), json!(id));
+            }
+            Value::Object(obj)
+        });
+    let subject_owner_id = resolved_subject.as_ref().and_then(|s| s.owner_user_id);
+    let inputs_val = job
+        .payload
+        .get("inputs")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let inputs: BTreeMap<String, Value> = inputs_val
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let starter = job
+        .payload
+        .get("starter_user_id")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .or(if trigger == RunTrigger::Manual {
+            Some(owner)
+        } else {
+            Some(owner)
+        });
     let run = match runs_db::insert_run(
         &mut conn,
         job.org_id,
@@ -340,10 +517,16 @@ async fn process_start<E: EffectApi>(
             rule_version: rule.revision,
             rule_definition: rule.definition.clone(),
             catalogue_version: node_registry::CATALOGUE_VERSION.to_string(),
-            trigger: RunTrigger::Event,
+            trigger,
             trigger_event_id,
             trigger_job_id: Some(job.id),
-            trigger_user_id: Some(author),
+            trigger_user_id: starter,
+            owner_user_id: Some(owner),
+            subject_kind: Some(subject_kind.as_str().to_string()),
+            subject_id,
+            inputs: inputs_val.clone(),
+            schedule_id,
+            schedule_slot,
             resumed_from: None,
             resume_cursor: None,
         },
@@ -354,10 +537,38 @@ async fn process_start<E: EffectApi>(
         Ok(run) => run,
         Err(error) => return JobResult::retry(format!("insert_run failed: {error}")),
     };
+    if let (Some(schedule_id), Some(slot)) = (schedule_id, schedule_slot) {
+        let _ = core_db::workflow_schedules::attach_run_to_slot(
+            &mut conn,
+            job.org_id,
+            schedule_id,
+            slot,
+            run.id,
+        )
+        .await;
+    }
+    let _ = emit_worker_event(
+        &mut conn,
+        job.org_id,
+        core_domain::events::types::WORKFLOW_STARTED,
+        "workflow_run",
+        Some(&run.id.to_string()),
+        &json!({
+            "run_id": run.id,
+            "workflow_id": rule.id,
+            "trigger": trigger.as_str(),
+            "subject_kind": subject_kind.as_str(),
+            "subject_id": subject_id,
+        }),
+    )
+    .await;
+    let mut cursor = WorkflowCursor::start();
+    cursor.inputs = inputs.clone();
     let ctx = RunContext {
         org_id: job.org_id,
         run_id: run.id,
-        actor_user_id: author,
+        rule_id: Some(rule.id),
+        actor_user_id: owner,
         event,
         event_type: job
             .payload
@@ -369,26 +580,63 @@ async fn process_start<E: EffectApi>(
             .get("event_entity")
             .and_then(Value::as_str)
             .map(str::to_string),
+        starter_user_id: starter,
+        subject_kind: Some(subject_kind),
+        subject_id,
+        subject: subject_snapshot,
+        subject_owner_id,
+        inputs,
         resumed: false,
     };
     // Wave 56: the graph is re-checked as it stands now, before a single step
     // runs. A published document whose author has since lost the authority it
     // exercises is refused here, with the refusal on the audit trail.
-    match authority_gate(&mut conn, job.org_id, author, &doc).await {
-        Ok(None) => execute_run(pool, effects, &ctx, &doc, WorkflowCursor::start()).await,
+    match authority_gate(&mut conn, job.org_id, owner, &doc).await {
+        Ok(None) => execute_run(pool, effects, &ctx, &doc, cursor).await,
         Ok(Some(refusal)) => {
             refuse_run(
                 &mut conn,
                 job.org_id,
                 run.id,
                 Some(rule.id),
-                author,
+                owner,
                 &refusal,
             )
             .await
         }
         Err(error) => JobResult::retry(format!("authority re-check failed: {error}")),
     }
+}
+
+/// Emits one event on the transactional outbox from a worker connection.
+/// The worker holds an autocommit connection in the executor, so each
+/// event opens its own short transaction using the same outbox writer.
+async fn emit_worker_event(
+    conn: &mut sqlx::PgConnection,
+    org_id: uuid::Uuid,
+    event_type: &str,
+    entity: &str,
+    entity_id: Option<&str>,
+    payload: &Value,
+) -> Result<(), String> {
+    let mut tx = conn
+        .begin()
+        .await
+        .map_err(|e| format!("outbox begin failed: {e}"))?;
+    core_db::outbox::insert(
+        &mut tx,
+        uuid::Uuid::now_v7(),
+        org_id,
+        event_type,
+        entity,
+        entity_id,
+        payload,
+    )
+    .await
+    .map_err(|e| format!("outbox insert failed: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("outbox commit failed: {e}"))
 }
 
 async fn process_resume<E: EffectApi>(
@@ -419,8 +667,8 @@ async fn process_resume<E: EffectApi>(
         // Already resumed by another wake: nothing to do.
         return JobResult::done();
     }
-    let Some(author) = parent.trigger_user_id else {
-        return JobResult::dead("parked run has no author; refusing to resume as a system user");
+    let Some(author) = parent.owner_user_id.or(parent.trigger_user_id) else {
+        return JobResult::dead("parked run has no owner; refusing to resume as a system user");
     };
     // The document and the continuation state ride the PARENT: `begin_resumed`
     // copies both onto the continuation, so reading them here is reading the
@@ -526,9 +774,48 @@ async fn process_resume<E: EffectApi>(
         return JobResult::done();
     }
     cursor.depth += 1;
+    let subject_kind = parent
+        .subject_kind
+        .as_deref()
+        .and_then(AutomationSubjectKind::parse);
+    let subject_id = parent.subject_id;
+    let resolved_subject = match (subject_kind, subject_id) {
+        (Some(kind), id) => match pool.acquire().await {
+            Ok(mut subject_conn) => {
+                core_db::workflow_subjects::resolve_subject(&mut subject_conn, job.org_id, kind, id)
+                    .await
+                    .ok()
+            }
+            Err(_) => None,
+        },
+        _ => None,
+    };
+    let subject_snapshot = resolved_subject
+        .as_ref()
+        .map(|s| s.snapshot.clone())
+        .unwrap_or_else(|| {
+            let mut obj = event.as_object().cloned().unwrap_or_default();
+            if let (Some(kind), Some(id)) = (subject_kind, subject_id) {
+                obj.insert("id".into(), json!(id));
+                obj.insert(kind.as_str().to_string(), json!(id));
+            }
+            Value::Object(obj)
+        });
+    let subject_owner_id = resolved_subject.as_ref().and_then(|s| s.owner_user_id);
+    let inputs: BTreeMap<String, Value> = parent
+        .inputs
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    cursor.inputs = inputs.clone();
     let ctx = RunContext {
         org_id: job.org_id,
         run_id: run.id,
+        rule_id: parent.rule_id,
         actor_user_id: author,
         event,
         event_type: job
@@ -541,6 +828,12 @@ async fn process_resume<E: EffectApi>(
             .get("event_entity")
             .and_then(Value::as_str)
             .map(str::to_string),
+        starter_user_id: parent.trigger_user_id,
+        subject_kind,
+        subject_id,
+        subject: subject_snapshot,
+        subject_owner_id,
+        inputs,
         resumed: true,
     };
     execute_run(pool, effects, &ctx, &doc, cursor).await
@@ -987,7 +1280,18 @@ async fn execute_run<E: EffectApi>(
                 Err(error) => JobResult::retry(format!("finish_run failed: {error}")),
             };
         };
-        match run_one_node(&mut conn, effects, ctx, doc, &mut cursor, &node, false).await {
+        match run_one_node(
+            &mut conn,
+            effects,
+            ctx,
+            doc,
+            &mut cursor,
+            &node,
+            false,
+            None,
+        )
+        .await
+        {
             NodeFlow::Continue => {}
             NodeFlow::Parked => return park_run(&mut conn, ctx, cursor).await,
             NodeFlow::Stop(status, code, error) => {
@@ -1019,8 +1323,10 @@ enum NodeFlow {
 /// Runs ONE node: record the step, execute it, finish the step, apply the
 /// outcome to the cursor. Shared by the main walk and a foreach body.
 ///
-/// `in_body` is true for a `flow.foreach` body: a body may not park, so a gate
-/// inside one files no approval (the caller refuses the park).
+/// `in_body` is true for a `flow.foreach` body; `iteration` is the fan-out
+/// index when inside one. `human.task` is the one parking node allowed in a
+/// body: `run_foreach` saves its continuation cursor and re-enters here when
+/// the task completes.
 async fn run_one_node<E: EffectApi>(
     conn: &mut sqlx::PgConnection,
     effects: &E,
@@ -1029,7 +1335,31 @@ async fn run_one_node<E: EffectApi>(
     cursor: &mut WorkflowCursor,
     node: &WorkflowNode,
     in_body: bool,
+    iteration: Option<i32>,
 ) -> NodeFlow {
+    // Resuming a foreach whose body parked on a human task reuses the
+    // original foreach step row rather than minting a duplicate.
+    if node.node_type == FLOW_FOREACH {
+        if let Some(resume) = cursor.foreach_resume.get(&node.id) {
+            let step_id = match uuid::Uuid::parse_str(&resume.step_id) {
+                Ok(id) => id,
+                Err(_) => {
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("resume_state_corrupt".into()),
+                        Some("foreach resume step id is not a UUID".into()),
+                    )
+                }
+            };
+            return run_foreach(conn, effects, ctx, doc, cursor, node, step_id, true).await;
+        }
+    }
+
+    let resolved = resolve_params(ctx, cursor, &node.params);
+    let exec_params = resolved
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|_| node.params.clone());
     let step_index = cursor.index;
     cursor.index += 1;
     let label = node_registry::get(&node.node_type)
@@ -1044,8 +1374,8 @@ async fn run_one_node<E: EffectApi>(
             node_id: node.node_type.clone(),
             node_label: label.to_string(),
             attempt: 1,
-            iteration: None,
-            input: node.params.clone(),
+            iteration,
+            input: exec_params.clone(),
         },
     )
     .await
@@ -1060,17 +1390,83 @@ async fn run_one_node<E: EffectApi>(
             );
         }
     };
+    let resolved_node = WorkflowNode {
+        id: node.id.clone(),
+        node_type: node.node_type.clone(),
+        params: exec_params,
+    };
 
-    // `flow.foreach` runs its body as a sub-walk; every other node runs
-    // through the executor-path dispatch below.
+    // A foreach node is intercepted before the effect dispatch: it runs its
+    // body as a sub-walk.
     if node.node_type == FLOW_FOREACH {
-        return run_foreach(conn, effects, ctx, doc, cursor, node, step.id).await;
+        return run_foreach(
+            conn,
+            effects,
+            ctx,
+            doc,
+            cursor,
+            &resolved_node,
+            step.id,
+            false,
+        )
+        .await;
     }
 
-    let exec = execute_node(effects, ctx, cursor, node).await;
+    let exec = match resolved {
+        Err(error) => NodeExec::Failed {
+            code: "unresolved_reference".into(),
+            error,
+        },
+        Ok(_) if node.node_type == HUMAN_TASK => {
+            handle_human_task(conn, ctx, cursor, &resolved_node, iteration.unwrap_or(0)).await
+        }
+        Ok(_) if node.node_type == "decision.matches" => {
+            handle_decision_matches(conn, ctx, &resolved_node).await
+        }
+        Ok(_) => execute_node(effects, ctx, cursor, &resolved_node).await,
+    };
+
+    // Per-step AI evidence: success carries the seam's `ai` metadata,
+    // refusal/failure records the typed refusal so the ledger explains a
+    // skipped or failed AI step. AI output never hides a refusal.
+    let is_ai = matches!(
+        workflow_document::executor_path(&node.node_type),
+        Some(node_registry::ExecutorPath::Ai(_))
+    );
+    if is_ai {
+        let evidence = match &exec {
+            NodeExec::Succeeded { output, .. } => {
+                let mut ai = output.get("ai").cloned().unwrap_or_else(|| json!({}));
+                if let Some(obj) = ai.as_object_mut() {
+                    obj.insert("nodeId".into(), json!(node.id));
+                    obj.insert("nodeType".into(), json!(node.node_type));
+                    obj.insert("status".into(), json!("called"));
+                    obj.entry("available".to_string())
+                        .or_insert_with(|| output.get("available").cloned().unwrap_or(json!(true)));
+                    obj.entry("answers".to_string())
+                        .or_insert_with(|| output.get("answers").cloned().unwrap_or(Value::Null));
+                    obj.entry("verdicts".to_string())
+                        .or_insert_with(|| output.get("verdicts").cloned().unwrap_or(Value::Null));
+                }
+                ai
+            }
+            NodeExec::Failed { code, error } => json!({
+                "nodeId": node.id,
+                "nodeType": node.node_type,
+                "status": "refused",
+                "available": false,
+                "errorCode": code,
+                "error": error,
+            }),
+            NodeExec::Parked { .. } | NodeExec::Terminal { .. } => json!({}),
+        };
+        if evidence != json!({}) {
+            let _ = runs_db::set_step_ai(conn, ctx.org_id, step.id, &evidence).await;
+        }
+    }
+
     // A gate the EXPIRY resolved must not leave its approval behind as a
-    // decision someone still owes: the run is no longer waiting on it. A gate
-    // that re-parks (there is none today) keeps its row.
+    // decision someone still owes: the run is no longer waiting on it.
     if node.node_type == FLOW_AWAIT_APPROVAL
         && ctx.resumed
         && ctx.event.is_null()
@@ -1086,9 +1482,7 @@ async fn run_one_node<E: EffectApi>(
         } => {
             // A gate files its pending approval BEFORE the run parks, and the
             // cursor carries the row's id. A run parked on a decision nobody
-            // was asked to make is the failure this binds away. A body of a
-            // `flow.foreach` may not park at all (the caller refuses it), so it
-            // files nothing: no orphan approval for a run that never waits.
+            // was asked to make is the failure this binds away.
             if node.node_type == FLOW_AWAIT_APPROVAL && !in_body {
                 match file_pending_approval(conn, ctx, node).await {
                     Ok(proposal_id) => {
@@ -1146,51 +1540,69 @@ async fn run_one_node<E: EffectApi>(
             cursor.parked_node = None;
             NodeFlow::Stop(status, code, error)
         }
-        NodeExec::Failed { code, error } => match node.on_error() {
-            workflow_document::OnError::Halt => {
-                let _ = runs_db::finish_step(
-                    conn,
-                    ctx.org_id,
-                    step.id,
-                    StepStatus::Failed,
-                    None,
-                    Some(&code),
-                    Some(&error),
-                )
-                .await;
-                NodeFlow::Stop(RunStatus::Failed, Some(code), Some(error))
+        NodeExec::Failed { code, error } => {
+            let failure_output = if is_ai {
+                json!({
+                    "error": error,
+                    "errorCode": code,
+                    "available": false,
+                    "skipped": true,
+                })
+            } else {
+                json!({ "error": error, "errorCode": code })
+            };
+            cursor.last_error = Some(json!({
+                "failedNode": node.id,
+                "errorClass": code,
+                "stepInput": resolved_node.params,
+                "error": error,
+            }));
+            match node.on_error() {
+                workflow_document::OnError::Halt => {
+                    let _ = runs_db::finish_step(
+                        conn,
+                        ctx.org_id,
+                        step.id,
+                        StepStatus::Failed,
+                        None,
+                        Some(&code),
+                        Some(&error),
+                    )
+                    .await;
+                    NodeFlow::Stop(RunStatus::Failed, Some(code), Some(error))
+                }
+                workflow_document::OnError::Continue => {
+                    let _ = runs_db::finish_step(
+                        conn,
+                        ctx.org_id,
+                        step.id,
+                        StepStatus::Failed,
+                        Some(failure_output.clone()),
+                        Some(&code),
+                        Some(&error),
+                    )
+                    .await;
+                    cursor.record_node(&node.id, failure_output);
+                    cursor.fire_all_outgoing(doc, &node.id);
+                    NodeFlow::Continue
+                }
+                workflow_document::OnError::Route => {
+                    let _ = runs_db::finish_step(
+                        conn,
+                        ctx.org_id,
+                        step.id,
+                        StepStatus::Failed,
+                        Some(failure_output.clone()),
+                        Some(&code),
+                        Some(&error),
+                    )
+                    .await;
+                    cursor.record_node(&node.id, failure_output);
+                    cursor.fire_labelled(doc, &node.id, &[ERROR_LABEL]);
+                    NodeFlow::Continue
+                }
             }
-            workflow_document::OnError::Continue => {
-                let _ = runs_db::finish_step(
-                    conn,
-                    ctx.org_id,
-                    step.id,
-                    StepStatus::Failed,
-                    None,
-                    Some(&code),
-                    Some(&error),
-                )
-                .await;
-                cursor.record_node(&node.id, json!({ "error": error }));
-                cursor.fire_all_outgoing(doc, &node.id);
-                NodeFlow::Continue
-            }
-            workflow_document::OnError::Route => {
-                let _ = runs_db::finish_step(
-                    conn,
-                    ctx.org_id,
-                    step.id,
-                    StepStatus::Failed,
-                    None,
-                    Some(&code),
-                    Some(&error),
-                )
-                .await;
-                cursor.record_node(&node.id, json!({ "error": error }));
-                cursor.fire_labelled(doc, &node.id, &[ERROR_LABEL]);
-                NodeFlow::Continue
-            }
-        },
+        }
         NodeExec::Succeeded { output, edges } => {
             let _ = runs_db::finish_step(
                 conn,
@@ -1217,10 +1629,504 @@ async fn run_one_node<E: EffectApi>(
     }
 }
 
+// ---------------------------------------------------------------------------
+// human.task: first-class human work
+// ---------------------------------------------------------------------------
+
+fn notification_ticket_id(ctx: &RunContext) -> Option<uuid::Uuid> {
+    (ctx.subject_kind == Some(AutomationSubjectKind::Ticket))
+        .then_some(ctx.subject_id)
+        .flatten()
+}
+
+fn subject_client_id(ctx: &RunContext) -> Option<uuid::Uuid> {
+    if ctx.subject_kind == Some(AutomationSubjectKind::Client) {
+        return ctx.subject_id;
+    }
+    ctx.subject
+        .get("client_id")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+}
+
+fn task_output_from_row(row: &core_db::workflow_tasks::TaskRow) -> Value {
+    let files: Vec<uuid::Uuid> =
+        serde_json::from_value(row.completion_files.clone()).unwrap_or_default();
+    workflow_tasks::task_output(
+        row.id,
+        row.status,
+        row.completed_by,
+        row.completed_at.or(row.expired_at),
+        row.completion_note.as_deref(),
+        &row.completion_fields,
+        &files,
+        row.waiver_reason.as_deref(),
+    )
+}
+
+async fn notify_task_assigned(
+    conn: &mut sqlx::PgConnection,
+    ctx: &RunContext,
+    task: &core_db::workflow_tasks::TaskRow,
+) {
+    let recipients = if let Some(user_id) = task.assignee_user_id {
+        vec![user_id]
+    } else if let Some(role) = task.assignee_role.as_deref() {
+        core_db::workflow_tasks::role_recipient_ids(&mut *conn, ctx.org_id, role)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let ticket_id = notification_ticket_id(ctx);
+    let body = task.instructions.as_deref();
+    for user_id in recipients {
+        let pref = match core_db::notifications::effective_preference(
+            &mut *conn,
+            ctx.org_id,
+            user_id,
+            core_domain::entities::NotificationKind::WorkflowTask.as_str(),
+        )
+        .await
+        {
+            Ok(pref) => pref,
+            Err(_) => continue,
+        };
+        if !pref.in_app {
+            continue;
+        }
+        let notification_id = uuid::Uuid::now_v7();
+        let title = format!("Workflow task: {}", task.title);
+        if core_db::notifications::insert(
+            &mut *conn,
+            notification_id,
+            ctx.org_id,
+            user_id,
+            core_domain::entities::NotificationKind::WorkflowTask.as_str(),
+            ticket_id,
+            &title,
+            body,
+        )
+        .await
+        .is_err()
+        {
+            continue;
+        }
+        let _ = emit_worker_event(
+            &mut *conn,
+            ctx.org_id,
+            core_domain::events::types::NOTIFICATION_CREATED,
+            "notification",
+            Some(&notification_id.to_string()),
+            &json!({
+                "user_id": user_id,
+                "kind": "workflow_task",
+                "ticket_id": ticket_id,
+                "title": title,
+            }),
+        )
+        .await;
+    }
+    let _ = emit_worker_event(
+        &mut *conn,
+        ctx.org_id,
+        core_domain::events::types::WORKFLOW_TASK_ASSIGNED,
+        "workflow_task",
+        Some(&task.id.to_string()),
+        &json!({
+            "task_id": task.id,
+            "run_id": task.run_id,
+            "assignee_kind": task.assignee_kind,
+            "assignee_user_id": task.assignee_user_id,
+            "assignee_role": task.assignee_role,
+            "title": task.title,
+        }),
+    )
+    .await;
+    let _ = core_db::audit::insert(
+        &mut *conn,
+        &AuditEvent {
+            id: uuid::Uuid::now_v7(),
+            org_id: ctx.org_id,
+            actor: Actor::Human(ctx.actor_user_id),
+            action: "workflow.task_assigned".into(),
+            entity_type: Some("workflow_task".into()),
+            entity_id: Some(task.id.to_string()),
+            detail: json!({
+                "run_id": ctx.run_id,
+                "node_id": task.node_id,
+                "assignee_kind": task.assignee_kind,
+                "assignee_user_id": task.assignee_user_id,
+                "assignee_role": task.assignee_role,
+                "due_at": task.due_at,
+                "expires_at": task.expires_at,
+            }),
+            ip: None,
+            occurred_at: chrono::Utc::now(),
+        },
+    )
+    .await;
+}
+
+async fn handle_human_task(
+    conn: &mut sqlx::PgConnection,
+    ctx: &RunContext,
+    cursor: &mut WorkflowCursor,
+    node: &WorkflowNode,
+    iteration: i32,
+) -> NodeExec {
+    let spec = match HumanTaskSpec::from_params(&node.params) {
+        Ok(spec) => spec,
+        Err(error) => {
+            return NodeExec::Failed {
+                code: "human_task_invalid".into(),
+                error: error.to_string(),
+            }
+        }
+    };
+    let existing = if let Some(id) = cursor
+        .tasks
+        .get(&node.id)
+        .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+    {
+        core_db::workflow_tasks::get_task(conn, ctx.org_id, id)
+            .await
+            .ok()
+    } else {
+        core_db::workflow_tasks::get_task_for_node(
+            conn, ctx.org_id, ctx.run_id, &node.id, iteration,
+        )
+        .await
+        .ok()
+    };
+    let now = chrono::Utc::now();
+    let task = match existing {
+        Some(task) => task,
+        None => {
+            let (kind, user_id, role) =
+                match spec.assignee.kind {
+                    AssigneeKind::User => ("user", spec.assignee.user_id, None),
+                    AssigneeKind::Role => ("role", None, spec.assignee.role.clone()),
+                    AssigneeKind::Starter => (
+                        "starter",
+                        Some(ctx.starter_user_id.unwrap_or(ctx.actor_user_id)),
+                        None,
+                    ),
+                    AssigneeKind::SubjectOwner => match ctx.subject_owner_id {
+                        Some(owner) => ("subject_owner", Some(owner), None),
+                        None => return NodeExec::Failed {
+                            code: "human_task_unassigned".into(),
+                            error:
+                                "assignee rule subject_owner found no owner/assignee on the subject"
+                                    .into(),
+                        },
+                    },
+                    AssigneeKind::Any => ("any", None, Some("*".to_string())),
+                };
+            if kind == "user" && user_id.is_none() {
+                return NodeExec::Failed {
+                    code: "human_task_unassigned".into(),
+                    error: "assignee rule user requires a userId".into(),
+                };
+            }
+            let (due_at, expires_at) = spec.schedule(now);
+            let new_task = core_db::workflow_tasks::NewTask {
+                org_id: ctx.org_id,
+                run_id: ctx.run_id,
+                rule_id: ctx.rule_id,
+                node_id: node.id.clone(),
+                iteration,
+                title: spec.title.clone(),
+                instructions: spec.instructions.clone(),
+                assignee_kind: kind.to_string(),
+                assignee_user_id: user_id,
+                assignee_role: role,
+                subject_kind: ctx.subject_kind.map(|k| k.as_str().to_string()),
+                subject_id: ctx.subject_id,
+                client_id: subject_client_id(ctx),
+                due_at,
+                expires_at,
+                form: serde_json::to_value(&spec.fields).unwrap_or_else(|_| json!([])),
+                checklist: json!(spec.checklist),
+                evidence: serde_json::to_value(&spec.evidence).unwrap_or_else(|_| json!({})),
+            };
+            let task =
+                match core_db::workflow_tasks::insert_task(conn, uuid::Uuid::now_v7(), &new_task)
+                    .await
+                {
+                    Ok(task) => task,
+                    Err(error) => {
+                        return NodeExec::Failed {
+                            code: "human_task_create_failed".into(),
+                            error: format!("could not create human task: {error}"),
+                        }
+                    }
+                };
+            notify_task_assigned(conn, ctx, &task).await;
+            task
+        }
+    };
+    cursor.tasks.insert(node.id.clone(), task.id.to_string());
+    match task.status {
+        TaskStatus::Completed | TaskStatus::Waived => NodeExec::Succeeded {
+            output: task_output_from_row(&task),
+            edges: EdgeOutcome::All,
+        },
+        TaskStatus::Expired => {
+            let output = task_output_from_row(&task);
+            match spec.expires_on {
+                workflow_tasks::ExpiryAction::Fail => NodeExec::Terminal {
+                    status: RunStatus::Failed,
+                    code: Some("human_task_expired".into()),
+                    error: Some("human task expired without completion".into()),
+                },
+                workflow_tasks::ExpiryAction::Route => NodeExec::Succeeded {
+                    output,
+                    edges: EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
+                },
+                workflow_tasks::ExpiryAction::Continue => NodeExec::Succeeded {
+                    output,
+                    edges: EdgeOutcome::All,
+                },
+            }
+        }
+        TaskStatus::Cancelled => NodeExec::Failed {
+            code: "human_task_cancelled".into(),
+            error: "human task was cancelled".into(),
+        },
+        TaskStatus::Open => {
+            if now >= task.expires_at {
+                let expired = match core_db::workflow_tasks::expire_task(
+                    conn, ctx.org_id, task.id, now,
+                )
+                .await
+                {
+                    Ok(expired) => expired,
+                    Err(error) => {
+                        return NodeExec::Failed {
+                            code: "human_task_expire_failed".into(),
+                            error: format!("could not expire human task: {error}"),
+                        }
+                    }
+                };
+                let _ = emit_worker_event(
+                    &mut *conn,
+                    ctx.org_id,
+                    core_domain::events::types::WORKFLOW_TASK_EXPIRED,
+                    "workflow_task",
+                    Some(&expired.id.to_string()),
+                    &json!({
+                        "task_id": expired.id,
+                        "run_id": expired.run_id,
+                        "expired_at": expired.expired_at,
+                    }),
+                )
+                .await;
+                let _ = core_db::audit::insert(
+                    &mut *conn,
+                    &AuditEvent {
+                        id: uuid::Uuid::now_v7(),
+                        org_id: ctx.org_id,
+                        actor: Actor::System,
+                        action: "workflow.task_expired".into(),
+                        entity_type: Some("workflow_task".into()),
+                        entity_id: Some(expired.id.to_string()),
+                        detail: json!({
+                            "run_id": expired.run_id,
+                            "node_id": expired.node_id,
+                            "on_expiry": match spec.expires_on {
+                                workflow_tasks::ExpiryAction::Fail => "fail",
+                                workflow_tasks::ExpiryAction::Route => "route",
+                                workflow_tasks::ExpiryAction::Continue => "continue",
+                            },
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await;
+                let output = task_output_from_row(&expired);
+                match spec.expires_on {
+                    workflow_tasks::ExpiryAction::Fail => NodeExec::Terminal {
+                        status: RunStatus::Failed,
+                        code: Some("human_task_expired".into()),
+                        error: Some("human task expired without completion".into()),
+                    },
+                    workflow_tasks::ExpiryAction::Route => NodeExec::Succeeded {
+                        output,
+                        edges: EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
+                    },
+                    workflow_tasks::ExpiryAction::Continue => NodeExec::Succeeded {
+                        output,
+                        edges: EdgeOutcome::All,
+                    },
+                }
+            } else {
+                NodeExec::Parked {
+                    wake_at: Some(task.expires_at),
+                    wake_on: None,
+                    received: vec![],
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates `decision.matches` against the newest recorded decision
+/// answers for the run's subject. Reads answers a previous call bought —
+/// no model call, no live spend.
+async fn handle_decision_matches(
+    conn: &mut sqlx::PgConnection,
+    ctx: &RunContext,
+    node: &WorkflowNode,
+) -> NodeExec {
+    let surface = node
+        .params
+        .get("surface")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let question = node
+        .params
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let operator = node
+        .params
+        .get("operator")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let threshold = node.params.get("threshold").and_then(Value::as_f64);
+    let confidence_path = node
+        .params
+        .get("confidencePath")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(entity_id) = ctx.subject_id else {
+        return NodeExec::Succeeded {
+            output: json!({
+                "matched": false,
+                "surface": surface,
+                "question": question,
+                "answer": null,
+                "reason": "no_subject",
+            }),
+            edges: EdgeOutcome::All,
+        };
+    };
+    let entity_type = ctx.subject_kind.map(|k| k.as_str()).unwrap_or("ticket");
+    let answers = match core_db::decision::latest_answers_for_entity(
+        &mut *conn,
+        ctx.org_id,
+        surface,
+        entity_type,
+        entity_id,
+    )
+    .await
+    {
+        Ok(Some(row)) => row.answers,
+        Ok(None) => {
+            return NodeExec::Succeeded {
+                output: json!({
+                    "matched": false,
+                    "surface": surface,
+                    "question": question,
+                    "answer": null,
+                    "reason": "no_recorded_answer",
+                }),
+                edges: EdgeOutcome::All,
+            }
+        }
+        Err(error) => {
+            return NodeExec::Failed {
+                code: "decision_answer_lookup_failed".into(),
+                error: error.to_string(),
+            }
+        }
+    };
+    let Some(entry) = answers.get(question) else {
+        return NodeExec::Succeeded {
+            output: json!({
+                "matched": false,
+                "surface": surface,
+                "question": question,
+                "answer": null,
+                "reason": "question_not_in_answer",
+            }),
+            edges: EdgeOutcome::All,
+        };
+    };
+    let numeric = |value: &Value| -> Option<f64> {
+        match value {
+            Value::Number(n) => n.as_f64(),
+            Value::Array(items) => Some(items.iter().filter_map(Value::as_f64).sum()),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        }
+    };
+    let primary = entry
+        .get("confidence")
+        .and_then(numeric)
+        .or_else(|| entry.get("probability").and_then(numeric))
+        .or_else(|| entry.get("level").and_then(numeric));
+    let picked = entry.get("picked_label").and_then(Value::as_str);
+    let matched = match operator {
+        "confidence_gte" => {
+            let path = confidence_path.as_deref().unwrap_or("confidence");
+            let value = path
+                .split('.')
+                .filter(|s| !s.is_empty())
+                .try_fold(entry, |cur, seg| cur.get(seg))
+                .and_then(numeric);
+            match (value, threshold) {
+                (Some(value), Some(want)) => value >= want,
+                _ => false,
+            }
+        }
+        "gte" => match (primary, threshold) {
+            (Some(value), Some(want)) => value >= want,
+            _ => false,
+        },
+        "lte" => match (primary, threshold) {
+            (Some(value), Some(want)) => value <= want,
+            _ => false,
+        },
+        "eq" => match (primary, threshold) {
+            (Some(value), Some(want)) => (value - want).abs() < f64::EPSILON,
+            _ => picked.is_some_and(|label| {
+                threshold.is_some_and(|want| label.eq_ignore_ascii_case(&want.to_string()))
+            }),
+        },
+        "neq" => match (primary, threshold) {
+            (Some(value), Some(want)) => (value - want).abs() >= f64::EPSILON,
+            _ => true,
+        },
+        other => {
+            return NodeExec::Failed {
+                code: "decision_operator_unknown".into(),
+                error: format!("unknown decision.matches operator {other:?}"),
+            }
+        }
+    };
+    NodeExec::Succeeded {
+        output: json!({
+            "matched": matched,
+            "surface": surface,
+            "question": question,
+            "answer": entry,
+        }),
+        edges: EdgeOutcome::All,
+    }
+}
+
 /// Runs a `flow.foreach`'s body once per item, bounded by the node's cap.
 /// The body is a sub-document (see `WorkflowDocument::foreach_body`), so its
 /// nodes never enter the main walk; each body node records its own step on
 /// the SAME run, and the step index continues monotonically across items.
+///
+/// A body containing `human.task` may park: the in-flight item index, its
+/// sub-cursor and the foreach step id are saved in the main cursor, and a
+/// wake re-enters here at the saved item. Every other parking node stays
+/// refused at author time.
 async fn run_foreach<E: EffectApi>(
     conn: &mut sqlx::PgConnection,
     effects: &E,
@@ -1229,6 +2135,7 @@ async fn run_foreach<E: EffectApi>(
     cursor: &mut WorkflowCursor,
     node: &WorkflowNode,
     step_id: uuid::Uuid,
+    resumed: bool,
 ) -> NodeFlow {
     let collection = node
         .params
@@ -1239,6 +2146,14 @@ async fn run_foreach<E: EffectApi>(
         .outputs
         .get(collection)
         .map(collection_items)
+        .or_else(|| {
+            // collections can also come from a node id whose output carries
+            // `items`, or from a `$ref`-resolved array parameter
+            node.params
+                .get("collection")
+                .and_then(Value::as_array)
+                .cloned()
+        })
         .unwrap_or_default();
     let cap = node
         .params
@@ -1246,7 +2161,6 @@ async fn run_foreach<E: EffectApi>(
         .and_then(Value::as_i64)
         .unwrap_or(workflow_document::DEFAULT_FOREACH_CAP);
     if items.len() as i64 > cap {
-        // Refused outright above the cap rather than silently truncated.
         let error = format!("collection has {} items, above the cap {cap}", items.len());
         let _ = runs_db::finish_step(
             conn,
@@ -1267,40 +2181,77 @@ async fn run_foreach<E: EffectApi>(
 
     let body = doc.foreach_body(&node.id);
     let body_doc = body_document(doc, &body);
+    let saved = if resumed {
+        cursor.foreach_resume.remove(&node.id).map(|b| *b)
+    } else {
+        None
+    };
+    let (start_index, mut saved_sub, saved_item) = match saved {
+        Some(resume) => (resume.item_index, Some(resume.sub), Some(resume.item)),
+        None => (0, None, None),
+    };
     let mut processed = 0usize;
-    for item in &items {
-        let mut sub = WorkflowCursor::start();
-        sub.index = cursor.index;
-        // The item is bound for the body's `value.reference` nodes.
-        sub.outputs.insert("item".to_string(), item.clone());
-        sub.outputs.insert(node.id.clone(), json!({ "item": item }));
-        while let Some(body_node) = sub.next_ready(&body_doc).cloned() {
-            // Boxed to break the async recursion: a foreach body re-enters
-            // the node runner, so the future is a cycle the compiler cannot
-            // size without an indirection.
+    for i in start_index..items.len() {
+        let item = if i == start_index {
+            saved_item.clone().unwrap_or_else(|| items[i].clone())
+        } else {
+            items[i].clone()
+        };
+        let mut sub = saved_sub.take().unwrap_or_else(|| {
+            let mut sub = WorkflowCursor::start();
+            sub.index = cursor.index;
+            sub.inputs = ctx.inputs.clone();
+            for (key, value) in &cursor.outputs {
+                sub.outputs.insert(key.clone(), value.clone());
+            }
+            sub
+        });
+        if !sub.outputs.contains_key("item") {
+            sub.outputs.insert("item".to_string(), item.clone());
+            sub.outputs
+                .insert(node.id.clone(), json!({ "item": item, "index": i }));
+        }
+        loop {
+            let Some(body_node) = sub.next_ready(&body_doc).cloned() else {
+                break;
+            };
             match Box::pin(run_one_node(
-                conn, effects, ctx, &body_doc, &mut sub, &body_node, true,
+                conn,
+                effects,
+                ctx,
+                &body_doc,
+                &mut sub,
+                &body_node,
+                true,
+                Some(i as i32),
             ))
             .await
             {
                 NodeFlow::Continue => {}
                 NodeFlow::Parked => {
                     cursor.index = sub.index;
-                    let _ = runs_db::finish_step(
+                    cursor.parked_node = sub.parked_node.clone();
+                    cursor.wake_at = sub.wake_at.clone();
+                    cursor.wake_on = sub.wake_on.clone();
+                    cursor.tasks = sub.tasks.clone();
+                    // Preserve task ids created so far in earlier items too.
+                    cursor.foreach_resume.insert(
+                        node.id.clone(),
+                        Box::new(ForeachResume {
+                            item_index: i,
+                            item: item.clone(),
+                            sub,
+                            step_id: step_id.to_string(),
+                        }),
+                    );
+                    let _ = runs_db::park_step(
                         conn,
                         ctx.org_id,
                         step_id,
-                        StepStatus::Failed,
-                        None,
-                        Some("foreach_body_parked"),
-                        Some("a foreach body may not park"),
+                        json!({ "foreachWaiting": true, "itemIndex": i }),
                     )
                     .await;
-                    return NodeFlow::Stop(
-                        RunStatus::Failed,
-                        Some("foreach_body_parked".into()),
-                        Some("a foreach body may not park".into()),
-                    );
+                    return NodeFlow::Parked;
                 }
                 NodeFlow::Stop(status, code, error) => {
                     cursor.index = sub.index;
@@ -1323,7 +2274,7 @@ async fn run_foreach<E: EffectApi>(
     }
 
     let output = json!({
-        "processed": processed,
+        "processed": items.len().max(processed),
         "batches": 1,
         "item": items.last().cloned().unwrap_or(Value::Null),
     });
@@ -1338,6 +2289,7 @@ async fn run_foreach<E: EffectApi>(
     )
     .await;
     cursor.record_node(&node.id, output);
+    cursor.foreach_resume.remove(&node.id);
     cursor.fire_all_outgoing(doc, &node.id);
     NodeFlow::Continue
 }
@@ -1365,6 +2317,8 @@ fn body_document(
             .cloned()
             .collect(),
         loop_max_depth: 1,
+        inputs: doc.inputs.clone(),
+        execution_mode: None,
     }
 }
 
@@ -1668,7 +2622,7 @@ async fn execute_node<E: EffectApi>(
     }
 
     match workflow_document::executor_path(&node.node_type) {
-        Some(ExecutorPath::Value) => value_node(cursor, node),
+        Some(ExecutorPath::Value) => value_node(ctx, cursor, node),
         Some(ExecutorPath::Control) => control_node(ctx, cursor, node),
         // Conditions are pure predicates over the run context, evaluated
         // HERE in the worker (Wave 43 lane 20, item B/C): the cursor holds
@@ -1695,7 +2649,7 @@ async fn execute_node<E: EffectApi>(
 }
 
 /// The pure value nodes: literal, reference, math, template.
-fn value_node(cursor: &WorkflowCursor, node: &WorkflowNode) -> NodeExec {
+fn value_node(ctx: &RunContext, cursor: &WorkflowCursor, node: &WorkflowNode) -> NodeExec {
     match node.node_type.as_str() {
         "value.literal" => NodeExec::Succeeded {
             output: json!({ "value": node.params.get("value").cloned().unwrap_or(Value::Null) }),
@@ -1712,14 +2666,22 @@ fn value_node(cursor: &WorkflowCursor, node: &WorkflowNode) -> NodeExec {
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let value = cursor
-                .outputs
-                .get(target)
-                .map(|out| lookup_path(out, path))
-                .unwrap_or(Value::Null);
-            NodeExec::Succeeded {
-                output: json!({ "value": value, "path": path }),
-                edges: EdgeOutcome::All,
+            let resolved = match context_reference(ctx, cursor, target) {
+                Some(root) => lookup_path_required(&root, path),
+                None => match cursor.outputs.get(target) {
+                    Some(out) => lookup_path_required(out, path),
+                    None => Err(format!("value.reference: node {target:?} has not run yet")),
+                },
+            };
+            match resolved {
+                Ok(value) => NodeExec::Succeeded {
+                    output: json!({ "value": value, "path": path }),
+                    edges: EdgeOutcome::All,
+                },
+                Err(error) => NodeExec::Failed {
+                    code: "reference_missing".into(),
+                    error,
+                },
             }
         }
         "value.math" => {
@@ -1817,14 +2779,28 @@ fn condition_node(ctx: &RunContext, cursor: &WorkflowCursor, node: &WorkflowNode
             (Some(v), Some(min), Some(max)) => v >= min && v <= max,
             _ => false,
         },
-        "date.isBefore" => match (as_instant(&lhs), as_instant(&rhs)) {
-            (Some(l), Some(r)) => l < r,
-            _ => false,
-        },
-        "date.isAfter" => match (as_instant(&lhs), as_instant(&rhs)) {
-            (Some(l), Some(r)) => l > r,
-            _ => false,
-        },
+        "date.isBefore" => {
+            let bound = node
+                .params
+                .get("at")
+                .cloned()
+                .unwrap_or_else(|| rhs.clone());
+            match (as_instant(&lhs), as_instant(&bound)) {
+                (Some(l), Some(r)) => l < r,
+                _ => false,
+            }
+        }
+        "date.isAfter" => {
+            let bound = node
+                .params
+                .get("at")
+                .cloned()
+                .unwrap_or_else(|| rhs.clone());
+            match (as_instant(&lhs), as_instant(&bound)) {
+                (Some(l), Some(r)) => l > r,
+                _ => false,
+            }
+        }
         "date.withinLast" => {
             let window = node
                 .params
@@ -1890,6 +2866,27 @@ fn condition_value(ctx: &RunContext, cursor: &WorkflowCursor, field: &str) -> Va
     if let Some(rest) = field.strip_prefix("event.") {
         return lookup_path(&ctx.event, rest);
     }
+    if let Some(rest) = field.strip_prefix("subject.") {
+        return lookup_path(&ctx.subject, rest);
+    }
+    if let Some(rest) = field.strip_prefix("inputs.") {
+        let key = rest.split('.').next().unwrap_or(rest);
+        let root = ctx
+            .inputs
+            .get(key)
+            .cloned()
+            .or_else(|| cursor.inputs.get(key).cloned());
+        return root
+            .map(|v| {
+                let tail = rest.strip_prefix(key).unwrap_or("").trim_start_matches('.');
+                if tail.is_empty() {
+                    v
+                } else {
+                    lookup_path(&v, tail)
+                }
+            })
+            .unwrap_or(Value::Null);
+    }
     if let Some(rest) = field.strip_prefix("nodes.") {
         let (id, path) = rest.split_once('.').unwrap_or((rest, ""));
         return cursor
@@ -1898,12 +2895,26 @@ fn condition_value(ctx: &RunContext, cursor: &WorkflowCursor, field: &str) -> Va
             .map(|out| lookup_path(out, path))
             .unwrap_or(Value::Null);
     }
+    if let Some(rest) = field
+        .strip_prefix("ticket.")
+        .or_else(|| field.strip_prefix("client."))
+    {
+        let from_event = lookup_path(&ctx.event, rest);
+        if !from_event.is_null() {
+            return from_event;
+        }
+        return lookup_path(&ctx.subject, rest);
+    }
     if let Some(entity) = ctx.event_entity.as_deref() {
         if let Some(rest) = field
             .strip_prefix(entity)
             .and_then(|rest| rest.strip_prefix('.'))
         {
-            return lookup_path(&ctx.event, rest);
+            let from_event = lookup_path(&ctx.event, rest);
+            if !from_event.is_null() {
+                return from_event;
+            }
+            return lookup_path(&ctx.subject, rest);
         }
     }
     lookup_path(&ctx.event, field)
@@ -1942,8 +2953,42 @@ fn is_empty_value(value: &Value) -> bool {
 /// errorHandler, retry. `flow.foreach` is handled in the async walk.
 fn control_node(ctx: &RunContext, cursor: &WorkflowCursor, node: &WorkflowNode) -> NodeExec {
     match node.node_type.as_str() {
-        FLOW_JOIN | FLOW_PARALLEL | "flow.errorHandler" | "flow.retry" => NodeExec::Succeeded {
-            output: json!({}),
+        FLOW_JOIN => {
+            let mode = node
+                .params
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("any");
+            NodeExec::Succeeded {
+                output: json!({ "joined": 1, "mode": mode }),
+                edges: EdgeOutcome::All,
+            }
+        }
+        FLOW_PARALLEL => {
+            let branches = node
+                .params
+                .get("branches")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            NodeExec::Succeeded {
+                output: json!({ "completed": 0, "failed": 0, "branches": branches }),
+                edges: EdgeOutcome::All,
+            }
+        }
+        "flow.errorHandler" => {
+            let last = cursor.last_error.clone().unwrap_or_else(|| json!({}));
+            NodeExec::Succeeded {
+                output: json!({
+                    "failedNode": last.get("failedNode").cloned().unwrap_or(Value::Null),
+                    "errorClass": last.get("errorClass").cloned().unwrap_or(Value::Null),
+                    "stepInput": last.get("stepInput").cloned().unwrap_or(Value::Null),
+                }),
+                edges: EdgeOutcome::All,
+            }
+        }
+        "flow.retry" => NodeExec::Succeeded {
+            output: json!({ "attempts": 1, "succeeded": true }),
             edges: EdgeOutcome::All,
         },
         FLOW_BRANCH => {
@@ -2281,7 +3326,7 @@ fn park_decision(node: &WorkflowNode, node_type: &str) -> NodeExec {
 async fn call_node<E: EffectApi>(
     effects: &E,
     ctx: &RunContext,
-    cursor: &WorkflowCursor,
+    _cursor: &WorkflowCursor,
     node: &WorkflowNode,
 ) -> NodeExec {
     // A node acts for the run's author. `RunContext` cannot be built without
@@ -2295,19 +3340,9 @@ async fn call_node<E: EffectApi>(
             error: "the run names no author to act for; refusing the node".into(),
         };
     }
-    // Any `$ref` in the params is resolved against the run's recorded
-    // outputs BEFORE the call (item F): this is how one step's value
-    // reaches the next step's input. A ref to a node that has not run is a
-    // typed step failure, never a silent null.
-    let params = match resolve_params(cursor, &node.params) {
-        Ok(params) => params,
-        Err(error) => {
-            return NodeExec::Failed {
-                code: "unresolved_reference".into(),
-                error,
-            }
-        }
-    };
+    // Params were resolved before dispatch (run_one_node), including every
+    // `$ref` across event/subject/inputs/node outputs.
+    let params = node.params.clone();
     let body = json!({
         "org_id": ctx.org_id,
         // On whose behalf this node runs. The seam resolves it as a full
@@ -2317,9 +3352,17 @@ async fn call_node<E: EffectApi>(
         "node_id": node.node_type,
         "params": params,
         "context": {
+            "node_id": node.id,
+            "node_key": node.id,
             "event": ctx.event,
             "event_type": ctx.event_type,
             "run_id": ctx.run_id,
+            "subject": ctx.subject,
+            "subject_kind": ctx.subject_kind.map(|k| k.as_str()),
+            "subject_id": ctx.subject_id,
+            "inputs": Value::Object(
+                ctx.inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            ),
         },
     });
     let (outcome, response) = effects.post_json(NODE_ENDPOINT, body).await;
@@ -2333,10 +3376,24 @@ async fn call_node<E: EffectApi>(
         }
         EffectOutcome::Rejected => {
             // A 4xx is a typed, permanent node refusal (an unsupported
-            // operation, a missing entity, a permission or board denial). It
-            // is a step failure the ledger shows, never a transient retry.
+            // operation, a missing entity, a permission or board denial). For
+            // an AI node the typed refusal reason becomes the step's error
+            // code so a template can route on it deterministically.
+            let reason = response
+                .get("error")
+                .and_then(|e| e.get("reason"))
+                .and_then(Value::as_str)
+                .unwrap_or("node_refused");
+            let is_ai = matches!(
+                workflow_document::executor_path(&node.node_type),
+                Some(node_registry::ExecutorPath::Ai(_))
+            );
             NodeExec::Failed {
-                code: "node_refused".into(),
+                code: if is_ai {
+                    reason.to_string()
+                } else {
+                    "node_refused".to_string()
+                },
                 error: refusal_detail(&response),
             }
         }
@@ -2372,39 +3429,100 @@ fn refusal_detail(response: &Value) -> String {
 // small pure helpers
 // ---------------------------------------------------------------------------
 
+/// Resolves a context namespace root for `value.reference`.
+fn context_reference(ctx: &RunContext, cursor: &WorkflowCursor, target: &str) -> Option<Value> {
+    match target {
+        "event" => Some(ctx.event.clone()),
+        "subject" => Some(ctx.subject.clone()),
+        "inputs" => Some(Value::Object(
+            ctx.inputs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )),
+        "nodes" => Some(Value::Object(
+            cursor
+                .outputs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
 /// Resolves every value reference (`$ref`) in one node's params against the
-/// run's recorded outputs (item F). Recurses through objects and arrays so a
-/// ref may sit anywhere a value can. A malformed ref, or one naming a node
-/// with no recorded output, is a typed string error the caller turns into a
-/// step failure — the document was validated at save time, so a missing
-/// target here means the upstream step did not produce an output.
-fn resolve_params(cursor: &WorkflowCursor, params: &Value) -> Result<Value, String> {
+/// run context (event, subject, typed inputs, or an upstream node output).
+/// A missing target or missing path is a typed failure, never a silent null.
+fn resolve_params(
+    ctx: &RunContext,
+    cursor: &WorkflowCursor,
+    params: &Value,
+) -> Result<Value, String> {
     if node_registry::is_param_ref(params) {
-        let (target, path) = node_registry::param_ref_parts(params)
-            .ok_or_else(|| "malformed value reference: expected {node, path}".to_string())?;
-        let output = cursor
-            .outputs
-            .get(target)
-            .ok_or_else(|| format!("value reference to {target:?}, which has not run yet"))?;
-        return Ok(lookup_path(output, path));
+        let parsed = node_registry::parse_param_ref(params)
+            .map_err(|e| format!("malformed value reference: {e}"))?
+            .ok_or_else(|| "malformed value reference".to_string())?;
+        return match parsed {
+            ParamRef::Node { node, path } => {
+                let output = cursor
+                    .outputs
+                    .get(node)
+                    .ok_or_else(|| format!("value reference to {node:?}, which has not run yet"))?;
+                lookup_path_required(output, path)
+            }
+            ParamRef::Inputs { path } => {
+                let key = path.split('.').next().unwrap_or(path);
+                let root = ctx
+                    .inputs
+                    .get(key)
+                    .cloned()
+                    .or_else(|| cursor.inputs.get(key).cloned())
+                    .ok_or_else(|| format!("value reference to input {key:?}, which is not set"))?;
+                let tail = path.strip_prefix(key).unwrap_or("").trim_start_matches('.');
+                if tail.is_empty() {
+                    Ok(root)
+                } else {
+                    lookup_path_required(&root, tail)
+                }
+            }
+            ParamRef::Event { path } => lookup_path_required(&ctx.event, path)
+                .map_err(|_| format!("event reference {path:?} is missing from the payload")),
+            ParamRef::Subject { path } => lookup_path_required(&ctx.subject, path)
+                .map_err(|_| format!("subject reference {path:?} is missing")),
+        };
     }
     match params {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (key, value) in map {
-                out.insert(key.clone(), resolve_params(cursor, value)?);
+                out.insert(key.clone(), resolve_params(ctx, cursor, value)?);
             }
             Ok(Value::Object(out))
         }
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(resolve_params(cursor, item)?);
+                out.push(resolve_params(ctx, cursor, item)?);
             }
             Ok(Value::Array(out))
         }
         other => Ok(other.clone()),
     }
+}
+
+/// Dotted-path lookup that fails typed when a segment is absent. Used by
+/// `$ref` and `value.reference`; `lookup_path` stays the permissive helper
+/// for condition predicates over optional fields.
+fn lookup_path_required(value: &Value, path: &str) -> Result<Value, String> {
+    let mut current = value;
+    for segment in path.split('.').filter(|s| !s.is_empty()) {
+        match current.get(segment) {
+            Some(next) => current = next,
+            None => return Err(format!("reference path {path:?} has no field {segment:?}")),
+        }
+    }
+    Ok(current.clone())
 }
 
 /// Reads a dotted path out of a JSON value. An absent path is `Null`.
@@ -2728,6 +3846,98 @@ mod tests {
     }
 
     #[test]
+    fn every_executable_node_has_a_worker_executor_path_and_test() {
+        // Coverage contract (issue #525): the catalogue's executable flag is
+        // a promise the worker can run the node. Each executable node must
+        // route to one of: the core-api seam (Action/Decision), a pure worker
+        // evaluator (Value/Condition), a control handler (including the
+        // async/re-entry nodes), a trigger entry, or a dedicated handler
+        // (`decision.matches`, `human.task`). A new executable node with no
+        // path here fails this test before it can be saved by an author.
+        const SEAM: &[&str] = &[
+            "ticket.transition",
+            "ticket.assign",
+            "ticket.setPriority",
+            "ticket.update",
+            "ticket.comment",
+            "ticket.internalNote",
+            "notification.send",
+            "plugin.action",
+            "decision.ask",
+            "ai.completion",
+            "ai.transcription",
+        ];
+        const VALUE: &[&str] = &[
+            "value.literal",
+            "value.reference",
+            "value.math",
+            "value.template",
+        ];
+        const CONDITION_SPECIAL: &[&str] = &["decision.matches"];
+        const CONTROL_SPECIAL: &[&str] =
+            &[FLOW_STOP, FLOW_FAIL, FLOW_ABANDON, FLOW_FOREACH, HUMAN_TASK];
+        let ctx = test_ctx(json!({"x": 1}), None);
+        let cursor = WorkflowCursor::start();
+        for node in node_registry::all() {
+            if !node.executable {
+                continue;
+            }
+            let dummy = WorkflowNode {
+                id: "n".into(),
+                node_type: node.id.to_string(),
+                params: json!({}),
+            };
+            match node.family {
+                node_registry::NodeFamily::Trigger => {}
+                node_registry::NodeFamily::Action | node_registry::NodeFamily::Decision => {
+                    assert!(
+                        SEAM.contains(&node.id),
+                        "executable {} has no worker→seam executor path or test",
+                        node.id
+                    );
+                }
+                node_registry::NodeFamily::Value => {
+                    assert!(VALUE.contains(&node.id), "uncovered value node {}", node.id);
+                    match value_node(&ctx, &cursor, &dummy) {
+                        NodeExec::Failed { code, .. } => assert_ne!(
+                            code, "unknown_value_node",
+                            "value node {} is dispatched but not implemented",
+                            node.id
+                        ),
+                        _ => {}
+                    }
+                }
+                node_registry::NodeFamily::Condition => {
+                    if CONDITION_SPECIAL.contains(&node.id) {
+                        continue;
+                    }
+                    match condition_node(&ctx, &cursor, &dummy) {
+                        NodeExec::Failed { code, .. } => assert_ne!(
+                            code, "condition_unimplemented",
+                            "condition {} is dispatched but not implemented",
+                            node.id
+                        ),
+                        _ => {}
+                    }
+                }
+                node_registry::NodeFamily::Control => {
+                    if CONTROL_SPECIAL.contains(&node.id) {
+                        continue;
+                    }
+                    match control_node(&ctx, &cursor, &dummy) {
+                        NodeExec::Failed { code, .. } => assert_ne!(
+                            code, "unknown_control_node",
+                            "control node {} is dispatched but not implemented",
+                            node.id
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_bad_delay_duration_is_a_typed_failure() {
         let delay = WorkflowNode {
             id: "d".into(),
@@ -2744,10 +3954,17 @@ mod tests {
         RunContext {
             org_id: uuid::Uuid::nil(),
             run_id: uuid::Uuid::nil(),
+            rule_id: None,
             actor_user_id: uuid::Uuid::nil(),
             event,
             event_type: Some("ticket.created".into()),
             event_entity: entity.map(str::to_string),
+            starter_user_id: None,
+            subject_kind: None,
+            subject_id: None,
+            subject: Value::Object(Default::default()),
+            subject_owner_id: None,
+            inputs: Default::default(),
             resumed: false,
         }
     }
@@ -2863,13 +4080,18 @@ mod tests {
             "nested": { "$ref": { "node": "capture", "path": "nested.x" } },
             "keep": "literal"
         });
-        let resolved = resolve_params(&cursor, &params).expect("refs resolve");
+        let ctx = test_ctx(json!({}), None);
+        let resolved = resolve_params(&ctx, &cursor, &params).expect("refs resolve");
         assert_eq!(resolved["attachmentId"], json!("abc"));
         assert_eq!(resolved["nested"], json!(2));
         assert_eq!(resolved["keep"], json!("literal"));
 
         // A ref to a node that has not run is a typed error, not a null.
-        let missing = resolve_params(&cursor, &json!({ "$ref": { "node": "nope", "path": "" } }));
+        let missing = resolve_params(
+            &ctx,
+            &cursor,
+            &json!({ "$ref": { "node": "nope", "path": "" } }),
+        );
         assert!(missing.is_err());
     }
 

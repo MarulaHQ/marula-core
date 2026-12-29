@@ -1,0 +1,13 @@
+{
+  "event_type": "workflow.task_assigned",
+  "entity": "workflow_task",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "task_id": "00000000-0000-0000-0000-000000000001",
+    "run_id": "00000000-0000-0000-0000-000000000002",
+    "assignee_kind": "role",
+    "title": "Confirm backup restore"
+  }
+}

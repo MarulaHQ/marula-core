@@ -1,0 +1,12 @@
+{
+  "event_type": "workflow.started",
+  "entity": "workflow_run",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "run_id": "00000000-0000-0000-0000-000000000001",
+    "workflow_id": "00000000-0000-0000-0000-000000000027",
+    "trigger": "manual"
+  }
+}

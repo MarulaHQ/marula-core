@@ -39,6 +39,9 @@ that trade).
 Two tables that already had sweeps keep their own windows and are not in the
 matrix: `workflow_runs` (per-org setting, 30 days by default) and
 `outbox_events` (7 days, and its window doubles as the SSE replay floor).
+`workflow_tasks` cascade with their purged run, and `workflow_schedule_runs`
+history follows the same per-org run-retention window; the schedule rows and
+their `last_run_at` stay.
 
 A partition-drop window is enforced at partition granularity. `auth_attempt_log`
 is partitioned by month, so a partition is dropped once its last day is older

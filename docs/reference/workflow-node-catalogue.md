@@ -2,7 +2,7 @@
 
 **Status:** Proposed for user review · 2026-10-01
 **Decision of record:** [ADR 0016](../adr/0016-workflow-builder-foundation.md)
-**Built by:** Wave 43 lane 13 `p43-node-registry`
+**Built by:** Wave 43 lane 13 `p43-node-registry` · **Expanded:** 2026-12-29 (issue #525)
 
 This is the scope of what a Marula workflow can do. Its purpose is to make the
 surface auditable: a power user should be able to read this page and know
@@ -31,6 +31,43 @@ A node earns Tier A placement when two or more realistic workflows would
 otherwise hand-roll the same thing. Everything else is Tier B. This document
 records the rejected candidates and the reason, so the next lane does not
 re-litigate them.
+
+## Subjects, inputs, schedules and simulation (issue #525)
+
+The engine now covers the eight closed subject kinds in
+`crates/core-domain/src/workflow_subjects.rs`: `ticket`, `board`, `client`, `asset`,
+`user`, `invoice`, `contract` and `organization`. Each descriptor owns its event-id
+fields, client-scope field, permission module, display label and record-view key.
+A closed `trigger_filter` adds board, client and exact event payload matching without
+exposing raw event strings or SQL.
+
+A document may declare typed `inputs` for manual and scheduled runs. Values are
+validated (including defaults and required fields) before anything is queued.
+`POST /api/v1/workflows/documents/{id}/run` starts any workflow manually against a
+valid subject; the run records the starter and executes as the workflow owner under
+the owner's re-checked authority. `POST /api/v1/workflows/documents/{id}/simulate`
+returns predicted steps, effects, human-task previews and AI previews without side
+effects. `GET /api/v1/workflows/applicable` lists enabled workflows whose subject and
+filter match a record view.
+
+Parameter values may reference context through `{"$ref": ...}`:
+`{"node":"id","path":"a.b"}` (legacy), `{"from":"nodes","node":"id","path":"a.b"}`,
+`{"from":"inputs","path":"key"}`, `{"from":"event","path":"a.b"}` and
+`{"from":"subject","path":"a.b"}`. Conditions read the same namespaces as dotted
+fields: `event.<path>`, `subject.<path>`, `inputs.<path>` and `nodes.<id>.<path>`.
+A missing reference is a typed failure, never a silent null.
+
+### Schedules
+
+`workflow_schedules` holds a typed cadence (`daily`, `weekly`, `monthly`) at a
+wall-clock time in an IANA timezone, org-wide or scoped to one subject. Monthly
+`day_of_month = 0` means the last calendar day of the month. There is one schedule
+per workflow and scope. The worker sweep claims due rows with `FOR UPDATE SKIP LOCKED`,
+writes one idempotent `workflow_schedule_runs` ledger row per `(schedule, slot)`, and
+enqueues one `workflow.resume` job on the existing queue. Missed slots are recorded
+and skipped, never replayed as a burst. `trigger.schedule` starts are refused without
+a valid enabled schedule for the workflow. Schedule create/update/enable/disable/delete
+is audited.
 
 ## Node authority: what an author must hold
 
@@ -296,7 +333,7 @@ reach a ticket:
 | Numeric | `number.gt` / `gte` / `lt` / `lte` / `between` — covers SLA remaining, stock level, hours, totals, probability |
 | Temporal | `date.isBefore`, `date.isAfter`, `date.withinLast` (`2h`, `3d`), `date.isOverdue` |
 | Collection | `list.contains`, `list.length.gte`, `list.isEmpty` |
-| Decision | `decision.matches` — gates on a **recorded** answer, reusing the existing `evaluate_ai_decision` semantics. For a live call, branch on `decision.ask` outputs instead |
+| Decision | `decision.matches` — gates on a **recorded** answer without a model call; it is executable in the worker and reads the newest decision answers for the run's subject. For a live call, branch on `decision.ask` outputs instead |
 | Always | `condition.else` — the explicit fallthrough, so a branch never dangles |
 
 **`field.equals` is the load-bearing one.** It is what makes the catalogue finite.
@@ -346,6 +383,12 @@ wrappers that validate their arguments and then call the same executor path as
 |---|---|
 | `plugin.action` | Already exists as `PluginAction { entry_key, params }`. The registry entry's `params_schema` is the input schema, and the entry is **re-read at execution time** so a revoked install degrades to a typed skip instead of a guess. Lane 4 adds `automation_trigger`, so a plugin can contribute *triggers* as well as actions. |
 
+### Human tasks
+
+| Node | Inputs | Notes |
+|---|---|---|
+| `human.task` | `title`, `instructions`, `assignee` (`user`, `role`, `subject_owner`, `starter`, `any`), `dueIn`/`dueAt`, `expiresIn`, `onExpiry`, `fields`, `checklist`, `evidence`, `onError` | First-class human work. Parks the run in `waiting` until completed, waived or expired. Completion records actor, timestamp, note, structured fields and validated attachment ids; a waiver requires a reason. Only an entitled assignee or role member within client scope may act, and completion/waiver are atomic on an open task. Works in parallel branches and inside `flow.foreach` (one task per item). Downstream nodes read the task output through `$ref`/conditions. Distinct from `flow.awaitApproval`, which is the yes/no approval gate over an agent proposal. Tasks are listed by `GET /api/v1/workflow-tasks` with overdue projection and completed history. |
+
 ## Control nodes
 
 Two families here, and the second one changes the engine's shape rather than
@@ -365,7 +408,7 @@ adding a node.
 |---|---|---|
 | `flow.waitFor` | `match` (a declared set of event types), `where` (optional conditions), `timeout` | Park the run. Resume on the **first** matching event, or on timeout. This is the "wait for X" primitive. |
 | `flow.waitForAll` | same, but every declared event must arrive | A run waiting on three approvals must not proceed on the first one. |
-| `flow.awaitApproval` | `approvers` (user or role), `timeout`, `onExpiry` | A human gate, kept separate from `waitFor` because it carries **identity** and rides the existing agent-proposal lifecycle (`agent_proposal.created/approved/declined` already exists). A wait-for-event has no approver. An approval always does. |
+| `flow.awaitApproval` | `approvers` (user or role), `timeout`, `onExpiry` | A yes/no **approval gate**, kept separate from `waitFor` because it carries **identity** and rides the existing agent-proposal lifecycle. It is not a work task: use `human.task` for assigned work with evidence and structured forms. |
 
 **These three require engine changes that lanes 14 and 15 must not miss.**
 
@@ -666,6 +709,29 @@ new:
    exists, and exposing the same node catalogue there would let a user's own LLM
    build workflows against the same registry the palette reads. Tempting and
    genuinely useful, and out of scope for this wave.
+
+## Execution modes and node coverage
+
+Every document is either **deterministic** (contains no AI node and runs with AI
+switched off) or **AI-augmented** (names its `decision.ask`, `ai.completion` or
+`ai.transcription` steps). The mode is derived from the graph when omitted, and a
+declared mode that disagrees with the graph is refused at author time. The document's
+`execution_metadata()` reports the mode, whether it uses AI, and the AI nodes with
+their required surfaces so the studio and templates can label it.
+
+AI nodes execute through the org-scoped node seam and the shared admission pipeline:
+organization AI mode, surface grants/allowlists, model policy, sealed credentials,
+caps, usage ledger and typed refusals. Each run step records AI evidence (node id,
+surface, provider, model, tokens, cost weight, decision answers/verdicts, or a typed
+refusal and whether the step was skipped). AI nodes declare `onError`, so a refusal
+can route to a deterministic fallback branch or be inspected downstream. Non-idempotent
+AI nodes are refused by retry paths, so a retry does not duplicate a paid call.
+
+`NodeType::executable` is the author-time promise, and a worker unit test walks every
+executable node to prove it has a real executor path and test. A node whose flag is
+false is refused when a document is saved. The current count is 125 declared nodes
+(121 Tier A), with the executable set covering triggers, values, conditions, control
+(including `human.task`), the seam-backed actions and the three AI nodes.
 
 ## What is deliberately absent
 

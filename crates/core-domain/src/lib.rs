@@ -52,6 +52,10 @@ pub mod workflow_approvals;
 pub mod workflow_document;
 pub mod workflow_overrides;
 pub mod workflow_runs;
+pub mod workflow_schedules;
+pub mod workflow_sim;
+pub mod workflow_subjects;
+pub mod workflow_tasks;
 
 pub use completion::{
     CompletionError, CompletionMessage, CompletionProvider, CompletionRequest, CompletionResponse,

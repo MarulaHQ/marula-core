@@ -44,10 +44,13 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 6 * 60 * 60;
 /// Returns the number of runs removed.
 pub async fn sweep_once(pool: &PgPool) -> anyhow::Result<u64> {
     let purged = core_db::workflow_runs::purge_expired_everywhere(pool).await?;
-    if purged > 0 {
-        tracing::debug!(purged, "run retention sweep");
+    // Schedule-slot history follows the same per-org run-retention window;
+    // tasks cascade with their purged run row.
+    let schedule_rows = core_db::workflow_schedules::purge_expired_everywhere(pool).await?;
+    if purged > 0 || schedule_rows > 0 {
+        tracing::debug!(purged, schedule_rows, "run retention sweep");
     }
-    Ok(purged)
+    Ok(purged + schedule_rows)
 }
 
 /// The interval loop: sweep, sleep, repeat. A failure backs off two seconds

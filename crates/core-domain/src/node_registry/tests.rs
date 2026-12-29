@@ -83,8 +83,8 @@ fn the_catalogue_is_narrow() {
     // declaration per domain operation, and Tier C is the plugin slots. If
     // the count grows past the recorded shape, the catalogue is drifting
     // toward the 200-node list the reference document rejects.
-    assert_eq!(all().len(), 124, "catalogue size changed — record why");
-    assert_eq!(tier_a().len(), 120);
+    assert_eq!(all().len(), 125, "catalogue size changed — record why");
+    assert_eq!(tier_a().len(), 121);
 }
 
 #[test]
@@ -108,6 +108,11 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "condition.else",
         "value.reference",
         "flow.branch",
+        "human.task",
+        "decision.ask",
+        "ai.completion",
+        "ai.transcription",
+        "decision.matches",
     ] {
         assert!(get(id).unwrap().executable, "{id} should be executable");
     }
@@ -122,8 +127,8 @@ fn the_executable_flag_matches_what_the_executor_implements() {
             "{id} has no executor arm yet, so it must not claim to be executable"
         );
     }
-    // The one condition that needs the database is refused at author time.
-    assert!(!get("decision.matches").unwrap().executable);
+    // The decision condition is implemented by the worker against recorded answers.
+    assert!(get("decision.matches").unwrap().executable);
 }
 
 #[test]
@@ -724,4 +729,22 @@ fn automation_action_variants_cannot_drift_from_the_registry() {
         );
     }
     assert!(automation_action_node("delete_everything").is_none());
+}
+
+#[test]
+fn every_executable_effect_node_declares_on_error() {
+    for node in all() {
+        if !node.executable || !matches!(node.family, NodeFamily::Action | NodeFamily::Decision) {
+            continue;
+        }
+        let schema = parse_schema(node.input_schema).expect("schema parses");
+        assert!(
+            schema
+                .get("properties")
+                .and_then(|p| p.get("onError"))
+                .is_some(),
+            "{} is executable and can fail, so its schema must declare onError",
+            node.id
+        );
+    }
 }

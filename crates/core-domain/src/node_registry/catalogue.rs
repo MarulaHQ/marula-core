@@ -215,9 +215,10 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::Ai(AiEdge::Decision),
     )
+    .executable()
     .idempotent(false)
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"surface":{"type":"string","enum":["decision_ticket_triage","decision_alert_triage","decision_dispatch","decision_billing_audit","decision_contract_scope","decision_record_dedupe"]},"questionSet":{"type":"object","additionalProperties":false,"properties":{"source":{"type":"string","enum":["surface_config","workflow"]},"id":{"type":"string","format":"uuid"}},"required":["source"]},"context":{"type":"object"},"subject":{"type":"object","additionalProperties":false,"properties":{"entityType":{"type":"string"},"entityId":{"type":"string","format":"uuid"}},"required":["entityType"]}},"required":["surface","questionSet"]}"#)
-    .output(r#"{"type":"object","properties":{"answers":{"type":"array","items":{"type":"object"}},"questionIds":{"type":"array","items":{"type":"string"}},"verdicts":{"type":"object"},"cost":{"type":"integer"}}}"#),
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"surface":{"type":"string","enum":["decision_ticket_triage","decision_alert_triage","decision_dispatch","decision_billing_audit","decision_contract_scope","decision_record_dedupe"]},"questionSet":{"type":"object","additionalProperties":false,"properties":{"source":{"type":"string","enum":["surface_config","workflow"]},"id":{"type":"string","format":"uuid"}},"required":["source"]},"context":{"type":"object"},"subject":{"type":"object","additionalProperties":false,"properties":{"entityType":{"type":"string"},"entityId":{"type":"string","format":"uuid"}},"required":["entityType"]},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["surface","questionSet"]}"#)
+    .output(r#"{"type":"object","properties":{"answers":{"type":"object"},"questionIds":{"type":"array","items":{"type":"string"}},"verdicts":{"type":"object"},"cost":{"type":"integer"},"available":{"type":"boolean"},"error":{"type":"string"},"ai":{"type":"object"}}}"#),
 
     /// Transcribe an attachment — an email with a voice note becomes a
     /// ticket the workflow can write.
@@ -229,8 +230,9 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::Ai(AiEdge::Transcription),
     )
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"attachmentId":{"type":"string","format":"uuid"},"language":{"type":"string","maxLength":16}},"required":["attachmentId"]}"#)
-    .output(r#"{"type":"object","properties":{"text":{"type":"string"},"durationSeconds":{"type":"integer"},"language":{"type":"string"},"cost":{"type":"integer"}}}"#),
+    .executable()
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"attachmentId":{"type":"string","format":"uuid"},"language":{"type":"string","maxLength":16},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["attachmentId"]}"#)
+    .output(r#"{"type":"object","properties":{"text":{"type":"string"},"durationSeconds":{"type":"integer"},"language":{"type":"string"},"cost":{"type":"integer"},"provider":{"type":"string"},"model":{"type":"string"},"available":{"type":"boolean"},"error":{"type":"string"},"ai":{"type":"object"}}}"#),
 
     /// The free-text completion edge, behind an explicit org grant. The
     /// most open-ended thing in the system, which is exactly why its
@@ -243,9 +245,10 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::Ai(AiEdge::Completion),
     )
+    .executable()
     .idempotent(false)
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"prompt":{"type":"string","minLength":1,"maxLength":16000},"context":{"type":"object"},"maxTokens":{"type":"integer","minimum":1,"maximum":8000}},"required":["prompt"]}"#)
-    .output(r#"{"type":"object","properties":{"text":{"type":"string"},"finishReason":{"type":"string"},"cost":{"type":"integer"}}}"#),
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"prompt":{"type":"string","minLength":1,"maxLength":16000},"context":{"type":"object"},"maxTokens":{"type":"integer","minimum":1,"maximum":8000},"surface":{"type":"string","maxLength":160},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["prompt"]}"#)
+    .output(r#"{"type":"object","properties":{"text":{"type":"string"},"finishReason":{"type":"string"},"cost":{"type":"integer"},"provider":{"type":"string"},"model":{"type":"string"},"supportedSurface":{"type":"string"},"available":{"type":"boolean"},"error":{"type":"string"},"ai":{"type":"object"}}}"#),
 
 // ---------------------------------------------------------------------------
 // Conditions (NodeFamily::Condition, Tier A, ExecutorPath::Condition)
@@ -464,6 +467,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::Condition,
     )
+    .executable()
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"surface":{"type":"string","minLength":1,"maxLength":160},"question":{"type":"string","minLength":1,"maxLength":200},"operator":{"type":"string","enum":["gte","lte","eq","neq","confidence_gte"]},"threshold":{"type":"number"},"confidencePath":{"type":"string","maxLength":200}},"required":["surface","question","operator"]}"#)
     .output(r#"{"type":"object","properties":{"matched":{"type":"boolean"},"surface":{"type":"string"},"question":{"type":"string"},"answer":{}}}"#),
 
@@ -1553,6 +1557,22 @@ declare_nodes! {
     )
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"approvers":{"type":"array","items":{"type":"string"},"minItems":1},"timeout":{"type":"string","maxLength":32},"onExpiry":{"type":"string","enum":["fail","continue","route"]},"prompt":{"type":"string","maxLength":20000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["approvers","timeout","onExpiry"]}"#)
     .output(r#"{"type":"object","properties":{"outcome":{"type":"string"},"approverId":{"type":"string","format":"uuid"},"proposalId":{"type":"string","format":"uuid"}}}"#),
+
+    /// First-class human work. Pauses the run until an assigned member
+    /// completes it (with optional note, structured fields, checklist and
+    /// evidence), waives it with a reason, or it expires and honours
+    /// `onExpiry`. Distinct from `flow.awaitApproval`: approval is a yes/no
+    /// decision over an agent proposal; `human.task` is work and evidence.
+    CONTROL_HUMAN_TASK: NodeType::new(
+        "human.task",
+        "Human task",
+        "Pauses the workflow for a person to do work: a task with instructions, an assignee (a named user, a role's members, the subject owner, the starter or any eligible member), a due date, an expiry, optional checklist and structured form fields, and evidence rules. Completing or waiving the task records who did it, when, and what they submitted; the output is addressable downstream. Use flow.awaitApproval instead when the only question is approve or decline.",
+        NodeFamily::Control,
+        NodeTier::A,
+        ExecutorPath::Control,
+    )
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"title":{"type":"string","minLength":1,"maxLength":300},"instructions":{"type":"string","maxLength":20000},"assignee":{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["user","role","subject_owner","starter","any"]},"userId":{"type":"string","format":"uuid"},"role":{"type":"string","maxLength":120}},"required":["kind"]},"dueIn":{"type":"string","maxLength":32},"dueAt":{"type":"string","maxLength":64},"expiresIn":{"type":"string","maxLength":32},"onExpiry":{"type":"string","enum":["fail","continue","route"]},"fields":{"type":"array","maxItems":40,"items":{"type":"object","additionalProperties":false,"properties":{"key":{"type":"string","minLength":1,"maxLength":64},"label":{"type":"string","maxLength":200},"type":{"type":"string","enum":["text","long_text","number","date","select","checkbox","user","record","attachment"]},"required":{"type":"boolean"},"options":{"type":"array","maxItems":50,"items":{"type":"string","maxLength":120}},"description":{"type":"string","maxLength":1000}},"required":["key","type"]}},"checklist":{"type":"array","maxItems":100,"items":{"type":"string","minLength":1,"maxLength":300}},"evidence":{"type":"object","additionalProperties":false,"properties":{"requireNote":{"type":"boolean"},"minAttachments":{"type":"integer","minimum":0,"maximum":20},"requiredFields":{"type":"array","maxItems":40,"items":{"type":"string","maxLength":64}}}},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["title","assignee","expiresIn"]}"#)
+    .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"},"status":{"type":"string"},"outcome":{"type":"string"},"completedBy":{"type":"string","format":"uuid"},"completedAt":{"type":"string"},"note":{"type":"string"},"fields":{"type":"object"},"files":{"type":"array","items":{"type":"string","format":"uuid"}},"waiverReason":{"type":"string"}}}"#),
 
 // ---------------------------------------------------------------------------
 // Control — joins, fan-out and iteration

@@ -147,6 +147,9 @@ pub mod verification;
 pub mod webhooks;
 pub mod workflow_overrides;
 pub mod workflow_runs;
+pub mod workflow_schedules;
+pub mod workflow_subjects;
+pub mod workflow_tasks;
 pub mod workspace;
 
 use sqlx::{

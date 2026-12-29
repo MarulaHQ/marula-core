@@ -109,6 +109,12 @@ fn new_run(rule_id: Option<Uuid>, trigger: RunTrigger) -> core_db::workflow_runs
         trigger_event_id: None,
         trigger_job_id: None,
         trigger_user_id: None,
+        owner_user_id: None,
+        subject_kind: None,
+        subject_id: None,
+        inputs: serde_json::json!({}),
+        schedule_id: None,
+        schedule_slot: None,
         resumed_from: None,
         resume_cursor: None,
     }

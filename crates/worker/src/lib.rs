@@ -64,6 +64,7 @@ pub mod tls_watch;
 pub mod usage_refresh_sweep;
 pub mod webhook_out;
 pub mod workflow;
+pub mod workflow_schedule_sweep;
 
 use anyhow::Context as _;
 use axum::routing::get;
@@ -753,6 +754,25 @@ pub async fn run(
         tokio::spawn(async move {
             project_billing::run_project_billing(pool, redis_url, shutdown).await;
             report_loop_exit(&seen, "project_billing loop");
+        });
+    }
+
+    // Workflow schedule sweep (issue #525): claims due workflow schedules on
+    // the existing queue, records the slot ledger and outbox events, and
+    // skips missed slots without replaying a backlog.
+    if config.roles.housekeeping() {
+        let schedule_pool = pool.clone();
+        let schedule_shutdown = shutdown.clone();
+        let seen = schedule_shutdown.clone();
+        let interval_secs = config.eval_interval_secs.max(5);
+        tokio::spawn(async move {
+            workflow_schedule_sweep::run_workflow_schedule_sweep(
+                schedule_pool,
+                interval_secs,
+                schedule_shutdown,
+            )
+            .await;
+            report_loop_exit(&seen, "workflow schedule sweep");
         });
     }
 

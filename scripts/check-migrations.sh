@@ -88,6 +88,17 @@ for f in "$migrations_dir"/*.sql; do
     # admit mldsa65:<3904 hex> beside the existing 64-hex Ed25519 keys. Every
     # existing key stays admitted; no rows touched.
     '0268_plugin_signing_keys_mldsa.sql:DROP CONSTRAINT IF EXISTS plugin_signing_keys_public_key_check;'
+
+    # 0278: widen closed vocabularies additively — subject kinds gain the
+    # client/asset/user/invoice/contract/organization values, trigger kinds
+    # gain schedule, and notification kinds gain workflow_task/
+    # workflow_task_overdue. Every existing value stays admitted; no rows
+    # touched.
+    '0278_workflow_engine_expansion.sql:ALTER TABLE automation_rules DROP CONSTRAINT automation_rules_subject_kind_check;'
+    '0278_workflow_engine_expansion.sql:ALTER TABLE workflow_runs DROP CONSTRAINT workflow_runs_trigger_kind_check;'
+    '0278_workflow_engine_expansion.sql:ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check;'
+    '0278_workflow_engine_expansion.sql:ALTER TABLE notification_preferences DROP CONSTRAINT notification_preferences_kind_check;'
+    '0278_workflow_engine_expansion.sql:ALTER TABLE notification_org_defaults DROP CONSTRAINT notification_org_defaults_kind_check;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do

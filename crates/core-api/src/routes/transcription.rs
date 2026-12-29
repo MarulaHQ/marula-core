@@ -396,7 +396,7 @@ fn transcript_completion_tokens(transcript: &str) -> i32 {
     }
 }
 
-async fn call_transcription_provider(
+pub(crate) async fn call_transcription_provider(
     provider: &str,
     model: &str,
     api_key: &str,
