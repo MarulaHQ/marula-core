@@ -436,6 +436,14 @@ async function fetchRepository(args) {
               fail(`${arch} primary metadata names ${entry.href} without a sha256 checksum`);
             }
             await download(reader, `${arch}/${entry.href}`, join(out, arch, entry.href), entry.sha256);
+            // Preserve a published detached PQ signature so a later PQ-enabled
+            // release keeps it; a classical-only rebuild removes it locally.
+            const sidecar = await reader.get(`${arch}/${entry.href}.pq.asc`);
+            if (sidecar !== null) {
+              const sidecarDest = join(out, arch, `${entry.href}.pq.asc`);
+              mkdirSync(dirname(sidecarDest), { recursive: true });
+              writeFileSync(sidecarDest, sidecar);
+            }
             packages += 1;
           }
         }
@@ -454,16 +462,18 @@ export function classifyUpload(rel) {
   const clean = rel.split(sep).join("/");
   const base = clean.split("/").pop();
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
-  if (/marula-archive-keyring\./.test(clean)) return 1;
+  if (/marula-archive-keyring[^/]*\.(asc|gpg)$/.test(clean)) return 1;
+  if (/\.rpm\.pq\.asc$/.test(clean)) return 2;
   if (clean.includes("/by-hash/")) return 2;
   if (clean.startsWith("recovery/current.")) return 3;
   if (clean.startsWith("recovery/")) return 2;
   if (base === "Packages" || base === "Packages.gz") return 3;
   if (base === "Release") return 4;
-  if (base === "Release.gpg") return 5;
+  if (base === "Release.gpg" || base === "Release.pq.asc") return 5;
   if (base === "InRelease") return 6;
+  if (base === "InRelease.pq.asc") return 7;
   if (base === "repomd.xml") return 4;
-  if (base === "repomd.xml.asc") return 5;
+  if (base === "repomd.xml.asc" || base === "repomd.xml.pq.asc") return 5;
   return 2;
 }
 
@@ -502,6 +512,28 @@ function walk(dir) {
   return found;
 }
 
+export function obsoletePqSidecars(rels, { classicalOnly = false } = {}) {
+  const present = new Set(rels.map((rel) => rel.split(sep).join("/")));
+  const candidates = new Set();
+  for (const rel of present) {
+    if (/^dists\/[^/]+\/Release$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+      candidates.add(rel.replace(/\/Release$/, "/InRelease.pq.asc"));
+    }
+    if (/^dists\/[^/]+\/InRelease$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+    }
+    if (/^[^/]+\/repodata\/repomd\.xml$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+    }
+    // Per-RPM sidecars are fetched alongside their packages when published;
+    // only the explicit classical-only fallback removes them.
+    if (classicalOnly && /\.rpm$/.test(rel)) candidates.add(`${rel}.pq.asc`);
+    if (rel === "recovery/current.asc") candidates.add("recovery/current.pq.asc");
+  }
+  return [...candidates].filter((rel) => !present.has(rel)).sort();
+}
+
 function uploadRepository(args) {
   const dir = resolve(requireValue(args, "dir"));
   const bucket = requireValue(args, "bucket");
@@ -511,10 +543,17 @@ function uploadRepository(args) {
     .map((rel) => ({ rel: rel.split(sep).join("/"), order: classifyUpload(rel.split(sep).join("/")) }))
     .sort((a, b) => a.order - b.order || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   if (files.length === 0) fail(`${dir} holds no repository files`);
+  const obsolete = obsoletePqSidecars(files.map((file) => file.rel), {
+    classicalOnly: Boolean(args["classical-only"]),
+  });
   if (args["dry-run"]) {
     for (const file of files) {
       const key = prefix ? `${prefix}/${file.rel}` : file.rel;
       console.log(`would upload ${key} (${contentType(file.rel)}; ${cacheControl(file.rel)})`);
+    }
+    for (const rel of obsolete) {
+      const key = prefix ? `${prefix}/${rel}` : rel;
+      console.log(`would delete ${key} (obsolete post-quantum sidecar)`);
     }
     return;
   }
@@ -539,6 +578,14 @@ function uploadRepository(args) {
       { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
     );
     console.log(`uploaded ${bucket}/${key}`);
+  }
+  for (const rel of obsolete) {
+    const key = prefix ? `${prefix}/${rel}` : rel;
+    execFileSync("wrangler", ["r2", "object", "delete", `${bucket}/${key}`, "--remote"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    console.log(`deleted obsolete ${bucket}/${key}`);
   }
 }
 
@@ -584,22 +631,76 @@ function selfTest() {
   if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.asc")) {
     fail("self-test: repomd.xml must upload before its signature");
   }
+  if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.pq.asc")) {
+    fail("self-test: repomd.xml must upload before its post-quantum signature");
+  }
   if (
-    classifyUpload("recovery/aaaaaaaa/x86_64/repomd.xml") >=
-      classifyUpload("recovery/current.asc") ||
-    classifyUpload("recovery/current.asc") >= classifyUpload("x86_64/repodata/repomd.xml")
+    classifyUpload("recovery/aaaaaaaa/x86_64/repomd.xml.pq.asc") >=
+      classifyUpload("recovery/current.pq.asc") ||
+    classifyUpload("recovery/current.pq.asc") >= classifyUpload("x86_64/repodata/repomd.xml")
   ) {
     fail("self-test: rpm recovery generation and pointer must upload before the live root");
   }
+  if (
+    classifyUpload("dists/stable/Release") >= classifyUpload("dists/stable/Release.pq.asc") ||
+    classifyUpload("dists/stable/Release.pq.asc") >= classifyUpload("dists/stable/InRelease") ||
+    classifyUpload("dists/stable/InRelease") >= classifyUpload("dists/stable/InRelease.pq.asc")
+  ) {
+    fail("self-test: apt metadata post-quantum signatures must follow their metadata and stay ahead of InRelease's sidecar");
+  }
   if (classifyUpload("dists/stable/main/binary-amd64/Packages") >= classifyUpload("dists/stable/InRelease")) {
     fail("self-test: InRelease must upload after Packages");
+  }
+  if (classifyUpload("dists/stable/marula-archive-keyring-pq.asc") !== classifyUpload("dists/stable/marula-archive-keyring.asc")) {
+    fail("self-test: both archive keyrings must upload before repository indexes");
+  }
+  const pqPresent = [
+    "dists/stable/Release",
+    "dists/stable/InRelease",
+    "dists/stable/Release.pq.asc",
+    "dists/stable/InRelease.pq.asc",
+    "x86_64/repodata/repomd.xml",
+    "x86_64/repodata/repomd.xml.pq.asc",
+    "recovery/current.asc",
+    "recovery/current.pq.asc",
+  ];
+  if (obsoletePqSidecars(pqPresent).length !== 0) {
+    fail("self-test: live post-quantum sidecars were treated as obsolete");
+  }
+  const stalled = obsoletePqSidecars([
+    "dists/stable/Release",
+    "dists/stable/InRelease",
+    "x86_64/repodata/repomd.xml",
+    "x86_64/marula-1.0.0-1.x86_64.rpm",
+    "recovery/current.asc",
+  ]);
+  for (const rel of [
+    "dists/stable/Release.pq.asc",
+    "dists/stable/InRelease.pq.asc",
+    "x86_64/repodata/repomd.xml.pq.asc",
+    "recovery/current.pq.asc",
+  ]) {
+    if (!stalled.includes(rel)) fail(`self-test: obsolete PQ sidecar was not selected: ${rel}`);
+  }
+  if (stalled.includes("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc")) {
+    fail("self-test: per-RPM PQ sidecars must be preserved outside classical-only mode");
+  }
+  const stalledClassical = obsoletePqSidecars(
+    ["x86_64/marula-1.0.0-1.x86_64.rpm"],
+    { classicalOnly: true },
+  );
+  if (!stalledClassical.includes("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc")) {
+    fail("self-test: classical-only upload must select obsolete per-RPM PQ sidecars");
+  }
+  if (classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc") <= classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm")) {
+    fail("self-test: a per-RPM PQ signature must upload after its package");
   }
   console.log("self-test: ok");
 }
 
 const USAGE = `Usage
   node scripts/release/publish-packages.mjs fetch --kind apt|rpm --base-url URL --public-key FILE --out DIR [--allow-empty] [--r2-bucket NAME]
-  node scripts/release/publish-packages.mjs upload --bucket NAME --dir DIR [--prefix P] [--dry-run]
+  node scripts/release/publish-packages.mjs upload --bucket NAME --dir DIR [--prefix P] [--classical-only] [--dry-run]
   node scripts/release/publish-packages.mjs --self-test`;
 
 async function main() {
@@ -621,7 +722,13 @@ async function main() {
     );
   } else if (command === "upload") {
     uploadRepository(
-      parseArgs(rest, { bucket: "value", dir: "value", prefix: "value", "dry-run": "boolean" }),
+      parseArgs(rest, {
+        bucket: "value",
+        dir: "value",
+        prefix: "value",
+        "classical-only": "boolean",
+        "dry-run": "boolean",
+      }),
     );
   } else {
     console.error(USAGE);
