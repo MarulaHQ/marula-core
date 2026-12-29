@@ -227,8 +227,7 @@ futures-util = "0.3"
 clap = { version = "4", features = ["derive"] }
 serde_urlencoded = "0.7"
 totp-rs = { version = "6", default-features = false, features = ["otpauth"] }
-webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
-webauthn-rs-core = "0.5"
+webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 aes-gcm = "0.11"
 # Hybrid post-quantum key exchange for every rustls client in the process.
 # `prefer-post-quantum` puts X25519MLKEM768 first in the aws-lc-rs provider;
@@ -257,7 +256,6 @@ object_store = { version = "0.14", default-features = false, features = ["aws"] 
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 # ADR 0023 Decision 1: the plugin sandbox engine, exact-pinned. An engine bump is
-# an amendment to the ADR, not a `cargo update`: 48.0.7 is the newest release
-# whose MSRV (1.95) this repository's toolchain satisfies — 49 needs 1.96 and 50
-# needs 1.97, and neither builds here.
-wasmtime = "=51.0.2"
+# an amendment to the ADR, not a `cargo update`: 52.0.1 declares MSRV 1.98.0
+# (cranelift 0.139), and the release image builder pins that toolchain.
+wasmtime = "=52.0.1"

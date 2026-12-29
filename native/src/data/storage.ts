@@ -77,5 +77,5 @@ export async function clearUserStorage(): Promise<void> {
   owner = null;
   const all = await AsyncStorage.getAllKeys();
   const stale = all.filter((key) => key.startsWith(`${ROOT}/`));
-  if (stale.length > 0) await AsyncStorage.multiRemove(stale);
+  if (stale.length > 0) await AsyncStorage.removeMany(stale);
 }
