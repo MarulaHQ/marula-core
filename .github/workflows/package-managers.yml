@@ -269,6 +269,7 @@ jobs:
           name: linux-packages-${{ matrix.arch }}
           path: |
             dist/apt
+            dist/packages
             dist/rpm
           if-no-files-found: error
 
@@ -298,10 +299,8 @@ jobs:
               set -euo pipefail
               dnf -q install -y --setopt=install_weak_deps=False \
                 diffutils dpkg-dev dpkg createrepo_c gnupg2 rpm rpm-sign sequoia-sq >/dev/null
-              deb_dir=$(dirname "$(find /repo/apt/pool -type f -name "*.deb" | head -1)")
-              rpm_dir=$(find /repo/rpm -mindepth 1 -maxdepth 1 -type d ! -name recovery | head -1)
               bash /src/scripts/release/test-pq-repos.sh \
-                --deb-packages "$deb_dir" --rpm-packages "$rpm_dir" --out /out
+                --deb-packages /repo/packages/deb --rpm-packages /repo/packages/rpm --out /out
             '
       - name: Verify the classical RPM signature with an older RPM
         run: |
