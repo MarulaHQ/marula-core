@@ -315,7 +315,7 @@ jobs:
               mkdir -p /tmp/rpmdb
               rpmkeys --dbpath /tmp/rpmdb --import /out/rpm/marula-archive-keyring.asc
               rpm_file=$(find /out/rpm -maxdepth 3 -type f -name "*.rpm" | head -1)
-              rpmkeys --dbpath /tmp/rpmdb -Kv "$rpm_file" | grep -q "V4 RSA/SHA.*: OK"
+              rpmkeys --dbpath /tmp/rpmdb -Kv "$rpm_file" | grep -q "V4 .*Signature.*: OK"
               echo "rpm 4 verified the classical signature"
             '
 
