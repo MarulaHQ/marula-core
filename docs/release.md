@@ -404,6 +404,7 @@ package builders live beside it:
 | `scripts/release/build-linux-packages.sh` | `marula` (CLI, deploy tree and installer app) and, when given a desktop `.deb`, `marula-desktop`, as `.deb` or `.rpm` |
 | `scripts/release/repo-apt.sh` | the signed apt pool and `InRelease`/`Release.gpg` tree |
 | `scripts/release/repo-rpm.sh` | the signed per-architecture dnf repository and `repomd.xml.asc` |
+| `scripts/release/sign-repositories.sh` | runs both repository builders in Fedora 45 so the dual classical and post-quantum signatures have RPM 6 and Sequoia `sq` |
 | `scripts/release/build-windows-package.sh` | the silent NSIS installer behind `winget install MarulaHQ.Marula` |
 | `scripts/release/publish-homebrew.sh` | commits the generated formula/cask to `MarulaHQ/homebrew-tap` |
 | `scripts/release/publish-packages.mjs` | merges the previous repository state and uploads it to R2 through `wrangler` |
@@ -435,6 +436,31 @@ packages; a `desktop-v*` release owns the cask, the desktop winget manifest and
 before the installer is attached to the public release; an existing asset with
 different bytes is refused rather than replaced. Desktop release attachment
 applies the same rule to every file it uploads.
+
+The apt and dnf repositories are signed with two independent package keys. The
+RSA-4096 OpenPGP v4 key still produces the classical metadata signatures and
+the v4 signature on each new RPM. The OpenPGP v6 ML-DSA-87+Ed448 key adds an
+RPMv6 hybrid signature to each new RPM and detached signatures beside the
+metadata: `Release.pq.asc` and `InRelease.pq.asc` for apt, and
+`repomd.xml.pq.asc` plus `recovery/current.pq.asc` for dnf. The classical
+signatures stay in place because current apt and dnf clients verify them.
+Systems with RPM 6 and a post-quantum capable Sequoia build can verify the v6
+signatures. The public certificates are `release-keys/package-gpg.asc` and
+`release-keys/package-pq.asc`, published in the repositories as
+`marula-archive-keyring.asc` and `marula-archive-keyring-pq.asc`.
+
+Verify a detached post-quantum signature with `sq` or `sqv` against
+`package-pq.asc`:
+
+```sh
+sq verify --key-store none --cert-store none \
+  --signature-file dist/apt/dists/stable/Release.pq.asc \
+  --signer-file release-keys/package-pq.asc dist/apt/dists/stable/Release
+```
+
+A client with RPMv6 support verifies the hybrid signature after importing
+`marula-archive-keyring-pq.asc` with `rpmkeys --import`. Older RPM versions
+ignore the v6 signature and verify the retained v4 RSA signature.
 
 The repository publisher runs once per release. With R2 credentials present it
 reads the previous state directly from the bucket through authenticated
@@ -470,10 +496,18 @@ needs a job token with `contents: write` and `actions: read`.
 For release publishing the channels expect:
 
 - `MARULA_PACKAGE_GPG_PRIVATE_KEY`, optionally `MARULA_PACKAGE_GPG_PASSPHRASE`:
-  the GPG key that signs apt and dnf repository metadata and RPMs. Publish its
-  public half at `apt.getmarula.com/marula-archive-keyring.asc` and
+  the RSA-4096 OpenPGP v4 key that signs apt and dnf repository metadata and
+  RPMs. Its public half is committed at `release-keys/package-gpg.asc` and
+  published at `apt.getmarula.com/marula-archive-keyring.asc` and
   `rpm.getmarula.com/marula-archive-keyring.asc` (the renderer also writes a
-  `.gpg` keyring for apt).
+  `.gpg` keyring for apt). The signing container refuses a secret whose
+  fingerprint differs from the committed anchor.
+- `MARULA_PACKAGE_PQ_PRIVATE_KEY`: the OpenPGP v6 ML-DSA-87+Ed448 key that
+  signs RPMv6 hybrid headers and the detached post-quantum repository metadata
+  signatures. Its certificate is committed at `release-keys/package-pq.asc`
+  and published as `marula-archive-keyring-pq.asc` in both repositories. If
+  the secret is absent the repositories are published with the classical
+  signatures only and the job logs a warning.
 - `HOMEBREW_TAP_TOKEN`: a token with contents write on
   `MarulaHQ/homebrew-tap`.
 - `WINGET_SUBMIT_TOKEN`: a GitHub token with `public_repo` that `wingetcreate
@@ -484,9 +518,10 @@ For release publishing the channels expect:
   publish; an R2 read or write failure aborts the publish rather than replacing
   the repository with a one-version index.
 
-The signing key is a different trust root from the SSH release key. The
-release key signs archives and `SHA256SUMS`; the package key signs repository
-metadata and RPMs, and apt/dnf verify that key through the documented keyring.
+The package signing keys are different trust roots from the SSH release key.
+The release key signs archives and `SHA256SUMS`; the package keys sign
+repository metadata and RPMs, and apt/dnf verify them through the documented
+keyrings.
 
 ## Where the secrets live
 
@@ -505,7 +540,8 @@ working tree, and a pull request from a fork cannot read them.
 | `MARULA_CHECKSUM_SIGNING_KEY` | The private half of the release SSH key. |
 | `MARULA_MLDSA_SIGNING_KEY` | Optional ML-DSA-65 release key seed (or expanded key), for the `<file>.mldsa` sidecars. |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater channel key. Not required today, because this release config does not emit updater artifacts. |
-| `MARULA_PACKAGE_GPG_PRIVATE_KEY`, `MARULA_PACKAGE_GPG_PASSPHRASE` | The GPG key that signs the apt/dnf repositories and RPM packages. |
+| `MARULA_PACKAGE_GPG_PRIVATE_KEY`, `MARULA_PACKAGE_GPG_PASSPHRASE` | The RSA-4096 OpenPGP v4 key that signs the apt/dnf repositories and RPM packages. |
+| `MARULA_PACKAGE_PQ_PRIVATE_KEY` | The OpenPGP v6 ML-DSA-87+Ed448 key for the post-quantum repository metadata signatures and RPMv6 package signatures. |
 | `HOMEBREW_TAP_TOKEN` | Contents-write token for the `MarulaHQ/homebrew-tap` repository. |
 | `WINGET_SUBMIT_TOKEN` | Token used to submit the generated manifests to `microsoft/winget-pkgs`. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | R2 read/write credentials for the installer update channel and the `marula-apt`/`marula-rpm` buckets. |

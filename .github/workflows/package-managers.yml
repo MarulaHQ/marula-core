@@ -30,7 +30,10 @@ on:
       - "scripts/release/build-windows-package.sh"
       - "scripts/release/repo-apt.sh"
       - "scripts/release/repo-rpm.sh"
+      - "scripts/release/sign-repositories.sh"
       - "scripts/release/test-linux-packages.sh"
+      - "scripts/release/test-pq-repos.sh"
+      - "release-keys/package-*.asc"
       - ".github/workflows/package-managers.yml"
   release:
     types: [published]
@@ -268,6 +271,54 @@ jobs:
             dist/apt
             dist/rpm
           if-no-files-found: error
+
+  linux-package-pq-test:
+    name: Linux packages — post-quantum signing
+    needs: linux-package-build
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages-x64
+          path: repo
+      - name: Build and verify dual-signed repositories in Fedora 45
+        run: |
+          set -euo pipefail
+          mkdir -p pq-out/apt pq-out/rpm
+          docker run --rm \
+            -v "$PWD/repo:/repo:ro" \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/pq-out:/out" \
+            fedora:45 bash -c '
+              set -euo pipefail
+              dnf -q install -y --setopt=install_weak_deps=False \
+                diffutils dpkg-dev dpkg createrepo_c gnupg2 rpm rpm-sign sequoia-sq >/dev/null
+              deb_dir=$(dirname "$(find /repo/apt/pool -type f -name "*.deb" | head -1)")
+              rpm_dir=$(find /repo/rpm -mindepth 1 -maxdepth 1 -type d ! -name recovery | head -1)
+              bash /src/scripts/release/test-pq-repos.sh \
+                --deb-packages "$deb_dir" --rpm-packages "$rpm_dir" --out /out
+            '
+      - name: Verify the classical RPM signature with an older RPM
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/pq-out:/out:ro" \
+            ubuntu:24.04 bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq >/dev/null
+              apt-get install -y -qq --no-install-recommends rpm >/dev/null
+              mkdir -p /tmp/rpmdb
+              rpmkeys --dbpath /tmp/rpmdb --import /out/rpm/marula-archive-keyring.asc
+              rpm_file=$(find /out/rpm -maxdepth 3 -type f -name "*.rpm" | head -1)
+              rpmkeys --dbpath /tmp/rpmdb -Kv "$rpm_file" | grep -q "V4 RSA/SHA.*: OK"
+              echo "rpm 4 verified the classical signature"
+            '
 
   linux-package-test:
     name: ${{ matrix.kind }} lifecycle — ${{ matrix.distro }} ${{ matrix.arch }}
@@ -641,6 +692,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      PQ_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_PQ_PRIVATE_KEY }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
@@ -665,7 +717,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+          sudo apt-get install -y -qq --no-install-recommends gnupg
       - name: Install wrangler when publishing to R2
         if: env.CLOUDFLARE_API_TOKEN != ''
         run: npm install --global wrangler@4 >/dev/null
@@ -675,11 +727,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          export GNUPGHOME="$PWD/dist/gnupg"
+          export GNUPGHOME="$PWD/dist/host-gnupg"
           mkdir -p "$GNUPGHOME" dist/fixture
           chmod 700 "$GNUPGHOME"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ && !seen {print $10; seen=1}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
           # When publication is possible, read the repository through
           # authenticated R2 rather than the public HTTP endpoint: R2 holds the
@@ -695,10 +747,10 @@ jobs:
             node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
               --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
           fi
-          bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
-            --gpg-key "$KEY" --public-key dist/fixture/public.asc
-          bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
-            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          bash scripts/release/sign-repositories.sh \
+            --apt-packages dist/packages/deb --out-apt dist/apt \
+            --rpm-packages dist/packages/rpm --out-rpm dist/rpm \
+            --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
             node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
             node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
@@ -1022,6 +1074,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      PQ_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_PQ_PRIVATE_KEY }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
@@ -1046,7 +1099,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+          sudo apt-get install -y -qq --no-install-recommends gnupg
       - name: Install wrangler when publishing to R2
         if: env.CLOUDFLARE_API_TOKEN != ''
         run: npm install --global wrangler@4 >/dev/null
@@ -1056,11 +1109,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          export GNUPGHOME="$PWD/dist/gnupg"
+          export GNUPGHOME="$PWD/dist/host-gnupg"
           mkdir -p "$GNUPGHOME" dist/fixture
           chmod 700 "$GNUPGHOME"
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ && !seen {print $10; seen=1}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
           # When publication is possible, read the repository through
           # authenticated R2 rather than the public HTTP endpoint: R2 holds the
@@ -1076,10 +1129,10 @@ jobs:
             node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
               --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
           fi
-          bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
-            --gpg-key "$KEY" --public-key dist/fixture/public.asc
-          bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
-            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          bash scripts/release/sign-repositories.sh \
+            --apt-packages dist/packages/deb --out-apt dist/apt \
+            --rpm-packages dist/packages/rpm --out-rpm dist/rpm \
+            --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
             node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
             node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm

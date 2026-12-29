@@ -454,16 +454,17 @@ export function classifyUpload(rel) {
   const clean = rel.split(sep).join("/");
   const base = clean.split("/").pop();
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
-  if (/marula-archive-keyring\./.test(clean)) return 1;
+  if (/marula-archive-keyring[^/]*\.(asc|gpg)$/.test(clean)) return 1;
   if (clean.includes("/by-hash/")) return 2;
   if (clean.startsWith("recovery/current.")) return 3;
   if (clean.startsWith("recovery/")) return 2;
   if (base === "Packages" || base === "Packages.gz") return 3;
   if (base === "Release") return 4;
-  if (base === "Release.gpg") return 5;
+  if (base === "Release.gpg" || base === "Release.pq.asc") return 5;
   if (base === "InRelease") return 6;
+  if (base === "InRelease.pq.asc") return 7;
   if (base === "repomd.xml") return 4;
-  if (base === "repomd.xml.asc") return 5;
+  if (base === "repomd.xml.asc" || base === "repomd.xml.pq.asc") return 5;
   return 2;
 }
 
@@ -584,15 +585,28 @@ function selfTest() {
   if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.asc")) {
     fail("self-test: repomd.xml must upload before its signature");
   }
+  if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.pq.asc")) {
+    fail("self-test: repomd.xml must upload before its post-quantum signature");
+  }
   if (
-    classifyUpload("recovery/aaaaaaaa/x86_64/repomd.xml") >=
-      classifyUpload("recovery/current.asc") ||
-    classifyUpload("recovery/current.asc") >= classifyUpload("x86_64/repodata/repomd.xml")
+    classifyUpload("recovery/aaaaaaaa/x86_64/repomd.xml.pq.asc") >=
+      classifyUpload("recovery/current.pq.asc") ||
+    classifyUpload("recovery/current.pq.asc") >= classifyUpload("x86_64/repodata/repomd.xml")
   ) {
     fail("self-test: rpm recovery generation and pointer must upload before the live root");
   }
+  if (
+    classifyUpload("dists/stable/Release") >= classifyUpload("dists/stable/Release.pq.asc") ||
+    classifyUpload("dists/stable/Release.pq.asc") >= classifyUpload("dists/stable/InRelease") ||
+    classifyUpload("dists/stable/InRelease") >= classifyUpload("dists/stable/InRelease.pq.asc")
+  ) {
+    fail("self-test: apt metadata post-quantum signatures must follow their metadata and stay ahead of InRelease's sidecar");
+  }
   if (classifyUpload("dists/stable/main/binary-amd64/Packages") >= classifyUpload("dists/stable/InRelease")) {
     fail("self-test: InRelease must upload after Packages");
+  }
+  if (classifyUpload("dists/stable/marula-archive-keyring-pq.asc") !== classifyUpload("dists/stable/marula-archive-keyring.asc")) {
+    fail("self-test: both archive keyrings must upload before repository indexes");
   }
   console.log("self-test: ok");
 }

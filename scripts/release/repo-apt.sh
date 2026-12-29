@@ -2,12 +2,19 @@
 # Build and sign a Debian/Ubuntu apt repository from .deb files.
 #
 #   scripts/release/repo-apt.sh --packages dist/packages --out dist/apt \
-#     --gpg-key "releases@getmarula.com" [--public-key FILE]
+#     --gpg-key "releases@getmarula.com" [--public-key FILE] \
+#     [--pq-key-file FILE --pq-cert FILE]
 #
 # The output is a normal `dists/stable/main/binary-<arch>/Packages` tree with a
 # signed `InRelease` and `Release.gpg`. Existing packages in --out stay in the
 # pool, so a caller can add a release by layering the previous repo tree first.
 # Signing is not optional: an unsigned apt repository is refused.
+#
+# When --pq-key-file and --pq-cert are given, the Release and InRelease metadata
+# also receive detached OpenPGP v6 hybrid signatures (`Release.pq.asc` and
+# `InRelease.pq.asc`) from a post-quantum key (RFC 9980), and the certificate is
+# published as `marula-archive-keyring-pq.asc`. The classical GnuPG signatures
+# remain the ones current apt clients verify.
 set -euo pipefail
 
 say() { printf '==> %s\n' "$*"; }
@@ -17,6 +24,8 @@ PACKAGES=""
 OUT=""
 GPG_KEY=""
 PUBLIC_KEY=""
+PQ_KEY_FILE=""
+PQ_CERT=""
 DISTRIBUTION="stable"
 COMPONENT="main"
 
@@ -26,9 +35,11 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT=$2; shift 2 ;;
     --gpg-key) [ $# -ge 2 ] || die "--gpg-key needs a value"; GPG_KEY=$2; shift 2 ;;
     --public-key) [ $# -ge 2 ] || die "--public-key needs a value"; PUBLIC_KEY=$2; shift 2 ;;
+    --pq-key-file) [ $# -ge 2 ] || die "--pq-key-file needs a value"; PQ_KEY_FILE=$2; shift 2 ;;
+    --pq-cert) [ $# -ge 2 ] || die "--pq-cert needs a value"; PQ_CERT=$2; shift 2 ;;
     --distribution) [ $# -ge 2 ] || die "--distribution needs a value"; DISTRIBUTION=$2; shift 2 ;;
     -h|--help)
-      echo "usage: repo-apt.sh --packages DIR --out DIR --gpg-key KEY_ID [--public-key FILE]"
+      echo "usage: repo-apt.sh --packages DIR --out DIR --gpg-key KEY_ID [--public-key FILE] [--pq-key-file FILE --pq-cert FILE]"
       exit 0
       ;;
     *) die "unknown argument $1" ;;
@@ -39,6 +50,13 @@ done
 [ -d "$PACKAGES" ] || die "packages directory is missing: $PACKAGES"
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$GPG_KEY" ] || die "--gpg-key is required; an unsigned apt repository is not a release artifact"
+if [ -n "$PQ_KEY_FILE" ] || [ -n "$PQ_CERT" ]; then
+  [ -n "$PQ_KEY_FILE" ] && [ -n "$PQ_CERT" ] ||
+    die "--pq-key-file and --pq-cert must be supplied together"
+  [ -f "$PQ_KEY_FILE" ] || die "post-quantum key file is missing: $PQ_KEY_FILE"
+  [ -f "$PQ_CERT" ] || die "post-quantum certificate is missing: $PQ_CERT"
+  command -v sq >/dev/null 2>&1 || die "sq is required for post-quantum apt metadata signatures"
+fi
 for tool in cmp dpkg-deb dpkg-scanpackages gpg gzip md5sum sha1sum sha256sum sha512sum; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
@@ -148,10 +166,29 @@ gpg "${GPG_ARGS[@]}" --local-user "$GPG_KEY" \
 gpg "${GPG_ARGS[@]}" --local-user "$GPG_KEY" \
   --detach-sign --armor --output "$OUT/dists/$DISTRIBUTION/Release.gpg" "$release"
 
+if [ -n "$PQ_KEY_FILE" ]; then
+  sq sign --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
+    --signature-file "$release.pq.asc" "$release" >/dev/null
+  sq verify --key-store none --cert-store none \
+    --signature-file "$release.pq.asc" --signer-file "$PQ_CERT" "$release" >/dev/null 2>&1 ||
+    die "post-quantum verification failed for $release"
+  inrelease="$OUT/dists/$DISTRIBUTION/InRelease"
+  sq sign --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
+    --signature-file "$inrelease.pq.asc" "$inrelease" >/dev/null
+  sq verify --key-store none --cert-store none \
+    --signature-file "$inrelease.pq.asc" --signer-file "$PQ_CERT" "$inrelease" >/dev/null 2>&1 ||
+    die "post-quantum verification failed for $inrelease"
+  cp "$PQ_CERT" "$OUT/marula-archive-keyring-pq.asc"
+fi
+
 if [ -n "$PUBLIC_KEY" ]; then
   [ -f "$PUBLIC_KEY" ] || die "public key file is missing: $PUBLIC_KEY"
   cp "$PUBLIC_KEY" "$OUT/marula-archive-keyring.asc"
   gpg --dearmor <"$PUBLIC_KEY" >"$OUT/marula-archive-keyring.gpg"
 fi
 
-say "apt repository: $count package(s), architectures ${ARCHES[*]}, signed with $GPG_KEY"
+if [ -n "$PQ_KEY_FILE" ]; then
+  say "apt repository: $count package(s), architectures ${ARCHES[*]}, signed with $GPG_KEY and post-quantum metadata signatures"
+else
+  say "apt repository: $count package(s), architectures ${ARCHES[*]}, signed with $GPG_KEY"
+fi
