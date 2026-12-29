@@ -253,6 +253,11 @@ pub struct WorkerConfig {
     pub statement_cache_capacity: u32,
     /// Redis URL the outbox relay publishes into.
     pub redis_url: String,
+    /// Dedicated HMAC key for the signed restore marker
+    /// `marula:restore:cutoff` (`MARULA_RESTORE_KEY`). Unset or blank means no
+    /// restore marker is authorized; the ordinary machine API token is never
+    /// accepted for destructive stream reconciliation.
+    pub restore_key: Option<String>,
     /// Health-endpoint listen address (`BIND_ADDR`, default
     /// `0.0.0.0:8082`; core-api owns 8080).
     pub bind_addr: String,
@@ -264,7 +269,8 @@ pub struct WorkerConfig {
     pub time: TimeLoopConfig,
     /// Scheduled report delivery loop (the private build tracker R4).
     pub delivery: DeliveryLoopConfig,
-    /// Base URL of core-api for machine effect calls (`INTERNAL_API_URL`).
+    /// Base URL of core-api for machine effect calls (`INTERNAL_API_URL`,
+    /// falling back to `CORE_API_URL` when it is unset or blank).
     pub internal_api_url: String,
     /// Bearer token for `/api/internal/*` (`MARULA_INTERNAL_TOKEN`).
     /// Unset ⇒ effect calls are skipped with a loud warning; the queue
@@ -399,6 +405,7 @@ pub struct WorkerConfig {
 pub struct WorkerRoles {
     realtime: bool,
     housekeeping: bool,
+    drain: bool,
 }
 
 impl WorkerRoles {
@@ -406,6 +413,7 @@ impl WorkerRoles {
         Self {
             realtime: true,
             housekeeping: true,
+            drain: false,
         }
     }
 
@@ -413,6 +421,7 @@ impl WorkerRoles {
         Self {
             realtime: true,
             housekeeping: false,
+            drain: false,
         }
     }
 
@@ -420,6 +429,18 @@ impl WorkerRoles {
         Self {
             realtime: false,
             housekeeping: true,
+            drain: false,
+        }
+    }
+
+    /// The relay, stream consumers and outbound email run; the job queue and
+    /// every housekeeping sweep stop spawning. Used during an upgrade or
+    /// rollback cutover so no producer adds work while consumers drain.
+    pub const fn drain_only() -> Self {
+        Self {
+            realtime: true,
+            housekeeping: false,
+            drain: true,
         }
     }
 
@@ -431,25 +452,47 @@ impl WorkerRoles {
         self.housekeeping
     }
 
+    /// Whether this process is in cutover drain mode.
+    pub const fn drain(self) -> bool {
+        self.drain
+    }
+
+    /// Whether this process runs the job queue. Drain mode pauses it so timed
+    /// resumes and other queued producers cannot emit after the drain checks.
+    pub const fn queue(self) -> bool {
+        self.realtime && !self.drain
+    }
+
     /// The configured groups, for `/healthz` and the startup log.
     pub const fn label(self) -> &'static str {
-        match (self.realtime, self.housekeeping) {
-            (true, true) => "all",
-            (true, false) => "realtime",
-            (false, true) => "housekeeping",
-            (false, false) => "none",
+        match (self.realtime, self.housekeeping, self.drain) {
+            (true, true, false) => "all",
+            (true, false, false) => "realtime",
+            (false, true, false) => "housekeeping",
+            (true, false, true) => "drain",
+            _ => "none",
         }
     }
 
-    /// `all` (the default), `realtime`, `housekeeping`, or a comma-separated
-    /// combination. An empty value means `all`; an unknown token is an error
-    /// the caller reports and then falls back to `all` — a typo must never
-    /// silently stop delivery, and running everything is what the worker did
-    /// before the split existed.
+    /// `all` (the default), `realtime`, `housekeeping`, `drain`, or a
+    /// comma-separated combination of realtime and housekeeping. An empty
+    /// value means `all`; an unknown token is an error the caller reports and
+    /// then falls back to `all` — a typo must never silently stop delivery.
+    /// `drain` stands alone so a typo cannot accidentally pause the queue in
+    /// normal service.
     pub fn parse(value: &str) -> Result<Self, String> {
         let trimmed = value.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
             return Ok(Self::all());
+        }
+        if trimmed.eq_ignore_ascii_case("drain") {
+            return Ok(Self::drain_only());
+        }
+        if trimmed
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("drain"))
+        {
+            return Err("WORKER_ROLES `drain` must be used alone".to_string());
         }
         let mut realtime = false;
         let mut housekeeping = false;
@@ -461,7 +504,7 @@ impl WorkerRoles {
                 other => {
                     return Err(format!(
                         "unknown WORKER_ROLES token `{other}` (expected `all`, `realtime`, \
-                         `housekeeping`, or a comma-separated list)"
+                         `housekeeping`, `drain`, or a comma-separated list of realtime and housekeeping)"
                     ))
                 }
             }
@@ -472,6 +515,7 @@ impl WorkerRoles {
         Ok(Self {
             realtime,
             housekeeping,
+            drain: false,
         })
     }
 }
@@ -559,6 +603,14 @@ impl WorkerConfig {
             )),
             _ => None,
         };
+        let core_api_url = env("CORE_API_URL")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let internal_api_url = env("INTERNAL_API_URL")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| core_api_url.clone())
+            .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
         Self {
             // Owner role on purpose: see module note above. A constrained
             // role here fails SILENTLY — RLS filters every row without
@@ -572,12 +624,14 @@ impl WorkerConfig {
                 "MARULA_DB_STATEMENT_CACHE",
             )),
             redis_url: env("REDIS_URL").unwrap_or_else(|| "redis://localhost:16379/0".to_string()),
+            restore_key: lookup("MARULA_RESTORE_KEY").filter(|value| !value.trim().is_empty()),
             bind_addr: env("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8082".to_string()),
             relay_batch: env("RELAY_BATCH")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
             email: EmailLoopConfig {
-                core_api_url: env("CORE_API_URL")
+                core_api_url: core_api_url
+                    .clone()
                     .unwrap_or_else(|| "http://localhost:8080".to_string()),
                 internal_token: env("EMAIL_INTERNAL_TOKEN"),
                 transport_kind: TransportKind::parse(
@@ -600,7 +654,8 @@ impl WorkerConfig {
                     .unwrap_or(2),
             },
             time: TimeLoopConfig {
-                core_api_url: env("CORE_API_URL")
+                core_api_url: core_api_url
+                    .clone()
                     .unwrap_or_else(|| "http://localhost:8080".to_string()),
                 internal_token: env("EMAIL_INTERNAL_TOKEN"),
                 poll_secs: env("TIME_AUDIT_POLL_SECS")
@@ -628,8 +683,7 @@ impl WorkerConfig {
                 lookup("MARULA_SECRET_KEY").as_deref(),
                 lookup("MARULA_SECRET_KEY_PREVIOUS").as_deref(),
             ),
-            internal_api_url: lookup("INTERNAL_API_URL")
-                .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
+            internal_api_url,
             internal_token: lookup("MARULA_INTERNAL_TOKEN"),
             eval_interval_secs: lookup("EVAL_INTERVAL_SECS")
                 .and_then(|v| v.parse().ok())
@@ -759,6 +813,35 @@ mod tests {
         );
         // No SES variables ⇒ none mode, not a half-configured adapter.
         assert_eq!(cfg.email.transport_kind, TransportKind::None);
+    }
+
+    #[test]
+    fn internal_api_url_falls_back_to_core_api_url_and_explicit_value_wins() {
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("CORE_API_URL", "http://core-api:8080".into());
+
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.email.core_api_url, "http://core-api:8080");
+        assert_eq!(cfg.time.core_api_url, "http://core-api:8080");
+        assert_eq!(
+            cfg.internal_api_url, "http://core-api:8080",
+            "an older chart with only CORE_API_URL must not point machine effects at loopback"
+        );
+
+        vars.insert("INTERNAL_API_URL", "http://internal:9000".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://internal:9000");
+
+        vars.insert("INTERNAL_API_URL", "  ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://core-api:8080");
+
+        vars.insert("INTERNAL_API_URL", " http://internal:9001 ".into());
+        vars.insert("CORE_API_URL", "  ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://internal:9001");
+        assert_eq!(cfg.email.core_api_url, "http://localhost:8080");
+        assert_eq!(cfg.time.core_api_url, "http://localhost:8080");
     }
 
     /// SES is the third transport choice, and the failure mode that matters
@@ -1056,6 +1139,24 @@ mod tests {
         assert_eq!(cfg.queue_idle_ms, 2000);
         assert_eq!(cfg.email.poll_secs, 45);
         assert!(cfg.webhook_secret_key.is_some());
+        assert_eq!(cfg.restore_key, None);
+    }
+
+    #[test]
+    fn restore_key_requires_its_own_var_and_keeps_the_exact_bytes() {
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("MARULA_INTERNAL_TOKEN", "seam".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(
+            cfg.restore_key, None,
+            "machine API token must not authorize restoration"
+        );
+        vars.insert("MARULA_RESTORE_KEY", " restore-key ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.restore_key.as_deref(), Some(" restore-key "));
+        vars.insert("MARULA_RESTORE_KEY", "   ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.restore_key, None);
     }
 
     #[test]
@@ -1193,8 +1294,26 @@ mod tests {
             WorkerRoles::parse(" housekeeping , realtime ").unwrap(),
             WorkerRoles::all()
         );
-        // An unknown token is refused, so the caller can warn instead of
-        // guessing which half the operator meant.
+        assert!(matches!(
+            WorkerRoles::parse("DRAIN"),
+            Ok(roles) if roles == WorkerRoles::drain_only()
+        ));
+        let drain = match WorkerRoles::parse("drain") {
+            Ok(roles) => roles,
+            Err(_) => WorkerRoles::all(),
+        };
+        assert_ne!(drain, WorkerRoles::all());
+        assert!(drain.realtime());
+        assert!(!drain.housekeeping());
+        assert!(drain.drain());
+        assert!(!drain.queue());
+        assert_eq!(drain.label(), "drain");
+        assert!(!WorkerRoles::all().drain());
+        // A mixed drain token and an unknown token are refused, so the caller
+        // can warn instead of guessing which half the operator meant.
+        assert!(WorkerRoles::parse("drain,housekeeping").is_err());
+        assert!(WorkerRoles::parse("all,drain").is_err());
+        assert!(WorkerRoles::parse("drain,all").is_err());
         assert!(WorkerRoles::parse("sweeps").is_err());
         assert!(WorkerRoles::parse("realtime,worker").is_err());
         // A lone comma names nothing runnable.

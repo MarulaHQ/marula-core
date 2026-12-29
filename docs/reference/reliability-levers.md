@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 190 levers in 14 groups, and
+Counts at this commit: 191 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -92,9 +92,9 @@ why only four are required.
 | `TRUSTED_PROXIES` | string | none | Comma-separated proxy CIDRs. Replaces the loopback plus RFC1918 default set. |
 | `CF_CONNECTING_IP` | string | `auto` | Whether the client-IP resolver believes the CF-Connecting-IP header: auto, true or false. |
 | `CF_IP_RANGES` | string | none | Extra Cloudflare CIDRs. Extends the versioned baseline, never replaces it. |
-| `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated. |
+| `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps and must be used alone. |
 | `CORE_API_URL` | url | `http://localhost:8080` | core-api base URL for the email and missing-time loops. |
-| `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls. |
+| `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls; unset falls back to CORE_API_URL. |
 | `WORKER_INTERNAL_URL` | url | none | Worker health URL the self-host pane probes. Unset shows the pane as not configured. |
 | `MARULA_TLS_ISSUER` | string | none | Who owns the transport certificate issuer: local or external (aliases kms, acm, issuer). |
 | `MARULA_TLS_STATUS_DIR` | string | none | Directory mounted read-only with the host-written status.json certificate snapshot. |
@@ -128,7 +128,7 @@ why only four are required.
 | `OUTBOX_RETENTION_DAYS` | integer | `7` | Days a published outbox row is kept before the sweep removes it. |
 | `OUTBOX_SWEEP_SECS` | integer | `21600` | How often the outbox retention window is enforced. |
 
-### secrets (19)
+### secrets (20)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
@@ -136,6 +136,7 @@ why only four are required.
 | `MARULA_SECRET_KEY` | secret, required | none | 64 hex chars. AES-256 at-rest key for sealed integration secrets. |
 | `MARULA_SECRET_KEY_PREVIOUS` | secret | none | Optional comma-separated 64-hex previous at-rest keys accepted for reads during a rotation. |
 | `MARULA_INTERNAL_TOKEN` | secret, required | none | Bearer token for /api/internal/* (worker to API machine surface). |
+| `MARULA_RESTORE_KEY` | secret | none | Dedicated HMAC key for signed restore markers (marula:restore:cutoff). Unset accepts no restore marker. |
 | `EMAIL_INTERNAL_TOKEN` | secret, required | none | Shared token for the email claim/report loop. |
 | `EMAIL_INBOUND_HMAC_SECRET` | secret | none | HMAC secret for the inbound email webhook. Unset disables it. |
 | `MARULA_PLUGIN_SIGNING_KEYS` | string | none | Trusted plugin-signing public keys (key_id=hex, comma-separated). |

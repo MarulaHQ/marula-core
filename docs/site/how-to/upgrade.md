@@ -134,6 +134,91 @@ after that backup was taken. Then roll back to your backup and open an issue wit
 your customization manifest attached. The manifest is a canonical, versioned
 export of everything your org customized — it doubles as backup documentation.
 
+The event stream must match the restored database too. The Helm chart keeps
+Valkey's data on the `marula-redis-data` claim, so a post-backup event still in
+`marula:events` can be consumed after the restore and deliver a webhook for a
+change the database rollback removed. Stop the worker, write the signed
+recovery point to `marula:restore:cutoff`, and restart as
+[backup and restore](../reference/backup-restore.md) describes; the worker
+removes entries newer than that point while keeping earlier pending entries and
+their groups. Deleting the whole stream instead drops pre-backup pending work
+too.
+
+The first upgrade from a chart without that claim starts an empty stream.
+Unpublished outbox rows are republished, but events written only to the old
+pod's Valkey are not recoverable. Before that first upgrade, quiesce external
+writes while keeping core-api and its internal endpoints running: stop new user
+traffic at the ingress or load balancer, but leave the core-api Service
+reachable by the worker.
+
+Pause background producers before the final drain. Drain mode needs a worker
+image that understands `WORKER_ROLES=drain`; an older parser rejects the value
+and falls back to `all`. Deploy the target release's worker image
+(`ghcr.io/marulahq/marula-worker:<version>@sha256:<digest>` from the release
+document) while keeping the old Valkey pod and storage: in Helm, point
+`images.worker.tag` and `images.worker.digest` at that release on the current
+chart and roll only the worker Deployment; in Compose, recreate only the
+`worker` service with that image and leave `redis` running. Then set
+`WORKER_ROLES=drain` on the worker and roll it: through `worker.extraEnv` in
+Helm, or the Compose environment (`docker compose up -d worker`). Drain mode
+keeps the outbox relay, stream consumers, outbound email and internal endpoint
+calls, and does not start the job queue, the CSAT deferred survey sweep or the
+housekeeping sweeps, so timed workflow wakes, queued effects and scheduled
+sweeps cannot emit new work after the drain checks. Wait for the rollout to
+finish and confirm `/healthz` reports `"roles":"drain"` with the relay and
+consumer loops alive. The previous worker does not finish its loops on
+shutdown; run the drain checks below after the rollout completes.
+
+Then wait until all three checks hold on two runs at least 30 seconds apart
+while drain mode is active:
+
+- `SELECT count(*) FROM outbox_events WHERE published_at IS NULL` returns `0`.
+- `XINFO GROUPS marula:events` shows no lag or pending work for each group.
+- This query returns no rows:
+
+  ```sql
+  SELECT d.consumer_group, count(*)
+  FROM dead_events d
+  WHERE d.replayed_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM dead_work_cancellations c
+      WHERE c.source = 'event' AND c.id = d.id
+        AND c.org_id IS NOT DISTINCT FROM d.org_id)
+  GROUP BY d.consumer_group
+  ```
+
+  Replay eligible rows with the full worker before switching to drain mode,
+  or reconcile an effect by hand and cancel its row in Settings → Dead work
+  with the reason; that cancellation is the recorded decision and removes
+  the row from this check. The search indexer and notification consumer call
+  core-api's internal endpoints, so stopping core-api before the drain makes
+  them retry and eventually dead-letter and acknowledge their entries while
+  Valkey reports zero lag. Resolve failed rows through
+  [Recover work that gave up](operator-dead-work.md) before cutover.
+
+Only after the checks stay clean, stop the worker and core-api and apply the
+chart change. Keep both stopped until the new chart's Valkey pod is ready,
+then start core-api and the worker and remove the `WORKER_ROLES=drain`
+override.
+
+Rolling back to a chart release that predates the claim runs that release's own
+Valkey and does not mount the retained claim. Events published while the old
+chart runs live only in its pod, not on the claim; when you roll forward, the
+relay does not republish outbox rows that were already marked published
+(`published_at` is set), so pending deliveries from that interval are lost.
+Before rolling back, quiesce external writes, switch the worker to
+`WORKER_ROLES=drain`, and wait for the same three checks to hold on two runs at
+least 30 seconds apart; then stop the worker and core-api and roll back. Do not
+treat a comparison of `outbox_events` with `jobs` and `dead_events` as proof
+that rollback-window events were fully consumed: those tables cover only
+job-backed work. Direct consumers such as the search indexer have no
+per-event completion record in Postgres, and notification mail and CSAT
+surveys have the same gap. Before rolling forward, either establish
+per-consumer completion from the old pod's stream before it is removed, or
+rebuild the search index and reconcile the direct consumers' side effects for
+the rollback window. Without that verification, treat those deliveries as
+lost. Keep the claim untouched while the old chart runs.
+
 ## Transport TLS after an update
 
 An update reissues the internal transport TLS leaves when a leaf is inside the

@@ -47,7 +47,7 @@ use tokio::sync::watch;
 
 /// Durable group; `$` starts at the live tail on first creation so a new
 /// deployment never replays history from before it existed.
-const CONSUMER_GROUP: &str = "webhooks-out";
+pub(crate) const CONSUMER_GROUP: &str = "webhooks-out";
 
 /// The page size this consumer reads. The claim window and the recovery page
 /// cap are the harness defaults ([`crate::consumer`]): a takeover can cost a

@@ -33,6 +33,9 @@ secrets:
   emailInboundHmacSecret: ""
   emailInternalToken: ""
   internalToken: ""
+  # Dedicated HMAC key for signed restore markers (`marula:restore:cutoff`).
+  # Empty means no restore marker is accepted by the worker.
+  restoreKey: ""
   # EdDSA (Ed25519) access-token signing (optional, Wave 34 lane 6): PEM
   # contents. Set BOTH to switch core-api to EdDSA signing. Leave empty for
   # the HS256 posture.
@@ -168,6 +171,12 @@ redis:
   # Same per-service envelope as coreApi. Unset, the chart-wide `resources`
   # applies.
   resources: {}
+  # Valkey's /data claim. It holds event streams and consumer-group state
+  # across pod replacements and chart rollouts; 1Gi covers the bounded stream
+  # and pending-entry metadata.
+  storage:
+    className: ""
+    size: 1Gi
   # When deploy: false, set externalUrl (redis://host:6379/0).
   externalUrl: ""
 
@@ -291,7 +300,10 @@ worker:
     startup:
       path: /livez
       periodSeconds: 2
-      failureThreshold: 30
+      # Five minutes: a restore-point stream reconciliation runs before the
+      # health listener binds (and saves progress page by page), so a probe
+      # restart must not cut a large reconciliation short.
+      failureThreshold: 150
     liveness:
       path: /healthz
       periodSeconds: 10

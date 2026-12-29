@@ -25,7 +25,7 @@ use core_events::Envelope;
 use sqlx::PgPool;
 use tokio::sync::watch;
 
-const CONSUMER_GROUP: &str = "project_billing";
+pub(crate) const CONSUMER_GROUP: &str = "project_billing";
 const COUNT: usize = 50;
 const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 

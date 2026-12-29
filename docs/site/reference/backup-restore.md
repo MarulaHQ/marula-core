@@ -32,10 +32,19 @@ Three tiers — pick by how much you can lose. The compose `backup` profile
 | 2 | **WAL-G** (`deploy/backup/wal-g.env.example`) | **point-in-time recovery** — restore to any second, not any night; WAL shipped continuously to the same S3-compatible bucket | `archive_command` + retention discipline |
 
 ```sh
+STAMP=$(date -u +%F)
+docker compose -f deploy/docker-compose.yml exec postgres \
+  psql -U marula -d marula -tAc \
+  "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" \
+  > "marula-$STAMP.created_at"
 docker compose -f deploy/docker-compose.yml exec postgres \
   pg_dump -U marula -d marula -Fc -f /tmp/marula.dump
-docker cp marula-postgres-1:/tmp/marula.dump marula-$(date +%F).dump
+docker cp marula-postgres-1:/tmp/marula.dump "marula-$STAMP.dump"
 ```
+
+Keep `marula-$STAMP.created_at` beside the dump: it records the database
+clock before the dump starts and is the recovery point for stream
+reconciliation.
 
 Notes the runbook enforces:
 
@@ -45,6 +54,10 @@ Notes the runbook enforces:
 - Dump with a client that matches the server's major version. The backup
   runner runs inside the postgres image on purpose; a diverged local
   `pg_dump` refuses the archive outright.
+- `backupd.sh` writes `<dump>.created_at` beside each nightly dump from the
+  database clock at dump start. Keep that sidecar with the archive; a restore
+  uses it to reconcile the retained Valkey stream. A PITR restore uses its
+  chosen recovery target time instead.
 - If you run `OBJECT_STORE=s3` with Garage, the backup runner does **not**
   cover it: it mounts `objectdata` and `/pgdumps` only, and Garage's
   `garagedata` and `garagemeta` volumes belong to the `garage` service alone.
@@ -205,10 +218,127 @@ Notes the runbook enforces:
    names `localhost` for the published port. Inside the Compose network the
    `garage` alias is also valid, and the restore drill runs in the same pass the
    backup does, so `wal-g backup-fetch` inherits the endpoint and CA there.
-5. Start the services. Do **not** re-run migrations between restore and
-   start unless the restored dump predates a schema change you have since
-   applied — migrations are forward-only and append-only, history is never
-   edited, so any deployed database replays them identically.
+5. Reconcile the retained Valkey event stream with the restored database
+   before starting the worker. Postgres and Valkey are separate stores: the
+   Helm chart keeps Valkey on the `marula-redis-data` claim, so a database
+   restore does not roll back stream entries or consumer groups. Deleting
+   `marula:events` stops post-backup events from being consumed against
+   rolled-back data, but it also removes pre-backup entries consumers never
+   finished. The relay republishes only `outbox_events` rows with
+   `published_at IS NULL`, so restarting the relay or recreating the stream
+   does not restore a pending delivery for an already-published row.
+
+   Use the worker's selective reconciliation. With the worker stopped:
+
+   - Take the recovery point from `<dump>.created_at` for a nightly dump, or
+     the `recovery_target_time` of a PITR restore (UTC, RFC 3339). Keep the
+     Postgres and Valkey host clocks synchronized (NTP); the worker allows a
+     five-minute skew margin and sends entries within five minutes before the
+     boundary through the restored-outbox check.
+   - Sign the recovery point with the dedicated `MARULA_RESTORE_KEY` set on
+     the worker (Helm `secrets.restoreKey` or the existing Secret key; Compose
+     environment) and write it to the same Valkey instance under
+     `marula:restore:cutoff`. The worker uses the exact bytes of that value as
+     the HMAC key, so sign with the same value it holds:
+
+     ```sh
+     CUTOFF='2026-12-27T03:00:00.000Z'
+     SIG=$(printf 'v1:%s' "$CUTOFF" | openssl dgst -sha256 -hmac "$MARULA_RESTORE_KEY" | sed 's/^.* //')
+     MARKER="v1:$CUTOFF:$SIG"
+     # Compose, Valkey TLS on (default for new installs)
+     docker compose exec redis sh -c 'valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       SET marula:restore:cutoff "$1"' _ "$MARKER"
+     # Compose, Valkey TLS off
+     docker compose exec redis sh -c \
+       'valkey-cli -p 6379 SET marula:restore:cutoff "$1"' _ "$MARKER"
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- sh -c \
+       'valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       SET marula:restore:cutoff "$1"' _ "$MARKER"
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- sh -c \
+       'valkey-cli -p 6379 SET marula:restore:cutoff "$1"' _ "$MARKER"
+     ```
+
+     The worker ignores an unsigned, non-string or incorrectly signed value
+     with an error log so a Valkey writer cannot block startup. If startup logs
+     that it ignored the marker during a real restore, set `MARULA_RESTORE_KEY`
+     on the worker, rewrite the signed marker, and restart before allowing
+     traffic. A correctly signed marker with an unparseable timestamp stops
+     worker startup until you correct it or delete `marula:restore:cutoff`.
+   - If you accept losing pre-backup pending deliveries, skip the marker and
+     clear the whole key instead. Keep every worker stopped while deleting;
+     never run this while a relay is active, because it can publish between
+     the delete and its consumers recreating their groups:
+
+     ```sh
+     # Compose, Valkey TLS on (default for new installs)
+     docker compose exec redis valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       DEL marula:events
+     # Compose, Valkey TLS off
+     docker compose exec redis valkey-cli -p 6379 DEL marula:events
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       DEL marula:events
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli -p 6379 DEL marula:events
+     ```
+
+     Start the workers afterwards; startup creates the required consumer
+     groups before the relay publishes.
+   - Otherwise start the worker or the full stack. Before trimming the stream,
+     creating consumer groups, or starting the relay, the worker keeps entries
+     whose event exists in the restored `outbox_events`, entries whose stream
+     ID is more than five minutes before the boundary and whose event timestamp
+     is at or before the boundary, and entries older than the outbox retention
+     window whose outbox row may have been pruned. It sends entries within five
+     minutes before the boundary through the restored-outbox check, and deletes
+     the remaining entries (including an event from a transaction that started
+     before the backup but committed after its snapshot), clears their IDs
+     from each group's pending list, deletes the marker, and logs the counts.
+     A failed reconciliation leaves the marker in place and retries with
+     backoff before startup; fix the connection or permissions and restart if
+     needed. Progress resumes from the saved cursor after a restart.
+   - Verify that each expected group exists: `webhooks-out`, `notifier`,
+     `automations`, `csat`, `project_billing`, `workflows`, `search-indexer`
+     when `MARULA_INTERNAL_TOKEN` is configured, and `decision-triage` when
+     the decision bot is configured.
+
+     ```sh
+     # Compose, Valkey TLS on
+     docker compose exec redis valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       XINFO GROUPS marula:events
+     # Compose, Valkey TLS off
+     docker compose exec redis valkey-cli -p 6379 XINFO GROUPS marula:events
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       XINFO GROUPS marula:events
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli -p 6379 XINFO GROUPS marula:events
+     ```
+
+   Reconciliation preserves resident stream entries and group positions. It
+   cannot recover entries already trimmed from Valkey, and it does not rewind
+   consumers that acknowledged work between the backup point and the restore.
+   For events published in that window, `jobs` and `dead_events` show only
+   job-backed work. Direct consumers such as the search indexer have no
+   per-event completion row in Postgres, and notification mail and CSAT
+   surveys are direct consumers with the same gap. Rebuild the search index
+   and check those side effects before you reopen the service to users. If
+   per-consumer completion cannot be verified, replay the affected records
+   deliberately or accept the loss.
+
+   Do **not** re-run migrations between restore and start unless the restored
+   dump predates a schema change you have since applied — migrations are
+   forward-only and append-only, history is never edited, so any deployed
+   database replays them identically.
 
 ## Verify a restore
 

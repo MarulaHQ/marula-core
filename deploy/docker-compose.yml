@@ -481,10 +481,14 @@ services:
       # Written by `postgres-tls` with the mode and owner the server requires.
       - postgres-tls:/etc/marula/tls:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U marula -d marula"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U marula -d marula"]
+      # Give crash recovery after an external kill (OOMKilled / exit 137) time
+      # to finish before probes count failures; Docker keeps the previous
+      # exit state readable with `docker inspect` / `docker events`.
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 30s
 
   # Writes Valkey's TLS material and the config it starts with.
   #
@@ -1096,6 +1100,12 @@ services:
       # workflow-node calls). core-api refuses boot without it outside the dev
       # profile, so it is required here exactly like EMAIL_INTERNAL_TOKEN.
       MARULA_INTERNAL_TOKEN: "${MARULA_INTERNAL_TOKEN:?MARULA_INTERNAL_TOKEN is required - the worker seam bearer (openssl rand -hex 32)}"
+      # Dedicated HMAC key for signed restore markers. Empty means no restore
+      # marker is accepted; the machine API token does not authorize restore.
+      MARULA_RESTORE_KEY: ${MARULA_RESTORE_KEY:-}
+      # Loop groups for this process: all, realtime, housekeeping, or drain
+      # (relay and consumers only, for an upgrade/rollback cutover).
+      WORKER_ROLES: ${WORKER_ROLES:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
@@ -1276,6 +1286,12 @@ services:
       # workflow-node calls). core-api refuses boot without it outside the dev
       # profile, so it is set here exactly like EMAIL_INTERNAL_TOKEN.
       MARULA_INTERNAL_TOKEN: "${MARULA_INTERNAL_TOKEN:?MARULA_INTERNAL_TOKEN is required - the worker seam bearer (openssl rand -hex 32)}"
+      # Dedicated HMAC key for signed restore markers. Empty means no restore
+      # marker is accepted; the machine API token does not authorize restore.
+      MARULA_RESTORE_KEY: ${MARULA_RESTORE_KEY:-}
+      # Loop groups for this process: all, realtime, housekeeping, or drain
+      # (relay and consumers only, for an upgrade/rollback cutover).
+      WORKER_ROLES: ${WORKER_ROLES:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}

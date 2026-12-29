@@ -114,7 +114,7 @@ impl HealthFlags {
             (
                 "queue",
                 self.queue_alive.load(Ordering::Relaxed),
-                realtime,
+                self.roles.queue(),
                 true,
             ),
             (
@@ -463,6 +463,19 @@ mod tests {
         housekeeping.rotation_alive.store(false, Ordering::Relaxed);
         let (status, _) = healthz(State(Arc::clone(&housekeeping))).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn drain_role_reports_the_queue_and_sweeps_disabled() {
+        let flags = Arc::new(flags(WorkerRoles::drain_only()));
+        let (status, body) = healthz(State(Arc::clone(&flags))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.0["roles"], "drain");
+        assert_eq!(body.0["relay"], "alive");
+        assert_eq!(body.0["queue"], "disabled");
+        assert_eq!(body.0["sla"], "disabled");
+        assert!(!flags.still_running().contains(&"queue"));
+        assert!(flags.owned_loops().contains(&"relay"));
     }
 
     #[tokio::test]

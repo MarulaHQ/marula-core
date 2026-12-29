@@ -25,6 +25,23 @@ assert_contains() {
   grep -Fq -- "$needle" "$file" || fail "expected '$needle' in $file"
 }
 
+# Assert a trimmed exact line inside one probe block, so a sibling probe's
+# value (startup failureThreshold 60 vs liveness 6) cannot satisfy the check.
+assert_probe_contains() {
+  local file="$1" probe="$2" needle="$3"
+  awk -v probe="$probe" -v needle="$needle" '
+    $0 ~ "^[[:space:]]*" probe ":[[:space:]]*$" { in_block = 1; next }
+    in_block && /^[[:space:]]*(startupProbe|livenessProbe|readinessProbe):[[:space:]]*$/ { exit }
+    in_block {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == needle) found = 1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$file" || fail "expected '$needle' inside $probe in $file"
+}
+
 assert_not_contains() {
   local file="$1" needle="$2"
   if grep -Fq -- "$needle" "$file"; then
@@ -90,6 +107,12 @@ for rendered in "$WORK/off-default.yaml" "$WORK/off-hosted.yaml"; do
   assert_not_contains "$rendered" "rediss://"
   assert_contains "$rendered" "containerPort: 6379"
   assert_contains "$rendered" "redis://marula-redis:6379/0"
+  assert_contains "$rendered" "mountPath: /data"
+  assert_contains "$rendered" "name: marula-redis-data"
+  assert_contains "$rendered" "claimName: marula-redis-data"
+  assert_contains "$rendered" "accessModes: [\"ReadWriteOncePod\"]"
+  assert_contains "$rendered" "name: INTERNAL_API_URL"
+  assert_contains "$rendered" "key: MARULA_RESTORE_KEY"
 done
 if grep -Fq "sslmode=verify-full" "$WORK/off-default.yaml"; then
   fail "TLS-off default render appended Postgres TLS parameters"
@@ -111,6 +134,15 @@ assert_contains "$WORK/postgres.yaml" "ssl_key_file=/etc/marula/tls/postgres.key
 assert_contains "$WORK/postgres.yaml" "ssl_min_protocol_version=TLSv1.3"
 assert_contains "$WORK/postgres.yaml" "ssl_groups=X25519MLKEM768:X25519:prime256v1"
 assert_contains "$WORK/postgres.yaml" "hba_file=/etc/marula/tls/pg_hba.conf"
+assert_contains "$WORK/postgres.yaml" "restartPolicy: Always"
+assert_contains "$WORK/postgres.yaml" "startupProbe:"
+assert_probe_contains "$WORK/postgres.yaml" "startupProbe" "failureThreshold: 60"
+assert_probe_contains "$WORK/postgres.yaml" "startupProbe" "[ \"\$rc\" -eq 0 ] || [ \"\$rc\" -eq 1 ]"
+assert_contains "$WORK/postgres.yaml" "livenessProbe:"
+assert_probe_contains "$WORK/postgres.yaml" "livenessProbe" "failureThreshold: 6"
+assert_probe_contains "$WORK/postgres.yaml" "livenessProbe" "[ \"\$rc\" -eq 0 ] || [ \"\$rc\" -eq 1 ]"
+assert_contains "$WORK/postgres.yaml" 'pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+assert_contains "$WORK/postgres.yaml" "\"-h\", \"127.0.0.1\", \"-p\", \"5432\""
 assert_contains "$WORK/postgres.yaml" "pg_uid=\"\$(id -u postgres)\""
 assert_contains "$WORK/postgres.yaml" "install -m 0600 -o \"\$pg_uid\" -g \"\$pg_gid\" /tls-src/postgres.key /etc/marula/tls/postgres.key"
 assert_contains "$WORK/postgres.yaml" "path: postgres.key"
@@ -132,6 +164,9 @@ assert_contains "$WORK/redis.yaml" "valkey-cli\", \"--tls\", \"--cacert\", \"/et
 assert_contains "$WORK/redis.yaml" "command: [\"valkey-server\"]"
 assert_contains "$WORK/redis.yaml" "args: [\"/etc/marula/valkey-tls.conf\"]"
 assert_contains "$WORK/redis.yaml" "containerPort: 6380"
+assert_contains "$WORK/redis.yaml" "mountPath: /data"
+assert_contains "$WORK/redis.yaml" "claimName: marula-redis-data"
+assert_contains "$WORK/redis.yaml" "type: Recreate"
 assert_contains "$WORK/redis.yaml" "install -m 0600 /tls-src/redis.key /etc/marula/tls/redis.key"
 assert_contains "$WORK/redis.yaml" "path: redis.key"
 assert_not_contains "$WORK/redis.yaml" "postgres.key"
@@ -178,6 +213,9 @@ for component in core-api worker; do
 done
 assert_contains "$WORK/core-api.yaml" "postgres://marula_app:\$(POSTGRES_APP_PASSWORD)@marula-postgres:5432/tenant_acme?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
 assert_contains "$WORK/worker.yaml" "postgres://tenant_acme:\$(POSTGRES_OWNER_PASSWORD)@marula-postgres:5432/tenant_acme?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+assert_contains "$WORK/worker.yaml" "name: CORE_API_URL"
+assert_contains "$WORK/worker.yaml" "name: INTERNAL_API_URL"
+assert_contains "$WORK/worker.yaml" "failureThreshold: 150"
 
 extract_doc "$WORK/on.yaml" Job marula-migrate "$WORK/migrate.yaml"
 assert_contains "$WORK/migrate.yaml" "marula.io/tls-revision: \"2\""
@@ -222,6 +260,25 @@ assert_contains "$WORK/external.yaml" "name: tls-ca"
 assert_not_contains "$WORK/external.yaml" "kind: StatefulSet"
 assert_not_contains "$WORK/external.yaml" "name: marula-redis-tls"
 echo "   external URLs render unchanged with the CA still mounted"
+
+render_hosted "${TLS_ARGS[@]}" \
+  --set 'worker.extraEnv[0].name=INTERNAL_API_URL' \
+  --set-string 'worker.extraEnv[0].value=https://core-api.internal.example' \
+  --set 'worker.extraEnv[1].name=CORE_API_URL' \
+  --set-string 'worker.extraEnv[1].value=https://core-api.internal.example' >"$WORK/worker-env.yaml"
+extract_doc "$WORK/worker-env.yaml" Deployment marula-worker "$WORK/worker-env-worker.yaml"
+for variable in INTERNAL_API_URL CORE_API_URL; do
+  occurrences=$(awk -v name="$variable" '
+    $0 ~ "^[[:space:]]*- name: " name "[[:space:]]*$" { count++ }
+    END { print count + 0 }
+  ' "$WORK/worker-env-worker.yaml")
+  if [ "$occurrences" -ne 1 ]; then
+    fail "expected one $variable env entry, found $occurrences"
+  fi
+done
+assert_contains "$WORK/worker-env-worker.yaml" "value: https://core-api.internal.example"
+assert_not_contains "$WORK/worker-env-worker.yaml" "http://marula-core-api:"
+echo "   worker.extraEnv replaces, not duplicates, the two API URL defaults"
 
 echo "== 4. refusal gates"
 expect_refusal() {

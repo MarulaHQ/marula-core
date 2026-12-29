@@ -137,10 +137,19 @@ fn batches_per_pass(policy: &ReindexPolicy) -> i64 {
     (policy.batch / core_db::search::EMBEDDING_BATCH).max(1)
 }
 
+/// How long one pass waits before the next is attempted, including a pass
+/// whose HTTP call failed. Never shorter than the loop's retry delay: a
+/// failed call still used the database and must not be allowed to spin.
+fn pass_pause(policy: &ReindexPolicy) -> Duration {
+    policy.pace().max(EMBEDDING_REINDEX_RETRY)
+}
+
 /// One tick: queue what is missing, then work what is due.
 ///
-/// `now_hour` is the UTC hour, injected so a test can place the sweep inside or
-/// outside the window without waiting for the clock.
+/// `now_hour` is the UTC hour at tick entry, injected so a test can place the
+/// sweep inside or outside the window without waiting for the clock. Every
+/// later pass rechecks the window against the current UTC hour, so a pass
+/// after `pause_after_pass` cannot cross out of the configured window.
 pub async fn sweep_once(
     pool: &PgPool,
     policy: &ReindexPolicy,
@@ -175,7 +184,23 @@ pub async fn sweep_once(
         u64::try_from(core_db::embedding_space::runs_pending(pool).await?).unwrap_or(u64::MAX),
     );
 
-    for _ in 0..RUNS_PER_TICK {
+    // Every attempt, including one whose HTTP call failed before doing any
+    // work, pays both the rate pace and the retry delay. The error branch
+    // below `continue`s, so relying only on the sleep at the bottom of the
+    // loop turned a refused core-api URL into a tight database retry storm —
+    // the worker spent its first minute hammering Postgres instead of pacing
+    // the sweep (issue #303).
+    let pause_after_pass = pass_pause(policy);
+
+    for pass_index in 0..RUNS_PER_TICK {
+        let hour = if pass_index == 0 {
+            now_hour
+        } else {
+            u8::try_from(chrono::Utc::now().hour()).unwrap_or(0)
+        };
+        if !policy.allows_hour(hour) {
+            break;
+        }
         let Some(run) = core_db::embedding_space::next_run(pool).await? else {
             break;
         };
@@ -211,8 +236,13 @@ pub async fn sweep_once(
                 let mut conn = pool.acquire().await?;
                 core_db::embedding_space::note_error(&mut conn, run.id, &error.to_string()).await?;
                 tracing::warn!(org_id = %run.org_id, %error, "re-index pass failed; will retry");
+                // Return the connection to the pool before sleeping: the
+                // pause is seconds to tens of seconds, and holding the
+                // connection would starve the other loops.
+                drop(conn);
                 report.runs += 1;
                 report.idle = false;
+                tokio::time::sleep(pause_after_pass).await;
                 continue;
             }
         };
@@ -265,7 +295,7 @@ pub async fn sweep_once(
         // The rate limit. Every pass pays it, including the last of a tick: the
         // next tick starts immediately, so the pause is what keeps the whole job
         // under `rows_per_min` rather than only the call itself.
-        tokio::time::sleep(policy.pace()).await;
+        tokio::time::sleep(pause_after_pass).await;
     }
     Ok(report)
 }
@@ -382,7 +412,25 @@ mod tests {
         let policy = policy(&[("MARULA_EMBEDDING_REINDEX_WINDOW", "22-06")]);
         assert!(policy.allows_hour(23));
         assert!(policy.allows_hour(5));
+        assert!(!policy.allows_hour(6), "the close hour is excluded");
         assert!(!policy.allows_hour(12));
+    }
+
+    #[test]
+    fn a_pass_never_repeats_faster_than_the_retry_delay() {
+        let default = ReindexPolicy::default();
+        assert_eq!(pass_pause(&default), default.pace());
+
+        let burst = ReindexPolicy {
+            batch: 1,
+            rows_per_min: u32::MAX,
+            ..ReindexPolicy::default()
+        };
+        assert_eq!(
+            pass_pause(&burst),
+            EMBEDDING_REINDEX_RETRY,
+            "a zero/rounded-down pace must still bound a failing pass's retry loop"
+        );
     }
 
     /// A pass that reports a dark leg must leave the run alive, so the operator

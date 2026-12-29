@@ -469,6 +469,18 @@ run_once() {
     mkdir -p "${PGDUMPS_DIR:-/pgdumps}"
     log "pg_dump nightly"
     _dump="${PGDUMPS_DIR:-/pgdumps}/marula_$(date -u +%Y%m%d).dump"
+    # Record the recovery point from the database clock at the start of the
+    # dump. A Postgres restore does not roll back the retained Valkey stream;
+    # the worker uses this value (via marula:restore:cutoff) to remove only
+    # stream entries newer than the restored database. The dump transaction's
+    # snapshot can begin a moment after this reading, so the worker also keeps
+    # any newer entry whose outbox row is present in the restored database.
+    _created_at=""
+    if ! _created_at=$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" \
+      -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" \
+      2>/dev/null); then
+      _created_at=""
+    fi
     # Dump to a staging name and rename on success: a half-written archive must
     # never sit at the name the drill picks as "the newest backup".
     if pg_dump -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" \
@@ -476,6 +488,21 @@ run_once() {
       # `set -e` would abort the whole runner on a failed rename, and the loop
       # is what keeps the schedule; a failed layer is recorded instead.
       if mv "$_dump.partial" "$_dump"; then
+        # Replacing today's dump invalidates its previous recovery-point
+        # sidecar. Remove the old one before writing the new value so a failed
+        # clock read cannot leave last pass's timestamp beside this archive.
+        rm -f "$_dump.created_at" "$_dump.created_at.partial"
+        if [ -n "$_created_at" ]; then
+          if printf '%s\n' "$_created_at" > "$_dump.created_at.partial" \
+            && mv "$_dump.created_at.partial" "$_dump.created_at"; then
+            log "recovery point recorded: $_created_at"
+          else
+            rm -f "$_dump.created_at.partial"
+            log "WARNING: could not write $_dump.created_at; record the dump start time yourself for stream reconciliation"
+          fi
+        else
+          log "WARNING: could not read the database clock for $_dump.created_at; record the dump start time yourself for stream reconciliation"
+        fi
         # Checksum first: it reads the bytes that will be restored, and
         # pg_restore --list cannot see a truncated tail the way a digest can.
         if ! write_checksum "$_dump"; then failed=1; fi

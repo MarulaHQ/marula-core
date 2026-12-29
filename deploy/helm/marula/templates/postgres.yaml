@@ -80,6 +80,11 @@ spec:
         marula.io/tls-revision: {{ .Values.tls.revision | quote }}
       {{- end }}
     spec:
+      # StatefulSet pods keep restartPolicy Always; an external kill (for
+      # example an OOM kill, exit 137) is recorded in the pod's
+      # lastState.terminated.reason as OOMKilled while the startup probe below
+      # gives crash recovery room before liveness can act.
+      restartPolicy: Always
       # Postgres exemption (see container comment below): the official
       # entrypoint must init as root, so no runAsUser/fsGroup here and
       # runAsNonRoot is intentionally NOT set for this pod.
@@ -198,11 +203,44 @@ spec:
               mountPath: /etc/marula/tls
               readOnly: true
             {{- end }}
+          # Readiness requires connections to be accepted (exit 0). Startup and
+          # liveness also accept exit 1 ("rejecting connections"), which is what
+          # a running server reports while recovering from a crash, so recovery
+          # is never interrupted by a restart. The probe reads the container's
+          # POSTGRES_USER / POSTGRES_DB environment instead of interpolating
+          # configurable names into shell source.
+          # `kubectl describe pod` keeps the last OOMKilled / exit 137
+          # termination reason visible to the operator.
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+                  rc=$?
+                  [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+                  rc=$?
+                  [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 3
           resources: {{- toYaml (default .Values.resources .Values.postgresql.resources) | nindent 12 }}
       {{- if .Values.tls.enabled }}
       volumes:

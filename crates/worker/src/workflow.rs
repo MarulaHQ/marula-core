@@ -60,7 +60,7 @@ use serde_json::{json, Value};
 use sqlx::{Connection, PgPool};
 use tokio::sync::watch;
 
-const CONSUMER_GROUP: &str = "workflows";
+pub(crate) const CONSUMER_GROUP: &str = "workflows";
 const COUNT: usize = 50;
 const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 

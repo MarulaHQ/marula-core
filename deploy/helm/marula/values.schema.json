@@ -125,6 +125,9 @@
         "internalToken": {
           "type": "string"
         },
+        "restoreKey": {
+          "type": "string"
+        },
         "jwtEddsaPrivateKey": {
           "type": "string"
         },
@@ -373,6 +376,18 @@
                   "number"
                 ]
               }
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "className": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string"
             }
           }
         },

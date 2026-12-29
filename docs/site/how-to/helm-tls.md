@@ -17,6 +17,30 @@ installer and compose stack: one internal root CA, one leaf per service, a
 TLS is off by default. An install that does not set `tls.enabled` renders the
 same plaintext Postgres, Valkey and URLs it rendered before.
 
+The switch covers the in-chart Postgres and Valkey links. The worker's requests
+to core-api remain plaintext inside the cluster: the chart sets both
+`CORE_API_URL` (used by the email loop, which sends `EMAIL_INTERNAL_TOKEN`) and
+`INTERNAL_API_URL` (used by machine calls, which send `MARULA_INTERNAL_TOKEN`)
+to `http://<fullname>-core-api:<port>`. Core-api checks the tokens; that check
+does not protect them in transit. On a network that is not trusted, put both
+URLs behind a service mesh or a TLS-terminating proxy and override both through
+`worker.extraEnv`. When `extraEnv` names `CORE_API_URL` or `INTERNAL_API_URL`,
+the chart omits its own entry for that name, so the rendered pod carries one
+value per variable:
+
+```yaml
+worker:
+  extraEnv:
+    - name: CORE_API_URL
+      value: https://core-api.internal.example
+    - name: INTERNAL_API_URL
+      value: https://core-api.internal.example
+```
+
+Protect the proxy-to-core-api leg as well (TLS, mesh, or a loopback-only proxy
+on the core-api pod): the proxy forwards the same tokens and request bodies.
+The chart does not deploy an HTTP terminator for these calls.
+
 ## What the Secret must carry
 
 Create one Kubernetes Secret in the release namespace. The default key names

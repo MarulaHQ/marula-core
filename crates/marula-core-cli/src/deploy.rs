@@ -1218,6 +1218,16 @@ fn params() -> Vec<Param> {
         )
         .consequence("The bearer the worker presents on the /api/internal surface. It has to match on both sides. A mismatch turns every worker call into a 401 that reads as a broken automation.")
         .rationale("No default at all, because a published bearer token is a published machine surface."),
+        param(
+            "MARULA_RESTORE_KEY",
+            "secrets",
+            Secret,
+            None,
+            true,
+            "Dedicated HMAC key for signed restore markers (marula:restore:cutoff). Unset accepts no restore marker.",
+        )
+        .consequence("Signs the stream recovery point for a Postgres restore. Without it the worker ignores restore markers, so a restore cannot remove post-backup stream entries.")
+        .rationale("Unset by default. Restore reconciliation is destructive, so it takes a dedicated credential instead of an existing machine bearer."),
         requires(
             "EMAIL_INTERNAL_TOKEN",
             "secrets",
@@ -1809,9 +1819,9 @@ fn params() -> Vec<Param> {
             String,
             Some("all"),
             false,
-            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated.",
+            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps and must be used alone.",
         )
-        .consequence("Which loop groups this worker runs. Splitting them lets one process take the live path while another grinds through housekeeping.")
+        .consequence("Which loop groups this worker runs. Splitting them lets one process take the live path while another grinds through housekeeping, and drain pauses background producers for a cutover.")
         .rationale("all means one worker runs everything, which is the shipped compose shape and the simplest thing to watch."),
         param(
             "CORE_API_URL",
@@ -1829,10 +1839,10 @@ fn params() -> Vec<Param> {
             Url,
             Some("http://127.0.0.1:8080"),
             false,
-            "core-api base URL for the machine effect calls.",
+            "core-api base URL for the machine effect calls; unset falls back to CORE_API_URL.",
         )
-        .consequence("The API base the machine effect calls use. It has to be reachable from the worker's network namespace, which localhost is not in compose.")
-        .rationale("127.0.0.1:8080 is the dev default because a worker on the same host is the common laptop case."),
+        .consequence("The API base the machine effect calls use. It has to be reachable from the worker's network namespace, which localhost is not in compose or a chart pod.")
+        .rationale("Unset falls back to CORE_API_URL before using 127.0.0.1:8080, the dev default because a worker on the same host is the common laptop case."),
         param(
             "WORKER_INTERNAL_URL",
             "topology",
@@ -3807,7 +3817,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 190);
+        assert_eq!(params.len(), 191);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();

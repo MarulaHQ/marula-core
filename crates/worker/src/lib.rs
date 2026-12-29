@@ -51,6 +51,7 @@ pub mod project_billing;
 pub mod queue_runner;
 pub mod reconcile;
 pub mod reconnect;
+pub mod restore_stream;
 pub mod retrieval_watch;
 pub mod rotation_sweep;
 pub mod run_retention_sweep;
@@ -114,6 +115,143 @@ fn report_loop_exit(shutdown: &watch::Receiver<bool>, label: &str) {
         tracing::info!(loop_ = label, "loop stopped on shutdown");
     } else {
         tracing::error!(loop_ = label, "loop exited; reporting unhealthy");
+    }
+}
+
+/// The consumer groups this process will own, in the same conditions the
+/// spawns below use. `ensure_groups` runs this list before the relay can
+/// publish a first entry, so no loop can create its group at `$` after those
+/// entries already passed the tail.
+fn consumer_groups_for(config: &config::WorkerConfig) -> Vec<&'static str> {
+    let mut groups = Vec::new();
+    if !config.roles.realtime() {
+        return groups;
+    }
+    groups.push(notifier::CONSUMER_GROUP);
+    if config.internal_token.is_some() {
+        groups.push(search_indexer::CONSUMER_GROUP);
+    }
+    groups.push(automations::CONSUMER_GROUP);
+    groups.push(csat::CONSUMER_GROUP);
+    groups.push(project_billing::CONSUMER_GROUP);
+    groups.push(webhook_out::CONSUMER_GROUP);
+    groups.push(workflow::CONSUMER_GROUP);
+    if config.decision_bot_user_id.is_some() {
+        groups.push(decision::CONSUMER_GROUP);
+    }
+    groups
+}
+
+/// Awaits one startup attempt while observing shutdown. `None` means shutdown
+/// was requested before or during the attempt, including when the attempt
+/// finished after the flag flipped.
+async fn during_shutdown<T>(
+    shutdown: &mut watch::Receiver<bool>,
+    attempt: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let attempt = std::pin::pin!(attempt);
+    tokio::select! {
+        _ = shutdown.changed() => None,
+        result = attempt => {
+            if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                None
+            } else {
+                Some(result)
+            }
+        }
+    }
+}
+
+/// Retries `restore_stream::reconcile_if_requested` until it succeeds or
+/// shutdown fires. Keeping the retry here lets an embedded all-in-one worker
+/// recover after a transient Valkey/Postgres failure instead of exiting its
+/// task while core-api keeps serving without background work. A marker whose
+/// signature verified but whose timestamp is malformed is an operator error:
+/// return it immediately so startup stops with an explicit fix-or-delete path
+/// instead of retrying forever or silently skipping the restore.
+async fn wait_for_restore_reconcile(
+    pool: &sqlx::PgPool,
+    redis_url: &str,
+    retention_days: u64,
+    restore_key: Option<&str>,
+    mut shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<bool> {
+    let mut backoff = reconnect::Reconnect::relay();
+    loop {
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+            return Ok(false);
+        }
+        let attempt = during_shutdown(
+            &mut shutdown,
+            restore_stream::reconcile_if_requested(pool, redis_url, retention_days, restore_key),
+        )
+        .await;
+        match attempt {
+            None => return Ok(false),
+            Some(Ok(_)) => return Ok(true),
+            Some(Err(error)) => {
+                if error
+                    .downcast_ref::<restore_stream::RestoreMarkerError>()
+                    .is_some()
+                {
+                    return Err(error);
+                }
+                tracing::error!(
+                    %error,
+                    "restore stream reconciliation failed; retrying before startup"
+                );
+                if during_shutdown(&mut shutdown, tokio::time::sleep(backoff.next_delay()))
+                    .await
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}
+
+/// Retries consumer-group pre-creation until every group exists or shutdown
+/// fires. The relay must not publish before the groups exist, and bounded
+/// backoff lets both the standalone and all-in-one hosts recover when Valkey
+/// rejects `XGROUP` temporarily (for example while a replica is read-only).
+async fn wait_for_consumer_groups(
+    redis_url: &str,
+    groups: &[&'static str],
+    mut shutdown: watch::Receiver<bool>,
+) -> bool {
+    if groups.is_empty() {
+        return true;
+    }
+    let mut backoff = reconnect::Reconnect::relay();
+    loop {
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+            return false;
+        }
+        let attempt =
+            during_shutdown(&mut shutdown, consumer::ensure_groups(redis_url, groups)).await;
+        match attempt {
+            None => return false,
+            Some(Ok(())) => {
+                tracing::info!(
+                    groups = groups.len(),
+                    "consumer groups ready before relay start"
+                );
+                return true;
+            }
+            Some(Err(error)) => {
+                tracing::error!(
+                    %error,
+                    "consumer group pre-creation failed; retrying before relay start"
+                );
+                if during_shutdown(&mut shutdown, tokio::time::sleep(backoff.next_delay()))
+                    .await
+                    .is_none()
+                {
+                    return false;
+                }
+            }
+        }
     }
 }
 
@@ -228,6 +366,21 @@ pub async fn run(
             "event stream bound resolved"
         );
 
+        // Reconcile a restored database with the retained stream BEFORE
+        // trimming applies the stream bound: trimming first could discard
+        // valid pre-recovery entries that reconciliation must preserve.
+        if !wait_for_restore_reconcile(
+            &pool,
+            &config.redis_url,
+            config.outbox_retention.retention_days,
+            config.restore_key.as_deref(),
+            shutdown.clone(),
+        )
+        .await?
+        {
+            return Ok(());
+        }
+
         // Clear any backlog a previous unbounded build left in the stream, in
         // bounded chunks, BEFORE the relay starts writing: the first XADD
         // would otherwise carry the whole trim itself and block Valkey for its
@@ -298,6 +451,15 @@ pub async fn run(
     }
 
     let relay_alive = Arc::new(AtomicBool::new(true));
+    // Create every stream group at the tail before the relay can publish the
+    // first entry. A loop that created its own group after a relay write would
+    // start at `$` and skip that entry permanently. Retrying with backoff keeps
+    // an all-in-one host's embedded worker alive through a transient Valkey
+    // outage instead of leaving the API serving without background work.
+    let consumer_groups = consumer_groups_for(&config);
+    if !wait_for_consumer_groups(&config.redis_url, &consumer_groups, shutdown.clone()).await {
+        return Ok(());
+    }
     // One direct LISTEN connection for the realtime loops that use wakeups:
     // `marula_events` wakes the outbox relay and `marula_jobs` wakes the job
     // queue. A direct connection on purpose: a LISTEN is session state, and a
@@ -305,9 +467,8 @@ pub async fn run(
     let relay_wakeup = config
         .relay_wakeup
         .then(|| Arc::new(tokio::sync::Notify::new()));
-    let queue_wakeup = config
-        .queue_wakeup
-        .then(|| Arc::new(tokio::sync::Notify::new()));
+    let queue_wakeup =
+        (config.queue_wakeup && config.roles.queue()).then(|| Arc::new(tokio::sync::Notify::new()));
     if config.roles.realtime() && (relay_wakeup.is_some() || queue_wakeup.is_some()) {
         let mut channels: Vec<(&'static str, Arc<tokio::sync::Notify>)> = Vec::new();
         if let Some(wakeup) = &relay_wakeup {
@@ -479,7 +640,7 @@ pub async fn run(
     // core-api's internal machine surface (plus signed webhook delivery).
     let queue_alive = Arc::new(AtomicBool::new(true));
     let counters = Arc::new(queue_runner::QueueCounters::default());
-    if config.roles.realtime() {
+    if config.roles.queue() {
         let effect_api = effects::ReqwestEffectApi::new(
             config.internal_api_url.clone(),
             config.internal_token.clone(),
@@ -568,6 +729,7 @@ pub async fn run(
         let csat_config = csat::CsatLoopConfig {
             core_api_url: config.internal_api_url.clone(),
             internal_token: config.internal_token.clone(),
+            deferred_sweep: !config.roles.drain(),
         };
         let shutdown = shutdown.clone();
         let seen = shutdown.clone();
@@ -983,4 +1145,87 @@ pub async fn run(
         _ = &mut drain => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn config_with(vars: &[(&str, &str)]) -> config::WorkerConfig {
+        let vars: HashMap<&str, String> = vars
+            .iter()
+            .map(|(key, value)| (*key, (*value).to_string()))
+            .collect();
+        config::WorkerConfig::from_lookup(|key| vars.get(key).cloned())
+    }
+
+    #[test]
+    fn consumer_groups_match_the_realtime_spawns() {
+        assert!(
+            consumer_groups_for(&config_with(&[("WORKER_ROLES", "housekeeping")])).is_empty(),
+            "housekeeping runs no stream consumers"
+        );
+
+        let plain = consumer_groups_for(&config_with(&[]));
+        assert_eq!(plain.len(), 6);
+        assert_eq!(
+            consumer_groups_for(&config_with(&[("WORKER_ROLES", "drain")])).len(),
+            6,
+            "drain mode still pre-creates every relay consumer group"
+        );
+        assert!(plain.contains(&notifier::CONSUMER_GROUP));
+        assert!(!plain.contains(&search_indexer::CONSUMER_GROUP));
+        assert!(!plain.contains(&decision::CONSUMER_GROUP));
+        assert!(plain.contains(&automations::CONSUMER_GROUP));
+        assert!(plain.contains(&csat::CONSUMER_GROUP));
+        assert!(plain.contains(&project_billing::CONSUMER_GROUP));
+        assert!(plain.contains(&webhook_out::CONSUMER_GROUP));
+        assert!(plain.contains(&workflow::CONSUMER_GROUP));
+
+        let full = consumer_groups_for(&config_with(&[
+            ("MARULA_INTERNAL_TOKEN", "token"),
+            (
+                "MARULA_DECISION_BOT_USER_ID",
+                "6d657269-6469-616e-0000-000000000001",
+            ),
+        ]));
+        assert_eq!(full.len(), 8);
+        assert!(full.contains(&search_indexer::CONSUMER_GROUP));
+        assert!(full.contains(&decision::CONSUMER_GROUP));
+    }
+
+    #[tokio::test]
+    async fn startup_gates_return_immediately_for_an_empty_list_or_pending_shutdown(
+    ) -> Result<(), sqlx::Error> {
+        let (_tx, shutdown) = watch::channel(false);
+        assert!(wait_for_consumer_groups("redis://127.0.0.1:1", &[], shutdown).await);
+
+        let (_tx, shutdown) = watch::channel(true);
+        assert!(!wait_for_consumer_groups("redis://127.0.0.1:1", &["notifier"], shutdown).await);
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")?;
+        let (_tx, shutdown) = watch::channel(true);
+        assert_eq!(
+            wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, None, shutdown)
+                .await
+                .ok(),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_gate_observes_shutdown_during_an_unfinished_attempt() {
+        let (tx, mut shutdown) = watch::channel(false);
+        let gate = tokio::spawn(async move {
+            during_shutdown(&mut shutdown, std::future::pending::<()>())
+                .await
+                .is_some()
+        });
+        tokio::task::yield_now().await;
+        let _ = tx.send(true);
+        assert!(matches!(gate.await, Ok(false)));
+    }
 }

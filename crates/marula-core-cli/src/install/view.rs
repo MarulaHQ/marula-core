@@ -1632,6 +1632,37 @@ mod tests {
     }
 
     #[test]
+    fn the_restore_key_is_masked_in_the_preview_and_the_dry_run() -> Result<(), String> {
+        let session = session();
+        let restore_key = "restore-key-distinct-from-every-other-credential";
+        let mut overrides = BTreeMap::new();
+        overrides.insert("MARULA_RESTORE_KEY".to_string(), restore_key.to_string());
+        let plan = session.plan("all-in-one", &overrides)?;
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "MARULA_RESTORE_KEY")
+            .ok_or_else(|| "the restore key is in the preview".to_string())?;
+        assert!(row.secret, "the restore key must be classified as secret");
+        assert_eq!(row.value, MASK);
+        assert!(
+            !plan.raw.contains(restore_key),
+            "the dry-run text leaked the restore key"
+        );
+        assert!(
+            plan.raw.contains("MARULA_RESTORE_KEY=****"),
+            "the dry-run text must mask the restore key"
+        );
+        let wire = serde_json::to_string(&plan).map_err(|error| error.to_string())?;
+        assert!(
+            !wire.contains(restore_key),
+            "the preview wire leaked the restore key"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
+        Ok(())
+    }
+
+    #[test]
     fn a_carried_mirror_image_is_labelled_kept() {
         let session = session();
         std::fs::write(
