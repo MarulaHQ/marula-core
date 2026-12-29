@@ -88,7 +88,7 @@ jobs:
           last=$(printf '%s\n' "$uploads" | tail -n 1)
           case "$first" in *"marula_0.9.0_amd64.deb"*) ;; *) echo "::error::package payload must upload before metadata"; exit 1 ;; esac
           case "$last" in *"InRelease"*) ;; *) echo "::error::InRelease must upload last"; exit 1 ;; esac
-          printf '%s\n' "$plan" | grep -q '^would delete marula-test/dists/stable/InRelease.pq.asc ' ||
+          printf '%s\n' "$plan" | grep -q '^would delete dists/stable/InRelease.pq.asc ' ||
             { echo "::error::obsolete PQ sidecars must be deleted on classical-only uploads"; exit 1; }
 
   homebrew:
