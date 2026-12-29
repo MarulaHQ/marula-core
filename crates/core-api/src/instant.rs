@@ -287,8 +287,8 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
 
     // The key row exists: wait on its row lock so an in-flight first
     // request finishes committing, then judge by its stored fingerprint.
-    let existing: Option<(String, String, Option<Value>)> = sqlx::query_as(
-        "SELECT entity, request_hash, response FROM idempotency_keys \
+    let existing: Option<(String, Option<Uuid>, String, Option<Value>)> = sqlx::query_as(
+        "SELECT entity, entity_id, request_hash, response FROM idempotency_keys \
          WHERE org_id = $1 AND key = $2 FOR UPDATE",
     )
     .bind(ctx.org_id)
@@ -296,8 +296,8 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
     .fetch_optional(&mut *ctx.tx)
     .await?;
     match existing {
-        Some((entity, request_hash, response)) => {
-            if entity != spec.entity || request_hash != hash {
+        Some((entity, entity_id, request_hash, response)) => {
+            if entity != spec.entity || entity_id != spec.entity_id || request_hash != hash {
                 return Err(ApiError::IdempotencyKeyReused);
             }
             match response {

@@ -339,11 +339,39 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         Method::POST,
         &format!("/api/v1/clients/{client_id}/lifecycle"),
         Some(&owner),
-        Some(churn_body),
+        Some(churn_body.clone()),
     )
     .await;
     assert_eq!(replay.status(), 200, "idempotent replay");
     assert_eq!(body_json(replay).await["lifecycle_state"], json!("churned"));
+    // The same key and body cannot replay client A's snapshot against B.
+    let other_client = create_client(&app, &owner, "Other Lifecycle Client", &started).await;
+    let other_id = other_client["id"].as_str().expect("other client id");
+    let cross_replay = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/clients/{other_id}/lifecycle"),
+        Some(&owner),
+        Some(churn_body),
+    )
+    .await;
+    assert_eq!(
+        cross_replay.status(),
+        409,
+        "a replay key is bound to the client it wrote"
+    );
+    let other_history = body_json(
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/clients/{other_id}/lifecycle"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(other_history["state"], json!("active"));
     let churn_events: i64 = sqlx::query_scalar!(
         "SELECT count(*) AS \"n!\" FROM client_lifecycle_events \
          WHERE org_id = $1 AND client_id = $2 AND state = 'churned'",

@@ -14,7 +14,7 @@ changes. This page defines the explicit facts Marula keeps instead, what they
 measure from, and how the pre-upgrade cutover is handled.
 
 The read shapes are documented in
-[the read-model catalog](../../reference/read-model.md): `ops.v1_client_lifecycle`,
+[the read-model catalog](../reference/read-model.md): `ops.v1_client_lifecycle`,
 `ops.v1_client_lifecycle_events`, `ops.v1_contract_revenue_versions`,
 `ops.v1_contract_revenue_movements`, and `ops.v1_contract_revenue_coverage`.
 
@@ -97,12 +97,13 @@ recurring amount, the status, the billing frequency, the currency, the
 contract's effective window, the client attribution, or a per-unit price or
 quantity. Edits such as the contract name, notes, purchase-order number or
 rate cards change no MRR fact and append nothing. Moving a contract to another
-client appends an `other` version so historical revenue stays attributed to the
-right client, and changing the contract type between recurring-revenue types
-also appends an `other` version so the fact's type stays current. For a
-per-unit contract the computed unit quantity is part of the fact, so an update
-that recomputes a different quantity appends a version even when the contract
-fields are unchanged.
+client or changing the contract type between recurring-revenue types appends a
+version so historical revenue stays attributed and the fact's type stays
+current; when that edit changes nothing else, its movement is `other`. If the
+same edit also changes the included monthly amount, the classifier labels it
+`expansion` or `contraction`. For a per-unit contract the computed unit
+quantity is part of the fact, so an update that recomputes a different
+quantity appends a version even when the contract fields are unchanged.
 
 Each new version is classified against the previous version of the same
 contract, ordered by version number (which handles several edits on the same
@@ -110,13 +111,13 @@ day):
 
 | Movement | When it applies |
 |---|---|
-| `new` | The first included version of a contract, including a draft becoming active for the first time, or a non-MRR contract entering MRR. |
+| `new` | The first included version of a contract, including a draft becoming active for the first time, or a non-MRR contract entering MRR for the first time. |
 | `expansion` | Both versions are included and the monthly amount increased in the same currency. |
 | `contraction` | Both versions are included and the monthly amount decreased in the same currency. |
 | `paused` | An included contract becomes a draft (excluded from MRR without ending). |
-| `resumed` | A previously included contract returns to active from a draft, ended, or cancelled state. |
+| `resumed` | A previously included contract returns to active from a draft, ended, or cancelled state, or from a non-MRR type. |
 | `churned` | An included contract leaves MRR through `ended`, `cancelled`, or a type change away from MRR. |
-| `other` | Baseline/opening versions, MRR-neutral fact changes such as a frequency or effective-window change, currency switches, and transitions that do not fit a named movement. |
+| `other` | Baseline/opening versions, changes that leave MRR unchanged (a frequency or term window change, or a move that only changes attribution or contract type), currency switches between included versions, and transitions that do not fit a named movement. |
 
 Backfilled opening versions are recorded as `origin = 'backfill'` with
 `movement = 'other'` and no delta. They establish the cutover baseline and they
@@ -132,11 +133,12 @@ is carried separately as `contract_effective_from` and
 `contract_effective_until`, so reports can tell when a contract was in force
 independently of when Marula recorded the change.
 
-For the fact in force on an as-of date, keep versions recorded on or before
-that date whose carried contract term covers it, and pick the highest
-`version_no` per contract. Movement deltas follow `version_no`. A first live
-version is measured against zero, while a backfilled opening version has no
-delta.
+For the fact in force on an as-of date, first select the highest version
+recorded on or before that date for each contract, then test that selected
+version's carried contract term against the date. Do not filter by term
+before selecting the newest version; an older version would stand in for a
+superseded term. Movement deltas follow `version_no`. A first live version is
+measured against zero, while a backfilled opening version has no delta.
 
 ## Multi-currency and FX
 

@@ -63,22 +63,26 @@ leaves MRR gets a closing version carrying its new non-MRR type.
 
 Live versions are recorded on the UTC date of the write, so a later version
 never carries an earlier effective date; several edits on one day share a date
-and are ordered by `version_no`. The contract's own term is separate: a
-version is in force on an as-of date only when `version_effective_on <= $2`
-and the carried contract window covers that date. Pick the highest
-`version_no` per contract among those rows.
+and are ordered by `version_no`. The contract's own term is separate. First
+select the highest `version_no` per contract recorded on or before the as-of
+date, then test that selected version's contract window against the date. Do
+not filter by term before choosing the newest version: an older version would
+stand in for a superseded term.
 
 ```sql
-SELECT DISTINCT ON (contract_id)
-       contract_id, version_no, version_effective_on, contract_effective_from,
-       contract_effective_until, included, mrr_amount_minor,
-       base_mrr_amount_minor, fx_status
-FROM ops.v1_contract_revenue_versions
-WHERE org_id = $1
-  AND version_effective_on <= $2
-  AND contract_effective_from <= $2
-  AND (contract_effective_until IS NULL OR contract_effective_until >= $2)
-ORDER BY contract_id, version_no DESC;
+WITH latest AS (
+  SELECT DISTINCT ON (contract_id)
+         contract_id, version_no, version_effective_on, contract_effective_from,
+         contract_effective_until, included, mrr_amount_minor,
+         base_mrr_amount_minor, fx_status
+  FROM ops.v1_contract_revenue_versions
+  WHERE org_id = $1 AND version_effective_on <= $2
+  ORDER BY contract_id, version_no DESC
+)
+SELECT *
+FROM latest
+WHERE contract_effective_from <= $2
+  AND (contract_effective_until IS NULL OR contract_effective_until >= $2);
 ```
 
 ## Example

@@ -47,18 +47,20 @@ ordered chain.
 ## Semantics
 
 - `delta_*` is the current MRR minus the previous MRR. Excluded versions count
-  as zero. This means a churn has a negative delta and a pause has a negative
-  delta of the paused amount.
+  as zero. Removing positive included MRR produces a negative delta; removing
+  zero MRR produces zero.
 - Opening backfill rows have NULL deltas and `movement = 'other'`. They are the
   baseline, not new revenue. A first live version has no previous row, so its
   delta is measured against zero: it equals the version's own included MRR,
   and its base delta is that base MRR (NULL when included but unconverted).
-- `delta_mrr_amount_minor` compares only the same currency. A currency switch
-  leaves it NULL and classifies as `other`. `delta_base_mrr_amount_minor` is
-  NULL when either side has no locked base amount or the versions were recorded
-  against different org base currencies (`previous_base_currency <>
-  base_currency`). Never sum a NULL delta as zero when it means unconverted or
-  rebased.
+- `delta_mrr_amount_minor` compares only the same currency, so a currency
+  switch leaves it NULL. Movement classification is separate: a switch between
+  two included versions is `other`, while a switch that also changes inclusion
+  keeps that transition's label (`churned`, `paused`, `new`, or `resumed`).
+  `delta_base_mrr_amount_minor` is NULL when either side has no locked base
+  amount or the versions were recorded against different org base currencies
+  (`previous_base_currency <> base_currency`). Never sum a NULL delta as zero
+  when it means unconverted or rebased.
 - Movements follow `version_no`, the recorded sequence, not effective date.
   For the fact in force on a date, use the as-of selection on
   [`ops.v1_contract_revenue_versions`](v1-contract-revenue-versions.md).

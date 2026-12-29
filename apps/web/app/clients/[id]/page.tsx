@@ -353,6 +353,10 @@ export default function ClientDetailPage() {
         }),
       onApplied: (response) => {
         if (clientIdRef.current !== submitClientId) return;
+        // Invalidate any refreshClient read started before this mutation so
+        // it cannot overwrite the applied snapshot with pre-mutation state.
+        clientRequest.current.seq += 1;
+        clientRequest.current.clientId = submitClientId;
         setClient(response);
       },
     });

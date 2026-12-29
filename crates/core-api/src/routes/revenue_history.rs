@@ -8,7 +8,7 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::org_tx::OrgTx;
-use chrono::{NaiveDate, Utc};
+use chrono::Utc;
 use core_domain::entities::{Contract, ContractRevenueVersion, ContractType};
 use core_domain::events::{types, ContractRevenueChanged};
 use core_domain::revenue::{
@@ -41,9 +41,16 @@ pub(crate) async fn append_contract_revenue_version(
     ctx: &mut OrgTx<'_>,
     contract: &Contract,
     actor_user_id: Uuid,
-    today_utc: NaiveDate,
 ) -> ApiResult<Option<ContractRevenueVersion>> {
     let org_id = ctx.org_id;
+    // Serialize with base-currency changes and capture one recording time
+    // after the lock so the effective date, FX lookup, coverage date and
+    // recorded_at all describe the same committed write.
+    core_db::orgs::lock_base_currency_scope(&mut ctx.tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
+    let recorded_at = Utc::now();
+    let today_utc = recorded_at.date_naive();
     let latest =
         core_db::revenue_history::latest_version(&mut *ctx.tx, org_id, contract.id).await?;
     let current_is_mrr = is_mrr_contract_type(contract.contract_type);
@@ -144,7 +151,7 @@ pub(crate) async fn append_contract_revenue_version(
         fx_rate_used,
         fx_rate_date,
         fx_source,
-        recorded_at: Utc::now(),
+        recorded_at,
         recorded_by: Some(actor_user_id),
     };
     core_db::revenue_history::insert_version(&mut *ctx.tx, &version).await?;

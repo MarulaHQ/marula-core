@@ -87,6 +87,9 @@ pub struct CreateClientRequest {
     pub notes: Option<String>,
     /// Optional lifecycle start date (UTC, not in the future). Defaults to the
     /// UTC creation date; the initial `active` history event records it.
+    /// Absent values are omitted from the canonical fingerprint so retries
+    /// created before this field existed still replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle_started_on: Option<NaiveDate>,
     /// Instant-first autosave parameters (IF1): idempotency key. Absent in
     /// legacy clients — purely additive. (Creates carry no version.)
@@ -258,6 +261,41 @@ pub async fn create(
         )
         .await?
         {
+            // Stored responses from before lifecycle tracking have no
+            // lifecycle fields. Fill them from the current row so an
+            // in-flight create retry still deserializes after the upgrade.
+            let mut stored = stored;
+            if let Some(object) = stored.as_object_mut() {
+                if !object.contains_key("lifecycle_started_on") {
+                    if let Some(client_id) = object
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                    {
+                        let current = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id)
+                            .await
+                            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                        object.insert(
+                            "lifecycle_state".into(),
+                            serde_json::to_value(current.lifecycle_state).unwrap_or(Value::Null),
+                        );
+                        object.insert(
+                            "lifecycle_started_on".into(),
+                            serde_json::to_value(current.lifecycle_started_on)
+                                .unwrap_or(Value::Null),
+                        );
+                        object.insert(
+                            "lifecycle_ended_on".into(),
+                            serde_json::to_value(current.lifecycle_ended_on).unwrap_or(Value::Null),
+                        );
+                        object.insert(
+                            "lifecycle_end_reason".into(),
+                            serde_json::to_value(current.lifecycle_end_reason)
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                }
+            }
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
         let created = core_db::clients::create_client_started(
@@ -345,6 +383,11 @@ pub async fn get_lifecycle(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, client_view_permission())?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+    // Current fields and the event list must describe one committed state.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::from)?;
     core_db::set_org_and_user(
         &mut tx,
         authed.principal.user.org_id,

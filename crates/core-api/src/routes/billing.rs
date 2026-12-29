@@ -570,7 +570,6 @@ pub async fn create(
     // Fail-fast validation before the transaction: a 422 should not need
     // a rollback to be honest.
     let now = chrono::Utc::now();
-    let today_utc = now.date_naive();
     let contract = Contract {
         id: Uuid::now_v7(),
         org_id,
@@ -667,7 +666,7 @@ pub async fn create(
         )
         .await?;
         crate::routes::revenue_history::append_contract_revenue_version(
-            &mut ctx, &contract, user_id, today_utc,
+            &mut ctx, &contract, user_id,
         )
         .await?;
         let detail = ContractDetail {
@@ -793,7 +792,6 @@ pub async fn patch(
 
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
-    let today_utc = chrono::Utc::now().date_naive();
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
@@ -913,7 +911,7 @@ pub async fn patch(
         )
         .await?;
         crate::routes::revenue_history::append_contract_revenue_version(
-            &mut ctx, &updated, user_id, today_utc,
+            &mut ctx, &updated, user_id,
         )
         .await?;
         let change_orders =
