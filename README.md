@@ -40,7 +40,7 @@
   </picture>
 </p>
 
-> **Status:** pre-1.0 (0.6.x), built in the open. [`ROADMAP.md`](ROADMAP.md) says what ships today and what is next; [`CHANGELOG.md`](CHANGELOG.md) records what changed in each release.
+> **Status:** pre-1.0, built in the open. [`ROADMAP.md`](ROADMAP.md) says what ships today and what is next; [`CHANGELOG.md`](CHANGELOG.md) records what changed in each release.
 
 
 ---
@@ -80,17 +80,8 @@ irm https://getmarula.com/install/latest/windows | iex
 
 One line per platform, doing the same work: it downloads the archive for your
 platform, checks the release signature, unpacks it, and opens the installer. You
-need Docker with Compose 2.24 or newer.
-
-For a server, download it to a file first and pass `--dir /srv/marula --apply`; [installing on a
-machine](docs/install.md#one-line) explains more and all the parameters of the install CLI. 
-
-```powershell
-& ([scriptblock]::Create((irm https://getmarula.com/install/latest/windows))) -Version 0.6.2 --dir C:\srv\marula --apply
-```
-
-[Installing on a machine](docs/install.md) covers the rest. NB: Windows installer is untested at this stage - please submit any feedback as an issue. [that
-page](docs/install.md#windows) says exactly what was and was not checked.
+need Docker with Compose 2.24 or newer. For all install options and the Windows
+support note, see [Installing on a machine](docs/install.md).
 
 Working on the code instead?
 
