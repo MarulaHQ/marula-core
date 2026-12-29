@@ -32,7 +32,9 @@ on:
       - "scripts/release/repo-rpm.sh"
       - "scripts/release/sign-repositories.sh"
       - "scripts/release/test-linux-packages.sh"
+      - "scripts/release/test-package-anchors.sh"
       - "scripts/release/test-pq-repos.sh"
+      - "scripts/release/test-sign-repositories.sh"
       - "release-keys/package-*.asc"
       - ".github/workflows/package-managers.yml"
   release:
@@ -287,6 +289,19 @@ jobs:
         with:
           name: linux-packages-x64
           path: repo
+      - name: Validate the committed package anchors
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src:ro" fedora:45 bash -c '
+            set -euo pipefail
+            dnf -q install -y --setopt=install_weak_deps=False gnupg2 sequoia-sq >/dev/null
+            bash /src/scripts/release/test-package-anchors.sh
+          '
+      - name: Exercise sign-repositories.sh with ephemeral anchors
+        run: |
+          set -euo pipefail
+          bash scripts/release/test-sign-repositories.sh \
+            --deb-packages repo/packages/deb --rpm-packages repo/packages/rpm
       - name: Build and verify dual-signed repositories in Fedora 45
         run: |
           set -euo pipefail
