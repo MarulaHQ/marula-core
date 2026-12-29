@@ -117,4 +117,16 @@ bash "$ROOT/scripts/release/repo-rpm.sh" --packages "$WORK/rpm-packages" --out "
 if find "$OUT/apt" "$OUT/rpm" -type f -name '*.pq.asc' -print -quit | grep -q .; then
   die "stale post-quantum sidecars remained after a classical-only rebuild"
 fi
+
+# A failed signing attempt must not leave a target or staged RPM behind.
+FAIL_OUT="$WORK/fail-out"
+mkdir -p "$FAIL_OUT"
+if bash "$ROOT/scripts/release/repo-rpm.sh" --packages "$WORK/rpm-packages" --out "$FAIL_OUT" \
+    --gpg-key "$KEY" --public-key "$WORK/classical.asc" \
+    --pq-key-file "$WORK/pq-private.pgp" --pq-cert "$WORK/classical.asc" >/dev/null 2>&1; then
+  die "repo-rpm accepted a mismatched post-quantum certificate"
+fi
+if find "$FAIL_OUT" -type f \( -name '*.rpm' -o -name '*.partial.*' -o -name '*.pq.asc' \) -print -quit | grep -q .; then
+  die "a failed signing step left a target or staged RPM behind"
+fi
 say "post-quantum repository signing passed"

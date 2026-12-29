@@ -518,6 +518,7 @@ export function obsoletePqSidecars(rels) {
     if (/^[^/]+\/repodata\/repomd\.xml$/.test(rel)) {
       candidates.add(`${rel}.pq.asc`);
     }
+    if (/\.rpm$/.test(rel)) candidates.add(`${rel}.pq.asc`);
     if (rel === "recovery/current.asc") candidates.add("recovery/current.pq.asc");
   }
   return [...candidates].filter((rel) => !present.has(rel)).sort();
@@ -658,12 +659,14 @@ function selfTest() {
     "dists/stable/Release",
     "dists/stable/InRelease",
     "x86_64/repodata/repomd.xml",
+    "x86_64/marula-1.0.0-1.x86_64.rpm",
     "recovery/current.asc",
   ]);
   for (const rel of [
     "dists/stable/Release.pq.asc",
     "dists/stable/InRelease.pq.asc",
     "x86_64/repodata/repomd.xml.pq.asc",
+    "x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc",
     "recovery/current.pq.asc",
   ]) {
     if (!stalled.includes(rel)) fail(`self-test: obsolete PQ sidecar was not selected: ${rel}`);
