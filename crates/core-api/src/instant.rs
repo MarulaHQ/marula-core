@@ -297,7 +297,12 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
     .await?;
     match existing {
         Some((entity, entity_id, request_hash, response)) => {
-            if entity != spec.entity || entity_id != spec.entity_id || request_hash != hash {
+            // A create claims with no known id (record fills entity_id later);
+            // a targeted write must still match the entity it originally wrote.
+            let target_mismatch = spec
+                .entity_id
+                .is_some_and(|expected| entity_id != Some(expected));
+            if entity != spec.entity || target_mismatch || request_hash != hash {
                 return Err(ApiError::IdempotencyKeyReused);
             }
             match response {

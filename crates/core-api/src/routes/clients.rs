@@ -87,9 +87,9 @@ pub struct CreateClientRequest {
     pub notes: Option<String>,
     /// Optional lifecycle start date (UTC, not in the future). Defaults to the
     /// UTC creation date; the initial `active` history event records it.
-    /// Absent values are omitted from the canonical fingerprint so retries
-    /// created before this field existed still replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Absent values stay out of the canonical fingerprint so retries created
+    // before this field existed still replay.
     pub lifecycle_started_on: Option<NaiveDate>,
     /// Instant-first autosave parameters (IF1): idempotency key. Absent in
     /// legacy clients — purely additive. (Creates carry no version.)
@@ -384,6 +384,8 @@ pub async fn get_lifecycle(
     require_permission(&authed.principal, client_view_permission())?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     // Current fields and the event list must describe one committed state.
+    // Runtime SQL: SET TRANSACTION is a utility statement the query macros
+    // cannot prepare; mirrors the ticket read's snapshot lock.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await
