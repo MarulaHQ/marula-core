@@ -13,6 +13,73 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- The ticket list accepts `fields=summary` for lean rows with embedded client and assignee names, and the web ledger uses it, loading faster and omitting the message body and custom-field values unless `include=fields` asks for them. The full default row is deprecated and will change to the summary projection no earlier than version 2.0.
+- The installer's Configure and Repair screens now review the engine's own diff and plan before they write: changed values carry their effect class, Repair shows the doctor first and names drifted files with a restore action, and secrets are never shown.
+- Remove shows the engine's itemized ledger, asks for the typed confirmation on Delete everything, and ends with a copyable receipt of what was removed and kept.
+- Update can review and apply a signed local release from an unpacked directory, showing the plan, doctor result and rollback outcome.
+- The lifecycle commands (`status`, `update`, `repair`, `reconfigure`, `uninstall`) share one human and JSON output grammar, accept `--quiet`, `--verbose` and `--no-color`, preview updates with `--dry-run` or `--plan`, suggest a close lever name on a typo, and document their exit codes and examples in `--help`.
+- Outbound mail can now go through SMTP relays with STARTTLS or implicit TLS. The client verifies the server certificate and hostname against your configured trust bundle and refuses plaintext when the selected mode requires TLS.
+- marula tls status reports internal CA and leaf expiry, CA verification and SAN drift, and the doctor and update plan warn before a leaf expires or drifts.
+- marula tls renew renews due or drifted leaves without replacing the root, from the installer's daily timer or cron entry. marula update reissues due or drifted leaves through the same rotation and does not commit a due CA rollover.
+- marula tls rotate --apply stages a complete leaf generation, reloads or restarts each supported running service (PostgreSQL, PgBouncer and Valkey; pending services such as Garage are skipped), verifies the served certificate fingerprint, and attempts rollback when a service rejects the new leaf, reporting rollback failures; --dry-run names every action first.
+- marula tls ca rotate --stage and --commit roll over the internal root with a dual-trust window, and marula tls backup and restore save and reinstate the CA pair through an encrypted passphrase-protected file.
+- marula update --allow-unfit reports a host below the shape's floors as waived for the update plan and its post-apply doctor check. Every other check still gates the result.
+- The workspace shell loads in one snapshot that reports an ETag, so a later refresh in the same session can revalidate with a 304 instead of downloading the shell state again.
+- Ticket lists read all visible SLA countdowns in one batched request, and the client directory in the workspace snapshot is paginated and bounded while custom fields stay with the page read.
+- Admins can see transport certificate health (CA and leaf expiry, fingerprints, verification, SAN drift, rollover and apply state) in Settings from a redacted host-written snapshot, with a dismissible admin notice that never hides a failure and audited requests that return the host command for each lifecycle action. A scoped service-account API lets a management plane read the same status and request those host operations, refusing actions when an external issuer owns key custody.
+- Fleet deployments can start from a reference certificate configuration with an offline root, a per-cluster online intermediate, short-lived leaves, a staged dual-trust rollover, and an encrypted issuer restore drill.
+- The Helm chart can serve its in-chart Postgres and Valkey over verified TLS from a Kubernetes Secret, with a revision value that rolls the workloads when certificate material renews.
+- Transport TLS certificates now report expiry, validity and verification health as metrics, every internal link can be checked with a verified handshake probe, and certificate issuance, rotation and apply operations leave an append-only audit trail with a revocation and replacement runbook.
+- Removing the installer app or release bundle leaves a Marula instance, its volumes and a running stack alone. scripts/uninstall-installer.sh prints a plan, removes only paths that carry Marula's identifier, and hands an instance purge to marula uninstall --purge.
+- A part drawn from stock can be charged directly to a project without a ticket. The draw appears on the project's money tab and counts toward project spend, it invoices only through the project's linked contract, and each draw reverses once.
+- Stock items, purchase orders, receipts and e-waste records accept weights in grams, kilograms or pounds. The organisation unit is set in Settings → General, an order can override it, and every weight is stored exactly so switching the unit never changes a recorded value.
+- Weight-based landed-cost layers split on exact nanograms, so a charge lands the same in any display unit. Each allocation records the unit of its basis, and a reversal copies the original basis instead of recomputing it.
+- Recorded stock uses can be reversed from the stock ledger, stock board, ticket parts timeline and project money tab, with a recorded reason; an invoiced use points to a credit note instead.
+- The physical credit-note endpoint now acts on the returned unit or lot when a line carries a physical disposition: it restocks sale stock at a chosen location, commissions the rental pool, holds for refurbishment, records a parts use or opens an e-waste intake. Each stock use can be credited once; a unit returned to sale stock can be consumed again and corrected against its new charge. The compatibility credit-note endpoint keeps recording financial lines only.
+
+### Changed
+
+- API responses are compressed when the client asks for it, so lists, reports and search load faster on a slow link. Downloads that are already compressed, and event streams that a compressor would delay, are left as they are.
+- A request that refuses every content encoding the API can produce now gets a `406 Not Acceptable` before the action runs.
+- The ticket list reports 1,000+ instead of counting every matching ticket when a queue is larger than 1,000, so large lists load faster.
+- Dashboards load their widgets in one request instead of one per card, and directory lists such as clients, users, boards, tags and stock items are reused when you move between pages instead of fetched again.
+- Single-node installs keep a bounded prepared-statement cache by default, while pooled deployments keep it off; a read-only reporting replica can now take report load off the primary.
+- The worker job queue wakes on a database notification instead of polling every 500 ms, with a five-second backstop when the listener is unavailable.
+- The edge proxies API traffic to core-api over HTTP/2 so several dashboard tabs share upstream connections, and SSE streams stay incremental.
+- Upgrading rewrites the landed-cost allocation table under an exclusive lock while filling exact nanogram bases; on a large ledger, schedule a maintenance window. The previous weight columns stay for one release generation so a rollback still reads the database.
+
+Bills posted before the upgrade have no recorded receipt coverage snapshot and cover no receipt lines, so their existing project recharges remain in spend; bills recorded after the upgrade snapshot the receipt lines present when the amount is set.
+
+### Fixed
+
+- The ticket ledger's views ask the server for their rows: "My queue" shows your tickets rather than your tickets among the first page of everyone's, and Unassigned and Archived are their own lists.
+- An install or update retries once when the registry fails to serve an image, and a failed pull names the image it could not fetch instead of the last few Compose lines.
+- Timestamps that cannot be parsed no longer show a zone suffix beside the empty reading.
+- Navigation links now fall back to a full page load when the client-side route change does not complete, so a proxy redirect no longer leaves the app stuck on the same section.
+- Starting the worker on a Helm install no longer drives Postgres out of memory: the worker now reaches core-api when only the main API URL is configured, paces a failed embedding re-index pass instead of retrying in a tight loop, backs off when Valkey rejects writes, and the chart keeps Valkey's streams and consumer groups on a persistent volume across pod replacements.
+- Restoring Postgres now reconciles the retained Valkey event stream from a signed recovery point instead of discarding unfinished pre-backup deliveries, and a worker that cannot create its event consumer groups refuses to start rather than skipping events.
+- Upgrade and rollback cutovers can run the worker with `WORKER_ROLES=drain` to keep the relay and consumers draining while background producers are paused.
+- The Postgres chart and Compose service allow time for crash recovery after an external kill (such as an out-of-memory kill with exit 137) before probes act, while keeping the termination reason visible to the operator.
+- Signing out on mobile now clears cached device data on the latest storage library.
+
+### Security
+
+- The internal links between core-api, the worker, the local model runtime and the OTLP collector now use TLS 1.3 with post-quantum key exchange against the internal CA on new and upgraded installs. The OTLP exporter verifies the collector certificate with a dedicated HTTPS client that adds the internal CA to the public roots, and the application refuses a plaintext internal URL when transport TLS is required.
+- Expo/Metro tooling and the OAuth key-verification stack now resolve to dependency releases that close the open denial-of-service and RSA timing advisories.
+- The TLS copy one-shots mount only a staging directory with the CA certificate and service leaves, so no container that copies leaves can read the CA private key, and service volumes swap certificate and key together as one generation.
+- Valkey now serves TLS only when transport TLS is on: plaintext connections are refused, the container health check verifies the server against the internal CA, and the stack refuses a plaintext cache URL at boot when transport TLS is required.
+- The optional GlitchTip service in the observability profile connects to Postgres and Valkey with the internal CA when those transport switches are on.
+- Valkey connections now use TLS 1.3 with post-quantum key exchange against the internal CA on new and upgraded installs, and the application refuses a plaintext cache URL when transport TLS is required.
+- Release checksums, the update manifest and plugin catalogs can now carry a second ML-DSA-65 post-quantum signature, verified by `marula artifact verify`, `marula update` and plugin-host while the existing Ed25519 signature stays accepted.
+- The S3 API in front of Garage now serves TLS 1.3 with post-quantum key exchange against the internal CA on new and upgraded installs, the application refuses a plaintext S3 endpoint when transport TLS is required, and backups verify the internal CA.
+- Stored secrets now use envelope encryption with a per-object data key, and the at-rest key can be rotated with a previous-key window and `marula data rewrap-secrets` without downtime.
+- When transport TLS is required, an SMTP transport with SMTP_TLS_MODE=none is refused at service startup for the global transport and at send time for every send, including workspace-selected SMTP; set SMTP_TLS_MODE=starttls or implicit and SMTP_TLS_CA for a private trust bundle.
+- WAL-G backups and WAL now require encryption at rest (libsodium, KMS client-side or S3 SSE); the backup runner and WAL archiver refuse to ship plaintext data.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
@@ -523,7 +590,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 - Dispatch with SLA awareness and scheduling.
 - The client portal with tickets, invoices, and the knowledge base.
 
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/MarulaHQ/marula-core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...v0.7.1
