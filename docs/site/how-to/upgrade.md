@@ -166,8 +166,8 @@ calls, and does not start the job queue, the CSAT deferred survey sweep or the
 housekeeping sweeps, so timed workflow wakes, queued effects and scheduled
 sweeps cannot emit new work after the drain checks. Wait for the rollout to
 finish and confirm `/healthz` reports `"roles":"drain"` with the relay and
-consumer loops alive; the previous worker's graceful shutdown finishes its own
-in-flight loops.
+consumer loops alive. The previous worker does not finish its loops on
+shutdown; run the drain checks below after the rollout completes.
 
 Then wait until all three checks hold on two runs at least 30 seconds apart
 while drain mode is active:

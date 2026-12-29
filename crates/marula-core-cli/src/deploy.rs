@@ -1223,7 +1223,7 @@ fn params() -> Vec<Param> {
             "secrets",
             Secret,
             None,
-            false,
+            true,
             "Dedicated HMAC key for signed restore markers (marula:restore:cutoff). Unset accepts no restore marker.",
         )
         .consequence("Signs the stream recovery point for a Postgres restore. Without it the worker ignores restore markers, so a restore cannot remove post-backup stream entries.")
@@ -1819,7 +1819,7 @@ fn params() -> Vec<Param> {
             String,
             Some("all"),
             false,
-            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps.",
+            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps and must be used alone.",
         )
         .consequence("Which loop groups this worker runs. Splitting them lets one process take the live path while another grinds through housekeeping, and drain pauses background producers for a cutover.")
         .rationale("all means one worker runs everything, which is the shipped compose shape and the simplest thing to watch."),

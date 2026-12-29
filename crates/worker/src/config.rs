@@ -488,6 +488,12 @@ impl WorkerRoles {
         if trimmed.eq_ignore_ascii_case("drain") {
             return Ok(Self::drain_only());
         }
+        if trimmed
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("drain"))
+        {
+            return Err("WORKER_ROLES `drain` must be used alone".to_string());
+        }
         let mut realtime = false;
         let mut housekeeping = false;
         for token in trimmed.split(',') {
@@ -495,9 +501,6 @@ impl WorkerRoles {
                 "all" => return Ok(Self::all()),
                 "realtime" => realtime = true,
                 "housekeeping" => housekeeping = true,
-                "drain" => {
-                    return Err("WORKER_ROLES `drain` must be used alone".to_string())
-                }
                 other => {
                     return Err(format!(
                         "unknown WORKER_ROLES token `{other}` (expected `all`, `realtime`, \
@@ -1309,6 +1312,8 @@ mod tests {
         // A mixed drain token and an unknown token are refused, so the caller
         // can warn instead of guessing which half the operator meant.
         assert!(WorkerRoles::parse("drain,housekeeping").is_err());
+        assert!(WorkerRoles::parse("all,drain").is_err());
+        assert!(WorkerRoles::parse("drain,all").is_err());
         assert!(WorkerRoles::parse("sweeps").is_err());
         assert!(WorkerRoles::parse("realtime,worker").is_err());
         // A lone comma names nothing runnable.
