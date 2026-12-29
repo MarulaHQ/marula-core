@@ -157,7 +157,7 @@ fn simulate_node(
     let executor = node_registry::get(&node.node_type).map(|d| d.executor);
     // Value / condition nodes produce outputs the simulation follows.
     if matches!(executor, Some(ExecutorPath::Value)) {
-        let out = sim_value(&rnode, cursor);
+        let out = sim_value(&rnode, ctx, cursor);
         let failed = out.get("__error").is_some();
         let output = if failed {
             json!({ "error": out.get("__error") })
@@ -630,7 +630,7 @@ fn resolve_sim_params(
     }
 }
 
-fn sim_value(node: &WorkflowNode, cursor: &WorkflowCursor) -> Value {
+fn sim_value(node: &WorkflowNode, ctx: &SimContext, cursor: &WorkflowCursor) -> Value {
     match node.node_type.as_str() {
         "value.literal" => {
             json!({ "value": node.params.get("value").cloned().unwrap_or(Value::Null) })
@@ -646,7 +646,24 @@ fn sim_value(node: &WorkflowNode, cursor: &WorkflowCursor) -> Value {
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let root = cursor.outputs.get(target).cloned();
+            let root = match target {
+                "event" => Some(ctx.event.clone()),
+                "subject" => Some(ctx.subject.clone()),
+                "inputs" => Some(Value::Object(
+                    ctx.inputs
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )),
+                "nodes" => Some(Value::Object(
+                    cursor
+                        .outputs
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )),
+                _ => cursor.outputs.get(target).cloned(),
+            };
             match root {
                 Some(root) => match lookup_required(&root, path) {
                     Ok(value) => json!({ "value": value, "path": path }),

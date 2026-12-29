@@ -629,6 +629,7 @@ pub async fn update(
             let current_spec = current
                 .spec()
                 .map_err(|e| ApiError::Internal(anyhow::anyhow!("stored schedule invalid: {e}")))?;
+            validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec).await?;
             let workflow = core_db::automations::get_workflow_document(
                 &mut *ctx.tx,
                 org_id,
@@ -817,6 +818,10 @@ pub async fn delete(
         let current = core_db::workflow_schedules::get(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        let current_spec = current
+            .spec()
+            .map_err(|e| ApiError::Internal(anyhow::anyhow!("stored schedule invalid: {e}")))?;
+        validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec).await?;
         core_db::workflow_schedules::delete(&mut ctx.tx, org_id, id).await?;
         core_db::audit::insert(
             &mut *ctx.tx,

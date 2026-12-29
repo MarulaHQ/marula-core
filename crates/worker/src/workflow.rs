@@ -1768,6 +1768,25 @@ async fn notify_task_assigned(
     .await;
 }
 
+fn expiry_outcome(expired: &core_db::workflow_tasks::TaskRow, spec: &HumanTaskSpec) -> NodeExec {
+    let output = task_output_from_row(expired);
+    match spec.expires_on {
+        workflow_tasks::ExpiryAction::Fail => NodeExec::Terminal {
+            status: RunStatus::Failed,
+            code: Some("human_task_expired".into()),
+            error: Some("human task expired without completion".into()),
+        },
+        workflow_tasks::ExpiryAction::Route => NodeExec::Succeeded {
+            output,
+            edges: EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
+        },
+        workflow_tasks::ExpiryAction::Continue => NodeExec::Succeeded {
+            output,
+            edges: EdgeOutcome::All,
+        },
+    }
+}
+
 async fn handle_human_task(
     conn: &mut sqlx::PgConnection,
     ctx: &RunContext,
@@ -1872,24 +1891,7 @@ async fn handle_human_task(
             output: task_output_from_row(&task),
             edges: EdgeOutcome::All,
         },
-        TaskStatus::Expired => {
-            let output = task_output_from_row(&task);
-            match spec.expires_on {
-                workflow_tasks::ExpiryAction::Fail => NodeExec::Terminal {
-                    status: RunStatus::Failed,
-                    code: Some("human_task_expired".into()),
-                    error: Some("human task expired without completion".into()),
-                },
-                workflow_tasks::ExpiryAction::Route => NodeExec::Succeeded {
-                    output,
-                    edges: EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
-                },
-                workflow_tasks::ExpiryAction::Continue => NodeExec::Succeeded {
-                    output,
-                    edges: EdgeOutcome::All,
-                },
-            }
-        }
+        TaskStatus::Expired => expiry_outcome(&task, &spec),
         TaskStatus::Cancelled => NodeExec::Failed {
             code: "human_task_cancelled".into(),
             error: "human task was cancelled".into(),
@@ -1902,12 +1904,37 @@ async fn handle_human_task(
                 .await
                 {
                     Ok(expired) => expired,
-                    Err(error) => {
-                        return NodeExec::Failed {
-                            code: "human_task_expire_failed".into(),
-                            error: format!("could not expire human task: {error}"),
+                    // A completion/waiver racing the expiry wake won the open
+                    // row first: re-read it and let that actor's outcome stand
+                    // rather than failing the run.
+                    Err(_) => match core_db::workflow_tasks::get_task(conn, ctx.org_id, task.id)
+                        .await
+                    {
+                        Ok(current) => {
+                            return match current.status {
+                                TaskStatus::Completed | TaskStatus::Waived => NodeExec::Succeeded {
+                                    output: task_output_from_row(&current),
+                                    edges: EdgeOutcome::All,
+                                },
+                                TaskStatus::Cancelled => NodeExec::Failed {
+                                    code: "human_task_cancelled".into(),
+                                    error: "human task was cancelled".into(),
+                                },
+                                TaskStatus::Open => NodeExec::Failed {
+                                    code: "human_task_expire_failed".into(),
+                                    error: "human task could not be expired while still open"
+                                        .into(),
+                                },
+                                TaskStatus::Expired => expiry_outcome(&current, &spec),
+                            };
                         }
-                    }
+                        Err(error) => {
+                            return NodeExec::Failed {
+                                code: "human_task_expire_failed".into(),
+                                error: format!("could not reload human task: {error}"),
+                            }
+                        }
+                    },
                 };
                 let _ = emit_worker_event(
                     &mut *conn,
@@ -1945,22 +1972,7 @@ async fn handle_human_task(
                     },
                 )
                 .await;
-                let output = task_output_from_row(&expired);
-                match spec.expires_on {
-                    workflow_tasks::ExpiryAction::Fail => NodeExec::Terminal {
-                        status: RunStatus::Failed,
-                        code: Some("human_task_expired".into()),
-                        error: Some("human task expired without completion".into()),
-                    },
-                    workflow_tasks::ExpiryAction::Route => NodeExec::Succeeded {
-                        output,
-                        edges: EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
-                    },
-                    workflow_tasks::ExpiryAction::Continue => NodeExec::Succeeded {
-                        output,
-                        edges: EdgeOutcome::All,
-                    },
-                }
+                expiry_outcome(&expired, &spec)
             } else {
                 NodeExec::Parked {
                     wake_at: Some(task.expires_at),
