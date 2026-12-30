@@ -1,0 +1,12 @@
+{
+  "event_type": "payroll.connection_created",
+  "entity": "payroll_connection",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "connection_id": "00000000-0000-0000-0000-000000000009",
+    "provider_key": "generic_csv",
+    "secrets_configured": false
+  }
+}

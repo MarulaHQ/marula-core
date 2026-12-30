@@ -1,0 +1,13 @@
+{
+  "event_type": "payroll.mapping_removed",
+  "entity": "payroll_mapping",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "connection_id": "00000000-0000-0000-0000-000000000009",
+    "mapping_kind": "pay_code",
+    "mapping_key": "remote",
+    "mapping_version": 2
+  }
+}

@@ -25,6 +25,7 @@ mod approvals_flow;
 mod backend_gaps_flow;
 mod csat_flow;
 mod ledger_views_flow;
+mod payroll_flow;
 mod time_discipline;
 mod undo_flow;
 mod workbar_flow;

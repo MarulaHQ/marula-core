@@ -117,6 +117,7 @@ pub mod org_suspension;
 pub mod org_usage;
 pub mod org_users;
 pub mod passwords;
+pub mod payroll;
 pub mod pipeline;
 pub mod plugin_credentials;
 pub mod plugin_distribution;
@@ -1710,6 +1711,62 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(
             &rp("/accounting/package.csv"),
             get(accounting_export::accounting_package_csv),
+        )
+        // Payroll exports (issue #526): the approved-time export foundation.
+        // Providers, sealed-write-only connections, worker/pay-code mappings,
+        // read-only preview, the immutable run ledger and authenticated
+        // artifact download. Payroll has its own `payroll:read`/`payroll:manage`
+        // permissions; no API-key scope reaches this surface.
+        .route(&rp("/org/payroll/providers"), get(payroll::list_providers))
+        .route(
+            &rp("/org/payroll/connections"),
+            get(payroll::list_connections).post(payroll::create_connection),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}"),
+            axum::routing::patch(payroll::update_connection).delete(payroll::delete_connection),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/test"),
+            post(payroll::test_connection),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/worker-mappings"),
+            get(payroll::list_worker_mappings),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/worker-mappings/{user_id}"),
+            put(payroll::put_worker_mapping).delete(payroll::delete_worker_mapping),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/pay-code-mappings"),
+            get(payroll::list_pay_code_mappings),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/pay-code-mappings/{source_key}"),
+            put(payroll::put_pay_code_mapping).delete(payroll::delete_pay_code_mapping),
+        )
+        .route(
+            &rp("/org/payroll/connections/{id}/mappings/health"),
+            get(payroll::mapping_health),
+        )
+        .route(&rp("/org/payroll/preview"), get(payroll::preview))
+        .route(
+            &rp("/org/payroll/runs"),
+            get(payroll::list_runs).post(payroll::create_run),
+        )
+        .route(&rp("/org/payroll/runs/{id}"), get(payroll::get_run))
+        .route(
+            &rp("/org/payroll/runs/{id}/submit"),
+            post(payroll::submit_run),
+        )
+        .route(
+            &rp("/org/payroll/runs/{id}/retry"),
+            post(payroll::retry_run),
+        )
+        .route(
+            &rp("/org/payroll/runs/{id}/artifact"),
+            get(payroll::download_artifact),
         )
         // import framework (the private build tracker D2): org-admin gated CSV/JSON mapper.
         // The two payload-heavy posts raise axum's default body cap like

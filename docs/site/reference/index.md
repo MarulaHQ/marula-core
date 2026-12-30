@@ -17,6 +17,7 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [The OpenAPI pin](openapi.md) — How `packages/sdk/openapi.json` and `fixtures/openapi/v1/openapi.json` stay locked in sync.
 - [Read model view catalog](read-model.md) — The stable `ops.v1_*` SQL views for custom reports and external BI tools (with per-view column definitions in `docs/reference/read-model/`).
 - [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
+- [Payroll export reference](payroll-exports.md) — Dataset fields, period boundary and timezone rules, statuses, mapping rules, provider adapter contract, and the approved-time-only security posture.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.
 - [Release and plugin signing with ML-DSA-65](release-signing.md) — Generate and verify post-quantum sidecars and plugin statement signatures alongside the Ed25519 trust anchor.

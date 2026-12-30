@@ -15,6 +15,7 @@ members = [
     "crates/core-events",
     "crates/core-kb",
     "crates/core-mail",
+    "crates/core-payroll",
     # Wave 32 lane 7: the distance/duration provider seam (RoutingProvider
     # trait + registry + NONE-mode heuristic + OSRM/ORS + the out-of-tree
     # HTTP contract adapter). Public support crate, Apache-2.0, consumed by
