@@ -22,11 +22,12 @@ Marula publishes a versioned set of SQL views under the `ops` schema (`ops.v1_*`
 
 - [`v1-tickets`](../../reference/read-model/v1-tickets.md)
 - `v1-time-entries`, `v1-invoices`, `v1-invoice-lines`, `v1-sla-outcomes`, `v1-fx-reconciliation`, `v1-clients`, `v1-contacts`, `v1-sites`, `v1-board-statuses`, `v1-first-response`, `v1-gap-days`, and `v1-undo-stacks`
-- `ops.v1_client_lifecycle`, `ops.v1_client_lifecycle_events`, `ops.v1_contract_revenue_versions`, `ops.v1_contract_revenue_movements`, and `ops.v1_contract_revenue_coverage` — lifecycle and recurring-revenue facts; read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md) for their definitions and the backfill cutover rule
-- Curated analytics marts: `ops.v1_utilisation_capacity_daily`, `ops.v1_utilisation_activity_daily`, `ops.v1_team_membership`, `ops.v1_profitability_revenue_facts`, `ops.v1_profitability_cost_facts`, `ops.v1_profitability_daily`, `ops.v1_invoice_payment_facts`, and `ops.v1_client_cohort_facts` — definitions, currency/rounding rules and time buckets are written once in [Analytics metric definitions](../reference/analytics-metrics.md)
+- `ops.v1_client_lifecycle`, `ops.v1_client_lifecycle_events`, `ops.v1_contract_revenue_versions`, `ops.v1_contract_revenue_movements`, and `ops.v1_contract_revenue_coverage` — lifecycle and recurring-revenue facts. Read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md) for their definitions and the backfill cutover rule
+- Versioned analytics marts: `ops.v1_utilisation_capacity_daily`, `ops.v1_utilisation_activity_daily`, `ops.v1_team_membership`, `ops.v1_profitability_revenue_facts`, `ops.v1_profitability_cost_facts`, `ops.v1_profitability_daily`, `ops.v1_invoice_payment_facts`, and `ops.v1_client_cohort_facts` — definitions, currency/rounding rules and time buckets are written once in [Analytics metric definitions](../reference/analytics-metrics.md)
 - Browse every column and type in the full [Read-model view catalog](../reference/read-model.md). The same catalog metadata is available at `GET /api/report-catalog/datasets` (version 1) for BI tooling.
+- For a pull-based REST export without direct SQL access, use the [dataset API](../reference/analytics-datasets.md) and [create a BI export connection](admin-bi-export.md) for a scoped read-only key.
 
-The in-app **Report Builder** (`/reports`) queries the core `ops.v1_*` views, so numbers on your internal dashboards and external BI tools always match.
+The in-app **Report Builder** (`/reports`) and the [business analytics reports](analytics-reports.md) query the same `ops.v1_*` views, so numbers on your internal dashboards and external BI tools always match.
 
 ## 3. Why you should query views instead of raw tables
 

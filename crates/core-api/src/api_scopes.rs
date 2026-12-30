@@ -192,6 +192,24 @@ pub const SCOPES: &[ApiScope] = &[
         description: "Request transport certificate lifecycle operations on the caller's own deployment: renew, rotate, apply, stage or commit a CA rollover, and backup or restore requests. Refused when the deployment does not own the issuer.",
         grants: &[Permission::ManageCertificateLifecycle],
     },
+    ApiScope {
+        name: "analytics:read",
+        description: "Read curated analytics datasets, metadata and paginated JSON/CSV/NDJSON exports. Financial datasets additionally require analytics:financial:read.",
+        grants: &[
+            matrix(Module::Reporting, Action::View),
+            matrix(Module::Clients, Action::View),
+        ],
+    },
+    ApiScope {
+        name: "analytics:financial:read",
+        description: "Read curated analytics datasets including financial marts: invoicing view and financial:read are included, and connection creation records that grant explicitly.",
+        grants: &[
+            matrix(Module::Reporting, Action::View),
+            matrix(Module::Clients, Action::View),
+            matrix(Module::Invoicing, Action::View),
+            Permission::ViewFinancials,
+        ],
+    },
 ];
 
 /// The scope with this wire name, if one exists.
@@ -401,6 +419,14 @@ pub const RULES: &[MachineRule] = &[
         prefix: "/api/v1/dispatch-connector",
         methods: &[],
         scopes: &["dispatch:write"],
+    },
+    // Curated analytics dataset feed (#424): read-only JSON/CSV/NDJSON over
+    // the #423 marts. Financial datasets are gated in-handler by the key's
+    // resolved permissions; analytics:read alone never passes that gate.
+    MachineRule {
+        prefix: "/api/v1/analytics/datasets",
+        methods: &["get"],
+        scopes: &["analytics:read", "analytics:financial:read"],
     },
     // `/api/v1/timers` is absent for the same reason it is absent from
     // `auth::middleware::API_KEY_PATHS`: a machine key cannot reach it, and a

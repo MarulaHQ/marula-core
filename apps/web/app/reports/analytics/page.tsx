@@ -1,0 +1,186 @@
+// /reports/analytics — business-analytics report surfaces (issue 419-issue 422):
+// utilization trends, forecast-vs-actual MRR variance, profitability and
+// churn cohorts. One page, four tabs, each over the matching authenticated
+// analytics endpoint in `crates/core-api/src/routes/analytics_reports.rs`.
+//
+// The page owns only the tab shell and the reference lists (org base currency,
+// users, clients, teams, contracts, service types); each panel owns its own
+// filters, loading/empty/error states and drill-down.
+"use client";
+
+export const dynamic = "force-dynamic";
+
+import { Button, SurfaceHeader } from "@marula-core/ui";
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { SurfaceTabs } from "../../../components/insight/surface-tabs";
+import { ChurnCohortsPanel } from "../../../components/reports/analytics/churn-panel";
+import { MrrVariancePanel } from "../../../components/reports/analytics/mrr-panel";
+import { ProfitabilityPanel } from "../../../components/reports/analytics/profitability-panel";
+import { UtilizationPanel } from "../../../components/reports/analytics/utilization-panel";
+import { api, useRequireAuth } from "../../../lib/api";
+import { getClients, getOrgUsers } from "../../../lib/directory-cache";
+import { useTimeCategories } from "../../../lib/use-time-categories";
+import type {
+  AnalyticsClientOption,
+  AnalyticsContractOption,
+  AnalyticsServiceTypeOption,
+  AnalyticsTeamOption,
+  AnalyticsUserOption,
+} from "../../../lib/analytics-reports";
+import "../../../components/insight/insight-table.css";
+
+type AnalyticsTab = "utilization" | "mrr" | "profitability" | "churn";
+
+const TABS = [
+  { id: "utilization", label: "Utilization" },
+  { id: "mrr", label: "MRR variance" },
+  { id: "profitability", label: "Profitability" },
+  { id: "churn", label: "Churn cohorts" },
+] as const;
+
+export default function AnalyticsReportsPage() {
+  const auth = useRequireAuth();
+  const { categories } = useTimeCategories();
+
+  const [tab, setTab] = useState<AnalyticsTab>("utilization");
+  const [baseCurrency, setBaseCurrency] = useState<string | null>(null);
+  const [users, setUsers] = useState<AnalyticsUserOption[]>([]);
+  const [clients, setClients] = useState<AnalyticsClientOption[]>([]);
+  const [teams, setTeams] = useState<AnalyticsTeamOption[]>([]);
+  const [contracts, setContracts] = useState<AnalyticsContractOption[]>([]);
+
+  const isOwnerOrAdmin =
+    auth.status === "authed" &&
+    (auth.me?.roles ?? []).some((role) => role === "owner" || role === "admin");
+
+  const serviceTypes = useMemo<AnalyticsServiceTypeOption[]>(
+    () =>
+      (categories ?? []).map((category) => ({
+        slug: category.slug,
+        label: category.label,
+      })),
+    [categories],
+  );
+
+  useEffect(() => {
+    if (auth.status !== "authed") return;
+    let cancelled = false;
+    void (async () => {
+      const [orgRes, usersRes, clientsRes, teamsRes, contractsRes] = await Promise.allSettled([
+        api.api.GET("/api/v1/org"),
+        getOrgUsers({ limit: 200 }),
+        getClients(),
+        api.api.GET("/api/v1/scheduling-groups"),
+        api.api.GET("/api/v1/contracts"),
+      ]);
+      if (cancelled) return;
+      if (orgRes.status === "fulfilled" && orgRes.value.data !== undefined) {
+        setBaseCurrency(orgRes.value.data.base_currency ?? null);
+      }
+      if (usersRes.status === "fulfilled" && usersRes.value.data !== undefined) {
+        setUsers(
+          usersRes.value.data.users
+            .filter((user) => user.is_active)
+            .map((user) => ({
+              id: user.id,
+              display_name: user.display_name,
+              email: user.email,
+            })),
+        );
+      }
+      if (clientsRes.status === "fulfilled" && clientsRes.value.data !== undefined) {
+        setClients(
+          clientsRes.value.data.map((client) => ({
+            id: client.id,
+            name: client.name,
+          })),
+        );
+      }
+      if (teamsRes.status === "fulfilled" && teamsRes.value.data !== undefined) {
+        setTeams(
+          teamsRes.value.data.map((team) => ({
+            id: team.id,
+            name: team.name,
+          })),
+        );
+      }
+      if (contractsRes.status === "fulfilled" && contractsRes.value.data !== undefined) {
+        setContracts(
+          contractsRes.value.data.map((contract) => ({
+            id: contract.id,
+            name: contract.name,
+            number: contract.number,
+            client_id: contract.client_id,
+          })),
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.status]);
+
+  if (auth.status !== "authed") return null;
+
+  return (
+    <main className="mx-auto grid w-full max-w-6xl gap-4 p-6">
+      <SurfaceHeader
+        className="m-rise"
+        eyebrow={
+          <Link href="/reports" className="underline underline-offset-2">
+            Reports
+          </Link>
+        }
+        title="Analytics reports"
+        meta={
+          <span
+            className="inline-flex h-6 items-center rounded-full px-2.5 text-[12px] font-semibold"
+            style={{ background: "var(--m-surface-2)", color: "var(--m-text-secondary)" }}
+          >
+            {baseCurrency !== null ? `Base currency ${baseCurrency}` : "Business analytics"}
+          </span>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="secondary" size="sm">
+              <Link href="/reports">All reports</Link>
+            </Button>
+            <Button asChild variant="ghost" size="sm">
+              <Link href="/dashboards">Dashboards</Link>
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <SurfaceTabs
+          tabs={TABS}
+          activeId={tab}
+          onChange={(id) => setTab(id as AnalyticsTab)}
+          label="Analytics report sections"
+        />
+      </div>
+
+      {tab === "utilization" ? (
+        <UtilizationPanel
+          users={users}
+          clients={clients}
+          teams={teams}
+          serviceTypes={serviceTypes}
+          canFilterUsers={isOwnerOrAdmin}
+        />
+      ) : null}
+      {tab === "mrr" ? <MrrVariancePanel clients={clients} baseCurrency={baseCurrency} /> : null}
+      {tab === "profitability" ? (
+        <ProfitabilityPanel
+          clients={clients}
+          contracts={contracts}
+          serviceTypes={serviceTypes}
+          baseCurrency={baseCurrency}
+        />
+      ) : null}
+      {tab === "churn" ? <ChurnCohortsPanel baseCurrency={baseCurrency} /> : null}
+    </main>
+  );
+}

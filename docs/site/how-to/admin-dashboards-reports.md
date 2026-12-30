@@ -34,7 +34,7 @@ Every dashboard widget is backed by a report query over Marula's versioned opera
 - **Filters** and **date window**
 - **Chart type**
 
-Before reading churn or recurring-revenue numbers, read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md): it defines which contracts count as MRR, how amounts are normalised and rounded, how FX snapshots are handled, and what the pre-upgrade coverage start means for the analytics views (`ops.v1_client_lifecycle`, `ops.v1_contract_revenue_movements`, `ops.v1_contract_revenue_coverage`). Those lifecycle and recurring-revenue views are published for SQL and BI clients; they are not yet in the Report Builder picker.
+Before reading churn or recurring-revenue numbers, read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md): it defines which contracts count as MRR, how amounts are normalised and rounded, how FX snapshots are handled, and what the pre-upgrade coverage start means for the analytics views (`ops.v1_client_lifecycle`, `ops.v1_contract_revenue_movements`, `ops.v1_contract_revenue_coverage`). Those lifecycle and recurring-revenue views are in the Report Builder picker and the dataset manifest alongside the utilisation, profitability and invoice/payment marts. `ops.v1_client_margin` stays report-only. For the four prebuilt analytics reports, see [Read the business analytics reports](analytics-reports.md). For external BI pulls, see [Connect a BI tool to analytics datasets](admin-bi-export.md).
 
 ## 3. Build and save custom reports
 

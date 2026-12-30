@@ -357,6 +357,11 @@ const API_KEY_PATHS: &[&str] = &[
     // are operator acts, and a machine key that could install a connector
     // could install one to exfiltrate through.
     "/api/connectors/voip",
+    // Business-analytics dataset feed (#424): read-only scoped machine access
+    // to the #423 marts (`analytics:read` / `analytics:financial:read`). The
+    // prefix is the dataset feed only, not the interactive report surfaces;
+    // the handler still enforces the dataset's view gate.
+    "/api/analytics/datasets",
 ];
 
 /// The docs connector's article surface: list, create, update — and nothing
@@ -509,6 +514,45 @@ fn permissions_from_scopes(scopes: &[String]) -> Vec<core_domain::policy::Permis
         && !out.contains(&Permission::ManageDirectoryGroups)
     {
         out.push(Permission::ManageDirectoryGroups);
+    }
+    // Curated analytics dataset feed (#424): read-only. `analytics:read`
+    // covers non-financial marts (reporting + clients view); the financial
+    // scope adds the invoicing view + financial:read pair the financial gate
+    // checks. Kept before the loop so the array shape matches `api_scopes`.
+    if scopes
+        .iter()
+        .any(|s| matches!(s.as_str(), "analytics:read" | "analytics:financial:read"))
+    {
+        for p in [
+            Permission::Matrix {
+                module: Module::Reporting,
+                action: Action::View,
+            },
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        ] {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    if scopes
+        .iter()
+        .any(|s| s.as_str() == "analytics:financial:read")
+    {
+        for p in [
+            Permission::Matrix {
+                module: Module::Invoicing,
+                action: Action::View,
+            },
+            Permission::ViewFinancials,
+        ] {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
     }
     let mut push = |module: Module, actions: &[Action]| {
         for a in actions {

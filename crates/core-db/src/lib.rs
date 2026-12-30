@@ -19,6 +19,7 @@ pub mod attachment_scans;
 pub mod attachments;
 pub mod audit;
 pub mod automations;
+pub mod bi_connections;
 pub mod boards;
 pub mod byok;
 pub mod calendar_sync;
