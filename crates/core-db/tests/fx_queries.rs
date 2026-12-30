@@ -283,6 +283,79 @@ async fn base_currency_change_is_governed_by_snapshot_presence() {
 }
 
 #[tokio::test]
+async fn credit_note_snapshots_are_immutable_and_block_base_change() {
+    let db = test_db().await;
+    let org = seed_org(&db.admin, 405).await;
+    let client = Uuid::now_v7();
+    sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX client')")
+        .bind(client)
+        .bind(org)
+        .execute(&db.admin)
+        .await
+        .expect("client");
+    let note_id = Uuid::now_v7();
+    let other_id = Uuid::now_v7();
+    for (id, number) in [(note_id, "CN-FX-1"), (other_id, "CN-FX-2")] {
+        sqlx::query(
+            "INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
+                                       fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+             VALUES ($1, $2, $3, $4, 'EUR', 10000, 1.100000000000, $5, 'manual', 11000)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(number)
+        .bind(client)
+        .bind(DAY1)
+        .execute(&db.admin)
+        .await
+        .expect("credit note snapshot");
+    }
+
+    // A direct snapshot rewrite is refused by the immutability trigger.
+    let mut tx = org_tx(&db.admin, org).await;
+    let rewrite =
+        sqlx::query("UPDATE credit_notes SET base_total_minor = 1 WHERE org_id = $1 AND id = $2")
+            .bind(org)
+            .bind(note_id)
+            .execute(&mut *tx)
+            .await;
+    assert!(
+        rewrite.is_err(),
+        "credit note snapshot rewrite must be refused"
+    );
+    tx.rollback().await.expect("rollback");
+
+    // Allocation counters move and the snapshot is preserved.
+    let mut tx = org_tx(&db.admin, org).await;
+    let applied = core_db::credit_notes::apply_credit(&mut *tx, org, note_id, 2_000)
+        .await
+        .expect("apply")
+        .expect("enough credit");
+    assert_eq!(applied.fx_rate_used.as_deref(), Some("1.100000000000"));
+    assert_eq!(applied.base_total_minor, Some(11_000));
+    let refunded = core_db::credit_notes::refund_credit(&mut *tx, org, note_id, 1_000)
+        .await
+        .expect("refund")
+        .expect("enough credit");
+    assert_eq!(refunded.fx_rate_used.as_deref(), Some("1.100000000000"));
+    assert_eq!(refunded.base_total_minor, Some(11_000));
+    let voided = core_db::credit_notes::void_credit_note(&mut *tx, org, other_id)
+        .await
+        .expect("void")
+        .expect("untouched note");
+    assert_eq!(voided.fx_rate_used.as_deref(), Some("1.100000000000"));
+    assert_eq!(voided.base_total_minor, Some(11_000));
+    tx.commit().await.expect("commit");
+
+    // A credit snapshot blocks a base-currency change.
+    let refused = {
+        let mut tx = org_tx(&db.admin, org).await;
+        orgs::change_base_currency(&mut tx, org, "GBP").await
+    };
+    assert!(matches!(refused, Err(core_db::DbError::Conflict(_))));
+}
+
+#[tokio::test]
 async fn reconciliation_read_model_lists_cross_currency_facts() {
     let db = test_db().await;
     let org = seed_org(&db.admin, 404).await;

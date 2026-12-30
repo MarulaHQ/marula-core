@@ -303,6 +303,311 @@ async fn legacy_mismatched_credit_refuses_the_evaluation_and_names_the_credit() 
     );
 }
 
+#[tokio::test]
+async fn free_standing_foreign_credit_requires_and_locks_an_explicit_rate() {
+    let (state, app) = test_state().await;
+    let slug = format!("money-credit-fx-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, &slug).await;
+    let contract_id = seed_contract(&state, &slug, "USD").await;
+    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
+        .bind(&slug)
+        .fetch_one(&state.pool)
+        .await
+        .expect("org");
+    let client_id: Uuid = sqlx::query_scalar("SELECT client_id FROM contracts WHERE id = $1")
+        .bind(contract_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("contract client");
+
+    let issue = |body: Value| {
+        let app = app.clone();
+        let owner = owner.clone();
+        async move {
+            send(
+                &app,
+                axum::http::Method::POST,
+                "/api/v1/credit-notes",
+                Some(&owner),
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    // Foreign free-standing credit without an explicit rate is refused.
+    let refused = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "EUR",
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(
+        refused.status(),
+        422,
+        "foreign free-standing credit needs fx_rate"
+    );
+    let refused_body = body_json(refused).await;
+    assert!(refused_body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("fx_rate"));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM credit_notes WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+    assert_eq!(stored, 0, "the refused credit wrote nothing");
+
+    // 100 minor at 1.005 is 100.5 base -> half-even rounds to 100.
+    let accepted = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "EUR",
+        "fx_rate": "1.005",
+        "fx_rate_date": "2026-06-01",
+        "fx_source": " manual ",
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(accepted.status(), 200, "explicit source rate accepted");
+    let accepted = body_json(accepted).await;
+    assert_eq!(accepted["fx_rate_used"], json!("1.005000000000"));
+    assert_eq!(accepted["fx_rate_date"], json!("2026-06-01"));
+    assert_eq!(accepted["fx_source"], json!("manual"));
+    assert_eq!(accepted["base_total_minor"], json!(100));
+
+    // A line's client-supplied base amount cannot disagree with the server
+    // conversion; the server-computed line base is stored and summed.
+    let mismatch = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "EUR",
+        "fx_rate": "1.005",
+        "lines": [{
+            "source_kind": "contract_line",
+            "source_id": contract_id,
+            "description": "Goodwill",
+            "amount_minor": 100,
+            "base_amount_minor": 999,
+        }],
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(mismatch.status(), 422, "mismatched line base refused");
+
+    let with_line = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "EUR",
+        "fx_rate": "1.005",
+        "fx_rate_date": "2026-06-01",
+        "lines": [{
+            "source_kind": "contract_line",
+            "source_id": contract_id,
+            "description": "Goodwill",
+            "amount_minor": 100,
+        }],
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(with_line.status(), 200, "line credit accepted");
+    let with_line_body = body_json(with_line).await;
+    assert_eq!(with_line_body["base_total_minor"], json!(100));
+    let line_id: Uuid = with_line_body["id"].as_str().unwrap().parse().unwrap();
+    let (line_base, line_rate): (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT base_amount_minor, fx_rate_used::text FROM credit_note_lines \
+         WHERE credit_note_id = $1",
+    )
+    .bind(line_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("line row");
+    assert_eq!(line_base, Some(100));
+    assert_eq!(line_rate.as_deref(), Some("1.005000000000"));
+
+    // Base-currency credits carry no snapshot and refuse supplied rate fields.
+    let base_with_rate = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "USD",
+        "fx_rate": "1.005",
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(base_with_rate.status(), 422, "base credit refuses fx_rate");
+    let base_ok = issue(json!({
+        "client_id": client_id,
+        "total_minor": 100,
+        "currency": "usd",
+        "idempotency_key": format!("cfx-{}", Uuid::now_v7().simple()),
+    }))
+    .await;
+    assert_eq!(base_ok.status(), 200, "base credit needs no rate");
+    let base_ok = body_json(base_ok).await;
+    assert_eq!(base_ok["currency"], json!("USD"));
+    assert!(base_ok["fx_rate_used"].is_null());
+    assert!(base_ok["base_total_minor"].is_null());
+}
+
+#[tokio::test]
+async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it() {
+    let (state, app) = test_state().await;
+    let slug = format!("money-credit-inherit-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, &slug).await;
+    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
+        .bind(&slug)
+        .fetch_one(&state.pool)
+        .await
+        .expect("org");
+    let (invoice_id, client_id, contract_id) =
+        seed_issued_foreign_invoice_for_org(&state, org_id, 10_000, 5_000).await;
+
+    // Invoice-linked credits inherit the invoice's snapshot; supplying a rate
+    // is refused rather than silently competing with the invoice lock.
+    let refused = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/credit-notes",
+        Some(&owner),
+        Some(json!({
+            "client_id": client_id,
+            "invoice_id": invoice_id,
+            "total_minor": 1_000,
+            "fx_rate": "2.0",
+            "idempotency_key": format!("cinh-{}", Uuid::now_v7().simple()),
+        })),
+    )
+    .await;
+    assert_eq!(
+        refused.status(),
+        422,
+        "linked credit refuses a supplied rate"
+    );
+
+    let issued = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/credit-notes",
+        Some(&owner),
+        Some(json!({
+            "client_id": client_id,
+            "invoice_id": invoice_id,
+            "total_minor": 1_000,
+            "lines": [{
+                "source_kind": "contract_line",
+                "source_id": contract_id,
+                "description": "Correction",
+                "amount_minor": 1_000,
+            }],
+            "idempotency_key": format!("cinh-{}", Uuid::now_v7().simple()),
+        })),
+    )
+    .await;
+    assert_eq!(issued.status(), 200, "linked credit inherits the snapshot");
+    let issued = body_json(issued).await;
+    assert_eq!(issued["fx_rate_used"], json!("0.500000000000"));
+    assert_eq!(issued["fx_source"], json!("manual"));
+    assert_eq!(issued["base_total_minor"], json!(500));
+    let credit_id: Uuid = issued["id"].as_str().unwrap().parse().unwrap();
+
+    let (line_base, line_rate, line_source): (Option<i64>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT base_amount_minor, fx_rate_used::text, fx_source \
+             FROM credit_note_lines WHERE credit_note_id = $1",
+        )
+        .bind(credit_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("credit line snapshot");
+    assert_eq!(line_base, Some(500), "line base came from the locked rate");
+    assert_eq!(line_rate.as_deref(), Some("0.500000000000"));
+    assert_eq!(line_source.as_deref(), Some("manual"));
+
+    // Applying the credit copies the credit's snapshot. The org has no rate
+    // row at all, so a fresh lock would fail closed here.
+    let applied = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/credit-notes/{credit_id}/apply"),
+        Some(&owner),
+        Some(json!({
+            "invoice_id": invoice_id,
+            "amount_minor": 1_000,
+            "idempotency_key": format!("cinh-apply-{}", Uuid::now_v7().simple()),
+        })),
+    )
+    .await;
+    assert_eq!(applied.status(), 200, "apply reuses the locked snapshot");
+    let (base, rate, source, date): (Option<i64>, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT base_amount_minor, fx_rate_used::text, fx_source, fx_rate_date::text \
+             FROM invoice_payments WHERE invoice_id = $1 AND provider = 'credit_note' \
+             ORDER BY received_at DESC LIMIT 1",
+        )
+        .bind(invoice_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("credit payment receipt");
+    assert_eq!(base, Some(500));
+    assert_eq!(rate.as_deref(), Some("0.500000000000"));
+    assert_eq!(source.as_deref(), Some("manual"));
+    let invoice_date: String =
+        sqlx::query_scalar("SELECT fx_rate_date::text FROM invoices WHERE id = $1")
+            .bind(invoice_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("invoice rate date");
+    assert_eq!(date.as_deref(), Some(invoice_date.as_str()));
+}
+
+#[tokio::test]
+async fn staff_payment_currency_must_match_the_invoice() {
+    let (state, app) = test_state().await;
+    let slug = format!("wh-staff-currency-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, &slug).await;
+    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
+        .bind(&slug)
+        .fetch_one(&state.pool)
+        .await
+        .expect("org");
+    let invoice_id = seed_issued_invoice_for_org(&state, org_id, 10_000).await;
+
+    let wrong = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/invoices/{invoice_id}/payments"),
+        Some(&owner),
+        Some(json!({"amount_minor": 2_500, "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(wrong.status(), 422, "mismatched staff currency refused");
+    let (paid, status) = invoice_paid_and_status(&state, invoice_id).await;
+    assert_eq!(
+        (paid, status.as_str()),
+        (0, "issued"),
+        "refusal wrote nothing"
+    );
+    assert!(receipts_for(&state, invoice_id).await.is_empty());
+
+    let matching = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/invoices/{invoice_id}/payments"),
+        Some(&owner),
+        Some(json!({"amount_minor": 2_500, "currency": "usd"})),
+    )
+    .await;
+    assert_eq!(
+        matching.status(),
+        200,
+        "lowercase matching currency accepted"
+    );
+    let (paid, _) = invoice_paid_and_status(&state, invoice_id).await;
+    assert_eq!(paid, 2_500);
+}
+
 // ---------------------------------------------------------------------------
 // Stripe webhook settlement (Wave 55 lane `p55-stripe-payment-cas`)
 // ---------------------------------------------------------------------------
@@ -345,6 +650,15 @@ async fn seed_payable_invoice(state: &AppState, label: &str) -> PayableInvoice {
 /// client and contract row an invoice needs. Direct inserts, so a test can drive
 /// a route that authenticates as a registered owner.
 async fn seed_issued_invoice_for_org(state: &AppState, org_id: Uuid, total_minor: i64) -> Uuid {
+    seed_issued_invoice_for_org_in(state, org_id, total_minor, "USD").await
+}
+
+async fn seed_issued_invoice_for_org_in(
+    state: &AppState,
+    org_id: Uuid,
+    total_minor: i64,
+    currency: &str,
+) -> Uuid {
     let client_id = Uuid::now_v7();
     let contract_id = Uuid::now_v7();
     let invoice_id = Uuid::now_v7();
@@ -357,7 +671,7 @@ async fn seed_issued_invoice_for_org(state: &AppState, org_id: Uuid, total_minor
     sqlx::query(
         "INSERT INTO contracts (id, org_id, client_id, number, name, contract_type, status, \
          currency, hourly_rate_minor, effective_from) \
-         VALUES ($1, $2, $3, $4, 'Webhook T&M', 'time_and_materials', 'active', 'USD', 15000, \
+         VALUES ($1, $2, $3, $4, 'Webhook T&M', 'time_and_materials', 'active', $5, 15000, \
                  CURRENT_DATE)",
     )
     .bind(contract_id)
@@ -369,14 +683,15 @@ async fn seed_issued_invoice_for_org(state: &AppState, org_id: Uuid, total_minor
         "C-WH-{}",
         &contract_id.simple().to_string()[24..32]
     ))
+    .bind(currency)
     .execute(&state.pool)
     .await
     .expect("contract row");
     sqlx::query(
         "INSERT INTO invoices (id, org_id, client_id, contract_id, number, status, currency, \
          issued_at, due_on, total_minor, total_paid_minor) \
-         VALUES ($1, $2, $3, $4, $5, 'issued', 'USD', CURRENT_DATE, CURRENT_DATE + 30, \
-                 $6, 0)",
+         VALUES ($1, $2, $3, $4, $5, 'issued', $6, CURRENT_DATE, CURRENT_DATE + 30, \
+                 $7, 0)",
     )
     .bind(invoice_id)
     .bind(org_id)
@@ -386,6 +701,7 @@ async fn seed_issued_invoice_for_org(state: &AppState, org_id: Uuid, total_minor
         "INV-WH-{}",
         &invoice_id.simple().to_string()[24..32]
     ))
+    .bind(currency)
     .bind(total_minor)
     .execute(&state.pool)
     .await
@@ -393,10 +709,71 @@ async fn seed_issued_invoice_for_org(state: &AppState, org_id: Uuid, total_minor
     invoice_id
 }
 
+/// One issued foreign-currency invoice carrying a locked snapshot and the
+/// client/contract rows a credit note needs. No `fx_rates` row is seeded: the
+/// credit and its application must ride the invoice snapshot alone.
+async fn seed_issued_foreign_invoice_for_org(
+    state: &AppState,
+    org_id: Uuid,
+    total_minor: i64,
+    base_total_minor: i64,
+) -> (Uuid, Uuid, Uuid) {
+    let client_id = Uuid::now_v7();
+    let contract_id = Uuid::now_v7();
+    let invoice_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'Credit FX Client')")
+        .bind(client_id)
+        .bind(org_id)
+        .execute(&state.pool)
+        .await
+        .expect("client row");
+    sqlx::query(
+        "INSERT INTO contracts (id, org_id, client_id, number, name, contract_type, status, \
+         currency, hourly_rate_minor, effective_from) \
+         VALUES ($1, $2, $3, $4, 'Credit FX T&M', 'time_and_materials', 'active', 'EUR', 15000, \
+                 CURRENT_DATE)",
+    )
+    .bind(contract_id)
+    .bind(org_id)
+    .bind(client_id)
+    .bind(format!(
+        "C-CFX-{}",
+        &contract_id.simple().to_string()[24..32]
+    ))
+    .execute(&state.pool)
+    .await
+    .expect("contract row");
+    sqlx::query(
+        "INSERT INTO invoices (id, org_id, client_id, contract_id, number, status, currency, \
+         issued_at, due_on, total_minor, total_paid_minor, fx_rate_used, fx_rate_date, \
+         fx_source, base_total_minor) \
+         VALUES ($1, $2, $3, $4, $5, 'issued', 'EUR', CURRENT_DATE, CURRENT_DATE + 30, \
+                 $6, 0, 0.5, CURRENT_DATE - 1, 'manual', $7)",
+    )
+    .bind(invoice_id)
+    .bind(org_id)
+    .bind(client_id)
+    .bind(contract_id)
+    .bind(format!(
+        "INV-CFX-{}",
+        &invoice_id.simple().to_string()[24..32]
+    ))
+    .bind(total_minor)
+    .bind(base_total_minor)
+    .execute(&state.pool)
+    .await
+    .expect("foreign invoice row");
+    (invoice_id, client_id, contract_id)
+}
+
 /// A `payment_intent.succeeded` event tagged for this invoice, shaped the way
 /// Stripe sends one: the intent id is the provider ref the settlement records,
 /// and the org and invoice ride in the metadata.
 fn settlement_event(invoice: &PayableInvoice, amount_minor: i64) -> Value {
+    settlement_event_currency(invoice, amount_minor, "usd")
+}
+
+fn settlement_event_currency(invoice: &PayableInvoice, amount_minor: i64, currency: &str) -> Value {
     json!({
         "id": format!("evt_{}", Uuid::now_v7().simple()),
         "type": "payment_intent.succeeded",
@@ -404,7 +781,7 @@ fn settlement_event(invoice: &PayableInvoice, amount_minor: i64) -> Value {
             "object": {
                 "id": invoice.intent_id,
                 "amount_received": amount_minor,
-                "currency": "usd",
+                "currency": currency,
                 "metadata": {
                     "marula_org_id": invoice.org_id.to_string(),
                     "marula_invoice_id": invoice.invoice_id.to_string(),
@@ -586,6 +963,64 @@ async fn a_webhook_settlement_on_the_total_it_read_lands_and_records_its_receipt
         1,
         "the settlement is audited once"
     );
+}
+
+#[tokio::test]
+async fn a_webhook_settlement_in_another_currency_is_refused_and_writes_nothing() {
+    let (state, app) = test_state().await;
+    ensure_webhook_secret();
+    let invoice =
+        seed_payable_invoice(&state, &format!("wh-currency-{}", Uuid::now_v7().simple())).await;
+
+    let response = deliver(&app, &settlement_event_currency(&invoice, 2_500, "eur")).await;
+    assert_eq!(
+        response.status(),
+        422,
+        "event currency EUR against a USD invoice is a validation failure"
+    );
+    let body = body_json(response).await;
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("EUR") && message.contains("USD"),
+        "the refusal names both currencies: {message}"
+    );
+    let (paid, status) = invoice_paid_and_status(&state, invoice.invoice_id).await;
+    assert_eq!(paid, 0, "no payment applied");
+    assert_eq!(status, "issued");
+    assert!(receipts_for(&state, invoice.invoice_id).await.is_empty());
+    assert_eq!(webhook_audit_rows(&state, invoice.org_id).await, 0);
+}
+
+#[tokio::test]
+async fn a_webhook_settlement_with_missing_fx_rate_fails_closed() {
+    let (state, app) = test_state().await;
+    ensure_webhook_secret();
+    let org_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO orgs (id, name, slug) VALUES ($1, 'Webhook FX Co', $2)")
+        .bind(org_id)
+        .bind(format!("wh-fx-{}", Uuid::now_v7().simple()))
+        .execute(&state.pool)
+        .await
+        .expect("org row");
+    // Org base is USD; a EUR invoice with no recorded rate cannot settle.
+    let invoice_id = seed_issued_invoice_for_org_in(&state, org_id, 10_000, "EUR").await;
+    let invoice = PayableInvoice {
+        org_id,
+        invoice_id,
+        intent_id: format!("pi_{}", Uuid::now_v7().simple()),
+    };
+
+    let response = deliver(&app, &settlement_event_currency(&invoice, 2_500, "eur")).await;
+    assert_eq!(
+        response.status(),
+        422,
+        "a foreign payment with no recorded rate is refused, not settled 1:1"
+    );
+    let (paid, status) = invoice_paid_and_status(&state, invoice_id).await;
+    assert_eq!(paid, 0, "rolled back: nothing applied");
+    assert_eq!(status, "issued");
+    assert!(receipts_for(&state, invoice_id).await.is_empty());
+    assert_eq!(webhook_audit_rows(&state, org_id).await, 0);
 }
 
 #[tokio::test]

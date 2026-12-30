@@ -1066,10 +1066,10 @@ pub async fn create_vendor_rental(
     require_permission(&authed.principal, Permission::ViewFinancials)?;
     // Currency and amount are validated here, before the transaction: a bad
     // code is a caller mistake, not a conflict.
-    core_domain::money::CurrencyCode::new(&req.currency)
+    core_domain::money::CurrencyCode::new_document(&req.currency)
         .map_err(|e| ApiError::Validation(e.to_string()))?;
     if let Some(code) = &req.deposit_currency {
-        core_domain::money::CurrencyCode::new(code)
+        core_domain::money::CurrencyCode::new_document(code)
             .map_err(|e| ApiError::Validation(e.to_string()))?;
     }
     match (req.device_asset_id, req.asset.as_ref()) {

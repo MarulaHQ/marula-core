@@ -586,41 +586,37 @@ pub async fn quote_render_context(
     .bind(user_id)
     .fetch_optional(executor)
     .await?;
-    row.map(
-        |(
-            org_name,
-            user_name,
-            client_name,
-            contact_name,
-            contact_email,
-            contact_phone,
-            number,
-            status,
-            total_minor,
-            currency,
-        )| {
-            let quote_total = total_minor
-                .as_ref()
-                .zip(Some(&currency))
-                .and_then(|(minor, cur)| {
-                    core_domain::money::CurrencyCode::new(cur)
-                        .ok()
-                        .map(|c| core_domain::money::Money::new(*minor, c).to_string())
-                });
-            TemplateContextRow {
-                org_name: Some(org_name),
-                user_name,
-                client_name,
-                contact_name,
-                contact_email,
-                contact_phone,
-                quote_number: Some(number),
-                quote_status: Some(status),
-                quote_total,
-                quote_currency: Some(currency),
-                ..Default::default()
-            }
-        },
-    )
-    .ok_or(DbError::NotFound)
+    let (
+        org_name,
+        user_name,
+        client_name,
+        contact_name,
+        contact_email,
+        contact_phone,
+        number,
+        status,
+        total_minor,
+        currency,
+    ) = row.ok_or(DbError::NotFound)?;
+    let quote_total = match total_minor.as_ref() {
+        Some(minor) => {
+            let code = core_domain::money::CurrencyCode::new_document(&currency)
+                .map_err(|e| DbError::Corrupt(e.to_string()))?;
+            Some(core_domain::money::Money::new(*minor, code).to_string())
+        }
+        None => None,
+    };
+    Ok(TemplateContextRow {
+        org_name: Some(org_name),
+        user_name,
+        client_name,
+        contact_name,
+        contact_email,
+        contact_phone,
+        quote_number: Some(number),
+        quote_status: Some(status),
+        quote_total,
+        quote_currency: Some(currency),
+        ..Default::default()
+    })
 }

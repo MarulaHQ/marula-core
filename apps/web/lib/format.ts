@@ -1,7 +1,44 @@
 // Shared formatting helpers for Wave 9 staff surfaces, extended by Wave 17
 // lane 1 with the daily-landing time vocabulary (durations, due countdowns).
+
+/** ISO 4217 minor-unit exponents that differ from 2 (mirrors the Rust table). */
+const CURRENCY_EXPONENTS: Record<string, number> = {
+  BIF: 0,
+  CLP: 0,
+  DJF: 0,
+  GNF: 0,
+  ISK: 0,
+  JPY: 0,
+  KMF: 0,
+  KRW: 0,
+  PYG: 0,
+  RWF: 0,
+  UGX: 0,
+  UYI: 0,
+  VND: 0,
+  VUV: 0,
+  XAF: 0,
+  XOF: 0,
+  XPF: 0,
+  BHD: 3,
+  IQD: 3,
+  JOD: 3,
+  KWD: 3,
+  LYD: 3,
+  OMR: 3,
+  TND: 3,
+  CLF: 4,
+  UYW: 4,
+};
+
+/** Minor-unit exponent for an ISO 4217 currency; unknown codes fall back to 2. */
+export function currencyExponent(currency: string): number {
+  return CURRENCY_EXPONENTS[currency.toUpperCase()] ?? 2;
+}
+
 export function money(minor: number, currency: string): string {
-  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minor / 100);
+  const scale = 10 ** currencyExponent(currency);
+  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minor / scale);
 }
 
 /** Minutes to a compact hours string ("6h 30m" / "45m" / "0m"). */

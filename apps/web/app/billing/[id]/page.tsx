@@ -120,6 +120,7 @@ export default function InvoiceDetailPage() {
   const [dunningError, setDunningError] = useState<string | null>(null);
 
   const [voidBusy, setVoidBusy] = useState(false);
+  const [issueBusy, setIssueBusy] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
 
   const [statementBusy, setStatementBusy] = useState(false);
@@ -296,6 +297,35 @@ export default function InvoiceDetailPage() {
     void refresh();
   };
 
+  const issueInvoice = async () => {
+    if (invoice === null) return;
+    setIssueBusy(true);
+    const before = invoice;
+    const result = await runEnvelopeMutation<
+      components["schemas"]["IssueInvoiceRequest"],
+      components["schemas"]["IssueInvoiceResponse"]
+    >({
+      describe: "Issue invoice",
+      entityId: invoice.id,
+      optimistic: () => setInvoice({ ...invoice, status: "issued" }),
+      revert: () => setInvoice(before),
+      buildBody: (base) => ({ idempotency_key: base.idempotency_key }),
+      request: (client_, body) =>
+        client_.POST("/api/v1/invoices/{id}/issue", {
+          params: { path: { id: invoice.id } },
+          body,
+        }),
+      versions: (response) => [[invoice.id, response.mutation.version]],
+    });
+    setIssueBusy(false);
+    if (!result.ok) {
+      setActionNote(rejectionText(result, "Issue was rejected."));
+      return;
+    }
+    setActionNote("Invoice issued.");
+    void refresh();
+  };
+
   const voidInvoice = async () => {
     if (invoice === null) return;
     setVoidBusy(true);
@@ -399,6 +429,7 @@ export default function InvoiceDetailPage() {
   const late = ageingLabel(invoice.due_on, bucket);
   const fmt = (minor: number): string => money(minor, invoice.currency);
   const isOpen = invoice.status === "issued";
+  const isDraft = invoice.status === "draft";
 
   return (
     <div className="m-money-page mx-auto w-full max-w-[1400px] p-4 md:p-6">
@@ -432,6 +463,16 @@ export default function InvoiceDetailPage() {
               Print document
             </Button>
           )}
+          {isDraft ? (
+            <Button
+              variant="secondary"
+              onClick={() => void issueInvoice()}
+              disabled={issueBusy}
+              data-testid="issue-invoice"
+            >
+              {issueBusy ? <Spinner /> : null} Issue invoice
+            </Button>
+          ) : null}
           <Link
             href={`/billing/credit-notes?client=${invoice.client_id}&invoice=${invoice.id}`}
             style={{ textDecoration: "none" }}
@@ -825,7 +866,7 @@ export default function InvoiceDetailPage() {
                     : ""}
                 </p>
               ) : null}
-              {isOpen ? (
+              {isDraft || isOpen ? (
                 <div>
                   <Button variant="ghost" onClick={() => void voidInvoice()} disabled={voidBusy}>
                     Void invoice

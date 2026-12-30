@@ -45,6 +45,7 @@ use core_domain::entities::{
     InvoiceStatus, PortalRole,
 };
 use core_domain::events::types;
+use core_domain::money::CurrencyCode;
 use core_domain::policy::{check_portal, PortalAction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -256,6 +257,10 @@ pub struct PortalPayRequest {
     /// Amount to settle, minor units; must not exceed the outstanding
     /// balance. Currency is always the invoice's own.
     pub amount_minor: i64,
+    /// Optional expected payment currency; when present it must match the
+    /// invoice currency (typed 422 otherwise).
+    #[serde(default)]
+    pub currency: Option<String>,
     pub notes: Option<String>,
     /// PSP payment-method surface (e.g. a confirmed Stripe `pm_*` id
     /// from the embedded payment form). None = ledger-only none-mode
@@ -338,6 +343,17 @@ pub async fn pay_invoice(
         let invoice = core_db::invoices::get_client_invoice(&mut *ctx.tx, org_id, client_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        if let Some(asked) = req.currency.as_deref() {
+            let asked = CurrencyCode::new_document(asked)?.as_str().to_string();
+            let invoice_currency = CurrencyCode::new_document(&invoice.currency)?
+                .as_str()
+                .to_string();
+            if asked != invoice_currency {
+                return Err(ApiError::Validation(format!(
+                    "payment currency {asked} does not match invoice currency {invoice_currency}"
+                )));
+            }
+        }
         match invoice.status {
             InvoiceStatus::Issued => {}
             InvoiceStatus::Paid => {

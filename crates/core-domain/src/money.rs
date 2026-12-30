@@ -2,23 +2,44 @@
 //! anywhere near amounts (§5).
 
 use crate::error::DomainError;
+use crate::iso4217::{self, CurrencyKind};
 use std::fmt;
 use std::str::FromStr;
 
-/// ISO 4217 code, always uppercase, exactly three letters.
+/// ISO 4217 code, always uppercase, three letters, and present in the pinned
+/// [`crate::iso4217`] table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CurrencyCode(String);
 
 impl CurrencyCode {
+    /// Normalizes ASCII lowercase to uppercase and requires a known ISO 4217
+    /// table code (standard, fund, or special).
     pub fn new(code: &str) -> Result<Self, DomainError> {
         let c = code.to_ascii_uppercase();
-        if c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()) {
+        if iso4217::lookup(&c).is_some() {
             Ok(Self(c))
         } else {
-            Err(DomainError::Validation(format!(
-                "invalid currency code: {code}"
-            )))
+            Err(DomainError::InvalidCurrency(code.to_string()))
+        }
+    }
+
+    /// Like [`Self::new`], but rejects fund, precious-metal, and special/
+    /// no-currency codes. Use this wherever a code prices a document or line.
+    pub fn new_document(code: &str) -> Result<Self, DomainError> {
+        let parsed = Self::new(code)?;
+        parsed.ensure_document_allowed()?;
+        Ok(parsed)
+    }
+
+    /// Rejects a fund or special code carried by an already-validated
+    /// `CurrencyCode`. Standard fiat codes pass.
+    pub fn ensure_document_allowed(&self) -> Result<(), DomainError> {
+        match iso4217::lookup(&self.0) {
+            Some(entry) if entry.kind == CurrencyKind::Standard => Ok(()),
+            Some(_) => Err(DomainError::CurrencyNotAllowedForDocument(self.0.clone())),
+            None => Err(DomainError::InvalidCurrency(self.0.clone())),
         }
     }
 
@@ -27,13 +48,26 @@ impl CurrencyCode {
     }
 
     /// Number of minor units per major unit for the currency (2 for USD/EUR,
-    /// 0 for JPY, 3 for KWD/BHD). Covers all ISO 4217 exponents.
+    /// 0 for JPY, 3 for KWD/BHD, 4 for CLF/UYW). Reads the pinned ISO table;
+    /// never falls back to a default.
     pub fn exponent(&self) -> u32 {
-        match self.0.as_str() {
-            "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "XOF" | "XAF" | "XPF" => 0,
-            "KWD" | "BHD" | "OMR" | "JOD" | "TND" | "LYD" | "IQD" => 3,
-            _ => 2,
-        }
+        iso4217::lookup(&self.0)
+            .map(|entry| u32::from(entry.minor_units))
+            .unwrap_or(0)
+    }
+}
+
+impl TryFrom<String> for CurrencyCode {
+    type Error = DomainError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(&value)
+    }
+}
+
+impl TryFrom<&str> for CurrencyCode {
+    type Error = DomainError;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::new(value)
     }
 }
 
@@ -165,14 +199,18 @@ impl fmt::Display for Money {
         let exp = self.currency.exponent();
         let sign = if self.minor < 0 { "-" } else { "" };
         let abs = self.minor.unsigned_abs();
-        let scale = 10_u64.pow(exp);
-        write!(
-            f,
-            "{sign}{}.{:0width$}",
-            abs / scale,
-            abs % scale,
-            width = exp as usize
-        )?;
+        if exp == 0 {
+            write!(f, "{sign}{abs}")?;
+        } else {
+            let scale = 10_u64.pow(exp);
+            write!(
+                f,
+                "{sign}{}.{:0width$}",
+                abs / scale,
+                abs % scale,
+                width = exp as usize
+            )?;
+        }
         write!(f, " {}", self.currency)
     }
 }
@@ -200,6 +238,98 @@ mod tests {
         let jpy = CurrencyCode::new("JPY").unwrap();
         assert!(Money::parse_major("1000", &jpy).unwrap().minor == 1000);
         assert!(Money::parse_major("1000.5", &jpy).is_err());
+    }
+
+    #[test]
+    fn currency_codes_follow_the_iso_table() {
+        for (code, exp) in [
+            ("USD", 2),
+            ("EUR", 2),
+            ("JPY", 0),
+            ("KRW", 0),
+            ("BIF", 0),
+            ("UGX", 0),
+            ("VUV", 0),
+            ("KWD", 3),
+            ("BHD", 3),
+            ("JOD", 3),
+            ("CLF", 4),
+            ("UYW", 4),
+        ] {
+            let c = CurrencyCode::new(code).unwrap();
+            assert_eq!(c.exponent(), exp, "{code}");
+        }
+        assert_eq!(CurrencyCode::new("usd").unwrap().as_str(), "USD");
+        assert!(matches!(
+            CurrencyCode::new("ZZZ"),
+            Err(DomainError::InvalidCurrency(_))
+        ));
+        assert!(matches!(
+            CurrencyCode::new("US"),
+            Err(DomainError::InvalidCurrency(_))
+        ));
+        assert!(matches!(
+            CurrencyCode::new("US1"),
+            Err(DomainError::InvalidCurrency(_))
+        ));
+    }
+
+    #[test]
+    fn document_currency_rejects_fund_and_special_codes() {
+        assert!(CurrencyCode::new_document("USD").is_ok());
+        assert!(CurrencyCode::new_document("eur").is_ok());
+        for code in ["CLF", "UYW", "CHE", "XAU", "XDR", "XTS", "XXX"] {
+            assert!(
+                matches!(
+                    CurrencyCode::new_document(code),
+                    Err(DomainError::CurrencyNotAllowedForDocument(_))
+                ),
+                "{code} must be rejected for documents"
+            );
+            let parsed = CurrencyCode::new(code).unwrap();
+            assert!(matches!(
+                parsed.ensure_document_allowed(),
+                Err(DomainError::CurrencyNotAllowedForDocument(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn display_handles_all_exponents() {
+        let jpy = CurrencyCode::new("JPY").unwrap();
+        assert_eq!(Money::new(1000, jpy.clone()).to_string(), "1000 JPY");
+        assert_eq!(Money::new(-1000, jpy).to_string(), "-1000 JPY");
+        let kwd = CurrencyCode::new("KWD").unwrap();
+        assert_eq!(Money::new(1234, kwd).to_string(), "1.234 KWD");
+        let clf = CurrencyCode::new("CLF").unwrap();
+        assert_eq!(Money::new(12345, clf).to_string(), "1.2345 CLF");
+        let usd = usd();
+        assert_eq!(Money::new(1234, usd.clone()).to_string(), "12.34 USD");
+        assert_eq!(
+            Money::parse_major("1000", &CurrencyCode::new("JPY").unwrap())
+                .unwrap()
+                .minor,
+            1000
+        );
+        assert_eq!(
+            Money::parse_major("1.2345", &CurrencyCode::new("CLF").unwrap())
+                .unwrap()
+                .minor,
+            12345
+        );
+    }
+
+    #[test]
+    fn serde_rejects_unknown_currency() {
+        assert!(serde_json::from_str::<CurrencyCode>("\"USD\"").is_ok());
+        assert!(serde_json::from_str::<CurrencyCode>("\"ZZZ\"").is_err());
+        assert!(serde_json::from_str::<CurrencyCode>("\"usd\"")
+            .map(|c| c.as_str().to_string())
+            .is_ok());
+        let money = Money::new(100, usd());
+        assert!(serde_json::from_str::<Money>(&serde_json::to_string(&money).unwrap()).is_ok());
+        let bad = r#"{"minor":100,"currency":"ZZZ"}"#;
+        assert!(serde_json::from_str::<Money>(bad).is_err());
     }
 
     #[test]

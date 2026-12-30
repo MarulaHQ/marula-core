@@ -418,14 +418,14 @@ mod tests {
     #[test]
     fn inverse_is_half_even_at_scale() {
         // 1/rate for 3 → 0.333... at 12 places: 333333333333.333… → 333333333333 (tie? 1/3*1e12 = 333333333333.333 → down)
-        let rate = FxRate::new(cc("AAB"), cc("XYZ"), "3").unwrap();
+        let rate = FxRate::new(cc("USD"), cc("ZAR"), "3").unwrap();
         let inv = rate.inverse();
         assert_eq!(inv.scaled, 333_333_333_333);
         // 1/6 = 0.1666…×1e12 = 166666666666.67 → 166666666667
-        let rate2 = FxRate::new(cc("AAB"), cc("XYZ"), "6").unwrap();
+        let rate2 = FxRate::new(cc("USD"), cc("ZAR"), "6").unwrap();
         assert_eq!(rate2.inverse().scaled, 166_666_666_667);
         // exact tie: rate 8 → 0.125 exactly
-        let rate3 = FxRate::new(cc("AAB"), cc("XYZ"), "8").unwrap();
+        let rate3 = FxRate::new(cc("USD"), cc("ZAR"), "8").unwrap();
         assert_eq!(rate3.inverse().scaled, 125_000_000_000);
     }
 

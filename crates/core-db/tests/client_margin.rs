@@ -267,6 +267,41 @@ async fn add_credit(
     .expect("seed credit note");
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn add_credit_snapshot(
+    admin: &PgPool,
+    org: Uuid,
+    client: Uuid,
+    against: Option<Uuid>,
+    n: u64,
+    total_minor: i64,
+    currency: &str,
+    created: NaiveDate,
+    rate: f64,
+    base_total_minor: i64,
+) {
+    sqlx::query(
+        "INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,
+                                   currency, total_minor, created_at,
+                                   fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'test', $11)",
+    )
+    .bind(uid(org, CREDIT, n))
+    .bind(org)
+    .bind(format!("CN-{n}"))
+    .bind(client)
+    .bind(against)
+    .bind(currency)
+    .bind(total_minor)
+    .bind(at(created))
+    .bind(rate)
+    .bind(created)
+    .bind(base_total_minor)
+    .execute(admin)
+    .await
+    .expect("seed credit note with snapshot");
+}
+
 // --- report execution ---------------------------------------------------------
 
 fn bind_all<'q>(
@@ -551,6 +586,80 @@ async fn cross_currency_revenue_uses_the_locked_base_snapshot() {
     let mut tx = org_tx(&db.app, org).await;
     let rows = run_margin(&mut tx, day(1), day(30)).await;
     assert_eq!(row_for(&rows, client).revenue_minor, 11_000);
+}
+
+/// A foreign credit note uses its OWN locked snapshot, never the issuing
+/// invoice's rate, and a foreign invoice with no snapshot is reported as an
+/// unconverted invoice rather than folded into base revenue.
+#[tokio::test]
+async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_explicit() {
+    let db = test_db().await;
+    let org = seed_org(&db.admin, 5, None).await;
+    let client = seed_client(&db.admin, org, 40).await;
+    let (_, contract) = seed_ticket_and_contract(&db.admin, org, client, 40).await;
+    // Issuing invoice: 100.00 EUR at 1.10 -> 110.00 base.
+    let invoice = add_invoice(
+        &db.admin,
+        org,
+        client,
+        contract,
+        40,
+        "issued",
+        day(8),
+        10_000,
+        "EUR",
+        Some(11_000),
+    )
+    .await;
+    // Credit against it: 100.00 EUR at its own locked 0.90 -> 90.00 base.
+    add_credit_snapshot(
+        &db.admin,
+        org,
+        client,
+        Some(invoice),
+        40,
+        10_000,
+        "EUR",
+        day(9),
+        0.90,
+        9_000,
+    )
+    .await;
+    // A second foreign invoice with no snapshot: revenue 0, 50.00 unconverted.
+    add_invoice(
+        &db.admin,
+        org,
+        client,
+        contract,
+        41,
+        "issued",
+        day(10),
+        5_000,
+        "EUR",
+        None,
+    )
+    .await;
+    // A foreign credit with no snapshot: revenue 0, 20.00 unconverted credit.
+    add_credit(&db.admin, org, client, None, 42, 2_000, "EUR", day(11)).await;
+
+    let mut tx = org_tx(&db.app, org).await;
+    let rows = run_margin(&mut tx, day(1), day(30)).await;
+    let r = row_for(&rows, client);
+    assert_eq!(
+        r.revenue_minor, 2_000,
+        "110.00 invoice - 90.00 credit at the credit's own snapshot; the unsnapshotted invoice is 0"
+    );
+    assert_eq!(r.unconverted_credit_minor, 2_000);
+
+    let unconverted_invoice: i64 = sqlx::query_scalar(
+        "SELECT unconverted_invoice_minor FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2",
+    )
+    .bind(org)
+    .bind(client)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("unconverted invoice");
+    assert_eq!(unconverted_invoice, 5_000);
 }
 
 // --- cost fallbacks -----------------------------------------------------------

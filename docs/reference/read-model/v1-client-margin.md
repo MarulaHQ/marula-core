@@ -26,19 +26,22 @@ report builder refuses stored specs on this view.
 | 7 | `costed_minutes` | integer | no | minutes priced into `cost_minor` |
 | 8 | `uncosted_minutes` | integer | no | minutes with no rate. Never priced at zero |
 | 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL exactly when `cost_minor` is NULL |
-| 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no issuing invoice to borrow a rate from |
+| 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no locked snapshot of their own |
+| 11 | `unconverted_invoice_minor` | bigint | no | invoices in a non-base currency with no locked snapshot |
 
 ## What counts
 
 - **Revenue**: invoices with status `issued` or `paid`, dated by `issued_at`.
-  `draft` is not revenue yet and `void` never was. The amount is
-  `COALESCE(base_total_minor, total_minor)`: a document issued in the org base
-  currency carries no conversion snapshot and its own amount is the base
-  amount (0065).
-- **Credit notes**: status `issued`, dated by `created_at`, subtracted. A
-  non-base credit converts through its issuing invoice's locked rate
-  (`fx_half_even_div`, 0067). If there is no invoice to borrow a rate from the
-  amount lands in `unconverted_credit_minor` instead of being dropped.
+  `draft` is not revenue yet and `void` never was. A base-currency document
+  contributes `total_minor`; a foreign document contributes its locked
+  `base_total_minor`. A foreign document with no snapshot contributes 0 to
+  revenue and its original amount lands in `unconverted_invoice_minor`.
+- **Credit notes**: status `issued`, dated by `created_at`, subtracted. A base
+  credit contributes `-total_minor`; a foreign credit contributes the negation
+  of its own locked `base_total_minor`. A foreign credit with no snapshot
+  contributes 0 to revenue and its original amount lands in
+  `unconverted_credit_minor`. The view never borrows the issuing invoice's rate
+  and never mixes original and base amounts in one sum.
 - **Time**: every entry attributed to a client, billable or not. Cost is
   incurred by the work, not by its billing classification or by an approval
   having been recorded. Entries with no client (internal work, or project time

@@ -214,14 +214,22 @@ impl PaymentDeclinedCode {
     }
 }
 
-/// Maps an amount in minor units to the zero-decimal minor units Stripe
-/// accepts for the given currency (zero-decimal: JPY; everything else
-/// keeps minor units verbatim).
-fn stripe_amount(amount_minor: i64, currency: &str) -> i64 {
-    match currency.to_ascii_lowercase().as_str() {
-        "jpy" | "krw" | "vnd" | "clp" | "xaf" | "xof" | "xpf" | "ugx" | "rwf" => amount_minor,
-        _ => amount_minor,
-    }
+/// Maps an amount in minor units to the integer Stripe accepts for the
+/// currency. `amount_minor` is already in the currency's smallest unit:
+/// zero-decimal currencies (JPY, KRW, ...) carry whole units, and decimal
+/// currencies (USD, KWD, CLF) carry their minor unit, which is what Stripe
+/// expects. The ISO 4217 exponent lookup validates the code and replaces the
+/// old hardcoded zero-decimal list instead of silently accepting unknown or
+/// fund codes.
+fn stripe_amount(amount_minor: i64, currency: &str) -> Result<i64, PaymentError> {
+    let code = core_domain::money::CurrencyCode::new_document(&currency.to_ascii_lowercase())
+        .map_err(|_| PaymentError::Declined {
+            reason: format!("currency {currency} is not a supported ISO 4217 code"),
+            code: PaymentDeclinedCode::CurrencyNotSupported,
+        })?;
+    let exponent = code.exponent();
+    debug_assert!(exponent <= 4);
+    Ok(amount_minor)
 }
 
 /// Stripe PaymentIntents adapter. Async travel through
@@ -316,7 +324,7 @@ impl PaymentProvider for StripePaymentProvider {
                 "stripe charges need a confirmed payment method (the portal collects it via the embedded payment form)".into(),
             ));
         }
-        let amount = stripe_amount(request.amount_minor, &currency);
+        let amount = stripe_amount(request.amount_minor, &currency)?;
         let idempotency_key = format!("marula-charge-{}", request.invoice_id);
         let params: Vec<(&str, String)> = vec![
             ("amount", amount.to_string()),
@@ -416,8 +424,11 @@ mod stripe_tests {
 
     #[test]
     fn zero_decimal_currencies_keep_minors() {
-        assert_eq!(stripe_amount(1_990, "USD"), 1_990);
-        assert_eq!(stripe_amount(1_990, "jpy"), 1_990);
+        assert_eq!(stripe_amount(1_990, "USD").unwrap(), 1_990);
+        assert_eq!(stripe_amount(1_990, "jpy").unwrap(), 1_990);
+        assert_eq!(stripe_amount(1_234, "KWD").unwrap(), 1_234);
+        assert!(stripe_amount(1_990, "ZZZ").is_err());
+        assert!(stripe_amount(1_990, "CLF").is_err());
     }
 
     #[tokio::test]

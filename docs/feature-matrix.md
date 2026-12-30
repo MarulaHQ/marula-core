@@ -65,13 +65,13 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 | Capability | What it does | Surface | Status | Where it lives |
 |---|---|---|---|---|
-| Invoices | Draft, issue, send, render, void, chase | Web, API | Shipped | `crates/core-api/src/routes/invoices.rs` |
+| Invoices | Draft, issue with a locked FX snapshot, send, render, void, chase | Web, API | Shipped | `crates/core-api/src/routes/invoices.rs` |
 | Invoice runs | Batch billing from approved time | Web, API | Shipped | `crates/core-api/src/routes/billing.rs` |
 | Billing preview | What a period would bill before it is issued | Web, API | Shipped | `crates/core-api/src/routes/billing.rs` |
 | Verification | Review queue, per-entry action and a sign-off | Web, API | Shipped | `crates/core-api/src/routes/verification.rs` |
-| Credit notes | Apply, refund and void against the original invoice | Web, API | Shipped | `crates/core-api/src/routes/credit_notes.rs` |
+| Credit notes | Inherit the original invoice's FX snapshot, apply, refund and void | Web, API | Shipped | `crates/core-api/src/routes/credit_notes.rs` |
 | Contracts | Types, billing preview, change orders and SLA credits | Web, API | Shipped | `crates/core-api/src/routes/billing.rs` |
-| FX | Append-only rate book, resolution, reconciliation | Web, API | Shipped | `crates/core-api/src/routes/fx.rs` |
+| FX | Versioned ISO 4217 table, append-only rate book, resolution, reconciliation | Web, API | Shipped | `crates/core-api/src/routes/fx.rs` |
 | Payments | A payment provider seam, a Stripe adapter and typed declines | Web, API | Shipped | `crates/core-api/src/routes/billing_provider.rs` |
 | Accountant package | One period of money rows with their references, mapped to accounts, as JSON or CSV; holds when a class has no account | API | Shipped | `crates/core-api/src/routes/accounting_export.rs` |
 | Project billing | Phase and milestone releases with cost rollup | Web, API | Shipped | `crates/core-api/src/routes/projects.rs` |
@@ -167,7 +167,7 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Workflow documents | Versioned and validated documents behind the canvas | Web, API | Shipped | `crates/core-api/src/routes/workflow_documents.rs` |
 | Node registry | Built-in nodes and plugin-contributed nodes | Web, API | Shipped | `crates/core-domain/src/node_registry.rs` |
 | Runs | Run ledger, steps, retries and per-client overrides | Web, API | Shipped | `crates/core-api/src/routes/workflow_runs.rs` |
-| Workflow subjects and triggers | Ticket, board, client, asset, user, invoice, contract and organization subjects, closed trigger filters and typed inputs | API | Built | `crates/core-domain/src/workflow_subjects.rs`, `crates/core-db/src/workflow_subjects.rs` |
+| Workflow subjects and triggers | Subject kinds spanning tickets through boards, clients, assets, users, invoices, contracts and organizations, closed trigger filters and typed inputs | API | Built | `crates/core-domain/src/workflow_subjects.rs`, `crates/core-db/src/workflow_subjects.rs` |
 | Manual runs and simulation | Run now with validated inputs; side-effect-free simulation of steps, effects, human tasks and AI previews | API | Built | `crates/core-api/src/routes/workflow_execution.rs`, `crates/core-domain/src/workflow_sim.rs` |
 | Workflow schedules | Typed daily/weekly/monthly cadence in IANA timezones, org or subject scope, idempotent slot ledger, missed-slot skipping and audited writes | API | Built | `crates/core-api/src/routes/workflow_schedules.rs`, `crates/worker/src/workflow_schedule_sweep.rs` |
 | Human tasks | First-class assigned work with instructions, due/expiry, forms, evidence, atomic complete/waive and an inbox with overdue projection; distinct from approval gates | API | Built | `crates/core-api/src/routes/workflow_tasks.rs`, `crates/core-db/src/workflow_tasks.rs` |
@@ -211,7 +211,7 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Schedules | Delivery on a schedule with history | Web, API | Shipped | `crates/core-api/src/routes/report_schedules.rs` |
 | Dashboards | A widget grid of pinned views | Web | Shipped | `apps/web/app/dashboards` |
 | Scorecards | Organisation, client, personal scorecards | Web, API | Shipped | `crates/core-api/src/routes/scorecards.rs` |
-| Read models | Documented `ops.v1_*` views behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
+| Read models | Documented `ops.v1_*` views, including invoice FX/base snapshot columns, behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
 | Analytics marts | Versioned utilisation, recurring-revenue, profitability, cohort and money-fact views with shared metric definitions | API, CLI, BI | Shipped | `docs/reference/analytics-metrics.md`, `crates/core-db/migrations/0281_analytics_marts.sql` |
 | Dataset manifest | Machine-readable mart columns, measures, grain, coverage, metrics and gates | API | Shipped | `GET /api/report-catalog/datasets`, `crates/core-reports/src/manifest.rs` |
 | Export | CSV from tables and organisation exports with signed links | Web, API | Shipped | `crates/core-api/src/routes/export.rs` |

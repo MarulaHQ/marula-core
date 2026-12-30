@@ -144,6 +144,8 @@ where
               (SELECT count(*) FROM invoices          WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM invoice_lines     WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM invoice_payments  WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
+              (SELECT count(*) FROM credit_notes      WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
+              (SELECT count(*) FROM credit_note_lines WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM device_assets     WHERE org_id = $1 AND purchase_fx_rate_used IS NOT NULL)
             )"#,
         org_id

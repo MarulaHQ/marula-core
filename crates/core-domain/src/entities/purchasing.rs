@@ -277,12 +277,7 @@ pub fn is_valid_external_url(url: &str) -> bool {
 }
 
 fn validate_currency(code: &str) -> Result<(), DomainError> {
-    if code.len() != 3 || !code.chars().all(|c| c.is_ascii_alphabetic()) {
-        return Err(DomainError::Validation(format!(
-            "invalid ISO 4217 currency code: {code}"
-        )));
-    }
-    Ok(())
+    crate::money::CurrencyCode::new_document(code).map(|_| ())
 }
 
 /// Acquisition intent (ADR 0035 §2, §5.1). A purchase order may mix intents:

@@ -33,6 +33,7 @@ import {
   formatInTimeZone,
   shiftDayKey,
 } from "@marula-core/ui";
+import { currencyExponent } from "./format";
 
 /** The client's five words. */
 export type ClientStatus = "received" | "working" | "waiting" | "scheduled" | "resolved";
@@ -90,13 +91,14 @@ export function clientStatusFor(category: PortalTicketCategory): ClientStatus {
   }
 }
 
-/** Money, in the client's currency, to the cent. Tabular, so a column of
- *  totals lines up. */
+/** Money, in the client's currency, at its ISO 4217 exponent. Tabular, so a
+ *  column of totals lines up. */
 export function money(minor: number, currency: string): string {
+  const scale = 10 ** currencyExponent(currency);
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency,
-  }).format(minor / 100);
+  }).format(minor / scale);
 }
 
 /** True for a `Format: date` value — a calendar day with no time of day. */

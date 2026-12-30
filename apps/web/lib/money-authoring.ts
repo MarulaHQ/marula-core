@@ -14,6 +14,7 @@
 // did not also compute.
 
 import { api, apiBaseUrl, authReady, loadTokens } from "./api";
+import { currencyExponent } from "./format";
 
 export type MoneyKind = "quote" | "contract";
 
@@ -414,14 +415,16 @@ export function localSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 /** Money is always in minor units; this only formats, it never computes a total. */
 export function moneyFromMinor(amountMinor: number, currency: string): string {
+  const exponent = currencyExponent(currency);
+  const value = amountMinor / 10 ** exponent;
   try {
     return new Intl.NumberFormat(undefined, {
       style: "currency",
       currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amountMinor / 100);
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
   } catch {
-    return `${(amountMinor / 100).toFixed(2)} ${currency}`;
+    return `${value.toFixed(exponent)} ${currency}`;
   }
 }

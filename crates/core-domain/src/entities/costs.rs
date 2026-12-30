@@ -353,7 +353,7 @@ impl RechargeRule {
                 // holds `^[A-Z]{3}$`. Validating through `CurrencyCode` alone
                 // would accept "usd" and then fail the write, so the canonical
                 // form is required here, the same rule the org policy follows.
-                let code = CurrencyCode::new(currency)?;
+                let code = CurrencyCode::new_document(currency)?;
                 if code.as_str() != currency {
                     return Err(DomainError::Validation(format!(
                         "a fixed recharge currency must be the canonical uppercase code: {}",
@@ -410,7 +410,7 @@ impl InventoryPolicy {
             ));
         }
         if let Some(currency) = &self.recharge_currency {
-            let code = CurrencyCode::new(currency)?;
+            let code = CurrencyCode::new_document(currency)?;
             // The store keeps the string this struct carries, so a value the
             // database will reject must not pass here. `CurrencyCode::new`
             // normalises to uppercase; a lowercase input would persist as-is.

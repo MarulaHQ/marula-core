@@ -342,7 +342,7 @@ pub async fn create(
         sku: req.sku.clone(),
         description: req.description.clone(),
         unit: req.unit.clone(),
-        currency: core_domain::money::CurrencyCode::new(&req.currency)
+        currency: core_domain::money::CurrencyCode::new_document(&req.currency)
             .map_err(ApiError::from)?
             .as_str()
             .to_string(),
@@ -509,7 +509,7 @@ pub async fn update(
             item.unit = unit.clone();
         }
         if let Some(currency) = &req.currency {
-            item.currency = core_domain::money::CurrencyCode::new(currency)
+            item.currency = core_domain::money::CurrencyCode::new_document(currency)
                 .map_err(ApiError::from)?
                 .as_str()
                 .to_string();

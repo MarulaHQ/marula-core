@@ -168,7 +168,7 @@ impl PipelineDeal {
                 "pipeline deal name is required".into(),
             ));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::new_document(&self.currency)?;
         if self.amount_minor < 0 {
             return Err(DomainError::Validation(
                 "pipeline deal amount must not be negative".into(),

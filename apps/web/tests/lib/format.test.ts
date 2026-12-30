@@ -1,7 +1,7 @@
 // Unit tests for the shared format helpers used by the daily-landing
 // surfaces (/today due buckets, compact durations).
 import { describe, expect, it } from "vitest";
-import { dueBucket, dueLabel, fmtMins } from "../../lib/format";
+import { currencyExponent, dueBucket, dueLabel, fmtMins, money } from "../../lib/format";
 
 const NOW = new Date("2026-09-17T14:00:00").getTime();
 
@@ -26,6 +26,21 @@ describe("dueLabel", () => {
     expect(dueLabel(inThreeDays, NOW)).toEqual({ text: "3d 5h", overdue: false });
     const inNinetySecs = new Date(NOW + 90_000).toISOString();
     expect(dueLabel(inNinetySecs, NOW)).toEqual({ text: "2m", overdue: false });
+  });
+});
+
+describe("money", () => {
+  it("uses the ISO 4217 exponent for each currency", () => {
+    expect(currencyExponent("USD")).toBe(2);
+    expect(currencyExponent("jpy")).toBe(0);
+    expect(currencyExponent("KWD")).toBe(3);
+    expect(currencyExponent("CLF")).toBe(4);
+    expect(money(1_234, "JPY")).toBe(
+      new Intl.NumberFormat(undefined, { style: "currency", currency: "JPY" }).format(1_234),
+    );
+    expect(money(1_234, "KWD")).toBe(
+      new Intl.NumberFormat(undefined, { style: "currency", currency: "KWD" }).format(1.234),
+    );
   });
 });
 

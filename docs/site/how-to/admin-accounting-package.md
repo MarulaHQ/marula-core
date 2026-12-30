@@ -54,7 +54,9 @@ stable reference that points back at the one Marula record it came from.
    - `records`: one row per money fact, each with a `stable_ref` of the form
      `kind:id`, its document reference where one exists, the currency, the
      amount, the base amount where a snapshot exists, its reporting class and
-     the account it posts to.
+     the account it posts to. Credit notes use their own locked snapshot:
+     a foreign credit with a snapshot carries its negated base total, and one
+     without a snapshot has no base amount and counts as unconverted.
    - `totals_by_account` and `totals_by_kind`. These add a row only when it is
      in the base currency or carries a locked exchange snapshot, so a total
      never mixes currencies.

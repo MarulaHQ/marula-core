@@ -207,11 +207,73 @@ impl Invoice {
         if self.number.trim().is_empty() {
             return Err(DomainError::Validation("invoice number is required".into()));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::new_document(&self.currency)?;
         if self.total_minor < 0 || self.total_paid_minor < 0 {
             return Err(DomainError::Validation(
                 "invoice amounts must not be negative".into(),
             ));
+        }
+        if self.due_on < self.issued_at {
+            return Err(DomainError::Validation(
+                "due_on must not precede issued_at".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Issue-time validation: a draft being issued must be a well-formed
+    /// document whose lines account for the header total. Rejects empty
+    /// lines, zero/negative line amounts, a mismatched total, an already-
+    /// paid total, and an invalid issue/due window.
+    pub fn validate_for_issue(&self, lines: &[InvoiceLine]) -> Result<(), DomainError> {
+        self.validate()?;
+        if self.client_id.is_nil() {
+            return Err(DomainError::Validation(
+                "invoice client_id is required".into(),
+            ));
+        }
+        if self.contract_id.is_nil() {
+            return Err(DomainError::Validation(
+                "invoice contract_id is required".into(),
+            ));
+        }
+        crate::money::CurrencyCode::new_document(&self.currency)?;
+        if self.total_paid_minor != 0 {
+            return Err(DomainError::Validation(
+                "an invoice with recorded payments cannot be issued".into(),
+            ));
+        }
+        if self.total_minor <= 0 {
+            return Err(DomainError::Validation(
+                "invoice total must be positive to issue".into(),
+            ));
+        }
+        if lines.is_empty() {
+            return Err(DomainError::Validation(
+                "an invoice without lines cannot be issued".into(),
+            ));
+        }
+        let mut sum: i64 = 0;
+        for line in lines {
+            if line.invoice_id != self.id {
+                return Err(DomainError::Validation(
+                    "invoice line belongs to another invoice".into(),
+                ));
+            }
+            if line.amount_minor <= 0 {
+                return Err(DomainError::Validation(
+                    "invoice line amounts must be positive".into(),
+                ));
+            }
+            sum = sum.checked_add(line.amount_minor).ok_or_else(|| {
+                DomainError::MoneyOverflow(line.amount_minor.to_string(), "invoice line sum".into())
+            })?;
+        }
+        if sum != self.total_minor {
+            return Err(DomainError::Validation(format!(
+                "invoice lines sum to {sum} but total_minor is {}",
+                self.total_minor
+            )));
         }
         if self.due_on < self.issued_at {
             return Err(DomainError::Validation(

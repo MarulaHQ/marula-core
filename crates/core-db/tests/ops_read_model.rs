@@ -180,6 +180,11 @@ const TRANCHE_CONTRACTS: &[(&str, &[(&str, &str)])] = &[
             ("created_by", "uuid"),
             ("created_at", "timestamp with time zone"),
             ("updated_at", "timestamp with time zone"),
+            ("base_currency", "text"),
+            ("fx_rate_used", "numeric"),
+            ("fx_rate_date", "date"),
+            ("fx_source", "text"),
+            ("base_total_minor", "bigint"),
         ],
     ),
     (
@@ -200,6 +205,11 @@ const TRANCHE_CONTRACTS: &[(&str, &[(&str, &str)])] = &[
             ("amount_minor", "bigint"),
             ("currency", "text"),
             ("position", "integer"),
+            ("base_currency", "text"),
+            ("fx_rate_used", "numeric"),
+            ("fx_rate_date", "date"),
+            ("fx_source", "text"),
+            ("base_amount_minor", "bigint"),
         ],
     ),
     (
@@ -215,6 +225,7 @@ const TRANCHE_CONTRACTS: &[(&str, &[(&str, &str)])] = &[
             ("uncosted_minutes", "integer"),
             ("margin_minor", "bigint"),
             ("unconverted_credit_minor", "bigint"),
+            ("unconverted_invoice_minor", "bigint"),
         ],
     ),
     (

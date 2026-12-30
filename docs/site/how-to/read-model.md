@@ -28,6 +28,8 @@ Marula publishes a versioned set of SQL views under the `ops` schema (`ops.v1_*`
 
 The in-app **Report Builder** (`/reports`) queries the core `ops.v1_*` views, so numbers on your internal dashboards and external BI tools always match.
 
+Invoice views expose the org `base_currency` and the locked FX snapshot columns. A base-currency document leaves the snapshot NULL; a foreign document either carries the complete snapshot or is unconverted. In `ops.v1_client_margin`, a foreign document with no snapshot contributes 0 to revenue and its original amount appears in `unconverted_invoice_minor` or `unconverted_credit_minor` — never silently converted or mixed into a base total.
+
 ## 3. Why you should query views instead of raw tables
 
 - **Guaranteed upgrade stability:** Internal tables can gain columns, split, or normalize across releases. The `ops.v1_*` views are part of Marula's public compatibility contract and keep their column names and semantics across upgrades.

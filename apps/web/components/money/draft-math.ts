@@ -9,6 +9,7 @@
 // draft supply those; this only multiplies and adds.
 
 import type { ContractDraft, ContractPriceLine, DraftLine, QuoteDraft } from "../../lib/money-authoring";
+import { currencyExponent } from "../../lib/format";
 
 /**
  * A draft line as the builder holds it. The draft contract carries `taxable`
@@ -127,15 +128,17 @@ export function sourceText(
 
 /** Money for display only. The total itself is computed here, never formatted from prose. */
 export function formatMoneyMinor(amountMinor: number, currency: string): string {
+  const exponent = currencyExponent(currency);
+  const value = amountMinor / 10 ** exponent;
   try {
     return new Intl.NumberFormat(undefined, {
       style: "currency",
       currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amountMinor / 100);
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
   } catch {
-    return `${(amountMinor / 100).toFixed(2)} ${currency}`;
+    return `${value.toFixed(exponent)} ${currency}`;
   }
 }
 

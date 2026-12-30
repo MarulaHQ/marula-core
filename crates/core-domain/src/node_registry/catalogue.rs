@@ -35,7 +35,7 @@ use super::{AiEdge, DomainOp, ExecutorPath, NodeFamily, NodeTier, NodeType};
 // Triggers (NodeFamily::Trigger, Tier A, ExecutorPath::Trigger)
 //
 // The offered cut is a decision, not the whole registry: the domain
-// publishes 286 event types and offering configuration churn
+// publishes 287 event types and offering configuration churn
 // (`board.status_added`, `setting.updated`, every `*.created`/`*.updated`
 // pair on boards, roles and tags) invites a workflow that breaks the first
 // time a status is renamed. The cut below is the moments a user actually

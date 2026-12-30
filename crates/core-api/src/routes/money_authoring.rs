@@ -1242,10 +1242,17 @@ fn validate_quote(
             message: "the quote needs a title".into(),
         });
     }
-    if draft.currency.len() != 3 {
-        draft.currency = "USD".into();
+    let currency = draft.currency.trim().to_ascii_uppercase();
+    match core_domain::money::CurrencyCode::new_document(&currency) {
+        Ok(code) => draft.currency = code.as_str().to_string(),
+        Err(_) => {
+            draft.currency = currency;
+            issues.push(MoneyAuthoringIssue {
+                field: "currency".into(),
+                message: "currency must be an ISO 4217 code".into(),
+            });
+        }
     }
-    draft.currency = draft.currency.to_uppercase();
     draft
         .lines
         .retain(|line| !line.description.trim().is_empty() && line.quantity_milli > 0);
@@ -1373,10 +1380,17 @@ fn validate_contract(
             draft.billing_frequency = Some("monthly".into());
         }
     }
-    if draft.currency.len() != 3 {
-        draft.currency = "USD".into();
+    let currency = draft.currency.trim().to_ascii_uppercase();
+    match core_domain::money::CurrencyCode::new_document(&currency) {
+        Ok(code) => draft.currency = code.as_str().to_string(),
+        Err(_) => {
+            draft.currency = currency;
+            issues.push(MoneyAuthoringIssue {
+                field: "currency".into(),
+                message: "currency must be an ISO 4217 code".into(),
+            });
+        }
     }
-    draft.currency = draft.currency.to_uppercase();
 
     let text = combined_text(sources);
     for line in draft.pricing.iter_mut() {

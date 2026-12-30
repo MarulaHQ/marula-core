@@ -1498,7 +1498,7 @@ pub async fn create_sla_credit(
             "amount_minor must be positive (direction is the line kind's meaning)".into(),
         ));
     }
-    core_domain::money::CurrencyCode::new(&req.currency)?;
+    core_domain::money::CurrencyCode::new_document(&req.currency)?;
     let credit = ContractSlaCredit {
         id: Uuid::now_v7(),
         org_id,

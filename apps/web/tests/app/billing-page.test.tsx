@@ -5,11 +5,13 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { AuthProvider } from "../../lib/api";
 import BillingPage from "../../app/billing/page";
+import InvoiceDetailPage from "../../app/billing/[id]/page";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
   usePathname: () => "/billing",
+  useParams: () => ({ id: "40000000-0000-4000-8000-000000000001" }),
 }));
 
 const INV_ID = "40000000-0000-4000-8000-000000000001";
@@ -255,6 +257,84 @@ describe("/billing integration", () => {
     expect(screen.queryByText(/try reloading/i)).toBeNull();
     expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(1);
     cleanup();
+  });
+
+  it("issues a draft invoice through the envelope and shows the issued status", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({
+      json: { ...draft, lines: [], payments: [] },
+    }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => ({
+      json: {
+        ...draft,
+        status: "issued",
+        mutation: {
+          after: null,
+          before: null,
+          seq: 1,
+          updated_at: "2026-09-02T00:00:00Z",
+          version: 1,
+          idempotency_key: "k",
+        },
+      },
+    }));
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    const issueButton = await screen.findByTestId("issue-invoice");
+    expect(screen.getByRole("button", { name: "Void invoice" })).toBeInTheDocument();
+    await user.click(issueButton);
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/issue`).length).toBe(1),
+    );
+    const body = mock.lastBody<{ idempotency_key: string }>(
+      "POST",
+      `/api/v1/invoices/${INV_ID}/issue`,
+    );
+    expect(body.idempotency_key).toBeTruthy();
+    await screen.findByText("Invoice issued.");
+  });
+
+  it("lets a draft be voided from the detail surface", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({
+      json: { ...draft, lines: [], payments: [] },
+    }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/void`, () => ({
+      json: {
+        ...draft,
+        status: "void",
+        mutation: {
+          after: null,
+          before: null,
+          seq: 1,
+          updated_at: "2026-09-02T00:00:00Z",
+          version: 1,
+          idempotency_key: "k",
+        },
+      },
+    }));
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    const voidButton = await screen.findByRole("button", { name: "Void invoice" });
+    await user.click(voidButton);
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/void`).length).toBe(1),
+    );
+    await screen.findByText("Invoice voided.");
   });
 
   it("renders a project candidate with its project link and keeps ticket labels for ticket rows", async () => {
