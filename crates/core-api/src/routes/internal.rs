@@ -3314,16 +3314,19 @@ fn ai_static_reason(reason: &str) -> &'static str {
 }
 
 fn ai_request_id(context: &Value, suffix: &str) -> String {
-    let run = context
-        .get("run_id")
+    // The worker's queue job id is stable across a replay of the same job;
+    // fall back to the run id for callers that only carry a run context.
+    let scope = context
+        .get("call_scope")
         .and_then(Value::as_str)
+        .or_else(|| context.get("run_id").and_then(Value::as_str))
         .unwrap_or("unknown");
     let node_key = context
         .get("node_key")
         .or_else(|| context.get("node_id"))
         .and_then(Value::as_str)
         .unwrap_or(suffix);
-    format!("workflow:{run}:{node_key}")
+    format!("workflow:{scope}:{node_key}")
 }
 
 /// The user-facing decision surfaces a workflow node may name. The enum in
@@ -3424,6 +3427,11 @@ async fn ai_decision_ask(
             })
         });
     let request_id = ai_request_id(context, "decision.ask");
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
     let inventories = crate::routes::decision_config::org_inventories(&mut ctx.tx, org_id).await;
     let run = crate::routes::decision_edge::decide(
         state,
@@ -3460,14 +3468,23 @@ async fn ai_decision_ask(
         "answers": answers,
         "verdicts": verdicts,
     });
-    Ok(json!({
+    let output = json!({
         "answers": answers,
         "questionIds": question_ids,
         "verdicts": verdicts,
         "cost": 1,
         "available": true,
         "ai": ai_meta,
-    }))
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        &request_id,
+        "decision.ask",
+        &output,
+    )
+    .await?;
+    Ok(output)
 }
 
 fn ai_completion_messages(params: &Value) -> Vec<crate::routes::chat_runner::LoopMessage> {
@@ -3524,6 +3541,12 @@ async fn ai_completion(
         .ok_or_else(|| ApiError::Validation("ai.completion: prompt is required".into()))?;
     let mut prompt_params = params.clone();
     prompt_params["prompt"] = json!(prompt);
+    let request_id = ai_request_id(context, "ai.completion");
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
     let call = crate::routes::ai_policy::authorize_surface_call(
         state,
         &mut ctx.tx,
@@ -3553,7 +3576,6 @@ async fn ai_completion(
             message: error.to_string(),
             surface: surface.clone(),
         })?;
-    let request_id = ai_request_id(context, "ai.completion");
     crate::routes::ai_policy::record_workflow_usage(
         &mut ctx.tx,
         org_id,
@@ -3576,7 +3598,7 @@ async fn ai_completion(
         "requestId": request_id,
         "available": true,
     });
-    Ok(json!({
+    let output = json!({
         "text": turn.content,
         "finishReason": "stop",
         "cost": call.cost_weight,
@@ -3585,7 +3607,16 @@ async fn ai_completion(
         "supportedSurface": surface,
         "available": true,
         "ai": ai_meta,
-    }))
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        &request_id,
+        "ai.completion",
+        &output,
+    )
+    .await?;
+    Ok(output)
 }
 
 async fn ai_transcription(
@@ -3629,6 +3660,12 @@ async fn ai_transcription(
             attachment.content_type
         )));
     }
+    let request_id = ai_request_id(context, "ai.transcription");
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
     let call = crate::routes::ai_policy::authorize_surface_call(
         state,
         &mut ctx.tx,
@@ -3666,7 +3703,6 @@ async fn ai_transcription(
         bytes.len(),
         &transcript.text,
     );
-    let request_id = ai_request_id(context, "ai.transcription");
     crate::routes::ai_policy::record_workflow_usage(
         &mut ctx.tx,
         org_id,
@@ -3689,7 +3725,7 @@ async fn ai_transcription(
         "requestId": request_id,
         "available": true,
     });
-    Ok(json!({
+    let output = json!({
         "text": transcript.text,
         "durationSeconds": transcript.duration,
         "language": params.get("language").cloned().unwrap_or(Value::Null),
@@ -3698,7 +3734,16 @@ async fn ai_transcription(
         "model": call.model,
         "available": true,
         "ai": ai_meta,
-    }))
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        &request_id,
+        "ai.transcription",
+        &output,
+    )
+    .await?;
+    Ok(output)
 }
 
 /// Resolves the ticket a node acts on. An explicit `params.ticketId` wins;
@@ -3762,6 +3807,15 @@ async fn seam_principal(
 /// envelope's payload, as the executor sends it), then a top-level
 /// `ticket_id`. `subject.ticket_id` covers an envelope that nests the ticket.
 fn trigger_ticket_id(context: &Value) -> Option<Uuid> {
+    if context.get("subject_kind").and_then(Value::as_str) == Some("ticket") {
+        if let Some(id) = context
+            .get("subject_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            return Some(id);
+        }
+    }
     ["event.ticket_id", "ticket_id", "event.subject.ticket_id"]
         .iter()
         .find_map(|path| {
@@ -3792,6 +3846,16 @@ mod workflow_ticket_tests {
         );
         assert_eq!(
             trigger_ticket_id(&json!({ "event": { "subject": { "ticket_id": id } } })),
+            uuid::Uuid::parse_str(id).ok()
+        );
+        // A resumed run after a human-task wake has no event; its persisted
+        // ticket subject still names the ticket the node acts on.
+        assert_eq!(
+            trigger_ticket_id(&json!({
+                "subject_kind": "ticket",
+                "subject_id": id,
+                "event": null
+            })),
             uuid::Uuid::parse_str(id).ok()
         );
     }

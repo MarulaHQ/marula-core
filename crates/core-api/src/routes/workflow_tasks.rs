@@ -49,7 +49,7 @@ pub struct TaskView {
     pub overdue: bool,
     pub due_at: Option<DateTime<Utc>>,
     pub expires_at: DateTime<Utc>,
-    #[schema(value_type = Object)]
+    #[schema(value_type = Vec<Object>)]
     pub form: Value,
     #[schema(value_type = Vec<Object>)]
     pub checklist: Value,
@@ -157,7 +157,7 @@ pub struct WaiveTaskRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct TaskMutationResponse {
+pub struct WorkflowTaskMutationResponse {
     pub task: TaskView,
     pub mutation: MutationMeta,
 }
@@ -197,13 +197,15 @@ pub async fn inbox(
         ),
         None => None,
     };
-    if let Some(kind) = q.subject_kind.as_deref() {
-        if core_domain::automations::AutomationSubjectKind::parse(kind).is_none() {
-            return Err(ApiError::Validation(format!(
-                "unknown subject_kind {kind:?}"
-            )));
-        }
-    }
+    let subject_kind = match q.subject_kind.as_deref() {
+        Some(kind) => Some(
+            core_domain::automations::AutomationSubjectKind::parse(kind)
+                .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {kind:?}")))?
+                .as_str()
+                .to_string(),
+        ),
+        None => None,
+    };
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
     let viewer = viewer_for(
         &mut tx.tx,
@@ -217,7 +219,7 @@ pub async fn inbox(
         history: q.history,
         workflow_id: q.workflow_id,
         run_id: q.run_id,
-        subject_kind: q.subject_kind,
+        subject_kind,
         subject_id: q.subject_id,
         overdue_only: q.overdue,
         limit: q.limit.unwrap_or(100),
@@ -245,12 +247,12 @@ pub async fn get_task(
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
     let task = core_db::workflow_tasks::get_task(&mut tx.tx, org_id, id).await?;
-    ensure_task_visible(&mut tx.tx, &authed.principal, &task).await?;
+    require_task_visible(&mut tx.tx, &authed.principal, &task).await?;
     tx.commit().await?;
     Ok(Json(TaskView::from(task)))
 }
 
-async fn ensure_task_visible(
+async fn require_task_visible(
     conn: &mut sqlx::PgConnection,
     principal: &core_domain::entities::Principal,
     task: &core_db::workflow_tasks::TaskRow,
@@ -283,7 +285,7 @@ async fn ensure_task_visible(
     Ok(())
 }
 
-async fn ensure_task_entitled(
+async fn require_task_entitled(
     conn: &mut sqlx::PgConnection,
     principal: &core_domain::entities::Principal,
     task: &core_db::workflow_tasks::TaskRow,
@@ -321,6 +323,7 @@ async fn validate_completion_files(
     principal: &core_domain::entities::Principal,
     org_id: Uuid,
     files: &[Uuid],
+    scanner_installed: bool,
 ) -> ApiResult<()> {
     for id in files {
         let attachment = core_db::attachments::get(&mut *conn, org_id, *id)
@@ -329,32 +332,29 @@ async fn validate_completion_files(
                 ApiError::Validation(format!("file {id} is not an attachment in this org"))
             })?;
         if let Some(ticket_id) = attachment.ticket_id {
-            if let Ok(ticket) = core_db::tickets::get_ticket(&mut *conn, org_id, ticket_id).await {
-                if let Some(client_id) = ticket.client_id {
-                    if crate::routes::clients::require_client_visible(
-                        &mut *conn, org_id, client_id, principal,
-                    )
-                    .await
-                    .is_err()
-                    {
-                        return Err(ApiError::Validation(format!(
-                            "file {id} is outside your client scope"
-                        )));
-                    }
+            let ticket = core_db::tickets::get_ticket(&mut *conn, org_id, ticket_id).await?;
+            if let Some(client_id) = ticket.client_id {
+                if crate::routes::clients::require_client_visible(
+                    &mut *conn, org_id, client_id, principal,
+                )
+                .await
+                .is_err()
+                {
+                    return Err(ApiError::Validation(format!(
+                        "file {id} is outside your client scope"
+                    )));
                 }
             }
         }
-        if let Ok(Some(scan)) =
-            core_db::attachment_scans::get(&mut *conn, org_id, &attachment.sha256).await
-        {
-            if scan.status == core_domain::entities::email::ScanStatus::Infected
-                && scan.released_at.is_none()
-            {
-                return Err(ApiError::Validation(format!(
-                    "file {id} is quarantined by the malware scan"
-                )));
-            }
-        }
+        let admission =
+            crate::routes::attachments::verdict_for(&mut *conn, org_id, &attachment.sha256).await?;
+        crate::routes::attachments::check_admission(admission, scanner_installed).map_err(
+            |_| {
+                ApiError::Validation(format!(
+                    "file {id} is quarantined or has no malware-scan verdict"
+                ))
+            },
+        )?;
     }
     Ok(())
 }
@@ -380,13 +380,13 @@ async fn enqueue_resume(
 /// on `status = 'open'`, enqueues the run wake in the same transaction.
 #[utoipa::path(operation_id = "workflow_task_complete", post, path = "/api/workflow-tasks/{id}/complete", tag = "workflows", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CompleteTaskRequest,
-    responses((status = 200, body = TaskMutationResponse), (status = 403, description = "not entitled"), (status = 409, description = "already closed")))]
+    responses((status = 200, body = WorkflowTaskMutationResponse), (status = 403, description = "not entitled"), (status = 404, description = "task not visible in scope"), (status = 409, description = "already closed")))]
 pub async fn complete_task(
     State(state): State<AppState>,
     extensions: Extensions,
     Path(id): Path<Uuid>,
     Json(req): Json<CompleteTaskRequest>,
-) -> ApiResult<Json<TaskMutationResponse>> {
+) -> ApiResult<Json<WorkflowTaskMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
@@ -395,6 +395,7 @@ pub async fn complete_task(
     let fingerprint = json!({
         "task_id": id, "note": req.note, "fields": req.fields, "files": req.files,
     });
+    let scanner_installed = crate::routes::attachments::scanner_installed(&state);
     let outcome = org_tx::with_org_tx(
         &state,
         org_id,
@@ -417,7 +418,7 @@ pub async fn complete_task(
                 instant::InstantClaim::Fresh => {}
             }
             let task = core_db::workflow_tasks::get_task(&mut ctx.tx, org_id, id).await?;
-            ensure_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
+            require_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
             if task.status != TaskStatus::Open {
                 return Err(ApiError::Conflict(format!(
                     "task is already {}",
@@ -460,8 +461,14 @@ pub async fn complete_task(
                     }
                 }
             }
-            validate_completion_files(&mut ctx.tx, &authed.principal, org_id, &evidence_files)
-                .await?;
+            validate_completion_files(
+                &mut ctx.tx,
+                &authed.principal,
+                org_id,
+                &evidence_files,
+                scanner_installed,
+            )
+            .await?;
             let files_json = serde_json::to_value(&req.files).unwrap_or_else(|_| json!([]));
             let fields_json = serde_json::to_value(&req.fields).unwrap_or_else(|_| json!({}));
             let updated = core_db::workflow_tasks::complete_task(
@@ -524,7 +531,7 @@ pub async fn complete_task(
             )
             .await?;
             let write_now = Utc::now();
-            let placeholder = TaskMutationResponse {
+            let placeholder = WorkflowTaskMutationResponse {
                 task: view.clone(),
                 mutation: MutationMeta {
                     seq: write_seq,
@@ -553,7 +560,7 @@ pub async fn complete_task(
             .await?;
             Ok((
                 ctx,
-                MutationOutcome::Applied(TaskMutationResponse {
+                MutationOutcome::Applied(WorkflowTaskMutationResponse {
                     task: view,
                     mutation,
                 }),
@@ -567,13 +574,13 @@ pub async fn complete_task(
 /// POST /api/workflow-tasks/{id}/waive — waive with a required reason.
 #[utoipa::path(operation_id = "workflow_task_waive", post, path = "/api/workflow-tasks/{id}/waive", tag = "workflows", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = WaiveTaskRequest,
-    responses((status = 200, body = TaskMutationResponse), (status = 403, description = "not entitled"), (status = 409, description = "already closed")))]
+    responses((status = 200, body = WorkflowTaskMutationResponse), (status = 403, description = "not entitled"), (status = 404, description = "task not visible in scope"), (status = 409, description = "already closed")))]
 pub async fn waive_task(
     State(state): State<AppState>,
     extensions: Extensions,
     Path(id): Path<Uuid>,
     Json(req): Json<WaiveTaskRequest>,
-) -> ApiResult<Json<TaskMutationResponse>> {
+) -> ApiResult<Json<WorkflowTaskMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
@@ -604,7 +611,7 @@ pub async fn waive_task(
                 instant::InstantClaim::Fresh => {}
             }
             let task = core_db::workflow_tasks::get_task(&mut ctx.tx, org_id, id).await?;
-            ensure_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
+            require_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
             if task.status != TaskStatus::Open {
                 return Err(ApiError::Conflict(format!(
                     "task is already {}",
@@ -664,7 +671,7 @@ pub async fn waive_task(
             )
             .await?;
             let write_now = Utc::now();
-            let placeholder = TaskMutationResponse {
+            let placeholder = WorkflowTaskMutationResponse {
                 task: view.clone(),
                 mutation: MutationMeta {
                     seq: write_seq,
@@ -693,7 +700,7 @@ pub async fn waive_task(
             .await?;
             Ok((
                 ctx,
-                MutationOutcome::Applied(TaskMutationResponse {
+                MutationOutcome::Applied(WorkflowTaskMutationResponse {
                     task: view,
                     mutation,
                 }),

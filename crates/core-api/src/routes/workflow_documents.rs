@@ -26,7 +26,7 @@ use core_db::automations::{WorkflowDocumentRecord, WorkflowRulePatch};
 use core_domain::automations::AutomationSubjectKind;
 use core_domain::entities::Actor;
 use core_domain::entities::Principal;
-use core_domain::events::types;
+use core_domain::events::{is_engine_lifecycle_event, types};
 use core_domain::policy::{Action, Module, Permission};
 use core_domain::settings::WORKFLOW_DISABLED_NODE_KINDS;
 use core_domain::workflow_document::{OrgNodePolicy, WorkflowDocument};
@@ -287,6 +287,11 @@ pub async fn create(
     if trigger_event.is_empty() {
         return Err(ApiError::Validation("trigger_event is required".into()));
     }
+    if is_engine_lifecycle_event(&trigger_event) {
+        return Err(ApiError::Validation(format!(
+            "trigger_event {trigger_event:?} is an engine lifecycle event and cannot start a workflow"
+        )));
+    }
     let doc = validate_definition(&req.definition)?;
     let subject_kind = subject_kind_of(req.subject_kind.as_deref())?;
     let trigger_filter = trigger_filter_of(req.trigger_filter.as_ref())?;
@@ -356,10 +361,24 @@ pub async fn update(
         .as_deref()
         .map(|raw| subject_kind_of(Some(raw)))
         .transpose()?;
+    let trigger_event = req
+        .trigger_event
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .map(|event| {
+            if is_engine_lifecycle_event(&event) {
+                Err(ApiError::Validation(format!(
+                    "trigger_event {event:?} is an engine lifecycle event and cannot start a workflow"
+                )))
+            } else {
+                Ok(event)
+            }
+        })
+        .transpose()?;
 
     let patch = WorkflowRulePatch {
         name: req.name.clone(),
-        trigger_event: req.trigger_event.as_ref().map(|s| s.trim().to_string()),
+        trigger_event,
         definition: req.definition.clone(),
         enabled: req.enabled,
         subject_kind,

@@ -39,6 +39,15 @@ pub struct SimStep {
     pub detail: Option<Value>,
 }
 
+/// Whether the simulated walk should keep going or stop at a terminal or
+/// uncatchable failure node. Propagated out of foreach bodies too, matching
+/// the worker's stop semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SimFlow {
+    Continue,
+    Terminal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimOutcome {
     pub mode: String,
@@ -97,7 +106,7 @@ pub fn simulate(
         let Some(node) = cursor.next_ready(doc).cloned() else {
             break;
         };
-        simulate_node(
+        let flow = simulate_node(
             &ctx,
             doc,
             &mut cursor,
@@ -109,6 +118,9 @@ pub fn simulate(
             &mut ai_steps,
             &mut warnings,
         );
+        if flow == SimFlow::Terminal {
+            break;
+        }
     }
     SimOutcome {
         mode: doc.effective_execution_mode().as_str().to_string(),
@@ -133,7 +145,7 @@ fn simulate_node(
     human_tasks: &mut Vec<Value>,
     ai_steps: &mut Vec<Value>,
     warnings: &mut Vec<String>,
-) {
+) -> SimFlow {
     let resolved = resolve_sim_params(ctx, cursor, &node.params);
     let params = match &resolved {
         Ok(v) => v.clone(),
@@ -145,9 +157,12 @@ fn simulate_node(
                 iteration,
                 detail: Some(json!({ "error": error })),
             });
-            cursor.record_node(&node.id, json!({ "error": error }));
-            cursor.fire_all_outgoing(doc, &node.id);
-            return;
+            return sim_failure_flow(
+                doc,
+                cursor,
+                node,
+                json!({ "error": error, "errorCode": "unresolved_reference" }),
+            );
         }
     };
     let rnode = WorkflowNode {
@@ -177,10 +192,16 @@ fn simulate_node(
         });
         if let Some(error) = output.get("__error").cloned() {
             warnings.push(format!("{}: {}", node.id, error));
+            return sim_failure_flow(
+                doc,
+                cursor,
+                &rnode,
+                json!({ "error": error, "errorCode": "value_node_failed" }),
+            );
         }
         cursor.record_node(&node.id, output);
         cursor.fire_all_outgoing(doc, &node.id);
-        return;
+        return SimFlow::Continue;
     }
     if matches!(executor, Some(ExecutorPath::Condition)) {
         let matched = sim_condition(&rnode, ctx, cursor);
@@ -202,7 +223,7 @@ fn simulate_node(
         });
         cursor.record_node(&node.id, output);
         cursor.fire_all_outgoing(doc, &node.id);
-        return;
+        return SimFlow::Continue;
     }
     if matches!(executor, Some(ExecutorPath::Trigger)) {
         steps.push(SimStep {
@@ -212,7 +233,7 @@ fn simulate_node(
             iteration,
             detail: Some(json!({ "reason": "trigger_is_an_entry_not_a_step" })),
         });
-        return;
+        return SimFlow::Continue;
     }
     if matches!(executor, Some(ExecutorPath::Ai(_))) {
         let requirement = node_registry::get(&node.node_type);
@@ -257,7 +278,7 @@ fn simulate_node(
             json!({ "available": false, "preview": true, "error": "preview_ai_not_called" }),
         );
         cursor.fire_all_outgoing(doc, &node.id);
-        return;
+        return SimFlow::Continue;
     }
     // Control flow nodes.
     match node.node_type.as_str() {
@@ -279,7 +300,7 @@ fn simulate_node(
             });
             cursor.record_node(&node.id, json!({}));
             // Terminal ends the simulation: mark executed and fire nothing.
-            return;
+            return SimFlow::Terminal;
         }
         FLOW_BRANCH => {
             let condition = params
@@ -312,7 +333,7 @@ fn simulate_node(
             });
             cursor.record_node(&node.id, json!({ "branch": label }));
             cursor.fire_labelled(doc, &node.id, &[label]);
-            return;
+            return SimFlow::Continue;
         }
         FLOW_SWITCH => {
             let value_ref = params.get("value").and_then(Value::as_str).unwrap_or("");
@@ -358,7 +379,7 @@ fn simulate_node(
                     node.id
                 ));
             }
-            return;
+            return SimFlow::Continue;
         }
         FLOW_JOIN | FLOW_PARALLEL | "flow.errorHandler" | "flow.retry" => {
             steps.push(SimStep {
@@ -370,7 +391,7 @@ fn simulate_node(
             });
             cursor.record_node(&node.id, json!({}));
             cursor.fire_all_outgoing(doc, &node.id);
-            return;
+            return SimFlow::Continue;
         }
         HUMAN_TASK => {
             match HumanTaskSpec::from_params(&params) {
@@ -399,11 +420,17 @@ fn simulate_node(
                         iteration,
                         detail: Some(json!({ "error": error.to_string() })),
                     });
+                    return sim_failure_flow(
+                        doc,
+                        cursor,
+                        &rnode,
+                        json!({ "error": error.to_string(), "errorCode": "human_task_invalid" }),
+                    );
                 }
             }
             cursor.record_node(&node.id, json!({ "preview": true, "status": "completed" }));
             cursor.fire_all_outgoing(doc, &node.id);
-            return;
+            return SimFlow::Continue;
         }
         FLOW_FOREACH => {
             let collection = params.get("collection");
@@ -416,11 +443,26 @@ fn simulate_node(
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let cap = params
+            let execution_cap = params
                 .get("maxItems")
                 .and_then(Value::as_i64)
-                .unwrap_or(20)
-                .min(20) as usize;
+                .unwrap_or(workflow_document::DEFAULT_FOREACH_CAP);
+            if items.len() as i64 > execution_cap {
+                let error = format!(
+                    "collection has {} items, above the cap {execution_cap}",
+                    items.len()
+                );
+                steps.push(SimStep {
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.clone(),
+                    status: "failed".into(),
+                    iteration,
+                    detail: Some(json!({ "error": error, "errorCode": "foreach_over_cap" })),
+                });
+                cursor.record_node(&node.id, json!({ "error": error }));
+                return SimFlow::Terminal;
+            }
+            let preview_cap = items.len().min(20);
             steps.push(SimStep {
                 node_id: node.id.clone(),
                 node_type: node.node_type.clone(),
@@ -429,14 +471,14 @@ fn simulate_node(
                 detail: Some(json!({
                     "collection": collection.cloned().unwrap_or(Value::Null),
                     "items": items.len(),
-                    "previewedItems": items.len().min(cap),
+                    "previewedItems": preview_cap,
                     "note": "each item executes separately; the preview expands at most 20",
                 })),
             });
             if !items.is_empty() {
                 let body = doc.foreach_body(&node.id);
                 let body_doc = body_document_for_sim(doc, &body);
-                for (i, item) in items.iter().take(cap).enumerate() {
+                for (i, item) in items.iter().take(preview_cap).enumerate() {
                     let mut sub = WorkflowCursor::start();
                     sub.outputs = cursor.outputs.clone();
                     sub.inputs = ctx.inputs.clone();
@@ -450,7 +492,7 @@ fn simulate_node(
                             warnings.push(format!("{}: foreach body preview truncated", node.id));
                             break;
                         }
-                        simulate_node(
+                        let flow = simulate_node(
                             ctx,
                             &body_doc,
                             &mut sub,
@@ -462,6 +504,9 @@ fn simulate_node(
                             ai_steps,
                             warnings,
                         );
+                        if flow == SimFlow::Terminal {
+                            return SimFlow::Terminal;
+                        }
                     }
                 }
             }
@@ -470,7 +515,7 @@ fn simulate_node(
                 json!({ "processed": items.len(), "preview": true }),
             );
             cursor.fire_all_outgoing(doc, &node.id);
-            return;
+            return SimFlow::Continue;
         }
         other if workflow_document::is_parking_node(other) => {
             let waits = match other {
@@ -496,7 +541,7 @@ fn simulate_node(
             });
             cursor.record_node(&node.id, json!({ "preview": true }));
             cursor.fire_all_outgoing(doc, &node.id);
-            return;
+            return SimFlow::Continue;
         }
         _ => {}
     }
@@ -523,6 +568,30 @@ fn simulate_node(
     cursor.record_node(&node.id, json!({ "preview": true }));
     cursor.fire_all_outgoing(doc, &node.id);
     let _ = ERROR_LABEL;
+    SimFlow::Continue
+}
+
+/// Applies the node's `onError` policy to a simulated failure, matching the
+/// worker: halt stops the walk, continue fires every outgoing edge, and
+/// route fires only the `error` edge.
+fn sim_failure_flow(
+    doc: &WorkflowDocument,
+    cursor: &mut WorkflowCursor,
+    node: &WorkflowNode,
+    failure_output: Value,
+) -> SimFlow {
+    cursor.record_node(&node.id, failure_output);
+    match node.on_error() {
+        workflow_document::OnError::Halt => SimFlow::Terminal,
+        workflow_document::OnError::Continue => {
+            cursor.fire_all_outgoing(doc, &node.id);
+            SimFlow::Continue
+        }
+        workflow_document::OnError::Route => {
+            cursor.fire_labelled(doc, &node.id, &[ERROR_LABEL]);
+            SimFlow::Continue
+        }
+    }
 }
 
 fn collection_items_sim(output: &Value) -> Vec<Value> {
@@ -746,6 +815,30 @@ fn sim_field(node: &WorkflowNode, ctx: &SimContext, cursor: &WorkflowCursor) -> 
             .map(|o| lookup_path(o, path))
             .unwrap_or(Value::Null);
     }
+    // Mirror the worker's `condition_value`: `ticket.` and `client.` always
+    // resolve as entity prefixes, and the run's subject kind is the event
+    // entity for a manual/simulated run (`manual_event` carries it).
+    let event_entity = ctx
+        .event
+        .get("subject_kind")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(rest) = field
+        .strip_prefix("ticket.")
+        .or_else(|| field.strip_prefix("client."))
+        .or_else(|| {
+            (!event_entity.is_empty())
+                .then(|| field.strip_prefix(event_entity))
+                .flatten()
+                .and_then(|rest| rest.strip_prefix('.'))
+        })
+    {
+        let from_event = lookup_path(&ctx.event, rest);
+        if !from_event.is_null() {
+            return from_event;
+        }
+        return lookup_path(&ctx.subject, rest);
+    }
     lookup_path(&ctx.event, field)
 }
 
@@ -768,11 +861,18 @@ fn sim_condition(node: &WorkflowNode, ctx: &SimContext, cursor: &WorkflowCursor)
         "condition.else" => true,
         "field.equals" => lhs == rhs,
         "field.notEquals" => lhs != rhs,
-        "field.contains" => lhs
-            .as_str()
-            .zip(node.params.get("needle").and_then(Value::as_str))
-            .map(|(l, n)| l.to_lowercase().contains(&n.to_lowercase()))
-            .unwrap_or(false),
+        "field.contains" => {
+            let needle = node
+                .params
+                .get("needle")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let text = match &lhs {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            text.to_lowercase().contains(&needle.to_lowercase())
+        }
         "field.isEmpty" => match lhs {
             Value::Null => true,
             Value::String(s) => s.is_empty(),
@@ -846,10 +946,10 @@ fn parse_duration_sim(raw: &str) -> i64 {
     };
     match unit {
         "s" => n,
-        "m" => n * 60,
-        "h" => n * 3_600,
-        "d" => n * 86_400,
-        "w" => n * 604_800,
+        "m" => n.checked_mul(60).unwrap_or(0),
+        "h" => n.checked_mul(3_600).unwrap_or(0),
+        "d" => n.checked_mul(86_400).unwrap_or(0),
+        "w" => n.checked_mul(604_800).unwrap_or(0),
         _ => 0,
     }
 }
@@ -981,5 +1081,84 @@ mod tests {
         assert!(out.ai_steps.is_empty());
         assert_eq!(out.effects.len(), 1);
         assert_eq!(out.effects[0]["nodeId"], json!("update"));
+    }
+    #[test]
+    fn simulation_matches_entity_prefixes_and_numeric_contains() {
+        let doc = WorkflowDocument::parse(&json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                {
+                    "id": "title",
+                    "node_type": "field.equals",
+                    "params": { "field": "ticket.title", "value": "Urgent" }
+                },
+                {
+                    "id": "count",
+                    "node_type": "field.contains",
+                    "params": { "field": "event.count", "needle": "2" }
+                },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [
+                { "from": "title", "to": "count" },
+                { "from": "count", "to": "stop" }
+            ]
+        }))
+        .expect("document validates");
+        let out = simulate(
+            &doc,
+            &json!({ "count": 123 }),
+            &json!({ "title": "Urgent" }),
+            &BTreeMap::new(),
+            false,
+            chrono::Utc::now(),
+        );
+        let title = out.steps.iter().find(|s| s.node_id == "title").unwrap();
+        assert_eq!(title.detail.as_ref().unwrap()["matched"], json!(true));
+        let count = out.steps.iter().find(|s| s.node_id == "count").unwrap();
+        assert_eq!(count.detail.as_ref().unwrap()["matched"], json!(true));
+    }
+
+    #[test]
+    fn simulation_rejects_foreach_above_execution_cap() {
+        let doc = WorkflowDocument::parse(&json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                {
+                    "id": "items",
+                    "node_type": "value.literal",
+                    "params": { "value": ["a", "b"] }
+                },
+                {
+                    "id": "f",
+                    "node_type": "flow.foreach",
+                    "params": { "collection": "items", "maxItems": 1 }
+                },
+                { "id": "update", "node_type": "ticket.update", "params": { "fields": { "priority": "p2" } } },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [
+                { "from": "items", "to": "f" },
+                { "from": "f", "to": "update", "label": "body" },
+                { "from": "update", "to": "stop" },
+                { "from": "f", "to": "stop" }
+            ]
+        }))
+        .expect("document validates");
+        let out = simulate(
+            &doc,
+            &json!({}),
+            &json!({}),
+            &BTreeMap::new(),
+            false,
+            chrono::Utc::now(),
+        );
+        let f = out.steps.iter().find(|s| s.node_id == "f").unwrap();
+        assert_eq!(f.status, "failed");
+        assert_eq!(
+            f.detail.as_ref().unwrap()["errorCode"],
+            json!("foreach_over_cap")
+        );
+        assert!(out.effects.is_empty(), "body never ran");
     }
 }

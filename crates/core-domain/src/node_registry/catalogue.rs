@@ -231,6 +231,7 @@ declare_nodes! {
         ExecutorPath::Ai(AiEdge::Transcription),
     )
     .executable()
+    .idempotent(false)
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"attachmentId":{"type":"string","format":"uuid"},"language":{"type":"string","maxLength":16},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["attachmentId"]}"#)
     .output(r#"{"type":"object","properties":{"text":{"type":"string"},"durationSeconds":{"type":"integer"},"language":{"type":"string"},"cost":{"type":"integer"},"provider":{"type":"string"},"model":{"type":"string"},"available":{"type":"boolean"},"error":{"type":"string"},"ai":{"type":"object"}}}"#),
 
@@ -462,7 +463,7 @@ declare_nodes! {
     CONDITION_DECISION_MATCHES: NodeType::new(
         "decision.matches",
         "Recorded decision matches",
-        "True when the newest recorded answer for a surface and question satisfies a comparison against a threshold or a confidence path. Reads answers a run already bought — no model call. Missing or stale answers match nothing, so a gate never fires on a guess. For a live call, branch on decision.ask's outputs instead.",
+        "True when the newest recorded answer for a surface and question satisfies a comparison against a threshold or a confidence path. Reads answers a run already bought — no model call. Missing answers match nothing, and the newest recorded answer is used regardless of age, so a gate never fires on a guess about an answer that was never recorded. For a live call, branch on decision.ask's outputs instead.",
         NodeFamily::Condition,
         NodeTier::A,
         ExecutorPath::Condition,

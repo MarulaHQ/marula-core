@@ -175,6 +175,17 @@ pub struct NewStep {
     pub input: Value,
 }
 
+/// Client visibility applied to the run listing. `None` on a filter means
+/// the caller has already constrained the read (internal maintenance); HTTP
+/// readers always pass one so the query itself hides runs whose subject
+/// belongs to a restricted client the viewer cannot see. Enforced in SQL so
+/// keyset paging stays correct instead of returning short pages.
+#[derive(Debug, Clone)]
+pub struct RunVisibility {
+    pub viewer_id: Uuid,
+    pub sees_every_client: bool,
+}
+
 /// Filters for the run listing. All optional; unset = unfiltered.
 #[derive(Debug, Default, Clone)]
 pub struct RunFilter {
@@ -184,6 +195,8 @@ pub struct RunFilter {
     pub subject_id: Option<Uuid>,
     /// Keyset cursor: strictly older than (created_at, id).
     pub cursor: Option<(DateTime<Utc>, Uuid)>,
+    /// Per-client restriction applied inside the query before LIMIT.
+    pub visibility: Option<RunVisibility>,
 }
 
 /// The run's ledger columns, in the order every read selects them.
@@ -289,6 +302,47 @@ pub async fn list_runs(
            AND ($7::uuid IS NULL OR r.subject_id = $7)
            AND ($4::timestamptz IS NULL OR $5::uuid IS NULL OR
                 (r.created_at, r.id) < ($4::timestamptz, $5::uuid))
+           AND ($9::text IS NULL OR $10::boolean
+                OR r.subject_kind IS NULL
+                OR r.subject_kind IN ('organization', 'board', 'user')
+                OR r.subject_id IS NULL
+                OR (
+                  CASE r.subject_kind
+                    WHEN 'ticket' THEN EXISTS (
+                      SELECT 1 FROM tickets s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'client' THEN EXISTS (
+                      SELECT 1 FROM clients s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'asset' THEN EXISTS (
+                      SELECT 1 FROM device_assets s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'invoice' THEN EXISTS (
+                      SELECT 1 FROM invoices s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'contract' THEN EXISTS (
+                      SELECT 1 FROM contracts s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    ELSE true
+                  END
+                  AND NOT EXISTS (
+                    SELECT 1 FROM clients c
+                    WHERE c.org_id = r.org_id
+                      AND c.id = CASE r.subject_kind
+                        WHEN 'client' THEN r.subject_id
+                        WHEN 'ticket' THEN (
+                          SELECT s.client_id FROM tickets s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'asset' THEN (
+                          SELECT s.client_id FROM device_assets s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'invoice' THEN (
+                          SELECT s.client_id FROM invoices s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'contract' THEN (
+                          SELECT s.client_id FROM contracts s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        ELSE NULL
+                      END
+                      AND jsonb_array_length(c.restricted_to) > 0
+                      AND NOT (c.restricted_to ? $9::text)
+                  )
+                ))
          ORDER BY r.created_at DESC, r.id DESC
          LIMIT $8"
     ))
@@ -300,6 +354,18 @@ pub async fn list_runs(
     .bind(filter.subject_kind.as_deref())
     .bind(filter.subject_id)
     .bind(limit.clamp(1, 200))
+    .bind(
+        filter
+            .visibility
+            .as_ref()
+            .map(|v| v.viewer_id.to_string()),
+    )
+    .bind(
+        filter
+            .visibility
+            .as_ref()
+            .is_some_and(|v| v.sees_every_client),
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
@@ -532,12 +598,14 @@ pub async fn set_step_ai(
     step_id: Uuid,
     ai: &Value,
 ) -> DbResult<()> {
-    let res = sqlx::query("UPDATE workflow_run_steps SET ai = $3 WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(step_id)
-        .bind(ai)
-        .execute(&mut *conn)
-        .await?;
+    let res = sqlx::query!(
+        "UPDATE workflow_run_steps SET ai = $3 WHERE org_id = $1 AND id = $2",
+        org_id,
+        step_id,
+        ai
+    )
+    .execute(&mut *conn)
+    .await?;
     if res.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }

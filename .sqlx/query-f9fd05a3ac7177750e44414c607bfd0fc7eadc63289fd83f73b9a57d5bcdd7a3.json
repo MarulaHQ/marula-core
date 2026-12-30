@@ -1,0 +1,151 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workflow_schedules\n           (id, org_id, workflow_id, name, cadence, time_of_day, day_of_week, day_of_month,\n            timezone, scope_kind, scope_key, subject_kind, subject_id, enabled, next_run_at, created_by)\n         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)\n         RETURNING id, org_id, workflow_id, name, cadence, time_of_day, day_of_week, day_of_month, timezone, scope_kind, scope_key, subject_kind, subject_id, enabled, next_run_at, last_run_at, last_error, created_by, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "workflow_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "cadence",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "time_of_day",
+        "type_info": "Time"
+      },
+      {
+        "ordinal": 6,
+        "name": "day_of_week",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "day_of_month",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "timezone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "scope_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "scope_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "subject_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "next_run_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "last_run_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "last_error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "created_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 19,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Time",
+        "Int2",
+        "Int2",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "f9fd05a3ac7177750e44414c607bfd0fc7eadc63289fd83f73b9a57d5bcdd7a3"
+}

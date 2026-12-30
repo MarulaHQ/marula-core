@@ -33,7 +33,7 @@ fn scheduled_doc() -> Value {
         "version": core_domain::workflow_document::DOCUMENT_VERSION,
         "inputs": [
             { "key": "period", "type": "text", "required": true },
-            { "key": "notify", "type": "checkbox", "default": false }
+            { "key": "notify", "type": "boolean", "default": false }
         ],
         "nodes": [
             { "id": "stop", "node_type": "flow.stop", "params": {} }
@@ -82,14 +82,15 @@ async fn scheduled_workflow_authoring_manual_run_simulation_and_schedules() {
     assert_eq!(sim["mode"], json!("deterministic"));
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let run_count: i64 = sqlx::query_scalar(
+    let run_count = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM workflow_runs WHERE org_id = $1 AND rule_id = $2",
+        org_id,
+        workflow_id
     )
-    .bind(org_id)
-    .bind(workflow_id)
     .fetch_one(&mut *tx)
     .await
-    .expect("count runs");
+    .expect("count runs")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(run_count, 0, "simulation has no run side effects");
 
@@ -118,17 +119,31 @@ async fn scheduled_workflow_authoring_manual_run_simulation_and_schedules() {
     let job_id: Uuid = run["job_id"].as_str().expect("job id").parse().unwrap();
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let (kind, payload): (String, Value) =
-        sqlx::query_as("SELECT kind, payload FROM jobs WHERE id = $1")
-            .bind(job_id)
-            .fetch_one(&mut *tx)
-            .await
-            .expect("job");
+    let row = sqlx::query!("SELECT kind, payload FROM jobs WHERE id = $1", job_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("job");
+    let (kind, payload) = (row.kind, row.payload);
     tx.commit().await.expect("commit");
     assert_eq!(kind, core_domain::workflow_runs::WORKFLOW_RESUME_JOB);
     assert_eq!(payload["op"], json!("start"));
     assert_eq!(payload["trigger_kind"], json!("manual"));
     assert_eq!(payload["inputs"]["period"], json!("2026-01"));
+
+    // A scheduled run has no operator to fill required inputs, so schedule
+    // creation refuses a document whose required input has no default. Give
+    // this workflow's period input a default before attaching the schedule.
+    let mut schedule_doc = scheduled_doc();
+    schedule_doc["inputs"][0]["default"] = json!("2026-01");
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workflows/documents/{workflow_id}"),
+        Some(&token),
+        Some(json!({ "definition": schedule_doc })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "adding a default validates");
 
     // Schedule create: one per workflow+scope, validated shape.
     let schedule_body = json!({
@@ -362,13 +377,15 @@ async fn human_task_inbox_complete_waive_and_scope() {
 
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let jobs: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM jobs WHERE org_id = $1 AND kind = $2")
-            .bind(org_id)
-            .bind(core_domain::workflow_runs::WORKFLOW_RESUME_JOB)
-            .fetch_one(&mut *tx)
-            .await
-            .expect("jobs count");
+    let jobs = sqlx::query_scalar!(
+        "SELECT count(*)::bigint FROM jobs WHERE org_id = $1 AND kind = $2",
+        org_id,
+        core_domain::workflow_runs::WORKFLOW_RESUME_JOB
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("jobs count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(jobs, 2, "one resume job per completed/waived task");
 

@@ -5,8 +5,11 @@
   "payload_schema_ref": "core-domain/v1",
   "pinned_in": "0.9.0",
   "payload": {
+    "job_id": null,
+    "missed": true,
+    "next_run_at": "2026-02-28T18:00:00Z",
     "schedule_id": "00000000-0000-0000-0000-000000000001",
-    "workflow_id": "00000000-0000-0000-0000-000000000027",
-    "slot": "2026-01-31T18:00:00Z"
+    "slot": "2026-01-31T18:00:00Z",
+    "workflow_id": "00000000-0000-0000-0000-00000000001b"
   }
 }

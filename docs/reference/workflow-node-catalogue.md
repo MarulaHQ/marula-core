@@ -269,7 +269,7 @@ an internal surface.
 
 `AutomationCondition::AiDecision` already exists (`automations.rs:52`) and gates
 on the **newest recorded answers** for a ticket, not a live fan-out, with missing
-or stale answers degrading to a no-match-with-warn. That is the right posture for
+or missing answers degrading to a no-match. The newest recorded answer is used; there is no age cutoff. That is the right posture for
 a *gate*, and it must stay.
 
 The two are different and must not be collapsed:

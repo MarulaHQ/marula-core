@@ -95,7 +95,8 @@ fn doc(nodes: Value, edges: Value) -> Value {
     json!({
         "version": DOCUMENT_VERSION,
         "nodes": nodes,
-        "edges": edges
+        "edges": edges,
+        "loop_max_depth": 2
     })
 }
 
@@ -120,16 +121,16 @@ fn human_task_doc(on_expiry: &str) -> Value {
 }
 
 async fn enqueue(pool: &PgPool, job: &ClaimedJob) {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO jobs (id, org_id, kind, payload, status, attempts, max_attempts, updated_at) \
          VALUES ($1, $2, $3, $4, 'running', $5, $6, now())",
+        job.id,
+        job.org_id,
+        job.kind.as_str(),
+        job.payload,
+        job.attempts,
+        job.max_attempts
     )
-    .bind(job.id)
-    .bind(job.org_id)
-    .bind(&job.kind)
-    .bind(&job.payload)
-    .bind(job.attempts)
-    .bind(job.max_attempts)
     .execute(pool)
     .await
     .expect("queue row");
@@ -170,12 +171,12 @@ async fn start_manual(pool: &PgPool, fx: &Fixture, inputs: Value) -> Uuid {
         "start settles: {}",
         result.error
     );
-    sqlx::query_scalar(
+    sqlx::query_scalar!(
         "SELECT id FROM workflow_runs WHERE org_id = $1 AND rule_id = $2 \
          ORDER BY created_at DESC LIMIT 1",
+        fx.org,
+        fx.rule
     )
-    .bind(fx.org)
-    .bind(fx.rule)
     .fetch_one(pool)
     .await
     .expect("run id")
@@ -195,16 +196,16 @@ async fn resume(pool: &PgPool, fx: &Fixture, run_id: Uuid) -> JobOutcome {
 }
 
 async fn latest_run_status(pool: &PgPool, org: Uuid, rule: Uuid) -> (Uuid, String) {
-    let (id, status): (Uuid, String) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT id, status FROM workflow_runs WHERE org_id = $1 AND rule_id = $2 \
          ORDER BY created_at DESC, id DESC LIMIT 1",
+        org,
+        rule
     )
-    .bind(org)
-    .bind(rule)
     .fetch_one(pool)
     .await
     .expect("latest run");
-    (id, status)
+    (row.id, row.status)
 }
 
 #[tokio::test]
@@ -284,11 +285,13 @@ async fn human_task_parks_completes_waives_and_expires() {
     )
     .await
     .expect("task");
-    sqlx::query("UPDATE workflow_tasks SET expires_at = now() - interval '1 hour' WHERE id = $1")
-        .bind(task_e.id)
-        .execute(&pool)
-        .await
-        .expect("expire setup");
+    sqlx::query!(
+        "UPDATE workflow_tasks SET expires_at = now() - interval '1 hour' WHERE id = $1",
+        task_e.id
+    )
+    .execute(&pool)
+    .await
+    .expect("expire setup");
     resume(&pool, &fx_e, run_e).await;
     let (_, status) = latest_run_status(&pool, fx_e.org, fx_e.rule).await;
     assert_eq!(status, "failed");
@@ -370,13 +373,14 @@ async fn human_task_iterates_inside_foreach_with_one_task_per_item() {
     }
     let (_, status) = latest_run_status(&pool, fx.org, fx.rule).await;
     assert_eq!(status, "succeeded");
-    let count: i64 = sqlx::query_scalar(
+    let count = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM workflow_tasks WHERE org_id = $1 AND node_id = 'task'",
+        fx.org
     )
-    .bind(fx.org)
     .fetch_one(&pool)
     .await
-    .expect("task count");
+    .expect("task count")
+    .unwrap_or(0);
     assert_eq!(count, 2, "one task per foreach item");
 }
 

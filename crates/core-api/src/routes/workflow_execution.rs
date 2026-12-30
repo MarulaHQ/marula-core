@@ -104,6 +104,7 @@ struct PreparedStart {
     inputs: std::collections::BTreeMap<String, Value>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_start(
     conn: &mut sqlx::PgConnection,
     principal: &Principal,

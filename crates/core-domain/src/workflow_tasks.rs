@@ -219,14 +219,17 @@ fn parse_seconds(raw: &str) -> Option<i64> {
     if let Ok(n) = raw.parse::<i64>() {
         return (n > 0).then_some(n);
     }
-    let (digits, unit) = raw.split_at(raw.len() - 1);
+    let (digits, unit) = raw.split_at_checked(raw.len().saturating_sub(1))?;
     let n: i64 = digits.parse().ok()?;
+    if n <= 0 {
+        return None;
+    }
     let secs = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3_600,
-        "d" => n * 86_400,
-        "w" => n * 604_800,
+        "s" => n.checked_mul(1)?,
+        "m" => n.checked_mul(60)?,
+        "h" => n.checked_mul(3_600)?,
+        "d" => n.checked_mul(86_400)?,
+        "w" => n.checked_mul(604_800)?,
         _ => return None,
     };
     (secs > 0).then_some(secs)
@@ -301,9 +304,17 @@ impl HumanTaskSpec {
         }
 
         let due_in_secs = match params.get("dueIn").and_then(Value::as_str) {
-            Some(raw) => Some(parse_seconds(raw).ok_or_else(|| {
-                TaskSpecError::Duration(format!("dueIn {raw:?} is not a positive duration"))
-            })?),
+            Some(raw) => {
+                let secs = parse_seconds(raw).ok_or_else(|| {
+                    TaskSpecError::Duration(format!("dueIn {raw:?} is not a positive duration"))
+                })?;
+                if secs > 365 * 86_400 {
+                    return Err(TaskSpecError::Duration(
+                        "dueIn may not exceed one year".into(),
+                    ));
+                }
+                Some(secs)
+            }
             None => None,
         };
         let due_at = match params.get("dueAt").and_then(Value::as_str) {
@@ -492,9 +503,11 @@ pub fn validate_completion(
     if completion.files.len() > 20 {
         return Err("a completion may reference at most 20 files".into());
     }
-    if completion.files.len() < evidence.min_attachments as usize {
+    let distinct_files: std::collections::BTreeSet<Uuid> =
+        completion.files.iter().copied().collect();
+    if distinct_files.len() < evidence.min_attachments as usize {
         return Err(format!(
-            "this task requires at least {} attached file(s)",
+            "this task requires at least {} distinct attached file(s)",
             evidence.min_attachments
         ));
     }
@@ -676,6 +689,7 @@ pub fn entitled(
 
 /// The output a completed/waived/expired `human.task` produces, addressed
 /// by downstream `$ref`/conditions.
+#[allow(clippy::too_many_arguments)]
 pub fn task_output(
     task_id: Uuid,
     status: TaskStatus,
@@ -886,5 +900,46 @@ mod tests {
         let p = preview_task(&spec, Utc::now());
         assert_eq!(p["preview"], json!(true));
         assert_eq!(p["assignee"]["kind"], json!("role"));
+    }
+    #[test]
+    fn durations_reject_non_char_boundaries_overflow_and_huge_due() {
+        let mut p = params();
+        p["expiresIn"] = json!("é");
+        assert!(matches!(
+            HumanTaskSpec::from_params(&p),
+            Err(TaskSpecError::Duration(_))
+        ));
+        let mut p = params();
+        p["expiresIn"] = json!("5124095576030432h");
+        assert!(HumanTaskSpec::from_params(&p).is_err());
+        let mut p = params();
+        p["dueIn"] = json!("9223372036854775807");
+        assert!(HumanTaskSpec::from_params(&p).is_err());
+        let mut p = params();
+        p["dueIn"] = json!("366d");
+        assert!(HumanTaskSpec::from_params(&p).is_err());
+        let mut p = params();
+        p["dueIn"] = json!("24h");
+        assert!(HumanTaskSpec::from_params(&p).is_ok());
+    }
+
+    #[test]
+    fn min_attachments_counts_distinct_files() {
+        let mut p = params();
+        p["evidence"]["minAttachments"] = json!(2);
+        let spec = HumanTaskSpec::from_params(&p).unwrap();
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let mut duplicate = TaskCompletion {
+            note: Some("verified".into()),
+            fields: BTreeMap::from([
+                ("restore_ok".to_string(), json!(true)),
+                ("method".to_string(), json!("snapshot")),
+            ]),
+            files: vec![a, a],
+        };
+        assert!(validate_completion(&spec.fields, &spec.evidence, &duplicate).is_err());
+        duplicate.files = vec![a, b];
+        validate_completion(&spec.fields, &spec.evidence, &duplicate).unwrap();
     }
 }

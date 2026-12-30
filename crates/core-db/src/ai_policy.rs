@@ -907,6 +907,49 @@ pub async fn record_usage(tx: &mut PgConnection, usage: &AiUsageNew) -> DbResult
 /// Total COST-WEIGHTED tokens for one user since a timestamp (Wave 18
 /// lane 2b: caps consume `weighted_tokens`, not raw tokens; raw columns
 /// remain the reconstruction source of truth).
+/// Reads a completed workflow AI invocation's stored output, if one was
+/// already recorded by an earlier attempt of the same queue job.
+pub async fn workflow_ai_result(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    request_id: &str,
+) -> DbResult<Option<Value>> {
+    let value = sqlx::query_scalar!(
+        "SELECT response FROM workflow_ai_results WHERE org_id = $1 AND request_id = $2",
+        org_id,
+        request_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(value)
+}
+
+/// Stores one completed workflow AI invocation's output durably. The unique
+/// `(org_id, request_id)` constraint makes a racing replay a no-op: whichever
+/// attempt wrote first supplies the result.
+pub async fn store_workflow_ai_result(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    request_id: &str,
+    node_type: &str,
+    response: &Value,
+) -> DbResult<()> {
+    sqlx::query!(
+        "INSERT INTO workflow_ai_results
+           (id, org_id, request_id, node_type, response)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (org_id, request_id) DO NOTHING",
+        Uuid::now_v7(),
+        org_id,
+        request_id,
+        node_type,
+        response
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn user_usage_since<'e, E>(
     executor: E,
     org_id: Uuid,

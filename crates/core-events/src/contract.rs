@@ -1877,11 +1877,19 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow_run",
         variant: "default",
         shape: untyped_shape!(
-            ["run_id", "workflow_id", "trigger"],
+            [
+                "run_id",
+                "workflow_id",
+                "trigger",
+                "subject_kind",
+                "subject_id"
+            ],
             serde_json::json!({
                 "run_id": su(1).to_string(),
                 "workflow_id": su(27).to_string(),
                 "trigger": "manual",
+                "subject_kind": "ticket",
+                "subject_id": su(3).to_string(),
             })
         ),
     },
@@ -1890,11 +1898,13 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow",
         variant: "default",
         shape: untyped_shape!(
-            ["workflow_id", "subject_kind", "steps"],
+            ["workflow_id", "subject_kind", "subject_id", "steps", "mode"],
             serde_json::json!({
                 "workflow_id": su(27).to_string(),
                 "subject_kind": "organization",
+                "subject_id": null,
                 "steps": 3,
+                "mode": "deterministic",
             })
         ),
     },
@@ -1903,11 +1913,20 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow_task",
         variant: "default",
         shape: untyped_shape!(
-            ["task_id", "run_id", "assignee_kind", "title"],
+            [
+                "task_id",
+                "run_id",
+                "assignee_kind",
+                "assignee_user_id",
+                "assignee_role",
+                "title"
+            ],
             serde_json::json!({
                 "task_id": su(1).to_string(),
                 "run_id": su(2).to_string(),
                 "assignee_kind": "role",
+                "assignee_user_id": null,
+                "assignee_role": "technician",
                 "title": "Confirm backup restore",
             })
         ),
@@ -1944,10 +1963,11 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow_task",
         variant: "default",
         shape: untyped_shape!(
-            ["task_id", "run_id"],
+            ["task_id", "run_id", "expired_at"],
             serde_json::json!({
                 "task_id": su(1).to_string(),
                 "run_id": su(2).to_string(),
+                "expired_at": "2026-01-31T18:00:00Z",
             })
         ),
     },
@@ -1956,11 +1976,21 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow_schedule",
         variant: "default",
         shape: untyped_shape!(
-            ["schedule_id", "workflow_id", "slot"],
+            [
+                "schedule_id",
+                "workflow_id",
+                "slot",
+                "next_run_at",
+                "job_id",
+                "missed"
+            ],
             serde_json::json!({
                 "schedule_id": su(1).to_string(),
                 "workflow_id": su(27).to_string(),
                 "slot": "2026-01-31T18:00:00Z",
+                "next_run_at": "2026-02-28T18:00:00Z",
+                "job_id": su(3).to_string(),
+                "missed": false,
             })
         ),
     },
@@ -1969,11 +1999,21 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
         entity: "workflow_schedule",
         variant: "default",
         shape: untyped_shape!(
-            ["schedule_id", "workflow_id", "slot"],
+            [
+                "schedule_id",
+                "workflow_id",
+                "slot",
+                "next_run_at",
+                "job_id",
+                "missed"
+            ],
             serde_json::json!({
                 "schedule_id": su(1).to_string(),
                 "workflow_id": su(27).to_string(),
                 "slot": "2026-01-31T18:00:00Z",
+                "next_run_at": "2026-02-28T18:00:00Z",
+                "job_id": null,
+                "missed": true,
             })
         ),
     },

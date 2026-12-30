@@ -115,7 +115,8 @@ impl ReqwestEffectApi {
                 // rate-limited or timing-out core-api killed the job it
                 // refused. 408/429 (and a 409, because every endpoint on this
                 // seam is replay-inert) are the policy's to retry; the rest
-                // stay permanent.
+                // stay permanent. Keep the typed error envelope: the AI
+                // failure path reads its `reason` for the refusal code.
                 let status = resp.status();
                 let outcome = classify_status(status.as_u16());
                 let class = retry::classify_http(status.as_u16());
@@ -134,7 +135,8 @@ impl ReqwestEffectApi {
                         "core-api rejected effect permanently"
                     );
                 }
-                (outcome, Value::Null)
+                let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+                (outcome, body)
             }
             Ok(resp) => {
                 tracing::error!(status = %resp.status(), path, "core-api error on effect");

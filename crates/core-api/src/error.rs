@@ -543,6 +543,10 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "workflow_task_already_exists",
             "a human task already exists for that workflow step",
         )),
+        "uq_workflow_ai_results_request" => Some((
+            "workflow_ai_result_already_exists",
+            "a completed result already exists for that AI invocation",
+        )),
         // Migration 0237: a vendor's unit is promised to one agreement at a time.
         "uq_vendor_rentals_open_asset" => Some((
             "unit_already_rented",

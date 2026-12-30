@@ -121,6 +121,10 @@ impl JobResult {
 struct RunContext {
     org_id: uuid::Uuid,
     run_id: uuid::Uuid,
+    /// Stable identity of the queue job executing this invocation. A queue
+    /// replay reuses it, so a completed paid AI call is recovered by request
+    /// id instead of being bought twice.
+    call_scope: String,
     rule_id: Option<uuid::Uuid>,
     /// The author the run executes as (spec item B).
     actor_user_id: uuid::Uuid,
@@ -195,6 +199,13 @@ impl EntryHandler for WorkflowHandler {
 /// Starts runs for every enabled workflow document listening for this
 /// event type, and wakes every parked run waiting on it.
 async fn match_envelope(pool: &PgPool, envelope: &Envelope) -> anyhow::Result<()> {
+    // Engine lifecycle events (workflow.started, workflow.simulated, task
+    // and schedule events) are recorded for audit and the event stream, but
+    // must never start another workflow or wake a waiter: a workflow that
+    // started on them could recursively trigger itself forever.
+    if core_domain::events::is_engine_lifecycle_event(&envelope.event_type) {
+        return Ok(());
+    }
     // The PAYLOAD rides the job as `event`: it is the value a node reads a
     // ticket from (`context.event.ticket_id`) and the subject a condition
     // reads a field from. The type and entity ride beside it — the whole
@@ -424,7 +435,7 @@ async fn process_start<E: EffectApi>(
         let Some(schedule_id) = schedule_id else {
             return JobResult::dead("scheduled start refused: schedule_id missing");
         };
-        match core_db::workflow_schedules::get(&mut *conn, job.org_id, schedule_id).await {
+        match core_db::workflow_schedules::get(&mut conn, job.org_id, schedule_id).await {
             Ok(schedule) if schedule.workflow_id == rule.id && schedule.enabled => {}
             Ok(_) => {
                 return JobResult::dead(
@@ -451,10 +462,11 @@ async fn process_start<E: EffectApi>(
         .and_then(Value::as_str)
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .or_else(|| workflow_subjects::event_subject_id(subject_kind, &event));
-    if subject_kind != AutomationSubjectKind::Organization && subject_id.is_none() {
-        if trigger != RunTrigger::Event {
-            return JobResult::dead("manual/scheduled run has no subject id");
-        }
+    if subject_kind != AutomationSubjectKind::Organization
+        && subject_id.is_none()
+        && trigger != RunTrigger::Event
+    {
+        return JobResult::dead("manual/scheduled run has no subject id");
     }
     // Resolve the subject snapshot. Manual and schedule starts were
     // validated by the API/sweep, so a vanished record is a dead job; an
@@ -465,12 +477,12 @@ async fn process_start<E: EffectApi>(
         subject_id,
     ) {
         (false, _) | (true, None) => {
-            core_db::workflow_subjects::resolve_subject(&mut *conn, job.org_id, subject_kind, None)
+            core_db::workflow_subjects::resolve_subject(&mut conn, job.org_id, subject_kind, None)
                 .await
                 .ok()
         }
         (true, Some(id)) => match core_db::workflow_subjects::resolve_subject(
-            &mut *conn,
+            &mut conn,
             job.org_id,
             subject_kind,
             Some(id),
@@ -520,11 +532,7 @@ async fn process_start<E: EffectApi>(
         .get("starter_user_id")
         .and_then(Value::as_str)
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .or(if trigger == RunTrigger::Manual {
-            Some(owner)
-        } else {
-            Some(owner)
-        });
+        .or(Some(owner));
     let run = match runs_db::insert_run(
         &mut conn,
         job.org_id,
@@ -584,6 +592,7 @@ async fn process_start<E: EffectApi>(
     let ctx = RunContext {
         org_id: job.org_id,
         run_id: run.id,
+        call_scope: job.id.to_string(),
         rule_id: Some(rule.id),
         actor_user_id: owner,
         event,
@@ -844,6 +853,7 @@ async fn process_resume<E: EffectApi>(
     let ctx = RunContext {
         org_id: job.org_id,
         run_id: run.id,
+        call_scope: job.id.to_string(),
         rule_id: parent.rule_id,
         actor_user_id: author,
         event,
@@ -1356,6 +1366,7 @@ enum NodeFlow {
 /// index when inside one. `human.task` is the one parking node allowed in a
 /// body: `run_foreach` saves its continuation cursor and re-enters here when
 /// the task completes.
+#[allow(clippy::too_many_arguments)]
 async fn run_one_node<E: EffectApi>(
     conn: &mut sqlx::PgConnection,
     effects: &E,
@@ -1384,7 +1395,19 @@ async fn run_one_node<E: EffectApi>(
         }
     }
 
-    let resolved = resolve_params(ctx, cursor, &node.params);
+    // A resumed human.task carries no event: reuse the parameters resolved
+    // when it parked so `event.*` refs in title/form do not re-resolve to a
+    // missing reference before the completed task can be consumed.
+    let task_param_key = format!("{}:{}", node.id, iteration.unwrap_or(0));
+    let saved_task_params = if node.node_type == HUMAN_TASK {
+        cursor.task_params.get(&task_param_key).cloned()
+    } else {
+        None
+    };
+    let resolved = match saved_task_params {
+        Some(params) => Ok(params),
+        None => resolve_params(ctx, cursor, &node.params),
+    };
     let exec_params = resolved
         .as_ref()
         .cloned()
@@ -1453,7 +1476,11 @@ async fn run_one_node<E: EffectApi>(
         Ok(_) if node.node_type == "decision.matches" => {
             handle_decision_matches(conn, ctx, &resolved_node).await
         }
-        Ok(_) => execute_node(effects, ctx, cursor, &resolved_node).await,
+        Ok(_) => {
+            let invocation_key =
+                format!("{}:{}:{}", node.id, iteration.unwrap_or(0), step.step_index);
+            execute_node(effects, ctx, cursor, &resolved_node, &invocation_key).await
+        }
     };
 
     // Per-step AI evidence: success carries the seam's `ai` metadata,
@@ -1714,10 +1741,21 @@ async fn notify_task_assigned(
     let recipients = match task.client_id {
         None => candidates,
         Some(client_id) => {
-            let restricted = core_db::clients::get_client(&mut *conn, ctx.org_id, client_id)
-                .await
-                .map(|client| client.restricted_to)
-                .unwrap_or_default();
+            let restricted =
+                match core_db::clients::get_client(&mut *conn, ctx.org_id, client_id).await {
+                    Ok(client) => client.restricted_to,
+                    Err(error) => {
+                        // Fail closed: a lookup failure must not widen a
+                        // restricted client's notification audience to everyone.
+                        tracing::warn!(
+                            %error,
+                            task_id = %task.id,
+                            client_id = %client_id,
+                            "task notification skipped: client scope lookup failed"
+                        );
+                        return;
+                    }
+                };
             let mut allowed = Vec::new();
             for user_id in candidates {
                 if restricted.is_empty() || restricted.contains(&user_id) {
@@ -1949,6 +1987,14 @@ async fn handle_human_task(
         }
     };
     cursor.tasks.insert(node.id.clone(), task.id.to_string());
+    let task_param_key = format!("{}:{}", node.id, iteration);
+    if task.status == TaskStatus::Open {
+        cursor
+            .task_params
+            .insert(task_param_key.clone(), node.params.clone());
+    } else {
+        cursor.task_params.remove(&task_param_key);
+    }
     match task.status {
         TaskStatus::Completed | TaskStatus::Waived => NodeExec::Succeeded {
             output: task_output_from_row(&task),
@@ -2138,11 +2184,15 @@ async fn handle_decision_matches(
             _ => None,
         }
     };
-    let primary = entry
-        .get("confidence")
-        .and_then(numeric)
-        .or_else(|| entry.get("probability").and_then(numeric))
-        .or_else(|| entry.get("level").and_then(numeric));
+    let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
+    let primary = if kind == "score" {
+        entry.get("level").and_then(numeric)
+    } else {
+        None
+    }
+    .or_else(|| entry.get("confidence").and_then(numeric))
+    .or_else(|| entry.get("probability").and_then(numeric))
+    .or_else(|| entry.get("level").and_then(numeric));
     let picked = entry.get("picked_label").and_then(Value::as_str);
     let matched = match operator {
         "confidence_gte" => {
@@ -2202,6 +2252,7 @@ async fn handle_decision_matches(
 /// sub-cursor and the foreach step id are saved in the main cursor, and a
 /// wake re-enters here at the saved item. Every other parking node stays
 /// refused at author time.
+#[allow(clippy::too_many_arguments)]
 async fn run_foreach<E: EffectApi>(
     conn: &mut sqlx::PgConnection,
     effects: &E,
@@ -2292,10 +2343,7 @@ async fn run_foreach<E: EffectApi>(
             sub.outputs
                 .insert(node.id.clone(), json!({ "item": item, "index": i }));
         }
-        loop {
-            let Some(body_node) = sub.next_ready(&body_doc).cloned() else {
-                break;
-            };
+        while let Some(body_node) = sub.next_ready(&body_doc).cloned() {
             match Box::pin(run_one_node(
                 conn,
                 effects,
@@ -2315,6 +2363,7 @@ async fn run_foreach<E: EffectApi>(
                     cursor.wake_at = sub.wake_at.clone();
                     cursor.wake_on = sub.wake_on.clone();
                     cursor.tasks = sub.tasks.clone();
+                    cursor.task_params = sub.task_params.clone();
                     // Preserve task ids created so far in earlier items too.
                     cursor.foreach_resume.insert(
                         node.id.clone(),
@@ -2665,6 +2714,7 @@ async fn execute_node<E: EffectApi>(
     ctx: &RunContext,
     cursor: &WorkflowCursor,
     node: &WorkflowNode,
+    invocation_key: &str,
 ) -> NodeExec {
     // Terminal nodes are decided before the registry so their parameters
     // read cleanly.
@@ -2718,7 +2768,9 @@ async fn execute_node<E: EffectApi>(
         | Some(ExecutorPath::DomainUpdate)
         | Some(ExecutorPath::DomainQuery)
         | Some(ExecutorPath::Ai(_))
-        | Some(ExecutorPath::Plugin(_)) => call_node(effects, ctx, cursor, node).await,
+        | Some(ExecutorPath::Plugin(_)) => {
+            call_node(effects, ctx, cursor, node, invocation_key).await
+        }
         Some(ExecutorPath::Trigger) => NodeExec::Failed {
             code: "trigger_in_body".into(),
             error: "a trigger node is a document entry, never a step".into(),
@@ -3410,6 +3462,7 @@ async fn call_node<E: EffectApi>(
     ctx: &RunContext,
     _cursor: &WorkflowCursor,
     node: &WorkflowNode,
+    invocation_key: &str,
 ) -> NodeExec {
     // A node acts for the run's author. `RunContext` cannot be built without
     // one — start and resume refuse a document with no author — so a nil id
@@ -3435,7 +3488,8 @@ async fn call_node<E: EffectApi>(
         "params": params,
         "context": {
             "node_id": node.id,
-            "node_key": node.id,
+            "node_key": invocation_key,
+            "call_scope": ctx.call_scope,
             "event": ctx.event,
             "event_type": ctx.event_type,
             "run_id": ctx.run_id,
@@ -3980,39 +4034,36 @@ mod tests {
                 }
                 node_registry::NodeFamily::Value => {
                     assert!(VALUE.contains(&node.id), "uncovered value node {}", node.id);
-                    match value_node(&ctx, &cursor, &dummy) {
-                        NodeExec::Failed { code, .. } => assert_ne!(
+                    if let NodeExec::Failed { code, .. } = value_node(&ctx, &cursor, &dummy) {
+                        assert_ne!(
                             code, "unknown_value_node",
                             "value node {} is dispatched but not implemented",
                             node.id
-                        ),
-                        _ => {}
+                        );
                     }
                 }
                 node_registry::NodeFamily::Condition => {
                     if CONDITION_SPECIAL.contains(&node.id) {
                         continue;
                     }
-                    match condition_node(&ctx, &cursor, &dummy) {
-                        NodeExec::Failed { code, .. } => assert_ne!(
+                    if let NodeExec::Failed { code, .. } = condition_node(&ctx, &cursor, &dummy) {
+                        assert_ne!(
                             code, "condition_unimplemented",
                             "condition {} is dispatched but not implemented",
                             node.id
-                        ),
-                        _ => {}
+                        );
                     }
                 }
                 node_registry::NodeFamily::Control => {
                     if CONTROL_SPECIAL.contains(&node.id) {
                         continue;
                     }
-                    match control_node(&ctx, &cursor, &dummy) {
-                        NodeExec::Failed { code, .. } => assert_ne!(
+                    if let NodeExec::Failed { code, .. } = control_node(&ctx, &cursor, &dummy) {
+                        assert_ne!(
                             code, "unknown_control_node",
                             "control node {} is dispatched but not implemented",
                             node.id
-                        ),
-                        _ => {}
+                        );
                     }
                 }
             }
@@ -4036,6 +4087,7 @@ mod tests {
         RunContext {
             org_id: uuid::Uuid::nil(),
             run_id: uuid::Uuid::nil(),
+            call_scope: "test".into(),
             rule_id: None,
             actor_user_id: uuid::Uuid::nil(),
             event,
@@ -4223,7 +4275,15 @@ mod tests {
         // to that braces: even a nil author never reaches the seam.
         let effects = RecordingEffects::answered(EffectOutcome::Applied, json!({ "output": {} }));
         let ctx = test_ctx(json!({}), None);
-        match call_node(&effects, &ctx, &WorkflowCursor::start(), &effect_node()).await {
+        match call_node(
+            &effects,
+            &ctx,
+            &WorkflowCursor::start(),
+            &effect_node(),
+            "effect",
+        )
+        .await
+        {
             NodeExec::Failed { code, .. } => assert_eq!(code, "no_principal"),
             _ => panic!("a node that acts for nobody fails"),
         }
@@ -4242,7 +4302,15 @@ mod tests {
         );
         let mut ctx = test_ctx(json!({ "ticket_id": "t" }), Some("ticket"));
         ctx.actor_user_id = author;
-        match call_node(&effects, &ctx, &WorkflowCursor::start(), &effect_node()).await {
+        match call_node(
+            &effects,
+            &ctx,
+            &WorkflowCursor::start(),
+            &effect_node(),
+            "effect",
+        )
+        .await
+        {
             NodeExec::Succeeded { .. } => {}
             _ => panic!("an applied node succeeds"),
         }
@@ -4269,7 +4337,15 @@ mod tests {
         );
         let mut ctx = test_ctx(json!({}), None);
         ctx.actor_user_id = uuid::Uuid::now_v7();
-        match call_node(&effects, &ctx, &WorkflowCursor::start(), &effect_node()).await {
+        match call_node(
+            &effects,
+            &ctx,
+            &WorkflowCursor::start(),
+            &effect_node(),
+            "effect",
+        )
+        .await
+        {
             NodeExec::Failed { code, error } => {
                 assert_eq!(code, "node_refused");
                 assert_eq!(error, detail);

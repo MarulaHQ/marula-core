@@ -1,0 +1,208 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workflow_tasks\n           (id, org_id, run_id, rule_id, node_id, iteration, title, instructions,\n            assignee_kind, assignee_user_id, assignee_role, subject_kind, subject_id,\n            client_id, due_at, expires_at, form, checklist, evidence)\n         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)\n         ON CONFLICT (run_id, node_id, iteration)\n         DO UPDATE SET updated_at = workflow_tasks.updated_at\n         RETURNING id, org_id, run_id, rule_id, node_id, iteration, title, instructions, assignee_kind, assignee_user_id, assignee_role, subject_kind, subject_id, client_id, status, due_at, expires_at, form, checklist, evidence, completed_at, completed_by, completion_note, completion_fields, completion_files, waiver_reason, expired_at, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "run_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "node_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "iteration",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "instructions",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "assignee_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "assignee_user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "assignee_role",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "subject_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 14,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "due_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "form",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 18,
+        "name": "checklist",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 19,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 20,
+        "name": "completed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 21,
+        "name": "completed_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 22,
+        "name": "completion_note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
+        "name": "completion_fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 24,
+        "name": "completion_files",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 25,
+        "name": "waiver_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "expired_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 27,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 28,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "137e74b438af817612018f83cbc7dd126f2a1579ff04fff02721c935de89f17e"
+}

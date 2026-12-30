@@ -3,9 +3,7 @@
 //! The domain owns the subject vocabulary (`core_domain::workflow_subjects`);
 //! this module is the only place that turns a `(kind, id)` into the facts a
 //! run needs: whether the record exists, its client scope, and the minimal
-//! snapshot `subject.<path>` reads. Lookup is always org-scoped (plus RLS),
-//! and every query is a runtime query because migration 0278 is additive and
-//! the workflow modules avoid offline-cache churn.
+//! snapshot `subject.<path>` reads. Lookup is always org-scoped (plus RLS).
 //!
 //! Non-purpose: no permission decision (the caller checks the descriptor's
 //! matrix + ClientScope), no writes.
@@ -14,7 +12,7 @@ use crate::{DbError, DbResult};
 use core_domain::automations::AutomationSubjectKind;
 use core_domain::workflow_subjects::descriptor;
 use serde_json::{json, Value};
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 /// A resolved subject record's minimal facts.
@@ -53,20 +51,20 @@ pub async fn resolve_subject(
     let id = id.ok_or(DbError::NotFound)?;
     match kind {
         AutomationSubjectKind::Ticket => {
-            let row = sqlx::query(
-                "SELECT title, number, board_id, client_id, assignee_id
-                 FROM tickets WHERE org_id = $1 AND id = $2",
+            let row = sqlx::query!(
+                r#"SELECT title, number, board_id, client_id, assignee_id
+                   FROM tickets WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let title: String = row.try_get("title")?;
-            let number: String = row.try_get("number")?;
-            let board_id: Uuid = row.try_get("board_id")?;
-            let client_id: Option<Uuid> = row.try_get("client_id")?;
-            let assignee_id: Option<Uuid> = row.try_get("assignee_id")?;
+            let title = row.title;
+            let number = row.number;
+            let board_id = row.board_id;
+            let client_id = row.client_id;
+            let assignee_id = row.assignee_id;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -80,13 +78,15 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::Board => {
-            let row = sqlx::query("SELECT name FROM boards WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .ok_or(DbError::NotFound)?;
-            let name: String = row.try_get("name")?;
+            let row = sqlx::query!(
+                "SELECT name FROM boards WHERE org_id = $1 AND id = $2",
+                org_id,
+                id
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(DbError::NotFound)?;
+            let name = row.name;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -97,16 +97,16 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::Client => {
-            let row = sqlx::query(
+            let row = sqlx::query!(
                 "SELECT name, restricted_to FROM clients WHERE org_id = $1 AND id = $2",
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let name: String = row.try_get("name")?;
-            let restricted: Value = row.try_get("restricted_to")?;
+            let name = row.name;
+            let restricted = row.restricted_to;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -120,17 +120,17 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::Asset => {
-            let row = sqlx::query(
+            let row = sqlx::query!(
                 "SELECT name, tag, client_id FROM device_assets WHERE org_id = $1 AND id = $2",
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let name: String = row.try_get("name")?;
-            let tag: String = row.try_get("tag")?;
-            let client_id: Option<Uuid> = row.try_get("client_id")?;
+            let name = row.name;
+            let tag = row.tag;
+            let client_id = row.client_id;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -144,17 +144,17 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::User => {
-            let row = sqlx::query(
+            let row = sqlx::query!(
                 "SELECT display_name, email, is_active FROM users WHERE org_id = $1 AND id = $2",
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let display_name: String = row.try_get("display_name")?;
-            let email: String = row.try_get("email")?;
-            let is_active: bool = row.try_get("is_active")?;
+            let display_name = row.display_name;
+            let email = row.email;
+            let is_active = row.is_active;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -168,19 +168,19 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::Invoice => {
-            let row = sqlx::query(
-                "SELECT number, status, client_id, contract_id
-                 FROM invoices WHERE org_id = $1 AND id = $2",
+            let row = sqlx::query!(
+                r#"SELECT number, status, client_id, contract_id
+                   FROM invoices WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let number: String = row.try_get("number")?;
-            let status: String = row.try_get("status")?;
-            let client_id: Option<Uuid> = row.try_get("client_id")?;
-            let contract_id: Option<Uuid> = row.try_get("contract_id")?;
+            let number = row.number;
+            let status = row.status;
+            let client_id = Some(row.client_id);
+            let contract_id = row.contract_id;
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),
@@ -194,19 +194,19 @@ pub async fn resolve_subject(
             })
         }
         AutomationSubjectKind::Contract => {
-            let row = sqlx::query(
-                "SELECT name, number, status, client_id
-                 FROM contracts WHERE org_id = $1 AND id = $2",
+            let row = sqlx::query!(
+                r#"SELECT name, number, status, client_id
+                   FROM contracts WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                id
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(DbError::NotFound)?;
-            let name: String = row.try_get("name")?;
-            let number: String = row.try_get("number")?;
-            let status: String = row.try_get("status")?;
-            let client_id: Option<Uuid> = row.try_get("client_id")?;
+            let name = row.name;
+            let number = row.number;
+            let status = row.status;
+            let client_id = Some(row.client_id);
             Ok(ResolvedSubject {
                 kind,
                 id: Some(id),

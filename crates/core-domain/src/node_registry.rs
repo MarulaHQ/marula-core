@@ -874,7 +874,7 @@ pub fn all() -> &'static [NodeType] {
 /// which release that was, and two builds claiming the same version must
 /// not be able to differ silently — [`catalogue_digest`] is what makes
 /// that detectable.
-pub const CATALOGUE_VERSION: &str = "1.0.0";
+pub const CATALOGUE_VERSION: &str = "1.1.0";
 
 /// A digest over every declaration, in declaration order. Covers every
 /// field that changes how a document validates or executes: id, label,

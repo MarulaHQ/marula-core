@@ -633,13 +633,14 @@ impl WorkflowDocument {
                                 });
                             }
                         }
-                        Some(ParamRef::Event { path }) | Some(ParamRef::Subject { path }) => {
-                            if path.chars().any(char::is_whitespace) {
-                                return Err(WorkflowDocError::BadReference {
-                                    id: node.id.clone(),
-                                });
-                            }
+                        Some(ParamRef::Event { path }) | Some(ParamRef::Subject { path })
+                            if path.chars().any(char::is_whitespace) =>
+                        {
+                            return Err(WorkflowDocError::BadReference {
+                                id: node.id.clone(),
+                            });
                         }
+                        Some(ParamRef::Event { .. }) | Some(ParamRef::Subject { .. }) => {}
                         None => {}
                     }
                     continue;
@@ -1435,6 +1436,12 @@ pub struct WorkflowCursor {
     /// The wake path reads the task row's own state, never the job payload.
     #[serde(default)]
     pub tasks: BTreeMap<String, String>,
+    /// Resolved parameters for a parking human.task, keyed by
+    /// `node_id:iteration`. A wake carries no event, so the task's resolved
+    /// title/form fields must survive the park rather than re-resolving refs
+    /// against a null event.
+    #[serde(default)]
+    pub task_params: BTreeMap<String, Value>,
     /// Per-foreach in-flight state when a body containing `human.task`
     /// parked. Keyed by the foreach node id; the saved sub-cursor carries
     /// the item currently waiting and the step id of the foreach itself.

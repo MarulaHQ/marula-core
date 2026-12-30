@@ -246,6 +246,7 @@ async fn seed_run(db: &TestDb, org: Uuid, author: Uuid, rule: Uuid) -> Uuid {
     run.id
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seed_task(
     db: &TestDb,
     org: Uuid,
@@ -416,4 +417,128 @@ async fn human_tasks_are_assignment_scoped_and_completion_is_atomic() {
     assert!(core_db::workflow_tasks::get_task(&mut tx2, org2, mine)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn run_list_hides_restricted_client_subjects_before_paging() {
+    // Slots 91470-91479.
+    let db = test_db().await;
+    let org = seed_org(&db, 91470, "engine-scope").await;
+    let viewer = seed_user(&db, org, 91471, "viewer").await;
+    let other = seed_user(&db, org, 91472, "other").await;
+    let open_client = fixed_uuid(91473);
+    let viewer_client = fixed_uuid(91474);
+    let hidden_client = fixed_uuid(91475);
+    {
+        let mut tx = org_tx(&db.app, org).await;
+        for (id, name) in [
+            (open_client, "Open Client"),
+            (viewer_client, "Viewer Client"),
+            (hidden_client, "Hidden Client"),
+        ] {
+            core_db::clients::create_client(&mut *tx, org, id, name, None)
+                .await
+                .expect("client");
+        }
+        sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2")
+            .bind(json!([viewer]))
+            .bind(viewer_client)
+            .execute(&mut *tx)
+            .await
+            .expect("restrict viewer client");
+        sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2")
+            .bind(json!([other]))
+            .bind(hidden_client)
+            .execute(&mut *tx)
+            .await
+            .expect("restrict hidden client");
+        tx.commit().await.expect("commit clients");
+    }
+
+    for (client, n) in [
+        (open_client, 91476),
+        (viewer_client, 91477),
+        (hidden_client, 91478),
+    ] {
+        let mut tx = org_tx(&db.app, org).await;
+        let run = core_db::workflow_runs::NewRun {
+            rule_id: None,
+            rule_name: "Client workflow".into(),
+            rule_version: 1,
+            rule_definition: scheduled_document(),
+            catalogue_version: core_domain::node_registry::CATALOGUE_VERSION.to_string(),
+            trigger: RunTrigger::Manual,
+            trigger_event_id: None,
+            trigger_job_id: None,
+            trigger_user_id: Some(viewer),
+            owner_user_id: Some(viewer),
+            subject_kind: Some("client".into()),
+            subject_id: Some(client),
+            inputs: json!({ "client": fixed_uuid(n) }),
+            schedule_id: None,
+            schedule_slot: None,
+            resumed_from: None,
+            resume_cursor: None,
+        };
+        core_db::workflow_runs::insert_run(&mut tx, org, &run, RunStatus::Running)
+            .await
+            .expect("run");
+        tx.commit().await.expect("commit run");
+    }
+
+    let mut tx = org_tx(&db.app, org).await;
+    let viewer_scope = core_db::workflow_runs::RunVisibility {
+        viewer_id: viewer,
+        sees_every_client: false,
+    };
+    let visible = core_db::workflow_runs::list_runs(
+        &mut tx,
+        org,
+        &core_db::workflow_runs::RunFilter {
+            visibility: Some(viewer_scope.clone()),
+            ..Default::default()
+        },
+        100,
+    )
+    .await
+    .expect("visible runs");
+    assert_eq!(visible.len(), 2, "restricted client run is excluded");
+    assert!(
+        visible
+            .iter()
+            .all(|r| r.run.subject_id != Some(hidden_client)),
+        "hidden client run never reaches the page"
+    );
+
+    // The subject_id filter honors the same visibility rule.
+    let filtered = core_db::workflow_runs::list_runs(
+        &mut tx,
+        org,
+        &core_db::workflow_runs::RunFilter {
+            subject_id: Some(hidden_client),
+            visibility: Some(viewer_scope),
+            ..Default::default()
+        },
+        100,
+    )
+    .await
+    .expect("filtered runs");
+    assert!(filtered.is_empty(), "filter cannot bypass client scope");
+
+    // Owner/Admin sees every client's runs.
+    let all = core_db::workflow_runs::list_runs(
+        &mut tx,
+        org,
+        &core_db::workflow_runs::RunFilter {
+            visibility: Some(core_db::workflow_runs::RunVisibility {
+                viewer_id: viewer,
+                sees_every_client: true,
+            }),
+            ..Default::default()
+        },
+        100,
+    )
+    .await
+    .expect("all runs");
+    assert_eq!(all.len(), 3);
 }

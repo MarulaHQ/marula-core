@@ -99,13 +99,13 @@ pub struct ScheduleListView {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct ScheduleMutationResponse {
+pub struct WorkflowScheduleMutationResponse {
     pub schedule: ScheduleView,
     pub mutation: MutationMeta,
 }
 
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
-pub struct ScheduleListQuery {
+pub struct WorkflowScheduleListQuery {
     /// Only this workflow's schedules.
     #[serde(default)]
     pub workflow_id: Option<Uuid>,
@@ -118,7 +118,7 @@ pub struct ScheduleListQuery {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct CreateScheduleRequest {
+pub struct WorkflowScheduleCreateRequest {
     pub workflow_id: Uuid,
     pub name: String,
     pub cadence: String,
@@ -143,7 +143,7 @@ pub struct CreateScheduleRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct UpdateScheduleRequest {
+pub struct WorkflowScheduleUpdateRequest {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -245,6 +245,7 @@ async fn validate_subject_scope(
     principal: &Principal,
     org_id: Uuid,
     spec: &WorkflowScheduleSpec,
+    allow_missing_owner_cleanup: bool,
 ) -> ApiResult<()> {
     if spec.scope_kind != ScheduleScopeKind::Subject {
         return Ok(());
@@ -255,15 +256,61 @@ async fn validate_subject_scope(
     let subject_id = spec
         .subject_id
         .ok_or_else(|| ApiError::Validation("subject_id is required".into()))?;
-    let resolved =
-        core_db::workflow_subjects::resolve_subject(&mut *conn, org_id, kind, Some(subject_id))
-            .await
-            .map_err(|_| ApiError::NotFound)?;
+    let resolved = match core_db::workflow_subjects::resolve_subject(
+        &mut *conn,
+        org_id,
+        kind,
+        Some(subject_id),
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(core_db::DbError::NotFound)
+            if allow_missing_owner_cleanup && principal.is_owner_or_admin() =>
+        {
+            // A deleted subject leaves its schedule orphaned. Owners and
+            // admins may still read, disable or delete that schedule so
+            // the sweep stops firing jobs against a missing record; a
+            // replacement subject still needs the normal scope check.
+            return Ok(());
+        }
+        Err(core_db::DbError::NotFound) => return Err(ApiError::NotFound),
+        Err(error) => return Err(error.into()),
+    };
     if let Some(client_id) = resolved.client_id {
         crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
             .await?;
     }
     Ok(())
+}
+
+/// A scheduled job carries no operator inputs, so a workflow with a required
+/// input that has no default cannot run on a schedule. Refuse to save/enable
+/// a schedule that the worker would only dead-letter at its first slot.
+fn validate_scheduled_inputs(
+    workflow: &core_db::automations::WorkflowDocumentRecord,
+) -> ApiResult<()> {
+    let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
+        .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
+    core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(&json!({}))).map_err(
+        |e| {
+            ApiError::Validation(format!(
+                "workflow declares required inputs a scheduled run cannot supply: {e}"
+            ))
+        },
+    )?;
+    Ok(())
+}
+
+/// Encodes omitted vs explicitly-null for a double-option field in an
+/// idempotency fingerprint, so reusing a key with a different payload is a
+/// conflict instead of a silent replay.
+fn fingerprint_double_option<T: Serialize>(value: &Option<Option<T>>) -> Value {
+    match value {
+        None => json!({ "present": false }),
+        Some(None) => json!({ "present": true, "value": null }),
+        Some(Some(inner)) => json!({ "present": true, "value": inner }),
+    }
 }
 
 async fn require_scheduled_workflow(
@@ -292,12 +339,12 @@ fn schedule_view(row: core_db::workflow_schedules::ScheduleRow) -> ScheduleView 
 
 /// GET /api/workflows/schedules — the org's schedules, optionally filtered.
 #[utoipa::path(operation_id = "workflow_schedules_list", get, path = "/api/workflows/schedules", tag = "workflows", security(("bearer" = [])),
-    params(ScheduleListQuery),
+    params(WorkflowScheduleListQuery),
     responses((status = 200, body = ScheduleListView)))]
 pub async fn list(
     State(state): State<AppState>,
     extensions: Extensions,
-    Query(q): Query<ScheduleListQuery>,
+    Query(q): Query<WorkflowScheduleListQuery>,
 ) -> ApiResult<Json<ScheduleListView>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, admin(Action::View))?;
@@ -329,7 +376,7 @@ pub async fn list(
                 Ok(spec) => spec,
                 Err(_) => continue,
             };
-            if validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec)
+            if validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec, true)
                 .await
                 .is_err()
             {
@@ -360,7 +407,7 @@ pub async fn get(
     let spec = row
         .spec()
         .map_err(|e| ApiError::Internal(anyhow::anyhow!(e)))?;
-    validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec).await?;
+    validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec, true).await?;
     tx.commit().await?;
     Ok(Json(schedule_view(row)))
 }
@@ -368,8 +415,8 @@ pub async fn get(
 /// POST /api/workflows/schedules — create one schedule for a scheduled
 /// workflow and scope; duplicate scope is a typed 409.
 #[utoipa::path(operation_id = "workflow_schedules_create", post, path = "/api/workflows/schedules", tag = "workflows", security(("bearer" = [])),
-    request_body = CreateScheduleRequest,
-    responses((status = 200, body = ScheduleMutationResponse),
+    request_body = WorkflowScheduleCreateRequest,
+    responses((status = 200, body = WorkflowScheduleMutationResponse),
               (status = 403, description = "subject outside ClientScope or admin permission missing"),
               (status = 404, description = "workflow or subject not found"),
               (status = 409, description = "a schedule already exists for this workflow and scope"),
@@ -377,8 +424,8 @@ pub async fn get(
 pub async fn create(
     State(state): State<AppState>,
     extensions: Extensions,
-    Json(req): Json<CreateScheduleRequest>,
-) -> ApiResult<Json<ScheduleMutationResponse>> {
+    Json(req): Json<WorkflowScheduleCreateRequest>,
+) -> ApiResult<Json<WorkflowScheduleMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, admin(Action::Create))?;
     let org_id = authed.principal.user.org_id;
@@ -448,7 +495,8 @@ pub async fn create(
             }
             let workflow = require_scheduled_workflow(&mut ctx.tx, org_id, req.workflow_id).await?;
             scope_matches_workflow(workflow.subject_kind, &spec)?;
-            validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec).await?;
+            validate_scheduled_inputs(&workflow)?;
+            validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec, false).await?;
             let now = Utc::now();
             let next_run_at =
                 next_run_after(&spec, now).map_err(|e| ApiError::Validation(e.to_string()))?;
@@ -503,7 +551,7 @@ pub async fn create(
             )
             .await?;
             let write_now = Utc::now();
-            let placeholder = ScheduleMutationResponse {
+            let placeholder = WorkflowScheduleMutationResponse {
                 schedule: view.clone(),
                 mutation: MutationMeta {
                     seq: write_seq,
@@ -532,7 +580,7 @@ pub async fn create(
             .await?;
             Ok((
                 ctx,
-                MutationOutcome::Applied(ScheduleMutationResponse {
+                MutationOutcome::Applied(WorkflowScheduleMutationResponse {
                     schedule: view,
                     mutation,
                 }),
@@ -548,8 +596,8 @@ pub async fn create(
 /// disabled schedule also moves `next_run_at` forward so a stale past slot
 /// is never claimed.
 #[utoipa::path(operation_id = "workflow_schedules_update", patch, path = "/api/workflows/schedules/{id}", tag = "workflows", security(("bearer" = [])),
-    params(("id" = Uuid, Path)), request_body = UpdateScheduleRequest,
-    responses((status = 200, body = ScheduleMutationResponse),
+    params(("id" = Uuid, Path)), request_body = WorkflowScheduleUpdateRequest,
+    responses((status = 200, body = WorkflowScheduleMutationResponse),
               (status = 403, description = "subject outside ClientScope or admin permission missing"),
               (status = 404, description = "schedule not visible in scope"),
               (status = 409, description = "version conflict or duplicate workflow and scope"),
@@ -558,8 +606,8 @@ pub async fn update(
     State(state): State<AppState>,
     extensions: Extensions,
     Path(id): Path<Uuid>,
-    Json(req): Json<UpdateScheduleRequest>,
-) -> ApiResult<Json<ScheduleMutationResponse>> {
+    Json(req): Json<WorkflowScheduleUpdateRequest>,
+) -> ApiResult<Json<WorkflowScheduleMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
@@ -581,12 +629,12 @@ pub async fn update(
         "name": req.name,
         "cadence": req.cadence,
         "time_of_day": req.time_of_day,
-        "day_of_week": req.day_of_week,
-        "day_of_month": req.day_of_month,
+        "day_of_week": fingerprint_double_option(&req.day_of_week),
+        "day_of_month": fingerprint_double_option(&req.day_of_month),
         "timezone": req.timezone,
         "scope_kind": req.scope_kind,
-        "subject_kind": req.subject_kind,
-        "subject_id": req.subject_id,
+        "subject_kind": fingerprint_double_option(&req.subject_kind),
+        "subject_id": fingerprint_double_option(&req.subject_id),
         "enabled": req.enabled,
     });
     let outcome = org_tx::with_org_tx(
@@ -616,7 +664,8 @@ pub async fn update(
             let current_spec = current
                 .spec()
                 .map_err(|e| ApiError::Internal(anyhow::anyhow!("stored schedule invalid: {e}")))?;
-            validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec).await?;
+            validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec, true)
+                .await?;
             let workflow = core_db::automations::get_workflow_document(
                 &mut *ctx.tx,
                 org_id,
@@ -678,9 +727,15 @@ pub async fn update(
             )
             .map_err(|e| ApiError::Validation(e.to_string()))?;
             let shape_changed = spec != current_spec;
+            if enabled && (shape_changed || !current.enabled) {
+                validate_scheduled_inputs(&workflow)?;
+            }
             if shape_changed {
                 scope_matches_workflow(workflow.subject_kind, &spec)?;
-                validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec).await?;
+                let same_subject = spec.subject_kind == current_spec.subject_kind
+                    && spec.subject_id == current_spec.subject_id;
+                validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec, same_subject)
+                    .await?;
             }
             let now = Utc::now();
             let next_run_at = if shape_changed || (!current.enabled && enabled) {
@@ -746,7 +801,7 @@ pub async fn update(
             )
             .await?;
             let write_now = Utc::now();
-            let placeholder = ScheduleMutationResponse {
+            let placeholder = WorkflowScheduleMutationResponse {
                 schedule: view.clone(),
                 mutation: MutationMeta {
                     seq: write_seq,
@@ -775,7 +830,7 @@ pub async fn update(
             .await?;
             Ok((
                 ctx,
-                MutationOutcome::Applied(ScheduleMutationResponse {
+                MutationOutcome::Applied(WorkflowScheduleMutationResponse {
                     schedule: view,
                     mutation,
                 }),
@@ -808,7 +863,7 @@ pub async fn delete(
         let current_spec = current
             .spec()
             .map_err(|e| ApiError::Internal(anyhow::anyhow!("stored schedule invalid: {e}")))?;
-        validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec).await?;
+        validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &current_spec, true).await?;
         core_db::workflow_schedules::delete(&mut ctx.tx, org_id, id).await?;
         core_db::audit::insert(
             &mut *ctx.tx,
@@ -865,7 +920,7 @@ pub async fn list_runs(
     let spec = schedule
         .spec()
         .map_err(|e| ApiError::Internal(anyhow::anyhow!(e)))?;
-    validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec).await?;
+    validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec, true).await?;
     let runs =
         core_db::workflow_schedules::list_slot_runs(&mut tx.tx, org_id, id, q.limit.unwrap_or(50))
             .await?;

@@ -5,9 +5,9 @@
   "payload_schema_ref": "core-domain/v1",
   "pinned_in": "0.9.0",
   "payload": {
-    "task_id": "00000000-0000-0000-0000-000000000001",
+    "reason": "Client deferred the visit",
     "run_id": "00000000-0000-0000-0000-000000000002",
-    "waived_by": "00000000-0000-0000-0000-000000000005",
-    "reason": "Client deferred the visit"
+    "task_id": "00000000-0000-0000-0000-000000000001",
+    "waived_by": "00000000-0000-0000-0000-000000000005"
   }
 }

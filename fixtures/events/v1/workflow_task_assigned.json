@@ -5,9 +5,11 @@
   "payload_schema_ref": "core-domain/v1",
   "pinned_in": "0.9.0",
   "payload": {
-    "task_id": "00000000-0000-0000-0000-000000000001",
-    "run_id": "00000000-0000-0000-0000-000000000002",
     "assignee_kind": "role",
+    "assignee_role": "technician",
+    "assignee_user_id": null,
+    "run_id": "00000000-0000-0000-0000-000000000002",
+    "task_id": "00000000-0000-0000-0000-000000000001",
     "title": "Confirm backup restore"
   }
 }

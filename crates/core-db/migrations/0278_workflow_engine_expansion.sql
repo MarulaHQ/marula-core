@@ -351,3 +351,24 @@ INSERT INTO event_types (event_type, source, label, description) VALUES
   ('workflow.schedule_fired', 'platform', 'Workflow schedule fired', 'A workflow schedule started a run for a slot'),
   ('workflow.schedule_missed', 'platform', 'Workflow schedule missed', 'A workflow schedule skipped a missed slot without replaying a backlog')
 ON CONFLICT (event_type) DO NOTHING;
+
+-- 8) durable AI invocation results -------------------------------------------
+-- One paid workflow AI call's result, keyed by the worker's stable invocation
+-- identity (job + node + iteration/step). A replayed queue job recovers the
+-- completed response before dispatching the provider again; the row commits
+-- in the same transaction as the usage ledger entry. RLS matches every other
+-- org-owned workflow table.
+CREATE TABLE workflow_ai_results (
+  id uuid PRIMARY KEY,
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  request_id text NOT NULL CHECK (btrim(request_id) <> '' AND char_length(request_id) <= 300),
+  node_type text NOT NULL CHECK (node_type IN ('decision.ask','ai.completion','ai.transcription')),
+  response jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_workflow_ai_results_request UNIQUE (org_id, request_id)
+);
+
+ALTER TABLE workflow_ai_results ENABLE ROW LEVEL SECURITY;
+CREATE POLICY workflow_ai_results_org ON workflow_ai_results
+  USING (org_id = current_setting('app.org_id', true)::uuid)
+  WITH CHECK (org_id = current_setting('app.org_id', true)::uuid);

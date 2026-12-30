@@ -3294,6 +3294,16 @@ pub struct SecretRotationDue {
     pub rotate_at: String,
 }
 
+/// True for the workflow engine's own lifecycle events. These are emitted
+/// by the engine while it starts runs, assigns/completes human tasks and
+/// claims schedule slots; they are deliberately NOT executable trigger
+/// events, because a workflow triggered by one could start another run for
+/// every run it starts (an unbounded recursion that event-id dedupe cannot
+/// stop). Ordinary business events remain triggerable.
+pub fn is_engine_lifecycle_event(event_type: &str) -> bool {
+    event_type.trim().starts_with("workflow.")
+}
+
 /// `secret.share_link_created` — a one-time share link came into being.
 /// No token, no secret: the generate step returns the raw token exactly
 /// once in the create RESPONSE; every durable surface stores a hash.

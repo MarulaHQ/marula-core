@@ -34,7 +34,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use core_domain::audit::AuditEvent;
-use core_domain::entities::Actor;
+use core_domain::automations::AutomationSubjectKind;
+use core_domain::entities::{Actor, Principal};
 use core_domain::policy::{Action, Module, Permission};
 use core_domain::workflow_runs::{RetryMode, RunStatus, RunTrigger, StepStatus};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,52 @@ fn admin(action: Action) -> Permission {
         module: Module::Admin,
         action,
     }
+}
+
+/// A viewer outside a client's scope must not read the run's inputs,
+/// subject fields or AI evidence. The run ledger carries subject kind/id
+/// only, so resolve the subject's current client scope inside the caller's
+/// transaction and fail closed when the subject cannot be resolved.
+async fn require_run_visible(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    principal: &Principal,
+    run: &core_db::workflow_runs::RunRow,
+) -> ApiResult<()> {
+    let Some(kind_raw) = run.subject_kind.as_deref() else {
+        return Ok(());
+    };
+    let Some(kind) = AutomationSubjectKind::parse(kind_raw) else {
+        return Ok(());
+    };
+    if kind == AutomationSubjectKind::Organization {
+        return Ok(());
+    }
+    let Some(subject_id) = run.subject_id else {
+        return Ok(());
+    };
+    let resolved = match core_db::workflow_subjects::resolve_subject(
+        &mut *conn,
+        org_id,
+        kind,
+        Some(subject_id),
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(core_db::DbError::NotFound) => {
+            if principal.is_owner_or_admin() {
+                return Ok(());
+            }
+            return Err(ApiError::NotFound);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(client_id) = resolved.client_id {
+        crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
+            .await?;
+    }
+    Ok(())
 }
 
 /// A run as the operator surface reads it. The document snapshot is NOT
@@ -216,6 +263,7 @@ pub async fn get(
         .await
         .map_err(ApiError::from)?;
     let run = core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    require_run_visible(&mut tx, org_id, &authed.principal, &run).await?;
     let steps = core_db::workflow_runs::steps_for_run(&mut tx, org_id, id).await?;
     let execution_metadata = core_domain::workflow_document::WorkflowDocument::parse(
         &run.rule_definition,
@@ -291,13 +339,15 @@ pub async fn list(
         ),
         None => None,
     };
-    if let Some(kind) = q.subject_kind.as_deref() {
-        if core_domain::automations::AutomationSubjectKind::parse(kind).is_none() {
-            return Err(ApiError::Validation(format!(
-                "unknown subject_kind {kind:?}"
-            )));
-        }
-    }
+    let subject_kind = match q.subject_kind.as_deref() {
+        Some(kind) => Some(
+            AutomationSubjectKind::parse(kind)
+                .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {kind:?}")))?
+                .as_str()
+                .to_string(),
+        ),
+        None => None,
+    };
     let cursor_parts = decode_cursor(q.cursor.as_deref())?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
@@ -318,9 +368,13 @@ pub async fn list(
         &core_db::workflow_runs::RunFilter {
             status,
             rule_id: q.rule_id,
-            subject_kind: q.subject_kind.clone(),
+            subject_kind,
             subject_id: q.subject_id,
             cursor,
+            visibility: Some(core_db::workflow_runs::RunVisibility {
+                viewer_id: authed.principal.user.id,
+                sees_every_client: authed.principal.is_owner_or_admin(),
+            }),
         },
         q.limit.unwrap_or(50),
     )
@@ -339,13 +393,11 @@ pub async fn list(
     } else {
         None
     };
-    Ok(Json(RunListResponse {
-        runs: page
-            .into_iter()
-            .map(|row| RunView::from_row(row.run, row.superseded, row.retried))
-            .collect(),
-        next_cursor,
-    }))
+    let runs = page
+        .into_iter()
+        .map(|row| RunView::from_row(row.run, row.superseded, row.retried))
+        .collect();
+    Ok(Json(RunListResponse { runs, next_cursor }))
 }
 
 /// GET /api/workflows/runs/{id}/steps — one run's step trace, paged.
@@ -369,7 +421,8 @@ pub async fn list_steps(
         .map_err(ApiError::from)?;
     // The run must be visible in scope before its trace is read: a 404 on
     // the run and a 404 on the trace are the same fact.
-    core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    let run = core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    require_run_visible(&mut tx, org_id, &authed.principal, &run).await?;
     let cursor = match cursor_parts {
         Some((step_index, attempt, step_id)) => Some((
             step_index
@@ -426,6 +479,7 @@ pub async fn retry(
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let principal = authed.principal.clone();
 
     let outcome = org_tx::with_org_tx(
         &state,
@@ -462,7 +516,8 @@ pub async fn retry(
             // The run must be visible in scope: under RLS that also means it
             // exists, and a write that did not land because the target left the
             // visible scope reconciles by resyncing, not by re-POSTing.
-            core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?;
+            let failed_run = core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?;
+            require_run_visible(&mut ctx.tx, org_id, &principal, &failed_run).await?;
 
             // The re-run is a job on the EXISTING queue, and the retry row
             // records which job: the two are one fact, so the job is enqueued

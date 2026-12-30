@@ -1,0 +1,196 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workflow_tasks\n           SET status = 'completed', completed_at = $3, completed_by = $4,\n               completion_note = $5, completion_fields = $6, completion_files = $7,\n               updated_at = now()\n           WHERE org_id = $1 AND id = $2 AND status = 'open' AND expires_at > $3\n           RETURNING id, org_id, run_id, rule_id, node_id, iteration, title, instructions, assignee_kind, assignee_user_id, assignee_role, subject_kind, subject_id, client_id, status, due_at, expires_at, form, checklist, evidence, completed_at, completed_by, completion_note, completion_fields, completion_files, waiver_reason, expired_at, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "run_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "node_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "iteration",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "instructions",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "assignee_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "assignee_user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "assignee_role",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "subject_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 14,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "due_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "form",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 18,
+        "name": "checklist",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 19,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 20,
+        "name": "completed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 21,
+        "name": "completed_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 22,
+        "name": "completion_note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
+        "name": "completion_fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 24,
+        "name": "completion_files",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 25,
+        "name": "waiver_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "expired_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 27,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 28,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "07b05c598c0d82ae703c6c4771c3a9ec5b67ff6f1bdf37368ede92e8d4656b72"
+}
