@@ -38132,7 +38132,7 @@ export interface components {
             assignee_role?: string | null;
             /** Format: uuid */
             assignee_user_id?: string | null;
-            checklist: Record<string, never>[];
+            checklist: string[];
             /** Format: uuid */
             client_id?: string | null;
             /** Format: date-time */
@@ -38140,7 +38140,7 @@ export interface components {
             /** Format: uuid */
             completed_by?: string | null;
             completion_fields: Record<string, never>;
-            completion_files: Record<string, never>[];
+            completion_files: string[];
             completion_note?: string | null;
             /** Format: date-time */
             created_at: string;

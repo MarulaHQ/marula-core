@@ -452,9 +452,12 @@ impl WorkflowDocument {
         // (6) static loop refusal for every event-wait.
         self.validate_loop_safety()?;
 
-        // (7) error routing needs an error edge.
+        // (7) error and task-expiry routing need an error edge.
         for node in &self.nodes {
-            if node.on_error() == OnError::Route
+            let routes_on_error = node.on_error() == OnError::Route;
+            let routes_on_expiry = node.node_type == HUMAN_TASK
+                && node.params.get("onExpiry").and_then(Value::as_str) == Some("route");
+            if (routes_on_error || routes_on_expiry)
                 && !self
                     .outgoing(&node.id)
                     .iter()
@@ -547,7 +550,10 @@ impl WorkflowDocument {
                     .map(str::to_string);
                 let (surface_from_params, surface) = match node.node_type.as_str() {
                     "decision.ask" => (true, surface),
-                    "ai.completion" => (false, Some("general_chat".to_string())),
+                    "ai.completion" => match surface {
+                        Some(surface) if !surface.trim().is_empty() => (true, Some(surface)),
+                        _ => (false, Some("general_chat".to_string())),
+                    },
                     "ai.transcription" => (false, Some("transcription".to_string())),
                     _ => (false, surface),
                 };
@@ -2112,6 +2118,78 @@ mod tests {
             Err(WorkflowDocError::RouteWithoutErrorEdge(_)) => {}
             other => panic!("expected a route refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_human_task_expiry_route_without_an_error_edge_is_refused() {
+        let doc = WorkflowDocument {
+            version: DOCUMENT_VERSION.into(),
+            nodes: vec![
+                node(
+                    "task",
+                    HUMAN_TASK,
+                    json!({
+                        "title": "Check backup",
+                        "assignee": { "kind": "any" },
+                        "expiresIn": "1h",
+                        "onExpiry": "route"
+                    }),
+                ),
+                node("z", FLOW_STOP, json!({})),
+            ],
+            edges: vec![edge("task", "z", None)],
+            loop_max_depth: 1,
+            inputs: Vec::new(),
+            execution_mode: None,
+        };
+        assert!(matches!(
+            doc.validate(),
+            Err(WorkflowDocError::RouteWithoutErrorEdge(_))
+        ));
+    }
+
+    #[test]
+    fn ai_completion_reports_its_authored_surface() {
+        let doc = WorkflowDocument::parse(&json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                {
+                    "id": "draft",
+                    "node_type": "ai.completion",
+                    "params": { "prompt": "Summarise", "surface": "general_chat" }
+                },
+                {
+                    "id": "custom",
+                    "node_type": "ai.completion",
+                    "params": { "prompt": "Summarise", "surface": "ticket_summary" }
+                },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [
+                { "from": "draft", "to": "custom" },
+                { "from": "custom", "to": "stop" }
+            ]
+        }))
+        .expect("valid");
+        let reqs = doc.ai_requirements();
+        assert_eq!(reqs[0].surface.as_deref(), Some("general_chat"));
+        assert!(reqs[0].surface_from_params);
+        assert_eq!(reqs[1].surface.as_deref(), Some("ticket_summary"));
+        assert!(reqs[1].surface_from_params);
+
+        // Default only when the author omitted or blanked the surface.
+        let default = WorkflowDocument::parse(&json!({
+            "version": DOCUMENT_VERSION,
+            "nodes": [
+                { "id": "draft", "node_type": "ai.completion", "params": { "prompt": "Summarise" } },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [{ "from": "draft", "to": "stop" }]
+        }))
+        .expect("valid");
+        let req = &default.ai_requirements()[0];
+        assert_eq!(req.surface.as_deref(), Some("general_chat"));
+        assert!(!req.surface_from_params);
     }
 
     #[test]

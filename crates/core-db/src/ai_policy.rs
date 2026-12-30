@@ -907,6 +907,22 @@ pub async fn record_usage(tx: &mut PgConnection, usage: &AiUsageNew) -> DbResult
 /// Total COST-WEIGHTED tokens for one user since a timestamp (Wave 18
 /// lane 2b: caps consume `weighted_tokens`, not raw tokens; raw columns
 /// remain the reconstruction source of truth).
+/// Serialises concurrent attempts of one workflow AI invocation. The lock is
+/// transaction-scoped, so the later attempt waits for the first to commit and
+/// its cache read then sees the stored result instead of calling the provider
+/// a second time. Hashed key: collisions only serialise unrelated calls.
+pub async fn lock_workflow_ai_request(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    request_id: &str,
+) -> DbResult<()> {
+    let key = format!("workflow.ai_request:{org_id}:{request_id}");
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Reads a completed workflow AI invocation's stored output, if one was
 /// already recorded by an earlier attempt of the same queue job.
 pub async fn workflow_ai_result(

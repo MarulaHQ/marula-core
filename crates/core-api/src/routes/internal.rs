@@ -3427,6 +3427,7 @@ async fn ai_decision_ask(
             })
         });
     let request_id = ai_request_id(context, "decision.ask");
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
     {
@@ -3542,6 +3543,7 @@ async fn ai_completion(
     let mut prompt_params = params.clone();
     prompt_params["prompt"] = json!(prompt);
     let request_id = ai_request_id(context, "ai.completion");
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
     {
@@ -3661,6 +3663,7 @@ async fn ai_transcription(
         )));
     }
     let request_id = ai_request_id(context, "ai.transcription");
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
     {

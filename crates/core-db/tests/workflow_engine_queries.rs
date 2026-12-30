@@ -440,18 +440,22 @@ async fn run_list_hides_restricted_client_subjects_before_paging() {
                 .await
                 .expect("client");
         }
-        sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2")
-            .bind(json!([viewer]))
-            .bind(viewer_client)
-            .execute(&mut *tx)
-            .await
-            .expect("restrict viewer client");
-        sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2")
-            .bind(json!([other]))
-            .bind(hidden_client)
-            .execute(&mut *tx)
-            .await
-            .expect("restrict hidden client");
+        sqlx::query!(
+            "UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2",
+            json!([viewer]),
+            viewer_client
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("restrict viewer client");
+        sqlx::query!(
+            "UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2",
+            json!([other]),
+            hidden_client
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("restrict hidden client");
         tx.commit().await.expect("commit clients");
     }
 

@@ -51,7 +51,7 @@ pub struct TaskView {
     pub expires_at: DateTime<Utc>,
     #[schema(value_type = Vec<Object>)]
     pub form: Value,
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<String>)]
     pub checklist: Value,
     #[schema(value_type = Object)]
     pub evidence: Value,
@@ -60,7 +60,7 @@ pub struct TaskView {
     pub completion_note: Option<String>,
     #[schema(value_type = Object)]
     pub completion_fields: Value,
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Vec<Uuid>)]
     pub completion_files: Value,
     pub waiver_reason: Option<String>,
     pub expired_at: Option<DateTime<Utc>>,
@@ -401,7 +401,7 @@ pub async fn complete_task(
         org_id,
         user_id,
         move |mut ctx: OrgTx<'static>| async move {
-            match instant::claim(
+            let replay = match instant::claim(
                 &mut ctx,
                 instant::ClaimSpec {
                     entity: "workflow_task",
@@ -412,13 +412,14 @@ pub async fn complete_task(
             )
             .await?
             {
-                instant::InstantClaim::Replay(stored) => {
-                    return Ok((ctx, MutationOutcome::Replayed(stored)));
-                }
-                instant::InstantClaim::Fresh => {}
-            }
+                instant::InstantClaim::Replay(stored) => Some(stored),
+                instant::InstantClaim::Fresh => None,
+            };
             let task = core_db::workflow_tasks::get_task(&mut ctx.tx, org_id, id).await?;
             require_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
+            if let Some(stored) = replay {
+                return Ok((ctx, MutationOutcome::Replayed(stored)));
+            }
             if task.status != TaskStatus::Open {
                 return Err(ApiError::Conflict(format!(
                     "task is already {}",
@@ -594,7 +595,7 @@ pub async fn waive_task(
         org_id,
         user_id,
         move |mut ctx: OrgTx<'static>| async move {
-            match instant::claim(
+            let replay = match instant::claim(
                 &mut ctx,
                 instant::ClaimSpec {
                     entity: "workflow_task",
@@ -605,13 +606,14 @@ pub async fn waive_task(
             )
             .await?
             {
-                instant::InstantClaim::Replay(stored) => {
-                    return Ok((ctx, MutationOutcome::Replayed(stored)));
-                }
-                instant::InstantClaim::Fresh => {}
-            }
+                instant::InstantClaim::Replay(stored) => Some(stored),
+                instant::InstantClaim::Fresh => None,
+            };
             let task = core_db::workflow_tasks::get_task(&mut ctx.tx, org_id, id).await?;
             require_task_entitled(&mut ctx.tx, &authed.principal, &task).await?;
+            if let Some(stored) = replay {
+                return Ok((ctx, MutationOutcome::Replayed(stored)));
+            }
             if task.status != TaskStatus::Open {
                 return Err(ApiError::Conflict(format!(
                     "task is already {}",
