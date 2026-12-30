@@ -71,9 +71,23 @@ pub struct WorkflowDocumentView {
     pub ai_nodes: Vec<serde_json::Value>,
     #[schema(value_type = Object)]
     pub definition: serde_json::Value,
+    // --- template lineage / lifecycle (#539) -----------------------------
+    pub template_key: Option<String>,
+    pub template_version: Option<i32>,
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub forked_from: Option<Uuid>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub paused_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Effective lifecycle state: draft/disabled, active, needs_setup,
+    /// paused, update_available, blocked, or archived.
+    pub lifecycle_state: String,
+    pub setup_missing: Vec<String>,
+    pub update_available: bool,
+    pub blocked_reason: Option<String>,
+    pub latest_template_version: Option<i32>,
 }
 
-fn document_view(rec: WorkflowDocumentRecord) -> WorkflowDocumentView {
+pub(crate) fn document_view(rec: WorkflowDocumentRecord) -> WorkflowDocumentView {
     let meta = WorkflowDocument::parse(&rec.definition)
         .map(|doc| doc.execution_metadata())
         .unwrap_or_else(|_| json!({ "mode": "deterministic", "uses_ai": false, "ai_nodes": [] }));
@@ -105,7 +119,37 @@ fn document_view(rec: WorkflowDocumentRecord) -> WorkflowDocumentView {
         uses_ai,
         ai_nodes,
         definition: rec.definition,
+        template_key: rec.template_key,
+        template_version: rec.template_version,
+        forked_from: rec.forked_from,
+        archived_at: rec.archived_at,
+        paused_at: rec.paused_at,
+        lifecycle_state: if rec.archived_at.is_some() {
+            "archived".to_string()
+        } else if !rec.enabled {
+            if rec.paused_at.is_some() {
+                "paused".to_string()
+            } else {
+                "draft".to_string()
+            }
+        } else {
+            "active".to_string()
+        },
+        setup_missing: Vec::new(),
+        update_available: false,
+        blocked_reason: None,
+        latest_template_version: None,
     }
+}
+
+/// Loads the template readiness/lifecycle view for one workflow inside an
+/// org-bound transaction.
+pub(crate) async fn enrich_view(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    view: &mut WorkflowDocumentView,
+) -> ApiResult<()> {
+    crate::routes::workflow_templates::enrich_document_view(conn, org_id, view).await
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -146,7 +190,7 @@ pub struct UpdateWorkflowDocumentRequest {
 
 /// Parses and validates a document through core-domain. Every author-time
 /// refusal is surfaced as a validation error rather than stored.
-fn validate_definition(definition: &serde_json::Value) -> ApiResult<WorkflowDocument> {
+pub(crate) fn validate_definition(definition: &serde_json::Value) -> ApiResult<WorkflowDocument> {
     WorkflowDocument::parse(definition)
         .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))
 }
@@ -154,7 +198,7 @@ fn validate_definition(definition: &serde_json::Value) -> ApiResult<WorkflowDocu
 /// The org's node-kind switch, read from the org-scope setting
 /// ([`WORKFLOW_DISABLED_NODE_KINDS`]). Defaults-first: no stored value means
 /// every executable kind is enabled, exactly as the registry declares it.
-async fn org_node_policy(
+pub(crate) async fn org_node_policy(
     state: &AppState,
     org_id: Uuid,
     user_id: Uuid,
@@ -178,7 +222,7 @@ async fn org_node_policy(
 ///
 /// A refusal is a 403 that names the node: the document is refused, never
 /// stored half-checked. The executor re-applies the same rule at run time.
-fn gate_authority(
+pub(crate) fn gate_authority(
     doc: &WorkflowDocument,
     principal: &Principal,
     org: &OrgNodePolicy,
@@ -232,10 +276,19 @@ pub async fn list(
     let rows =
         core_db::automations::list_workflow_documents(&mut *tx, authed.principal.user.org_id)
             .await?;
+    let org_id = authed.principal.user.org_id;
+    let preload = crate::routes::workflow_templates::preload_enrichment(&mut tx, org_id).await?;
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut view = document_view(row);
+        crate::routes::workflow_templates::enrich_document_view_with(
+            &mut tx, org_id, &mut view, &preload,
+        )
+        .await?;
+        documents.push(view);
+    }
     tx.commit().await.map_err(ApiError::from)?;
-    Ok(Json(WorkflowDocumentListView {
-        documents: rows.into_iter().map(document_view).collect(),
-    }))
+    Ok(Json(WorkflowDocumentListView { documents }))
 }
 
 /// GET /api/workflows/documents/{id}
@@ -261,8 +314,10 @@ pub async fn get(
     let rec =
         core_db::automations::get_workflow_document(&mut *tx, authed.principal.user.org_id, id)
             .await?;
+    let mut view = document_view(rec);
+    enrich_view(&mut tx, authed.principal.user.org_id, &mut view).await?;
     tx.commit().await.map_err(ApiError::from)?;
-    Ok(Json(document_view(rec)))
+    Ok(Json(view))
 }
 
 /// POST /api/workflows/documents — the document is validated before storage
@@ -324,7 +379,24 @@ pub async fn create(
         Ok((ctx, rec))
     })
     .await?;
-    Ok(Json(document_view(saved)))
+    let mut view = document_view(saved);
+    enrich_view_with_state(&state, org_id, user_id, &mut view).await?;
+    Ok(Json(view))
+}
+
+pub(crate) async fn enrich_view_with_state(
+    state: &AppState,
+    org_id: Uuid,
+    user_id: Uuid,
+    view: &mut WorkflowDocumentView,
+) -> ApiResult<()> {
+    let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+    core_db::set_org_and_user(&mut tx, org_id, user_id)
+        .await
+        .map_err(ApiError::from)?;
+    enrich_view(&mut tx, org_id, view).await?;
+    tx.commit().await.map_err(ApiError::from)?;
+    Ok(())
 }
 
 /// PATCH /api/workflows/documents/{id} — replacing the document validates it
@@ -387,6 +459,11 @@ pub async fn update(
     let new_owner = req.owner_user_id;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
         let current = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
+        if req.enabled == Some(true) && current.archived_at.is_some() {
+            return Err(ApiError::Validation(
+                "archived workflows must be restored before they can be enabled".into(),
+            ));
+        }
         // Transferring ownership is audited, and the new owner must be able
         // to hold the document's authority or the next run would refuse.
         if let Some(owner) = new_owner {
@@ -469,7 +546,42 @@ pub async fn update(
                 }
             }
         }
+        let enabling = patch.enabled == Some(true);
         let rec = core_db::automations::update_workflow(&mut *ctx.tx, org_id, id, patch).await?;
+        if enabling {
+            let mut readiness = document_view(rec.clone());
+            enrich_view(&mut *ctx.tx, org_id, &mut readiness).await?;
+            if !readiness.setup_missing.is_empty() {
+                return Err(ApiError::Validation(format!(
+                    "workflow needs setup before it can be enabled: {}",
+                    readiness.setup_missing.join(", ")
+                )));
+            }
+            if let Some(reason) = readiness.blocked_reason {
+                return Err(ApiError::Forbidden(reason));
+            }
+        }
+        if req.enabled.is_some() && current.enabled != rec.enabled {
+            core_db::audit::insert(
+                &mut *ctx.tx,
+                &core_domain::audit::AuditEvent {
+                    id: Uuid::now_v7(),
+                    org_id,
+                    actor: Actor::Human(user_id),
+                    action: if rec.enabled {
+                        "workflow.enabled".into()
+                    } else {
+                        "workflow.disabled".into()
+                    },
+                    entity_type: Some("automation_rule".into()),
+                    entity_id: Some(id.to_string()),
+                    detail: json!({ "workflow_id": id, "enabled": rec.enabled }),
+                    ip: None,
+                    occurred_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+        }
         ctx.emit(
             types::AUTOMATION_RULE_UPDATED,
             "automation_rule",
@@ -480,7 +592,9 @@ pub async fn update(
         Ok((ctx, rec))
     })
     .await?;
-    Ok(Json(document_view(saved)))
+    let mut view = document_view(saved);
+    enrich_view_with_state(&state, org_id, user_id, &mut view).await?;
+    Ok(Json(view))
 }
 
 #[cfg(test)]

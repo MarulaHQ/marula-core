@@ -254,6 +254,7 @@
         "apps/web/components/a11y/**",
         "apps/web/components/knowledge/**",
         "apps/web/components/portal/**",
+        "apps/web/components/workflow-studio/**",
         "e2e/quality/**",
         "e2e/quarantine.json",
         "e2e/surface-map.json",

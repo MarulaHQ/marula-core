@@ -584,3 +584,27 @@
     transform: none;
   }
 }
+
+/* #539 studio additions: advanced code editor, AI panel, template blocks. */
+.wf-advanced {
+  min-height: 0;
+  background: var(--m-canvas);
+}
+.wf-advanced textarea.wf-fi-area {
+  background: var(--m-surface);
+}
+.wf .wf-lib-it[draggable="true"] {
+  cursor: grab;
+}
+.wf .wf-lib-it[draggable="true"]:active {
+  cursor: grabbing;
+}
+.wf-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 20px;
+  background: var(--m-surface-2);
+  border-bottom: 1px solid var(--m-border);
+  font-size: 13px;
+}

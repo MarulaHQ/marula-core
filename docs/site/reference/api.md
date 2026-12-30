@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**821 paths · 1086 operations · 1745 schemas.**
+**835 paths · 1100 operations · 1758 schemas.**
 
 ## accounting
 
@@ -1724,12 +1724,22 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 |---|---|---|---|---|
 | `GET` | `/api/v1/workflows/applicable` <a id="workflow_applicable"></a> | GET /api/workflows/applicable?subject_kind=&subject_id= — the enabled workflows a record view may offer for this subject. | `200`, `400`, `401`, `403`, `404`, `422` | — |
 | `POST` | `/api/v1/workflows/author` <a id="workflow_author"></a> | POST /api/workflows/author — author a workflow draft from a sentence. | `200`, `400`, `401`, `403`, `415`, `422` | [AuthorWorkflowRequest](#schema-authorworkflowrequest) |
+| `GET` | `/api/v1/workflows/authoring-skills` <a id="workflow_authoring_skills"></a> | GET /api/workflows/authoring-skills — the product-owned skill pack exposed for docs/MCP/integration agents. Code-owned, read-only. | `200`, `401` | — |
+| `GET` | `/api/v1/workflows/authoring-skills/{topic}` <a id="workflow_authoring_skill_topic"></a> | GET /api/workflows/authoring-skills/{topic} | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/capabilities` <a id="workflow_capabilities"></a> | GET /api/workflows/capabilities — non-secret org capability booleans the studio and authoring tools read (email/SMS/portal/AI readiness). | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/documents` <a id="workflow_documents_list"></a> | GET /api/workflows/documents | `200`, `401` | — |
 | `POST` | `/api/v1/workflows/documents` <a id="workflow_documents_create"></a> | POST /api/workflows/documents — the document is validated before storage (see [`validate_definition`]); the row is created as revision 1. | `200`, `400`, `401`, `415`, `422` | [CreateWorkflowDocumentRequest](#schema-createworkflowdocumentrequest) |
 | `GET` | `/api/v1/workflows/documents/{id}` <a id="workflow_documents_get"></a> | GET /api/workflows/documents/{id} | `200`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/workflows/documents/{id}` <a id="workflow_documents_update"></a> | PATCH /api/workflows/documents/{id} — replacing the document validates it and advances the revision. | `200`, `400`, `401`, `404`, `415`, `422` | [UpdateWorkflowDocumentRequest](#schema-updateworkflowdocumentrequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/archive` <a id="workflow_document_archive"></a> | workflow_document_archive | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/workflows/documents/{id}/fork` <a id="workflow_document_fork"></a> | workflow_document_fork | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [ForkWorkflowRequest](#schema-forkworkflowrequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/restore` <a id="workflow_document_restore"></a> | workflow_document_restore | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/workflows/documents/{id}/run` <a id="workflow_document_run"></a> | POST /api/workflows/documents/{id}/run — operator Run now with inputs. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [ManualRunRequest](#schema-manualrunrequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/setup/confirm` <a id="workflow_document_confirm_setup"></a> | workflow_document_confirm_setup | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [ConfirmSetupRequest](#schema-confirmsetuprequest) |
 | `POST` | `/api/v1/workflows/documents/{id}/simulate` <a id="workflow_document_simulate"></a> | POST /api/workflows/documents/{id}/simulate — side-effect-free preview. | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [SimulateWorkflowRequest](#schema-simulateworkflowrequest) |
+| `GET` | `/api/v1/workflows/documents/{id}/template-update` <a id="workflow_document_template_update_preview"></a> | workflow_document_template_update_preview | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/workflows/documents/{id}/template-update/apply` <a id="workflow_document_template_update_apply"></a> | workflow_document_template_update_apply | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [ApplyTemplateUpdateRequest](#schema-applytemplateupdaterequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/template-update/dismiss` <a id="workflow_document_template_update_dismiss"></a> | workflow_document_template_update_dismiss | `200`, `400`, `401`, `404`, `415`, `422` | [DismissUpdateRequest](#schema-dismissupdaterequest) |
 | `GET` | `/api/v1/workflows/nodes` <a id="workflow_nodes_list"></a> | GET /api/workflows/nodes — the catalogue, filtered. Declarations carry no org data, so any authed org member may read; each consuming surface keeps its own data gates. | `200`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/nodes/{id}` <a id="workflow_nodes_get"></a> | GET /api/workflows/nodes/{id} — one node with both schemas parsed. The on-demand schema leg the authoring model uses, so exposing the catalogue to a prompt costs one call per node it actually needs rather than the whole catalogue inlined. | `200`, `400`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/plugin-nodes` <a id="workflow_plugin_nodes"></a> | GET /api/workflows/plugin-nodes — the org's plugin-contributed workflow nodes, parsed through the same contract the registry uses. | `200`, `401` | — |
@@ -1743,6 +1753,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/workflows/schedules/{id}` <a id="workflow_schedules_get"></a> | GET /api/workflows/schedules/{id} | `200`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/workflows/schedules/{id}` <a id="workflow_schedules_update"></a> | PATCH /api/workflows/schedules/{id} — update, enable or disable. A schedule-defining change recomputes `next_run_at` from now; enabling a disabled schedule also moves `next_run_at` forward so a stale past slot is never claimed. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [WorkflowScheduleUpdateRequest](#schema-workflowscheduleupdaterequest) |
 | `GET` | `/api/v1/workflows/schedules/{id}/runs` <a id="workflow_schedules_runs"></a> | GET /api/workflows/schedules/{id}/runs — the per-slot ledger. | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/templates` <a id="workflow_templates_list"></a> | workflow_templates_list | `200`, `401` | — |
+| `GET` | `/api/v1/workflows/templates/{id}` <a id="workflow_templates_get"></a> | workflow_templates_get | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/workflows/templates/{key}/use` <a id="workflow_template_use"></a> | workflow_template_use | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [UseTemplateRequest](#schema-usetemplaterequest) |
+| `GET` | `/api/v1/workflows/validate` <a id="workflow_validate"></a> | GET /api/workflows/validate?document=<json> — read-only validation through the same `WorkflowDocument` boundary the save route uses. Persists nothing and has no side effects, so it is safe to expose as an MCP read tool. | `200`, `401`, `422` | — |
 
 ## workspace
 
@@ -1822,6 +1836,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-applycreditnoterequest"></a>`ApplyCreditNoteRequest` | composite | POST /api/credit-notes/{id}/apply body. |
 | <a id="schema-applyresponse"></a>`ApplyResponse` | object |  |
 | <a id="schema-applytagrequest"></a>`ApplyTagRequest` | composite |  |
+| <a id="schema-applytemplateupdaterequest"></a>`ApplyTemplateUpdateRequest` | object |  |
 | <a id="schema-applyworktypemaprequest"></a>`ApplyWorkTypeMapRequest` | composite |  |
 | <a id="schema-applyworktypemapresponse"></a>`ApplyWorkTypeMapResponse` | object |  |
 | <a id="schema-appointment"></a>`Appointment` | object | A booked slot on one user's calendar, optionally tied to a ticket and client/site. `travel_minutes` is travel time booked immediately BEFORE `starts_at`: it ADDS to the appointment and occupies dispatch capacity (`crate::scheduling::occupied_minutes`), never replacing or shrinking the booked span. The `travel_*` fields carry the estimate's provenance so a heuristic number is never mistaken for a measured one. |
@@ -1947,6 +1962,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-cancelorderrequest"></a>`CancelOrderRequest` | composite |  |
 | <a id="schema-cancelresponse"></a>`CancelResponse` | object | What a cancel did, as the caller sees it. |
 | <a id="schema-candidateview"></a>`CandidateView` | composite |  |
+| <a id="schema-capabilitiesview"></a>`CapabilitiesView` | object |  |
 | <a id="schema-capabilitydefaultrequest"></a>`CapabilityDefaultRequest` | object |  |
 | <a id="schema-capabilitydefaultview"></a>`CapabilityDefaultView` | object |  |
 | <a id="schema-capabilitygrantlist"></a>`CapabilityGrantList` | object |  |
@@ -2046,6 +2062,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-configitemmutationresponse"></a>`ConfigItemMutationResponse` | composite | Instant-first mutation response (IF2). |
 | <a id="schema-configitemview"></a>`ConfigItemView` | composite |  |
 | <a id="schema-configsourcelink"></a>`ConfigSourceLink` | object | A feeder's per-source record link (ADR 0003). 0..N per config item; the unique key is `(org, source_system, external_id)`. |
+| <a id="schema-confirmsetuprequest"></a>`ConfirmSetupRequest` | object |  |
 | <a id="schema-conflictcheckrequest"></a>`ConflictCheckRequest` | object |  |
 | <a id="schema-conflictcheckresponse"></a>`ConflictCheckResponse` | object |  |
 | <a id="schema-conflictpolicy"></a>`ConflictPolicy` | string | Per-entity conflict semantics when an external key already maps to a live row whose content differs from the incoming spec. |
@@ -2294,6 +2311,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-directorygroupslistquery"></a>`DirectoryGroupsListQuery` | object | GET /api/directory-groups query. |
 | <a id="schema-directorygroupslistresponse"></a>`DirectoryGroupsListResponse` | object |  |
 | <a id="schema-directorygroupview"></a>`DirectoryGroupView` | object | One directory group, with the counts a listing shows. |
+| <a id="schema-dismissupdaterequest"></a>`DismissUpdateRequest` | object |  |
+| <a id="schema-dismissupdateresponse"></a>`DismissUpdateResponse` | object |  |
 | <a id="schema-dispatchappointment"></a>`DispatchAppointment` | object | One booking block on the dispatch board: the appointment plus the ticket number and client name the block face renders. |
 | <a id="schema-dispatchdayquery"></a>`DispatchDayQuery` | object | One dispatch-path query: `date` is a LOCAL date interpreted as the UTC day window (documented UTC scope). |
 | <a id="schema-dispatchdayview"></a>`DispatchDayView` | object | The assembled day-view payload: one request, one render. |
@@ -2445,6 +2464,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-forkrolerequest"></a>`ForkRoleRequest` | composite |  |
 | <a id="schema-forksecretfolderrequest"></a>`ForkSecretFolderRequest` | object |  |
 | <a id="schema-forktemplaterequest"></a>`ForkTemplateRequest` | object |  |
+| <a id="schema-forkworkflowrequest"></a>`ForkWorkflowRequest` | object |  |
 | <a id="schema-fxrateentry"></a>`FxRateEntry` | object | One `fx_rates` row: append-only; corrections add rows, never rewrite. |
 | <a id="schema-fxreconciliationquery"></a>`FxReconciliationQuery` | object |  |
 | <a id="schema-fxreconciliationrow"></a>`FxReconciliationRow` | object | One `ops.v1_fx_reconciliation` row — the FX deliverable to the books (FX7): original amount, rate, source/date, base equivalent, sync target. The core records conversions that happened; realized/unrealized gain-loss stays in the accounting system. |
@@ -3242,6 +3262,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-techniciancapacity"></a>`TechnicianCapacity` | object | One technician across the whole horizon. |
 | <a id="schema-technicianjourneyview"></a>`TechnicianJourneyView` | object |  |
 | <a id="schema-technicianview"></a>`TechnicianView` | object | One technician column: capacity stats plus everything the board draws in the column (bookings, on-call, exclusions, availability windows). |
+| <a id="schema-templatecatalogueview"></a>`TemplateCatalogueView` | object |  |
+| <a id="schema-templatedetailview"></a>`TemplateDetailView` | composite |  |
+| <a id="schema-templateinstallsummary"></a>`TemplateInstallSummary` | object |  |
 | <a id="schema-templatekindvocabulary"></a>`TemplateKindVocabulary` | object | The closed variable vocabulary for one kind (editor UX + validation source of truth: `core_domain::templates::variables_for_kind`). |
 | <a id="schema-templatelistquery"></a>`TemplateListQuery` | object |  |
 | <a id="schema-templatemetarequest"></a>`TemplateMetaRequest` | object |  |
@@ -3249,6 +3272,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-templatepreviewview"></a>`TemplatePreviewView` | object |  |
 | <a id="schema-templaterecord"></a>`TemplateRecord` | object |  |
 | <a id="schema-templateslistresponse"></a>`TemplatesListResponse` | object |  |
+| <a id="schema-templateupdatepreview"></a>`TemplateUpdatePreview` | object |  |
 | <a id="schema-templatevariableview"></a>`TemplateVariableView` | object |  |
 | <a id="schema-templateversionsresponse"></a>`TemplateVersionsResponse` | object |  |
 | <a id="schema-templateversionview"></a>`TemplateVersionView` | object | One version of a template, as a surface reads it. |
@@ -3421,6 +3445,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-usercostrateresponse"></a>`UserCostRateResponse` | object | The wire shape of a rate: minor units per hour, `null` = unset. |
 | <a id="schema-userskillsmutationresponse"></a>`UserSkillsMutationResponse` | composite | The full-replace mutation envelope (IF2). |
 | <a id="schema-userskillsview"></a>`UserSkillsView` | object |  |
+| <a id="schema-usetemplaterequest"></a>`UseTemplateRequest` | object |  |
 | <a id="schema-validationissue"></a>`ValidationIssue` | object |  |
 | <a id="schema-validationreport"></a>`ValidationReport` | object |  |
 | <a id="schema-valueview"></a>`ValueView` | object | One effective value: registry default overlaid by any stored override. |
@@ -3483,6 +3508,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-workflowscheduleupdaterequest"></a>`WorkflowScheduleUpdateRequest` | composite |  |
 | <a id="schema-workflowstepstatus"></a>`WorkflowStepStatus` | string | What one step attempt is doing. Wider than the run's because a step can be SKIPPED: a branch not taken is a recorded fact, not a step that never happened. |
 | <a id="schema-workflowtaskmutationresponse"></a>`WorkflowTaskMutationResponse` | object |  |
+| <a id="schema-workflowtemplateview"></a>`WorkflowTemplateView` | object |  |
+| <a id="schema-workflowvalidateview"></a>`WorkflowValidateView` | object |  |
 | <a id="schema-worknextentryview"></a>`WorkNextEntryView` | object | One row of a technician's curated queue, as the board renders it. |
 | <a id="schema-worknextmutation"></a>`WorkNextMutation` | object |  |
 | <a id="schema-worknextqueuequery"></a>`WorkNextQueueQuery` | object |  |
@@ -3500,4 +3527,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1745 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1758 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

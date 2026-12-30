@@ -51,6 +51,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, apiBaseUrl, loadTokens, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
+import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
 import { money } from "../../../lib/format";
 import {
   ageingBucket,
@@ -834,6 +835,8 @@ export default function InvoiceDetailPage() {
               ) : null}
             </div>
           </MoneyCard>
+
+          <RecordWorkflowPanel subjectKind="invoice" subjectId={invoice.id} className="mt-3" />
 
           <p className="m-money-foot" style={{ fontSize: 12 }}>
             <Kbd>P</Kbd>

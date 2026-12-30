@@ -450,6 +450,10 @@ pub enum ApiError {
 fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str)> {
     match constraint {
         "orgs_slug_key" => Some(("org_slug_taken", "that workspace address is already taken")),
+        "uq_workflow_template_installs_workflow" => Some((
+            "workflow_template_install_exists",
+            "this workflow already has a template install record",
+        )),
         // Wave 47 lane A8: a custom domain is unique across orgs — a second
         // org claiming a hostname another already holds gets a typed 409
         // rather than the generic conflict.

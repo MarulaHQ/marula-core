@@ -458,6 +458,77 @@ export const TOURS: readonly Tour[] = [
       },
     ],
   },
+  {
+    id: "automation-templates:v1",
+    surfaces: ["automation-templates"],
+    title: "Start from a template",
+    steps: [
+      {
+        target: 'input[aria-label="Search templates"]',
+        title: "Search templates",
+        body: "Filter by category, subject or mode. Every card says whether it is deterministic or AI-assisted and what setup it needs.",
+      },
+      {
+        target: 'select[aria-label="Filter by mode"]',
+        title: "Filter by mode",
+        body: "Show deterministic templates, AI-assisted templates, or both. Deterministic templates work with AI switched off.",
+      },
+      {
+        target: "article",
+        title: "Use or preview",
+        body: "Preview shows the plain-language steps and example document. Use template creates an editable draft; nothing is enabled automatically.",
+      },
+    ],
+  },
+  {
+    id: "automation-tasks:v1",
+    surfaces: ["automation-tasks"],
+    title: "Work your tasks",
+    steps: [
+      {
+        target: 'label.wf-check',
+        title: "Show history",
+        body: "Turn on completed history to review tasks you already finished or waived. The default view shows only open work.",
+      },
+      {
+        target: "article",
+        title: "Complete with evidence",
+        body: "Open the task card, fill the fields, add a note and complete it. Or waive with a recorded reason. The workflow run advances when you finish.",
+      },
+      {
+        target: 'a[href="/automations/templates"]',
+        title: "Find more workflows",
+        body: "Open the template gallery or the studio canvas to start another workflow when the queue is clear.",
+      },
+    ],
+  },
+  {
+    id: "automation-canvas:v1",
+    surfaces: ["automation-canvas"],
+    title: "Build on the canvas",
+    steps: [
+      {
+        target: '[data-testid="workflow-build-ai"]',
+        title: "Describe it with AI",
+        body: "Type what should happen in plain language. The draft appears for review on the canvas and is never saved until you press Save.",
+      },
+      {
+        target: '[data-testid="workflow-add-step"]',
+        title: "Drag steps and template nodes",
+        body: "Open the step library and drag a node or a ready-made template node onto the canvas. Click adds it after the selected step.",
+      },
+      {
+        target: '[data-testid="workflow-test-run"]',
+        title: "Test without side effects",
+        body: "Test run simulates steps, people, channels and AI calls. Nothing is sent or changed. Save validates the same document the engine runs.",
+      },
+      {
+        target: '[data-testid="workflow-save"]',
+        title: "Save and review",
+        body: "Save creates or revises the workflow. Side-effecting templates stay paused until setup is confirmed.",
+      },
+    ],
+  },
 ];
 
 /** The per-session auto-start cap: at most ONE tour starts itself per

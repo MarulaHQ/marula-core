@@ -407,3 +407,173 @@ async fn measurement_report_is_recorded() {
     std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap())
         .expect("write measurement");
 }
+
+fn tool_call_turn(calls: Vec<(&str, Value)>) -> ChatRunner::ModelTurn {
+    ChatRunner::ModelTurn {
+        content: String::new(),
+        tool_calls: calls
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, arguments))| ChatRunner::ToolCallReq {
+                id: format!("c{i}"),
+                name: name.to_string(),
+                arguments,
+            })
+            .collect(),
+        prompt_tokens: 80,
+        completion_tokens: 12,
+    }
+}
+
+#[tokio::test]
+async fn authoring_loop_exposes_bounded_read_and_validate_tools() {
+    let (_pool, app) = test_state().await;
+    let owner = register_fresh_org(&app, "author-tools").await;
+    let (user_id, org_id) = me_ids(&app, &owner).await;
+    seed_admit_kit(&app, &owner, user_id, "tools").await;
+
+    let answer = json!({
+        "name": "Escalate a P1",
+        "trigger_event": "ticket.created",
+        "explanation": "Raises the priority, then notifies the team.",
+        "assumptions": ["The ticket trigger is ticket.created."],
+        "clarification_questions": ["Which team should receive the notification?"],
+        "document": two_node_document(),
+    })
+    .to_string();
+    ChatRunner::seed_transport_for_org(
+        org_id,
+        Arc::new(ChatRunner::ScriptedTransport::new(vec![
+            tool_call_turn(vec![
+                ("list_workflow_templates", json!({})),
+                ("get_org_capabilities", json!({})),
+                ("search_nodes", json!({ "query": "notification" })),
+                (
+                    "validate_workflow_draft",
+                    json!({ "document": two_node_document() }),
+                ),
+            ]),
+            final_turn(160, 90, &answer),
+        ])),
+    );
+
+    let response = author(
+        &app,
+        &owner,
+        json!({
+            "surface_key": "general_chat",
+            "prompt": "When a P1 ticket arrives, raise it and notify the team.",
+            "subject_kind": "ticket",
+            "trigger_event": "ticket.created"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    assert_eq!(body["valid"], json!(true), "draft validates: {body}");
+    assert_eq!(body["saved"], json!(false));
+    assert_eq!(
+        body["explanation"],
+        json!("Raises the priority, then notifies the team.")
+    );
+    assert_eq!(
+        body["assumptions"][0],
+        json!("The ticket trigger is ticket.created.")
+    );
+    assert_eq!(
+        body["clarification_questions"][0],
+        json!("Which team should receive the notification?")
+    );
+    assert!((0..4).all(|i| body["tool_calls"][i]["outcome"] == json!("ok")));
+    assert_eq!(body["skill_version"], json!("1"));
+    assert!(body["people_channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "notification.send"));
+    assert!(body["setup_requirements"].is_array());
+}
+
+#[tokio::test]
+async fn read_only_validate_endpoint_accepts_and_rejects_documents() {
+    let (_pool, app) = test_state().await;
+    let owner = register_fresh_org(&app, "author-validate").await;
+
+    // A valid document comes back valid with no issues.
+    let valid_doc = two_node_document();
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!(
+            "/api/workflows/validate?document={}",
+            urlencoding(&valid_doc.to_string())
+        ),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    assert_eq!(body["valid"], json!(true), "{body}");
+    assert_eq!(body["issues"], json!([]));
+
+    // An invalid document is refused with a typed issue and never a 500.
+    let bad = json!({
+        "version": "1",
+        "nodes": [{ "id": "a", "node_type": "ticket.setPriority", "params": {} }],
+        "edges": []
+    });
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!(
+            "/api/workflows/validate?document={}",
+            urlencoding(&bad.to_string())
+        ),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    assert_eq!(body["valid"], json!(false));
+    assert_eq!(body["issues"][0]["code"], json!("node_params"));
+
+    // Non-JSON is a typed issue, not a server error.
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/workflows/validate?document=not-json",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    assert_eq!(body["valid"], json!(false));
+    assert_eq!(body["issues"][0]["code"], json!("not_json"));
+
+    // No bearer is refused.
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/workflows/validate",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 401);
+}
+
+fn urlencoding(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}

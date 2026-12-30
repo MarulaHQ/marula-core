@@ -22,6 +22,9 @@ pub struct Family {
     pub family: &'static str,
     /// The catalog tool this family reuses for path, capability and proxy.
     pub tool: &'static str,
+    /// The capability the reused tool carries. Most families share their name
+    /// with the namespace; workflow-templates rides the workflows namespace.
+    pub capability: &'static str,
     pub title: &'static str,
     pub description: &'static str,
 }
@@ -33,20 +36,30 @@ pub const FAMILIES: &[Family] = &[
     Family {
         family: "tickets",
         tool: "tickets_get_one",
+        capability: "tickets:read",
         title: "Ticket",
         description: "One service ticket, as its detail view returns it.",
     },
     Family {
         family: "clients",
         tool: "clients_get_one",
+        capability: "clients:read",
         title: "Client",
         description: "One client organization, as its detail view returns it.",
     },
     Family {
         family: "documents",
         tool: "documents_get",
+        capability: "documents:read",
         title: "Document",
         description: "One document record and its current version.",
+    },
+    Family {
+        family: "workflow-templates",
+        tool: "workflow_templates_get",
+        capability: "workflows:read",
+        title: "Workflow template",
+        description: "One shipped workflow template with its metadata, example document and installed copies.",
     },
 ];
 

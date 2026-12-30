@@ -514,6 +514,7 @@ async fn seed_inner(pool: &PgPool, opts: &DemoSeedOptions) -> DemoResult<DemoSee
         .await?;
     }
     let owner = demo_uuid(10);
+    crate::workflow_templates::sync_org_templates(&mut tx, DEMO_ORG_ID, Some(owner)).await?;
     let dispatcher = demo_uuid(11);
     let tech = demo_uuid(12);
     let bookkeeper = demo_uuid(13);

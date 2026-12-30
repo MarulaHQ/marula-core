@@ -50,6 +50,7 @@ import { ConfirmDestructive, SettingsHeader } from "../../../components/settings
 import { InviteMemberFlow, type InviteMemberBody, type InviteSendResult } from "../../../components/onboarding/invite-member-flow";
 import { reasonCopy } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
+import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
 import { BUILTIN_ROLES } from "../../../lib/settings/roles";
 import {
   getOrgUsers,
@@ -124,6 +125,7 @@ export default function TeamSettingsPage() {
   const [rowError, setRowError] = useState<{ userId: string; text: string } | null>(null);
   // Deactivate confirmation (shared destructive pattern — never window.confirm)
   const [pendingDeactivate, setPendingDeactivate] = useState<OrgUser | null>(null);
+  const [workflowUser, setWorkflowUser] = useState<{ id: string; name: string } | null>(null);
 
   // Preset-role roster (RB1): rows + canonical presets + portal tiers.
   const [rolesData, setRolesData] = useState<RolesListResponse | null>(null);
@@ -600,6 +602,13 @@ export default function TeamSettingsPage() {
                     {canManage ? (
                       <Td className="text-right">
                         <div className="flex justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setWorkflowUser({ id: user.id, name: user.display_name })}
+                          >
+                            Workflows
+                          </Button>
                           {user.is_active ? (
                             <Button
                               variant="ghost"
@@ -859,6 +868,23 @@ export default function TeamSettingsPage() {
           void setStatus(user, false);
         }}
       />
+      <Dialog
+        open={workflowUser !== null}
+        onOpenChange={(open) => {
+          if (!open) setWorkflowUser(null);
+        }}
+      >
+        <DialogContent
+          title={workflowUser ? `Workflows for ${workflowUser.name}` : "Workflows"}
+          description="Active workflows that apply to this team member, and their open workflow tasks."
+        >
+          <div className="p-4">
+            {workflowUser ? (
+              <RecordWorkflowPanel subjectKind="user" subjectId={workflowUser.id} />
+            ) : null}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

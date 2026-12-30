@@ -114,6 +114,32 @@ pub const PROMPTS: &[Prompt] = &[
                Do not rewrite the document. This is a review, and the edits are a proposal \
                for a person to accept.",
     },
+    Prompt {
+        name: "author_workflow",
+        title: "Author a workflow from a description",
+        description:
+            "Draft a validated workflow document from plain language using the shipped template, node-help and authoring-skill tools.",
+        requires: "workflows:read",
+        resource: "workflow-templates",
+        argument: Argument {
+            name: "workflow_template_key",
+            title: "Starting template",
+            description: "A workflow template key to adapt, or any template key to start from.",
+        },
+        body: "Author a Marula workflow, starting from template marula://workflow-templates/{id}.\n\
+               \n\
+               Read the template and the workflow authoring skill material your session offers \
+               (workflow_authoring_skills, workflow_authoring_skill_topic, workflow_nodes_list, \
+               workflow_nodes_get, workflow_templates_list, workflow_templates_get, \
+               workflow_capabilities). Use the catalogue and org capabilities to pick only \
+               runnable nodes and configured channels. Cover the trigger, people/channels, \
+               data templates and any AI runtime step explicitly. Validate the WorkflowDocument \
+               with workflow_validate before returning it, and repair every reported issue.\n\
+               \n\
+               Return a reviewable draft: the WorkflowDocument JSON, a plain-language \
+               explanation, assumptions, clarification questions and setup requirements. \
+               Do not claim it was saved or enabled; the person accepts the draft in the studio.",
+    },
 ];
 
 /// One prompt by name.

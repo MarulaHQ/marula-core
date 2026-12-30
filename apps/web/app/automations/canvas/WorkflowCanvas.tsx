@@ -35,6 +35,7 @@ import {
   type Node,
   type NodeProps,
   type NodeTypes,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Badge, Button, EmptyState, Spinner, useFocusTrap } from "@marula-core/ui";
@@ -46,11 +47,24 @@ import {
   listWorkflowDocuments,
   createWorkflowDocument,
   updateWorkflowDocument,
-  testRunRule,
+  forkWorkflow,
+  archiveWorkflow,
+  restoreWorkflow,
+  confirmWorkflowSetup,
+  simulateWorkflow,
+  getWorkflowCapabilities,
+  listOrgUsers,
+  listWorkflowRoles,
+  runWorkflowDocument,
   type NodeCatalogueView,
+  type OrgUserOption,
   type RegistryNodeView,
+  type RoleOption,
   type WorkflowDocumentView,
 } from "../../../lib/workflow-canvas/api";
+import { materializeBlock, WORKFLOW_BLOCKS, type WorkflowBlock } from "../../../lib/workflow-canvas/blocks";
+import { AdvancedView, BuildWithAiPanel, TemplateUpdatePanel } from "./StudioPanels";
+import type { AuthorDraft } from "../ai-client";
 import {
   emptyDocument,
   parseDocument,
@@ -88,6 +102,41 @@ const FAMILY_LABEL: Record<RegistryNodeView["family"], string> = {
   control: "Flow",
   value: "Value",
 };
+
+const SUBJECT_OPTIONS: { id: string; label: string }[] = [
+  { id: "ticket", label: "Tickets" },
+  { id: "board", label: "Boards (no ticket)" },
+  { id: "client", label: "Clients" },
+  { id: "asset", label: "Assets" },
+  { id: "user", label: "Users" },
+  { id: "invoice", label: "Invoices" },
+  { id: "contract", label: "Contracts" },
+  { id: "organization", label: "Organization" },
+];
+
+const TRIGGER_OPTIONS: { id: string; label: string }[] = [
+  { id: "ticket.created", label: "Ticket created" },
+  { id: "ticket.updated", label: "Ticket updated" },
+  { id: "ticket.assigned", label: "Ticket assigned" },
+  { id: "client.created", label: "Client created" },
+  { id: "trigger.schedule", label: "On a schedule" },
+  { id: "trigger.manual", label: "Run manually from a record" },
+];
+
+/** Every dotted output field an upstream node declares (shallow + nested). */
+function outputPaths(schema: Record<string, unknown> | undefined): string[] {
+  const props = (schema as { properties?: Record<string, { properties?: Record<string, unknown> }> } | undefined)?.properties;
+  if (!props) return [];
+  const paths: string[] = [];
+  for (const key of Object.keys(props)) {
+    paths.push(key);
+    const nested = props[key]?.properties;
+    if (nested) {
+      for (const child of Object.keys(nested)) paths.push(`${key}.${child}`);
+    }
+  }
+  return paths;
+}
 
 /** One node card, built from the mockup's `.nd` anatomy + ui primitives. */
 function StepNode({ data, selected }: NodeProps<StepNodeType>) {
@@ -169,8 +218,13 @@ function docToFlow(
   return { nodes, edges };
 }
 
-function flowToDoc(nodes: StepNodeType[], edges: Edge[], loopMaxDepth: number): WorkflowDocumentDoc {
-  return {
+function flowToDoc(
+  nodes: StepNodeType[],
+  edges: Edge[],
+  loopMaxDepth: number,
+  extras?: Pick<WorkflowDocumentDoc, "inputs" | "execution_mode">,
+): WorkflowDocumentDoc {
+  const doc: WorkflowDocumentDoc = {
     version: "1",
     nodes: nodes.map<WorkflowNodeDoc>((n) => ({
       id: n.id,
@@ -184,6 +238,9 @@ function flowToDoc(nodes: StepNodeType[], edges: Edge[], loopMaxDepth: number): 
     })),
     loop_max_depth: loopMaxDepth,
   };
+  if (extras?.inputs !== undefined) doc.inputs = extras.inputs;
+  if (extras?.execution_mode !== undefined) doc.execution_mode = extras.execution_mode;
+  return doc;
 }
 
 interface Snapshot {
@@ -196,24 +253,49 @@ interface Snapshot {
 interface WorkflowCanvasProps {
   /** A simple rule to promote into the canvas, by id. */
   ruleId?: string;
+  /** Open the Build with AI panel on load (header/gallery entry). */
+  openAi?: boolean;
 }
 
-export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) {
   const { status } = useRequireAuth();
   const [catalogue, setCatalogue] = useState<NodeCatalogueView | null>(null);
   const [documents, setDocuments] = useState<WorkflowDocumentView[]>([]);
-  const [meta, setMeta] = useState<{ id?: string; name: string; trigger: string; revision: number } | null>(null);
+  const [meta, setMeta] = useState<{
+    id?: string;
+    name: string;
+    trigger: string;
+    revision: number;
+    lifecycle_state?: string;
+    setup_missing?: string[];
+    update_available?: boolean;
+    blocked_reason?: string | null;
+    template_key?: string | null;
+    archived_at?: string | null;
+    owner_user_id?: string | null;
+  } | null>(null);
+  const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<StepNodeType, Edge> | null>(null);
+  const [aiOpen, setAiOpen] = useState(Boolean(openAi));
+  const [showUpdate, setShowUpdate] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [draftIssues, setDraftIssues] = useState<DocumentIssue[]>([]);
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState("ticket.created");
-  const [subject, setSubject] = useState<"ticket" | "board">("ticket");
-  const [view, setView] = useState<"canvas" | "steps">("canvas");
+  const [subject, setSubject] = useState("ticket");
+  const [ownerUserId, setOwnerUserId] = useState<string>("");
+  const [orgUsers, setOrgUsers] = useState<OrgUserOption[]>([]);
+  const [orgRoles, setOrgRoles] = useState<RoleOption[]>([]);
+  const [capabilities, setCapabilities] = useState<Record<string, unknown>>({});
+  const [manualRunText, setManualRunText] = useState<string | null>(null);
+  const [view, setView] = useState<"canvas" | "advanced">("canvas");
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [dryRun, setDryRun] = useState<null | { text: string; clean: boolean }>(null);
+  const [testSubjectId, setTestSubjectId] = useState("");
   const [revision, setRevision] = useState(0);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<StepNodeType>([]);
@@ -224,6 +306,11 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
   const future = useRef<Snapshot[]>([]);
   const clipboard = useRef<Snapshot | null>(null);
   const loadKeyRef = useRef<string | null>(null);
+  const docExtras = useRef<{
+    loop_max_depth: number;
+    inputs?: unknown[];
+    execution_mode?: string;
+  }>({ loop_max_depth: 1 });
   const [, forceTick] = useState(0);
 
   const byId = useMemo(() => {
@@ -303,6 +390,11 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
         issuesByNode.set(issue.nodeId, [...(issuesByNode.get(issue.nodeId) ?? []), issue.message]);
       }
       if (cancelled) return;
+      docExtras.current = {
+        loop_max_depth: doc.loop_max_depth,
+        ...(doc.inputs !== undefined ? { inputs: doc.inputs } : {}),
+        ...(doc.execution_mode !== undefined ? { execution_mode: doc.execution_mode } : {}),
+      };
       const flow = docToFlow(doc, localById, positionsLookup(positions), issuesByNode);
       setNodes(flow.nodes);
       setEdges(flow.edges);
@@ -318,32 +410,79 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
         const cat = await fetchCatalogue();
         if (cancelled) return;
         setCatalogue(cat);
-        const docs = await listWorkflowDocuments();
+        const [docs, usersResult, rolesResult, capsResult] = await Promise.all([
+          listWorkflowDocuments(),
+          listOrgUsers().catch(() => [] as OrgUserOption[]),
+          listWorkflowRoles().catch(() => [] as RoleOption[]),
+          getWorkflowCapabilities().catch(() => ({} as Record<string, unknown>)),
+        ]);
         if (cancelled) return;
         setDocuments(docs);
+        setOrgUsers(usersResult);
+        setOrgRoles(rolesResult);
+        setCapabilities(capsResult);
 
         if (ruleId) {
-          // Promote a simple rule: derive a document, keep the rule's fields.
-          const { data } = await api.api.GET("/api/v1/automation-rules");
-          const rules = (data as unknown as SimpleRule[] | undefined) ?? [];
-          const rule = rules.find((r) => (r as unknown as { id?: string }).id === ruleId);
-          if (rule) {
-            const derived = deriveDocumentFromRule(rule);
-            setName(`Canvas — ${describeRule(rule).slice(0, 40)}`);
-            setTrigger(rule.trigger_event);
-            setSubject(rule.subject_kind === "board" ? "board" : "ticket");
-            await apply(derived.document, null, derived.issues, cat);
+          const existingDoc = docs.find((d) => d.id === ruleId);
+          if (existingDoc) {
+            setName(existingDoc.name);
+            setTrigger(existingDoc.trigger_event);
+            setSubject(existingDoc.subject_kind || "ticket");
+            setOwnerUserId(existingDoc.owner_user_id ?? "");
+            await apply(
+              parseDocument(existingDoc.definition) ?? emptyDocument(),
+              {
+                id: existingDoc.id,
+                name: existingDoc.name,
+                trigger: existingDoc.trigger_event,
+                revision: existingDoc.revision,
+                lifecycle_state: existingDoc.lifecycle_state,
+                setup_missing: existingDoc.setup_missing,
+                update_available: existingDoc.update_available,
+                blocked_reason: existingDoc.blocked_reason,
+                template_key: existingDoc.template_key,
+                archived_at: existingDoc.archived_at,
+                owner_user_id: existingDoc.owner_user_id,
+              },
+              [],
+              cat,
+            );
           } else {
-            await apply(emptyDocument(), null, [], cat);
+            // Promote a simple rule: derive a document, keep the rule's fields.
+            const { data } = await api.api.GET("/api/v1/automation-rules");
+            const rules = (data as unknown as SimpleRule[] | undefined) ?? [];
+            const rule = rules.find((r) => (r as unknown as { id?: string }).id === ruleId);
+            if (rule) {
+              const derived = deriveDocumentFromRule(rule);
+              setName(`Canvas — ${describeRule(rule).slice(0, 40)}`);
+              setTrigger(rule.trigger_event);
+              setSubject(rule.subject_kind || "ticket");
+              await apply(derived.document, null, derived.issues, cat);
+            } else {
+              await apply(emptyDocument(), null, [], cat);
+            }
           }
         } else if (docs.length > 0 && docs[0]) {
           const first = docs[0];
           setName(first.name);
           setTrigger(first.trigger_event);
-          setSubject(first.subject_kind === "board" ? "board" : "ticket");
+          setSubject(first.subject_kind || "ticket");
+          setOwnerUserId(first.owner_user_id ?? "");
           await apply(
             parseDocument(first.definition) ?? emptyDocument(),
-            { id: first.id, name: first.name, trigger: first.trigger_event, revision: first.revision },
+            {
+              id: first.id,
+              name: first.name,
+              trigger: first.trigger_event,
+              revision: first.revision,
+              lifecycle_state: first.lifecycle_state,
+              setup_missing: first.setup_missing,
+              update_available: first.update_available,
+              blocked_reason: first.blocked_reason,
+              template_key: first.template_key,
+              archived_at: first.archived_at,
+              owner_user_id: first.owner_user_id,
+            },
             [],
             cat,
           );
@@ -372,8 +511,19 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
 
   // --- validation ------------------------------------------------------------
 
+  const currentDoc = useCallback(
+    () =>
+      flowToDoc(nodes, edges, docExtras.current.loop_max_depth, {
+        ...(docExtras.current.inputs !== undefined ? { inputs: docExtras.current.inputs } : {}),
+        ...(docExtras.current.execution_mode !== undefined
+          ? { execution_mode: docExtras.current.execution_mode }
+          : {}),
+      }),
+    [nodes, edges],
+  );
+
   const issues = useMemo<DocumentIssue[]>(() => {
-    const doc = flowToDoc(nodes, edges, 1);
+    const doc = currentDoc();
     const known = new Set(palette.map((n) => n.id));
     const base = [...draftIssues, ...validateDocument(doc, { knownNodeTypes: known })];
     // Per-node param validation against the registry schema, so a missing
@@ -430,31 +580,285 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
     [pushHistory, setEdges],
   );
 
+  const makeFlowNode = useCallback(
+    (id: string, reg: RegistryNodeView, params: Record<string, unknown>, position: { x: number; y: number }): StepNodeType => ({
+      id,
+      type: "step",
+      position,
+      data: {
+        nodeType: reg.id,
+        params,
+        label: reg.label,
+        family: reg.family,
+        idempotent: reg.idempotent,
+        invalid: false,
+      },
+    }),
+    [],
+  );
+
   const addStep = useCallback(
-    (reg: RegistryNodeView) => {
+    (reg: RegistryNodeView, position?: { x: number; y: number }) => {
+      if (reg.executable === false) return;
       pushHistory();
       const id = `${reg.id.replace(/\./g, "_")}_${Math.random().toString(36).slice(2, 6)}`;
       const params = seedParams(reg.input_schema as JsonSchema);
-      setNodes((current) => [
-        ...current,
-        {
-          id,
-          type: "step",
-          position: { x: 80 + current.length * 24, y: 120 + current.length * 40 },
-          data: {
-            nodeType: reg.id,
-            params,
-            label: reg.label,
-            family: reg.family,
-            idempotent: reg.idempotent,
-            invalid: false,
+      const pos = position ?? { x: 80 + nodes.length * 24, y: 120 + nodes.length * 40 };
+      setNodes((current) => [...current, makeFlowNode(id, reg, params, pos)]);
+      if (selected) {
+        setEdges((current) => [
+          ...current,
+          {
+            id: edgeKey(selected, id),
+            source: selected,
+            target: id,
+            markerEnd: { type: MarkerType.ArrowClosed },
           },
-        },
-      ]);
+        ]);
+      }
       setSelected(id);
       setLibraryOpen(false);
     },
-    [pushHistory, setNodes],
+    [pushHistory, nodes.length, selected, setNodes, setEdges, makeFlowNode],
+  );
+
+  const addBlock = useCallback(
+    (block: WorkflowBlock, position?: { x: number; y: number }) => {
+      const existing = new Set(nodes.map((n) => n.id));
+      const materialized = materializeBlock(block, existing);
+      const base = position ?? { x: 100 + nodes.length * 24, y: 140 + nodes.length * 30 };
+      const newNodes: StepNodeType[] = [];
+      const missing: string[] = [];
+      materialized.nodes.forEach((n, idx) => {
+        const reg = byId.get(n.node_type);
+        if (!reg || reg.executable === false) {
+          missing.push(n.node_type);
+          return;
+        }
+        newNodes.push(
+          makeFlowNode(n.id, reg, n.params, { x: base.x + (idx % 3) * 310, y: base.y + Math.floor(idx / 3) * 150 }),
+        );
+      });
+      if (missing.length > 0 || newNodes.length !== materialized.nodes.length) {
+        setLifecycleError(
+          `This template node needs steps that are unavailable in this organisation: ${missing.join(", ")}.`,
+        );
+        return;
+      }
+      pushHistory();
+      const kept = new Set(newNodes.map((n) => n.id));
+      const entryId = kept.has(materialized.entryId) ? materialized.entryId : null;
+      const exitId = kept.has(materialized.exitId) ? materialized.exitId : null;
+      setNodes((current) => [...current, ...newNodes]);
+      setEdges((current) => {
+        const internal = materialized.edges
+          .filter((e) => kept.has(e.from) && kept.has(e.to))
+          .map((e) => ({
+            id: edgeKey(e.from, e.to, e.label ?? null),
+            source: e.from,
+            target: e.to,
+            label: e.label,
+            markerEnd: { type: MarkerType.ArrowClosed },
+          }));
+        const link = selected && entryId && entryId !== selected
+          ? [{
+              id: edgeKey(selected, entryId),
+              source: selected,
+              target: entryId,
+              markerEnd: { type: MarkerType.ArrowClosed },
+            }]
+          : [];
+        return [...current, ...internal, ...link];
+      });
+      setSelected(exitId ?? newNodes[newNodes.length - 1]?.id ?? null);
+      setLibraryOpen(false);
+    },
+    [pushHistory, nodes, byId, makeFlowNode, selected, setNodes, setEdges],
+  );
+
+  const dropPosition = useCallback(
+    (event: React.DragEvent): { x: number; y: number } => {
+      if (flowInstance) {
+        return flowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      }
+      const rect = wrapper.current?.getBoundingClientRect();
+      return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) };
+    },
+    [flowInstance],
+  );
+
+  const handleDrop = useCallback(
+    (event: React.DragEvent) => {
+      const blockId = event.dataTransfer.getData("application/x-marula-block");
+      const nodeId = event.dataTransfer.getData("application/x-marula-node");
+      if (!blockId && !nodeId) return;
+      event.preventDefault();
+      const pos = dropPosition(event);
+      if (blockId) {
+        const block = WORKFLOW_BLOCKS.find((b) => b.id === blockId);
+        if (block) addBlock(block, pos);
+        return;
+      }
+      const reg = byId.get(nodeId);
+      if (reg) addStep(reg, pos);
+    },
+    [addBlock, addStep, byId, dropPosition],
+  );
+
+  const applyDocumentToFlow = useCallback(
+    async (doc: WorkflowDocumentDoc) => {
+      docExtras.current = {
+        loop_max_depth: doc.loop_max_depth,
+        ...(doc.inputs !== undefined ? { inputs: doc.inputs } : {}),
+        ...(doc.execution_mode !== undefined ? { execution_mode: doc.execution_mode } : {}),
+      };
+      const positions = await layoutDocument(doc);
+      const flow = docToFlow(doc, byId, positionsLookup(positions), new Map());
+      setNodes(flow.nodes);
+      setEdges(flow.edges);
+      setDraftIssues([]);
+      setSelected((current) => (doc.nodes.some((n) => n.id === current) ? current : null));
+      setDryRun(null);
+      past.current = [];
+      future.current = [];
+    },
+    [byId, setNodes, setEdges],
+  );
+
+  const applySavedMeta = useCallback((saved: WorkflowDocumentView) => {
+    setName(saved.name);
+    setTrigger(saved.trigger_event);
+    setSubject(saved.subject_kind || "ticket");
+    setOwnerUserId(saved.owner_user_id ?? "");
+    setRevision(saved.revision);
+    setMeta({
+      id: saved.id,
+      name: saved.name,
+      trigger: saved.trigger_event,
+      revision: saved.revision,
+      lifecycle_state: saved.lifecycle_state,
+      setup_missing: saved.setup_missing,
+      update_available: saved.update_available,
+      blocked_reason: saved.blocked_reason,
+      template_key: saved.template_key,
+      archived_at: saved.archived_at,
+      owner_user_id: saved.owner_user_id,
+    });
+    setDocuments((current) => {
+      const rest = current.filter((d) => d.id !== saved.id);
+      return [...rest, saved];
+    });
+  }, []);
+
+  const applySavedView = useCallback(
+    async (saved: WorkflowDocumentView) => {
+      const previousId = meta?.id;
+      const previousSubject = subject;
+      applySavedMeta(saved);
+      if (saved.id !== previousId || (saved.subject_kind || "ticket") !== previousSubject) {
+        setTestSubjectId("");
+        setDryRun(null);
+        setManualRunText(null);
+      }
+      const doc = parseDocument(saved.definition) ?? emptyDocument();
+      await applyDocumentToFlow(doc);
+    },
+    [applySavedMeta, applyDocumentToFlow, meta?.id, subject],
+  );
+
+  const runLifecycle = useCallback(
+    async (action: () => Promise<WorkflowDocumentView>) => {
+      setLifecycleBusy(true);
+      setLifecycleError(null);
+      try {
+        const previousId = meta?.id;
+        const previousRevision = meta?.revision;
+        const saved = await action();
+        const documentChanged =
+          saved.id !== previousId || saved.revision !== previousRevision;
+        if (documentChanged) {
+          await applySavedView(saved);
+          setSaveState("saved");
+        } else {
+          // Metadata-only mutations keep unsaved canvas edits and selection.
+          applySavedMeta(saved);
+        }
+        setShowUpdate(false);
+      } catch (e) {
+        setLifecycleError(e instanceof Error ? e.message : "The workflow action failed.");
+      } finally {
+        setLifecycleBusy(false);
+      }
+    },
+    [applySavedMeta, applySavedView, meta?.id, meta?.revision],
+  );
+
+  const setEnabled = useCallback(
+    async (enabled: boolean) => {
+      if (!meta?.id) return;
+      await runLifecycle(() => updateWorkflowDocument(meta.id!, { enabled }));
+    },
+    [meta, runLifecycle],
+  );
+
+  const transferOwner = useCallback(
+    async (nextOwner: string) => {
+      if (!meta?.id || !nextOwner) return;
+      await runLifecycle(() => updateWorkflowDocument(meta.id!, { owner_user_id: nextOwner }));
+    },
+    [meta, runLifecycle],
+  );
+
+  const runManual = useCallback(async () => {
+    if (!meta?.id) return;
+    setLifecycleError(null);
+    setManualRunText(null);
+    if (subject !== "organization" && testSubjectId.trim() === "") {
+      setLifecycleError(
+        "Enter a test record id for this subject kind before starting a manual run.",
+      );
+      return;
+    }
+    setLifecycleBusy(true);
+    try {
+      const result = await runWorkflowDocument(meta.id, {
+        subject_kind: subject,
+        ...(subject !== "organization" && testSubjectId.trim() !== ""
+          ? { subject_id: testSubjectId.trim() }
+          : {}),
+      });
+      setManualRunText(`Manual run started (${result.status}). The run executes as the workflow owner.`);
+    } catch (e) {
+      setLifecycleError(e instanceof Error ? e.message : "Could not start a manual run.");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }, [meta, subject, testSubjectId]);
+
+  const acceptAiDraft = useCallback(
+    async (draft: AuthorDraft) => {
+      if (!draft.draft) return;
+      const doc = parseDocument(draft.draft);
+      if (!doc) {
+        setLifecycleError("The AI draft did not contain a readable workflow document.");
+        return;
+      }
+      if (draft.name) setName(draft.name);
+      if (draft.trigger_event) setTrigger(draft.trigger_event);
+      await applyDocumentToFlow(doc);
+      setAiOpen(false);
+      setView("canvas");
+      setSaveState("idle");
+    },
+    [applyDocumentToFlow],
+  );
+
+  const acceptAdvancedDocument = useCallback(
+    async (doc: WorkflowDocumentDoc) => {
+      await applyDocumentToFlow(doc);
+      setView("canvas");
+    },
+    [applyDocumentToFlow],
   );
 
   const updateParams = useCallback(
@@ -495,11 +899,11 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
 
   const autoLayout = useCallback(async () => {
     pushHistory();
-    const doc = flowToDoc(nodes, edges, 1);
+    const doc = currentDoc();
     const positions = await layoutDocument(doc);
     const positionOf = positionsLookup(positions);
     setNodes((current) => current.map((n) => ({ ...n, position: positionOf(n.id) })));
-  }, [nodes, edges, pushHistory, setNodes]);
+  }, [currentDoc, pushHistory, setNodes]);
 
   const copySelection = useCallback(() => {
     const sel = nodes.filter((n) => n.selected);
@@ -554,9 +958,17 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
   // --- save ------------------------------------------------------------------
 
   const save = useCallback(async () => {
+    if (
+      meta?.id &&
+      meta.lifecycle_state === "active" &&
+      typeof window !== "undefined" &&
+      !window.confirm("This workflow is active. Save this revision and update the running version?")
+    ) {
+      return;
+    }
     setSaveState("saving");
     setSaveError(null);
-    const definition = flowToDoc(nodes, edges, 1);
+    const definition = currentDoc();
     try {
       const saved = meta?.id
         ? await updateWorkflowDocument(meta.id, {
@@ -571,7 +983,20 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
             subject_kind: subject,
             definition,
           });
-      setMeta({ id: saved.id, name: saved.name, trigger: saved.trigger_event, revision: saved.revision });
+      setMeta({
+        id: saved.id,
+        name: saved.name,
+        trigger: saved.trigger_event,
+        revision: saved.revision,
+        lifecycle_state: saved.lifecycle_state,
+        setup_missing: saved.setup_missing,
+        update_available: saved.update_available,
+        blocked_reason: saved.blocked_reason,
+        template_key: saved.template_key,
+        archived_at: saved.archived_at,
+        owner_user_id: saved.owner_user_id,
+      });
+      setOwnerUserId(saved.owner_user_id ?? ownerUserId);
       setSaveState("saved");
       setDocuments((current) => {
         const rest = current.filter((d) => d.id !== saved.id);
@@ -581,7 +1006,7 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : "Could not save.");
     }
-  }, [nodes, edges, meta, name, trigger, subject]);
+  }, [currentDoc, meta, name, trigger, subject, ownerUserId]);
 
   const runPreflight = useCallback(async () => {
     if (errorCount > 0) {
@@ -590,27 +1015,40 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
     }
     if (!meta?.id) {
       setDryRun({
-        text: "Save first — the document is validated by the executor's own check when it saves.",
+        text: "Save first — then Test run executes a side-effect-free simulation with the engine's own validator.",
         clean: true,
       });
       return;
     }
-    try {
-      const result = await testRunRule(meta.id);
+    if (subject !== "organization" && testSubjectId.trim() === "") {
       setDryRun({
-        text: `Test run sampled ${result.sampled_count} records; ${result.matched_count} would match. Nothing was applied.`,
-        clean: true,
+        text: "Enter a test record id for this subject kind, then Test run previews the workflow without side effects.",
+        clean: false,
+      });
+      return;
+    }
+    try {
+      const result = await simulateWorkflow(meta.id, {
+        subject_kind: subject,
+        ...(subject !== "organization" && testSubjectId.trim() !== ""
+          ? { subject_id: testSubjectId.trim() }
+          : {}),
+      });
+      const warnings = result.warnings.length > 0 ? ` Warnings: ${result.warnings.join("; ")}` : "";
+      setDryRun({
+        text: `Simulation only: ${result.steps.length} step${result.steps.length === 1 ? "" : "s"}, ${result.effects.length} effect${result.effects.length === 1 ? "" : "s"}, ${result.human_tasks.length} human task${result.human_tasks.length === 1 ? "" : "s"}, ${result.ai_steps.length} AI step${result.ai_steps.length === 1 ? "" : "s"}. Nothing was sent or changed.${warnings}`,
+        clean: result.warnings.length === 0,
       });
     } catch (e) {
       setDryRun({
         text:
           e instanceof Error
-            ? `${e.message} A multi-step workflow is validated on save rather than by the simple-tier dry run.`
-            : "Test run failed.",
+            ? `${e.message} (Simulation validates and previews without side effects.)`
+            : "Simulation failed.",
         clean: false,
       });
     }
-  }, [errorCount, meta]);
+  }, [errorCount, meta, subject, testSubjectId]);
 
   if (status === "loading" || loading) {
     return (
@@ -625,7 +1063,10 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
   if (loadError) {
     return (
       <div className="wf">
-        <EmptyState message={`The canvas could not open. ${loadError}`} />
+        <EmptyState
+          message={`The canvas could not open. ${loadError}`}
+          action={<Button onClick={() => window.location.reload()}>Retry</Button>}
+        />
       </div>
     );
   }
@@ -633,32 +1074,91 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
   const selectedNode = nodes.find((n) => n.id === selected) ?? null;
 
   return (
-    <div className="wf">
+    <div className="wf" data-testid="workflow-canvas-root" style={{ position: "relative" }}>
       <a href="#wf-inspector" className="wf-skip">
         Skip to the step settings
       </a>
       <header className="wf-h">
         <div>
           <div className="wf-crumb">
-            <Link href="/automations">Automations</Link> › Workflows
+            <Link href="/automations">Workflows</Link> ›{" "}
+            <Link href="/automations/templates">Templates</Link> ›{" "}
+            <Link href="/automations/runs">Runs</Link> ›{" "}
+            <Link href="/automations/tasks">My tasks</Link>
           </div>
           <div className="wf-title-row">
             <h1>{name || "Untitled workflow"}</h1>
             <Badge tone={meta?.id ? "neutral" : "warning"}>{meta?.id ? `v${revision}` : "Draft"}</Badge>
+            {meta?.lifecycle_state ? <Badge tone="neutral">{meta.lifecycle_state.replace(/_/g, " ")}</Badge> : null}
+            {meta?.template_key ? <Badge tone="neutral">{meta.template_key}</Badge> : null}
           </div>
         </div>
         <span className="wf-sp" />
+        <label className="wf-subject">
+          <span>When</span>
+          <select
+            aria-label="What starts this workflow"
+            value={trigger}
+            onChange={(e) => setTrigger(e.target.value)}
+          >
+            {!TRIGGER_OPTIONS.some((o) => o.id === trigger) ? (
+              <option value={trigger}>{trigger}</option>
+            ) : null}
+            {TRIGGER_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="wf-subject">
           <span>Applies to</span>
           <select
             aria-label="What this workflow runs against"
             value={subject}
-            onChange={(e) => setSubject(e.target.value === "board" ? "board" : "ticket")}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSubject(next);
+              setTestSubjectId("");
+              setDryRun(null);
+              setManualRunText(null);
+            }}
           >
-            <option value="ticket">Tickets</option>
-            <option value="board">Boards (no ticket)</option>
+            {!SUBJECT_OPTIONS.some((o) => o.id === subject) ? (
+              <option value={subject}>{subject}</option>
+            ) : null}
+            {SUBJECT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
           </select>
         </label>
+        {meta?.id && orgUsers.length > 0 ? (
+          <label className="wf-subject">
+            <span>Owner</span>
+            <select
+              aria-label="Workflow owner (runs as this person)"
+              value={ownerUserId}
+              disabled={lifecycleBusy}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next) void transferOwner(next);
+              }}
+            >
+              {!orgUsers.some((u) => u.id === ownerUserId) ? (
+                <option value={ownerUserId}>{ownerUserId ? "Current owner (unavailable)" : "Choose an owner"}</option>
+              ) : null}
+              {orgUsers
+                .filter((u) => u.is_active)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.display_name} ({u.email})
+                  </option>
+                ))}
+            </select>
+          </label>
+        ) : null}
         <span className="wf-saved">
           {saveState === "saving"
             ? "Saving…"
@@ -671,25 +1171,198 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
                   : "Not saved yet"}
         </span>
         <div role="group" aria-label="View" className="wf-viewswitch">
-          <Button variant={view === "canvas" ? "primary" : "ghost"} size="sm" onClick={() => setView("canvas")}>
+          <Button
+            variant={view === "canvas" ? "primary" : "ghost"}
+            size="sm"
+            data-testid="workflow-view-canvas"
+            onClick={() => setView("canvas")}
+          >
             Canvas
           </Button>
-          <Button variant={view === "steps" ? "primary" : "ghost"} size="sm" onClick={() => setView("steps")}>
-            Steps
+          <Button
+            variant={view === "advanced" ? "primary" : "ghost"}
+            size="sm"
+            data-testid="workflow-view-advanced"
+            onClick={() => setView("advanced")}
+          >
+            Advanced
           </Button>
         </div>
-        <Button variant="secondary" size="sm" onClick={runPreflight}>
+        <Button variant="primary" size="sm" data-testid="workflow-build-ai" onClick={() => setAiOpen(true)}>
+          Build with AI
+        </Button>
+        {meta?.id ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="workflow-fork"
+            disabled={lifecycleBusy}
+            onClick={() => runLifecycle(() => forkWorkflow(meta.id!))}
+          >
+            Fork
+          </Button>
+        ) : null}
+        {meta?.id && (meta.archived_at ? (
+          <Button variant="secondary" size="sm" disabled={lifecycleBusy} onClick={() => runLifecycle(() => restoreWorkflow(meta.id!))}>
+            Restore
+          </Button>
+        ) : (
+          <>
+            {meta.lifecycle_state === "active" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="workflow-pause"
+                disabled={lifecycleBusy}
+                onClick={() => void setEnabled(false)}
+              >
+                Pause
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="workflow-enable"
+                disabled={lifecycleBusy}
+                onClick={() => void setEnabled(true)}
+              >
+                Enable
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="workflow-archive"
+              disabled={lifecycleBusy}
+              onClick={() => runLifecycle(() => archiveWorkflow(meta.id!))}
+            >
+              Archive
+            </Button>
+          </>
+        ))}
+        {meta?.id && !meta.archived_at && trigger === "trigger.manual" ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="workflow-run-now"
+            disabled={lifecycleBusy}
+            onClick={() => void runManual()}
+          >
+            Run now
+          </Button>
+        ) : null}
+        <Button variant="secondary" size="sm" data-testid="workflow-test-run" onClick={runPreflight}>
           Test run
         </Button>
-        <Button variant="primary" size="sm" onClick={save} disabled={saveState === "saving"}>
+        <Button variant="primary" size="sm" data-testid="workflow-save" onClick={save} disabled={saveState === "saving"}>
           {meta?.id ? "Save" : "Create workflow"}
         </Button>
       </header>
 
-      {view === "steps" ? (
-        <StepsView nodes={nodes} />
+      {lifecycleError ? (
+        <div role="alert" className="wf-strip" style={{ color: "var(--m-danger)", padding: "6px 20px" }}>
+          {lifecycleError}
+        </div>
+      ) : null}
+      {manualRunText ? (
+        <div
+          role="status"
+          data-testid="workflow-manual-run-status"
+          style={{ padding: "8px 20px", background: "var(--m-surface-2)", borderBottom: "1px solid var(--m-border)", fontSize: 13 }}
+        >
+          {manualRunText}
+        </div>
+      ) : null}
+      {meta && ((meta.setup_missing && meta.setup_missing.length > 0) || (meta.lifecycle_state === "paused" && meta.template_key)) ? (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "8px 20px",
+            background: "var(--m-surface-2)",
+            borderBottom: "1px solid var(--m-border)",
+            fontSize: 13,
+            flexWrap: "wrap",
+          }}
+        >
+          <span>
+            {meta.setup_missing && meta.setup_missing.length > 0 ? (
+              <>
+                Needs setup before enabling: <strong>{meta.setup_missing.join(", ")}</strong>
+              </>
+            ) : (
+              <>This template started paused. Review the steps and confirm setup before it runs.</>
+            )}
+          </span>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="workflow-confirm-setup"
+            disabled={lifecycleBusy}
+            onClick={() => meta.id && runLifecycle(() => confirmWorkflowSetup(meta.id!, true))}
+          >
+            Confirm setup &amp; enable
+          </Button>
+          <Link href="/settings/ai" className="wf-hint">Open Settings → AI</Link>
+        </div>
+      ) : null}
+      {meta?.blocked_reason ? (
+        <div role="alert" style={{ padding: "8px 20px", background: "var(--m-surface-2)", borderBottom: "1px solid var(--m-border)", fontSize: 13 }}>
+          Blocked: {meta.blocked_reason}. Choose an active owner with the required permissions above to resolve.
+        </div>
+      ) : null}
+      {meta?.update_available && meta.id ? (
+        <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 20px", background: "var(--m-surface-2)", borderBottom: "1px solid var(--m-border)", fontSize: 13 }}>
+          <span>A template update is available.</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="workflow-review-update"
+            onClick={() => setShowUpdate(true)}
+          >
+            Review update
+          </Button>
+        </div>
+      ) : null}
+
+      {aiOpen ? (
+        <BuildWithAiPanel
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          currentDoc={meta?.id ? currentDoc() : null}
+          subjectKind={subject}
+          triggerEvent={trigger}
+          onAccept={acceptAiDraft}
+        />
+      ) : null}
+      {showUpdate && meta?.id ? (
+        <TemplateUpdatePanel
+          workflowId={meta.id}
+          onApplied={(saved) => {
+            void applySavedView(saved);
+            setShowUpdate(false);
+          }}
+          onDismissed={() => {
+            setMeta((m) => (m ? { ...m, update_available: false } : m));
+            setShowUpdate(false);
+          }}
+          onClose={() => setShowUpdate(false)}
+        />
+      ) : null}
+
+      {view === "advanced" ? (
+        <AdvancedView doc={currentDoc()} issues={issues} onApply={acceptAdvancedDocument} registry={byId} />
       ) : (
-        <div className="wf-body" ref={wrapper} onKeyDown={onKeyDown} tabIndex={-1}>
+        <div
+          className="wf-body"
+          ref={wrapper}
+          onKeyDown={onKeyDown}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={handleDrop}
+          tabIndex={-1}
+        >
           <ReactFlowProvider>
             <ReactFlow
               nodes={nodes}
@@ -701,6 +1374,7 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
               onNodeDragStart={pushHistory}
               onSelectionChange={({ nodes: sel }) => setSelected(sel[0]?.id ?? null)}
               onNodeClick={(_, node) => setSelected(node.id)}
+              onInit={(instance) => setFlowInstance(instance)}
               nodesFocusable
               edgesFocusable
               elementsSelectable
@@ -725,7 +1399,7 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
                 ariaLabel="Mini map of the workflow"
               />
               <Panel position="top-left" className="wf-tools">
-                <Button variant="primary" size="sm" onClick={() => setLibraryOpen((v) => !v)} aria-expanded={libraryOpen}>
+                <Button variant="primary" size="sm" data-testid="workflow-add-step" onClick={() => setLibraryOpen((v) => !v)} aria-expanded={libraryOpen}>
                   Add step
                 </Button>
                 <Button variant="ghost" size="sm" onClick={undo} disabled={past.current.length === 0} aria-label="Undo">
@@ -753,7 +1427,20 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
             </ReactFlow>
           </ReactFlowProvider>
 
-          {libraryOpen ? <LibraryPanel palette={palette} onPick={addStep} onClose={() => setLibraryOpen(false)} /> : null}
+          {libraryOpen ? (
+            <LibraryPanel
+              palette={palette}
+              blocks={WORKFLOW_BLOCKS}
+              capabilities={capabilities}
+              onPick={addStep}
+              onPickBlock={addBlock}
+              onBuildAi={() => {
+                setLibraryOpen(false);
+                setAiOpen(true);
+              }}
+              onClose={() => setLibraryOpen(false)}
+            />
+          ) : null}
 
           <aside className="wf-insp" id="wf-inspector" aria-label="Step settings">
             {selectedNode ? (
@@ -762,6 +1449,11 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
                 registry={byId.get(selectedNode.data.nodeType)}
                 issues={issuesByNode.get(selectedNode.id) ?? []}
                 allNodes={nodes}
+                edges={edges}
+                byId={byId}
+                users={orgUsers}
+                roles={orgRoles}
+                capabilities={capabilities}
                 onParam={updateParams}
                 onRemove={removeNode}
                 onConnect={connectTo}
@@ -772,10 +1464,26 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
                   Select a step to edit its settings. Every input here is rendered from the step
                   catalogue&apos;s own schema, so it matches what the engine runs.
                 </div>
+                {subject !== "organization" ? (
+                  <div className="wf-sec">
+                    <h4>Test record</h4>
+                    <label className="wf-hint" style={{ display: "grid", gap: 4 }}>
+                      Record id for Test run and Run now (a real {subject} in this org)
+                      <input
+                        className="wf-fi"
+                        aria-label="Test record id"
+                        data-testid="workflow-test-subject"
+                        placeholder={`Paste a ${subject} id`}
+                        value={testSubjectId}
+                        onChange={(e) => setTestSubjectId(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                ) : null}
                 {dryRun ? (
                   <div className="wf-sec">
                     <h4>Test run</h4>
-                    <div className="wf-note">{dryRun.text}</div>
+                    <div className="wf-note" data-testid="workflow-test-result">{dryRun.text}</div>
                   </div>
                 ) : null}
               </div>
@@ -787,58 +1495,52 @@ export default function WorkflowCanvas({ ruleId }: WorkflowCanvasProps) {
   );
 }
 
-// --- steps view (W09) — one document, read as an ordered list ----------------
-
-function StepsView({ nodes }: { nodes: StepNodeType[] }) {
-  return (
-    <div className="wf-steps">
-      <p className="wf-hint wf-steps-lead">
-        The same workflow as plain steps. Edit here or on the canvas: it is one document.
-      </p>
-      {nodes.map((n, i) => (
-        <div className="wf-step" key={n.id}>
-          <span className="n" aria-hidden="true">
-            {i + 1}
-          </span>
-          <div className="c">
-            <b>{n.data.label}</b>
-            <div className="s">{FAMILY_LABEL[n.data.family]}</div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// --- library / palette -------------------------------------------------------
+// --- library / palette (drag-and-drop nodes + template blocks) --------------
 
 function LibraryPanel({
   palette,
+  blocks,
+  capabilities,
   onPick,
+  onPickBlock,
+  onBuildAi,
   onClose,
 }: {
   palette: RegistryNodeView[];
-  onPick: (reg: RegistryNodeView) => void;
+  blocks: WorkflowBlock[];
+  capabilities: Record<string, unknown>;
+  onPick: (reg: RegistryNodeView, position?: { x: number; y: number }) => void;
+  onPickBlock: (block: WorkflowBlock, position?: { x: number; y: number }) => void;
+  onBuildAi: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const libRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  // Dialog contract, one implementation: focus moves in (the search
-  // field, not the first button), Tab cycles inside, Escape dismisses,
-  // focus returns to the opener on close.
   useFocusTrap(libRef, true, onClose, searchRef);
+  const q = query.trim().toLowerCase();
+  const blocksFiltered = useMemo(
+    () =>
+      blocks.filter((b) => {
+        if (!q) return true;
+        const hay = `${b.label} ${b.description} ${b.keywords.join(" ")} ${b.category}`.toLowerCase();
+        return q.split(/\s+/).every((word) => hay.includes(word));
+      }),
+    [blocks, q],
+  );
   const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = palette.filter(
-      (n) => !q || n.label.toLowerCase().includes(q) || n.id.toLowerCase().includes(q),
-    );
-    const byFamily = new Map<string, RegistryNodeView[]>();
+    const filtered = palette.filter((n) => {
+      if (!q) return true;
+      const hay = `${n.label} ${n.id} ${n.help?.summary ?? ""} ${(n.help?.keywords ?? []).join(" ")} ${n.help?.category ?? ""}`.toLowerCase();
+      return q.split(/\s+/).every((word) => hay.includes(word));
+    });
+    const byCategory = new Map<string, RegistryNodeView[]>();
     for (const n of filtered) {
-      byFamily.set(n.family, [...(byFamily.get(n.family) ?? []), n]);
+      const cat = n.help?.category ?? n.family;
+      byCategory.set(cat, [...(byCategory.get(cat) ?? []), n]);
     }
-    return [...byFamily.entries()];
-  }, [palette, query]);
+    return [...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [palette, q]);
 
   return (
     <div ref={libRef} className="wf-lib" role="dialog" aria-modal="true" aria-label="Add a step">
@@ -846,6 +1548,9 @@ function LibraryPanel({
         <div className="wf-lib-hrow">
           <b className="wf-lib-title">Add a step</b>
           <span className="wf-sp" />
+          <Button variant="primary" size="sm" onClick={onBuildAi}>
+            Build with AI
+          </Button>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close the step library">
             Close
           </Button>
@@ -853,27 +1558,89 @@ function LibraryPanel({
         <input
           ref={searchRef}
           className="wf-fi wf-fi-search"
-          placeholder="Search steps"
-          aria-label="Search steps"
+          placeholder="Search steps, template nodes, people, data…"
+          aria-label="Search steps and template nodes"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        <div className="wf-hint" style={{ marginTop: 6 }}>
+          Drag a step or template node onto the canvas, or click to add it after the selected step.
+        </div>
       </div>
       <div className="wf-lib-b">
-        {groups.map(([family, items]) => (
-          <div key={family}>
-            <div className="wf-lib-g">{family}</div>
-            {items.map((n) => (
-              <button key={n.id} type="button" className="wf-lib-it" onClick={() => onPick(n)}>
+        {blocksFiltered.length > 0 ? (
+          <div>
+            <div className="wf-lib-g">Template nodes</div>
+            {blocksFiltered.map((block) => (
+              <button
+                key={block.id}
+                type="button"
+                data-testid={`wf-block-${block.id}`}
+                className="wf-lib-it"
+                draggable
+                title={`${block.description} Drag onto the canvas or click to add.`}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("application/x-marula-block", block.id);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+                onClick={() => onPickBlock(block)}
+              >
                 <span className="wfnd-i" aria-hidden="true">
-                  {family.slice(0, 1).toUpperCase()}
+                  {block.category.slice(0, 1).toUpperCase()}
                 </span>
                 <span>
-                  <b>{n.label}</b>
-                  <span>{n.agent_description.slice(0, 64)}</span>
+                  <b>{block.label}</b>
+                  <span>{block.description}</span>
                 </span>
               </button>
             ))}
+          </div>
+        ) : null}
+        {groups.map(([category, items]) => (
+          <div key={category}>
+            <div className="wf-lib-g">{category}</div>
+            {items.map((n) => {
+              const runnable = n.executable !== false;
+              const setupReady = (n.help?.setup ?? []).every(
+                (cap) => capabilities[cap] === true || cap === "portal",
+              );
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  data-testid={`wf-node-${n.id}`}
+                  className="wf-lib-it"
+                  draggable={runnable}
+                  disabled={!runnable}
+                  aria-disabled={!runnable || undefined}
+                  title={
+                    !runnable
+                      ? "This step is declared but its executor is not available in this build yet."
+                      : (n.help?.when_to_use ?? n.agent_description)
+                  }
+                  onDragStart={(e) => {
+                    if (!runnable) {
+                      e.preventDefault();
+                      return;
+                    }
+                    e.dataTransfer.setData("application/x-marula-node", n.id);
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
+                  onClick={() => runnable && onPick(n)}
+                >
+                  <span className="wfnd-i" aria-hidden="true">
+                    {(n.help?.category ?? n.family).slice(0, 1).toUpperCase()}
+                  </span>
+                  <span>
+                    <b>
+                      {n.label}
+                      {!runnable ? " · unavailable" : !setupReady ? " · needs setup" : ""}
+                    </b>
+                    <span>{n.help?.summary ?? n.agent_description.slice(0, 80)}</span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ))}
       </div>
@@ -888,6 +1655,11 @@ function Inspector({
   registry,
   issues,
   allNodes,
+  edges,
+  byId,
+  users,
+  roles,
+  capabilities,
   onParam,
   onRemove,
   onConnect,
@@ -896,6 +1668,11 @@ function Inspector({
   registry: RegistryNodeView | undefined;
   issues: string[];
   allNodes: StepNodeType[];
+  edges: Edge[];
+  byId: Map<string, RegistryNodeView>;
+  users: OrgUserOption[];
+  roles: RoleOption[];
+  capabilities: Record<string, unknown>;
   onParam: (nodeId: string, key: string, value: unknown) => void;
   onRemove: (nodeId: string) => void;
   onConnect: (from: string, to: string) => void;
@@ -904,6 +1681,52 @@ function Inspector({
     () => schemaFields((registry?.input_schema ?? {}) as JsonSchema),
     [registry],
   );
+  const help = registry?.help;
+  const helpField = (key: string) => help?.fields.find((f) => f.key === key);
+  const templateValue = typeof node.data.params.template === "string" ? node.data.params.template : "";
+  const templateFields =
+    node.data.params.fields !== null && typeof node.data.params.fields === "object"
+      ? (node.data.params.fields as Record<string, unknown>)
+      : {};
+  const preview = templateValue.replace(/\{([a-zA-Z0-9_.]+)\}/g, (match, name) => {
+    const v = templateFields[name];
+    if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      const ref = (v as { $ref?: { node?: string; path?: string } }).$ref;
+      if (ref?.node && ref.path) return `[${ref.node}.${ref.path}]`;
+    }
+    return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : match;
+  });
+  const placeholderNames: string[] = Array.from(
+    new Set(
+      Array.from(templateValue.matchAll(/\{([a-zA-Z0-9_.]+)\}/g), (m) => m[1]).filter(
+        (v): v is string => typeof v === "string",
+      ),
+    ),
+  );
+  const insertToken = (token: string) => {
+    const nextTemplate = `${templateValue}{${token}}`;
+    onParam(node.id, "template", nextTemplate);
+    if (!(token in templateFields)) {
+      onParam(node.id, "fields", { ...templateFields, [token]: `sample-${token.replace(/\./g, "-")}` });
+    }
+  };
+  const upstreamIds = useMemo(() => {
+    const incoming = new Map<string, string[]>();
+    for (const edge of edges) {
+      const list = incoming.get(edge.target) ?? [];
+      list.push(edge.source);
+      incoming.set(edge.target, list);
+    }
+    const seen = new Set<string>();
+    const stack = [...(incoming.get(node.id) ?? [])];
+    while (stack.length > 0) {
+      const id = stack.pop() as string;
+      if (seen.has(id) || id === node.id) continue;
+      seen.add(id);
+      for (const parent of incoming.get(id) ?? []) stack.push(parent);
+    }
+    return seen;
+  }, [edges, node.id]);
   return (
     <>
       <div className="wf-insp-h">
@@ -913,6 +1736,40 @@ function Inspector({
         </div>
       </div>
       <div className="wf-insp-b">
+        {help ? (
+          <div className="wf-sec">
+            <h4>About this step</h4>
+            <p className="wf-hint" style={{ margin: "0 0 6px" }} title={help.when_to_use}>
+              {help.summary}
+            </p>
+            {help.when_not_to_use ? (
+              <p className="wf-hint" style={{ margin: "0 0 6px" }}>
+                Not for: {help.when_not_to_use}
+              </p>
+            ) : null}
+            <div className="wf-hint">{help.repeat_safety}</div>
+            {help.output_hint ? <div className="wf-hint">Output: {help.output_hint}</div> : null}
+            {help.setup.length > 0 ? (
+              <div className="wf-hint">
+                Setup:{" "}
+                {help.setup.map((cap) => (
+                  <span key={cap}>
+                    {cap} ({capabilities[cap] === true || cap === "portal" ? "ready" : "needs setup"}){" "}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {help.ai_note ? <div className="wf-hint">{help.ai_note}</div> : null}
+            <a
+              className="wf-hint"
+              href={`/docs/reference/workflow-node-catalogue#${help.docs_anchor}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Node catalogue help
+            </a>
+          </div>
+        ) : null}
         {issues.length > 0 ? (
           <div className="wf-sec">
             <h4>Needs attention</h4>
@@ -929,18 +1786,125 @@ function Inspector({
           {fields.length === 0 ? (
             <div className="wf-hint">This step takes no settings.</div>
           ) : (
-            fields.map((field) => (
-              <div className="wf-f" key={field.key}>
-                <label htmlFor={`wf-f-${field.key}`}>
-                  {field.label}
-                  {field.required ? " *" : ""}
-                </label>
-                <FieldControl field={field} value={node.data.params[field.key]} onChange={(v) => onParam(node.id, field.key, v)} />
-                {field.description ? <div className="wf-hint">{field.description}</div> : null}
-              </div>
-            ))
+            fields.map((field) => {
+              const hf = helpField(field.key);
+              const grouped = field.key === "userIds" || field.key === "approvers";
+              return (
+                <div className="wf-f" key={field.key}>
+                  <label htmlFor={grouped ? undefined : `wf-f-${field.key}`}>
+                    {hf?.label ?? field.label}
+                    {field.required ? " *" : ""}
+                  </label>
+                  <FieldControl
+                    field={field}
+                    value={node.data.params[field.key]}
+                    users={users}
+                    roles={roles}
+                    onChange={(v) => onParam(node.id, field.key, v)}
+                  />
+                  {hf?.help || field.description ? (
+                    <div className="wf-hint">{hf?.help ?? field.description}</div>
+                  ) : null}
+                  {hf?.placeholder || hf?.example !== undefined ? (
+                    <div className="wf-hint">
+                      Example: {hf?.placeholder ?? String(hf?.example)}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
           )}
         </div>
+
+        {node.data.nodeType === "value.template" ? (
+          <div className="wf-sec">
+            <h4>Data tokens</h4>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+              {["client.name", "ticket.number", "ticket.title", "user.name", "contact.name"].map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  className="wf-lib-it"
+                  style={{ padding: "3px 6px", cursor: "pointer" }}
+                  onClick={() => insertToken(token)}
+                >
+                  <span className="wf-hint">{`{${token}}`}</span>
+                </button>
+              ))}
+            </div>
+            <div className="wf-hint" style={{ marginTop: 6 }}>
+              Preview (sample/literal fields): {preview || "—"}
+            </div>
+            {placeholderNames.length > 0 ? (
+              <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                <div className="wf-hint">Field values and upstream wiring</div>
+                {placeholderNames.map((name) => {
+                  const raw = templateFields[name];
+                  const ref =
+                    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+                      ? ((raw as { $ref?: { node?: string; path?: string } }).$ref ?? null)
+                      : null;
+                  const literal = typeof raw === "string" ? raw : "";
+                  const upstream = allNodes.filter((n) => upstreamIds.has(n.id));
+                  return (
+                    <div key={name} className="wf-f">
+                      <label htmlFor={`wf-token-${name}`}>Field {"{"}{name}{"}"}</label>
+                      <input
+                        id={`wf-token-${name}`}
+                        className="wf-fi"
+                        placeholder={`Sample value for ${name}`}
+                        value={literal}
+                        onChange={(e) => {
+                          onParam(node.id, "fields", { ...templateFields, [name]: e.target.value });
+                        }}
+                      />
+                      <select
+                        className="wf-fi"
+                        aria-label={`Wire ${name} from an upstream step`}
+                        value={ref ? `${ref.node ?? ""}::${ref.path ?? ""}` : ""}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          if (!value) {
+                            onParam(node.id, "fields", {
+                              ...templateFields,
+                              [name]: literal || `sample-${name.replace(/\./g, "-")}`,
+                            });
+                            return;
+                          }
+                          const [fromNode, path] = value.split("::");
+                          onParam(node.id, "fields", {
+                            ...templateFields,
+                            [name]: { $ref: { node: fromNode, path } },
+                          });
+                        }}
+                      >
+                        <option value="">Use the sample/literal value</option>
+                        {upstream.flatMap((other) => {
+                          const reg = byId.get(other.data.nodeType);
+                          return outputPaths(reg?.output_schema).map((path) => (
+                            <option key={`${other.id}::${path}`} value={`${other.id}::${path}`}>
+                              {other.data.label} ({other.id}) → {path}
+                            </option>
+                          ));
+                        })}
+                      </select>
+                      {ref ? (
+                        <div className="wf-hint">
+                          Wired from {ref.node} → {ref.path}. Save validates the step is earlier and the
+                          path exists in its output schema.
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            <div className="wf-hint">
+              Tokens substitute plain text only. Pick an upstream output to wire live Marula data; no
+              expressions or code.
+            </div>
+          </div>
+        ) : null}
 
         <div className="wf-sec">
           <h4>Connect this step to</h4>
@@ -980,13 +1944,119 @@ function Inspector({
 function FieldControl({
   field,
   value,
+  users,
+  roles,
   onChange,
 }: {
   field: ReturnType<typeof schemaFields>[number];
   value: unknown;
+  users: OrgUserOption[];
+  roles: RoleOption[];
   onChange: (value: unknown) => void;
 }) {
   const id = `wf-f-${field.key}`;
+  const activeUsers = users.filter((u) => u.is_active);
+
+  if (field.key === "userIds" || field.key === "approvers") {
+    const selected = Array.isArray(value) ? value.map(String) : [];
+    if (activeUsers.length > 0) {
+      return (
+        <div role="group" aria-label={field.label ?? field.key} style={{ display: "grid", gap: 4 }}>
+          {activeUsers.map((u) => (
+            <label key={u.id} className="wf-check">
+              <input
+                type="checkbox"
+                checked={selected.includes(u.id)}
+                onChange={(e) => {
+                  const next = e.target.checked
+                    ? [...selected, u.id]
+                    : selected.filter((id) => id !== u.id);
+                  onChange(next);
+                }}
+              />
+              <span className="wf-hint">
+                {u.display_name} ({u.email})
+              </span>
+            </label>
+          ))}
+          {selected.some((id) => !activeUsers.some((u) => u.id === id)) ? (
+            <div className="wf-hint">Also includes ids outside the current team list.</div>
+          ) : null}
+        </div>
+      );
+    }
+  }
+
+  if (field.key === "assignee") {
+    const obj = value !== null && typeof value === "object" ? (value as Record<string, unknown>) : { kind: "any" };
+    const kind = typeof obj.kind === "string" ? obj.kind : "any";
+    return (
+      <div style={{ display: "grid", gap: 6 }}>
+        <select
+          id={id}
+          className="wf-fi"
+          value={kind}
+          onChange={(e) => onChange({ kind: e.target.value })}
+        >
+          <option value="any">Any eligible team member</option>
+          <option value="subject_owner">Subject owner / assignee</option>
+          <option value="starter">Whoever started the run</option>
+          <option value="role">Members of a role</option>
+          <option value="user">A specific user</option>
+        </select>
+        {kind === "role" ? (
+          roles.length > 0 ? (
+            <select
+              className="wf-fi"
+              aria-label="Assignee role"
+              value={String(obj.role ?? "")}
+              onChange={(e) => onChange({ kind: "role", role: e.target.value })}
+            >
+              <option value="">Choose a role…</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.name}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className="wf-fi"
+              aria-label="Assignee role"
+              placeholder="Role name or key, e.g. Technician"
+              value={String(obj.role ?? "")}
+              onChange={(e) => onChange({ kind: "role", role: e.target.value })}
+            />
+          )
+        ) : null}
+        {kind === "user" ? (
+          activeUsers.length > 0 ? (
+            <select
+              className="wf-fi"
+              aria-label="Assignee user"
+              value={String(obj.userId ?? "")}
+              onChange={(e) => onChange({ kind: "user", userId: e.target.value })}
+            >
+              <option value="">Choose a person…</option>
+              {activeUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.display_name} ({u.email})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className="wf-fi wf-fi-mono"
+              aria-label="Assignee user id"
+              placeholder="User id from Settings → Team"
+              value={String(obj.userId ?? "")}
+              onChange={(e) => onChange({ kind: "user", userId: e.target.value })}
+            />
+          )
+        ) : null}
+      </div>
+    );
+  }
 
   switch (field.kind) {
     case "boolean":
@@ -1022,26 +2092,17 @@ function FieldControl({
           onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
         />
       );
-    case "array":
+    case "array": {
+      const items = (field.schema as { items?: { type?: string } }).items;
+      if (items?.type === "string") {
+        const values = Array.isArray(value) ? value.map(String) : [];
+        return <CsvFieldInput id={id} values={values} onChange={onChange} />;
+      }
+      return <JsonFieldTextarea id={id} value={value} onChange={onChange} placeholder="[]" />;
+    }
     case "object":
     case "unknown":
-      return (
-        <textarea
-          id={id}
-          className="wf-fi wf-fi-area wf-fi-mono"
-          value={value === undefined ? "" : JSON.stringify(value, null, 2)}
-          placeholder={field.kind === "array" ? "[]" : "{}"}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw.trim() === "") return onChange(undefined);
-            try {
-              onChange(JSON.parse(raw));
-            } catch {
-              onChange(raw);
-            }
-          }}
-        />
-      );
+      return <JsonFieldTextarea id={id} value={value} onChange={onChange} placeholder="{}" />;
     case "text":
       return (
         <textarea
@@ -1061,4 +2122,94 @@ function FieldControl({
         />
       );
   }
+}
+
+
+function CsvFieldInput({
+  id,
+  values,
+  onChange,
+}: {
+  id: string;
+  values: string[];
+  onChange: (value: string[]) => void;
+}) {
+  const committed = values.join(", ");
+  const [text, setText] = useState(committed);
+  useEffect(() => {
+    setText(committed);
+  }, [committed]);
+  const commit = () =>
+    onChange(
+      text
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean),
+    );
+  return (
+    <input
+      id={id}
+      className="wf-fi"
+      placeholder="Comma-separated values"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+    />
+  );
+}
+
+function JsonFieldTextarea({
+  id,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id: string;
+  value: unknown;
+  onChange: (value: unknown) => void;
+  placeholder: string;
+}) {
+  const serialized = value === undefined ? "" : JSON.stringify(value, null, 2);
+  const [text, setText] = useState(serialized);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setText(serialized);
+    setError(null);
+  }, [serialized]);
+  return (
+    <>
+      <textarea
+        id={id}
+        className="wf-fi wf-fi-area wf-fi-mono"
+        value={text}
+        placeholder={placeholder}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setText(raw);
+          if (raw.trim() === "") {
+            setError(null);
+            onChange(undefined);
+            return;
+          }
+          try {
+            onChange(JSON.parse(raw));
+            setError(null);
+          } catch {
+            setError("Enter valid JSON.");
+          }
+        }}
+      />
+      {error ? (
+        <span className="wf-hint" role="alert" style={{ color: "var(--m-danger)" }}>
+          {error}
+        </span>
+      ) : null}
+    </>
+  );
 }

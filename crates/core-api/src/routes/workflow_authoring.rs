@@ -40,6 +40,7 @@
 //! tier rather than building a second prose path; the request/response shape is
 //! the frozen contract posted on the board before this module was written.
 
+use axum::extract::Query;
 use axum::{extract::State, http::Extensions, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -52,12 +53,14 @@ use crate::routes::ai_policy::{authorize_surface_call, org_bound_tx, AiAdmission
 use crate::routes::chat_runner::{
     self, ChatModelTransport, LoopMessage, ModelCallRequest, ToolCallReq,
 };
+use crate::routes::workflow_skills;
 use crate::state::AppState;
 use core_db::ai_policy::{record_usage, AiUsageNew};
 use core_domain::entities::{Actor, AuditEvent};
 use core_domain::node_registry::{self, NodeFamily, NodeType};
 use core_domain::policy::{Action, Module, Permission};
-use core_domain::workflow_document::{WorkflowDocError, WorkflowDocument};
+use core_domain::workflow_document::{OrgNodePolicy, WorkflowDocError, WorkflowDocument};
+use core_domain::workflow_templates;
 
 /// The most model turns one authoring request may take. A tool call and a
 /// final answer fit comfortably; a runaway that keeps asking for schemas is a
@@ -342,6 +345,14 @@ pub struct AuthoringEnvelope {
     pub trigger_event: Option<String>,
     #[serde(default)]
     pub document: Option<Value>,
+    #[serde(default)]
+    pub explanation: Option<String>,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub clarification_questions: Vec<String>,
+    #[serde(default)]
+    pub setup_requirements: Vec<String>,
 }
 
 /// Splits a model answer into (envelope, document value). Lenient about shape:
@@ -668,6 +679,324 @@ pub fn diff_documents(base: &Value, draft: &Value) -> Vec<DiffEntry> {
     entries
 }
 
+/// Three-way merge of a template update into a locally edited workflow.
+///
+/// `base` is the shipped document the org originally installed, `local` the
+/// org's current copy, and `latest` the new shipped document. Untouched items
+/// take the template's change, local edits/additions/removals win, and
+/// template-only additions are appended. The merged document is validated
+/// through the engine boundary before it is returned; conflicts where both
+/// sides changed the same item are reported with the local side kept.
+pub fn merge_template_update(
+    base: &Value,
+    local: &Value,
+    latest: &Value,
+) -> Result<(Value, Vec<String>), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let base_nodes: BTreeMap<String, Value> =
+        keyed_items(base, "nodes", node_key).into_iter().collect();
+    let local_nodes = keyed_items(local, "nodes", node_key);
+    let latest_nodes = keyed_items(latest, "nodes", node_key);
+    let latest_node_map: BTreeMap<String, Value> = latest_nodes.iter().cloned().collect();
+    let local_node_ids: BTreeSet<String> = local_nodes.iter().map(|(k, _)| k.clone()).collect();
+    let mut conflicts = Vec::new();
+    let mut merged_nodes: Vec<Value> = Vec::new();
+
+    for (id, local_node) in &local_nodes {
+        match (base_nodes.get(id), latest_node_map.get(id)) {
+            (Some(b), Some(l)) => {
+                if local_node == b {
+                    // Locally untouched: take the template's version.
+                    merged_nodes.push(l.clone());
+                } else if l == b || l == local_node {
+                    // Only the local copy changed, or both agree.
+                    merged_nodes.push(local_node.clone());
+                } else {
+                    conflicts.push(format!("nodes/{id}"));
+                    merged_nodes.push(local_node.clone());
+                }
+            }
+            (Some(b), None) => {
+                if local_node != b {
+                    // The template removed a node the org had customised.
+                    conflicts.push(format!("nodes/{id}"));
+                    merged_nodes.push(local_node.clone());
+                }
+            }
+            (None, Some(l)) => {
+                if local_node != l {
+                    conflicts.push(format!("nodes/{id}"));
+                }
+                merged_nodes.push(local_node.clone());
+            }
+            (None, None) => merged_nodes.push(local_node.clone()),
+        }
+    }
+    for (id, latest_node) in latest_nodes {
+        if local_node_ids.contains(&id) {
+            continue;
+        }
+        match base_nodes.get(&id) {
+            Some(b) => {
+                if &latest_node != b {
+                    // The org deleted the node locally and the template changed
+                    // it; keep the deletion visible as a conflict.
+                    conflicts.push(format!("nodes/{id}"));
+                }
+            }
+            None => merged_nodes.push(latest_node),
+        }
+    }
+    let merged_node_ids: BTreeSet<String> = merged_nodes.iter().filter_map(node_key).collect();
+
+    let base_edges: BTreeMap<String, Value> =
+        keyed_items(base, "edges", edge_key).into_iter().collect();
+    let local_edges = keyed_items(local, "edges", edge_key);
+    let latest_edges = keyed_items(latest, "edges", edge_key);
+    let latest_edge_map: BTreeMap<String, Value> = latest_edges.iter().cloned().collect();
+    let local_edge_keys: BTreeSet<String> = local_edges.iter().map(|(k, _)| k.clone()).collect();
+    let mut merged_edges: Vec<Value> = Vec::new();
+
+    for (key, local_edge) in &local_edges {
+        match (base_edges.get(key), latest_edge_map.get(key)) {
+            (Some(b), Some(l)) => {
+                if local_edge == b {
+                    merged_edges.push(l.clone());
+                } else if l == b || l == local_edge {
+                    merged_edges.push(local_edge.clone());
+                } else {
+                    conflicts.push(format!("edges/{key}"));
+                    merged_edges.push(local_edge.clone());
+                }
+            }
+            (Some(b), None) => {
+                if local_edge != b {
+                    conflicts.push(format!("edges/{key}"));
+                    merged_edges.push(local_edge.clone());
+                }
+            }
+            (None, Some(l)) => {
+                if local_edge != l {
+                    conflicts.push(format!("edges/{key}"));
+                }
+                merged_edges.push(local_edge.clone());
+            }
+            (None, None) => merged_edges.push(local_edge.clone()),
+        }
+    }
+    for (key, latest_edge) in latest_edges {
+        if local_edge_keys.contains(&key) {
+            continue;
+        }
+        match base_edges.get(&key) {
+            Some(b) => {
+                if &latest_edge != b {
+                    conflicts.push(format!("edges/{key}"));
+                }
+            }
+            None => merged_edges.push(latest_edge),
+        }
+    }
+
+    // Never leave an edge pointing at a node that did not survive the merge.
+    let mut kept_edges: Vec<Value> = Vec::new();
+    for edge in merged_edges {
+        let from = edge.get("from").and_then(Value::as_str);
+        let to = edge.get("to").and_then(Value::as_str);
+        let survives = matches!((from, to), (Some(from), Some(to))
+            if merged_node_ids.contains(from) && merged_node_ids.contains(to));
+        if survives {
+            kept_edges.push(edge);
+        } else {
+            conflicts.push(format!("edges/{}", edge_key(&edge).unwrap_or_default()));
+        }
+    }
+
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for doc in [base, local, latest] {
+        if let Some(object) = doc.as_object() {
+            for key in object.keys() {
+                if key != "nodes" && key != "edges" {
+                    keys.insert(key.clone());
+                }
+            }
+        }
+    }
+    let mut merged = serde_json::Map::new();
+    for key in keys {
+        let b = base.get(&key);
+        let l = local.get(&key);
+        let t = latest.get(&key);
+        let chosen = if l == b {
+            t.cloned()
+        } else if t == b || l == t {
+            l.cloned()
+        } else {
+            conflicts.push(key.clone());
+            l.cloned()
+        };
+        if let Some(value) = chosen {
+            merged.insert(key, value);
+        }
+    }
+    merged.insert("nodes".into(), Value::Array(merged_nodes));
+    merged.insert("edges".into(), Value::Array(kept_edges));
+    let value = Value::Object(merged);
+    WorkflowDocument::parse(&value)
+        .map_err(|error| format!("merged template update does not validate: {error}"))?;
+    conflicts.sort();
+    conflicts.dedup();
+    Ok((value, conflicts))
+}
+
+fn setup_requirements_for(document: Option<&Value>, capabilities: &Value) -> Vec<Value> {
+    let Some(doc) = document.and_then(|d| WorkflowDocument::parse(d).ok()) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for node in &doc.nodes {
+        if let Some(descriptor) = node_registry::get(&node.node_type) {
+            for setup in core_domain::node_help::help_for(descriptor).setup {
+                if seen.insert(setup.clone()) {
+                    let available = capabilities
+                        .get(&setup)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    out.push(json!({
+                        "capability": setup,
+                        "available": available,
+                        "nodeId": node.id,
+                        "nodeType": node.node_type,
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn people_channels_for(document: Option<&Value>) -> Vec<String> {
+    let Some(doc) = document.and_then(|d| WorkflowDocument::parse(d).ok()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = doc
+        .nodes
+        .iter()
+        .filter(|n| {
+            node_registry::get(&n.node_type)
+                .map(|d| core_domain::node_help::help_for(d).category == "people")
+                .unwrap_or(false)
+        })
+        .map(|n| n.node_type.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// GET /api/workflows/authoring-skills — the product-owned skill pack
+/// exposed for docs/MCP/integration agents. Code-owned, read-only.
+#[utoipa::path(operation_id = "workflow_authoring_skills", get, path = "/api/workflows/authoring-skills", tag = "workflows", security(("bearer" = [])),
+    responses((status = 200, body = Object)))]
+pub async fn authoring_skills(
+    State(_state): State<AppState>,
+    extensions: Extensions,
+) -> ApiResult<Json<Value>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, admin(Action::View))?;
+    Ok(Json(workflow_skills::guide_json()))
+}
+
+/// GET /api/workflows/authoring-skills/{topic}
+#[utoipa::path(operation_id = "workflow_authoring_skill_topic", get, path = "/api/workflows/authoring-skills/{topic}", tag = "workflows", security(("bearer" = [])),
+    params(("topic" = String, Path)), responses((status = 200, body = Object), (status = 404)))]
+pub async fn authoring_skill_topic(
+    State(_state): State<AppState>,
+    extensions: Extensions,
+    axum::extract::Path(topic): axum::extract::Path<String>,
+) -> ApiResult<Json<Value>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, admin(Action::View))?;
+    workflow_skills::topic_json(&topic)
+        .map(Json)
+        .ok_or(ApiError::NotFound)
+}
+
+/// Largest document JSON a read-only validation query may carry. Bigger than
+/// any workflow the editor can plausibly build, small enough that a URL query
+/// stays within proxy limits.
+pub const MAX_VALIDATE_DOCUMENT_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct ValidateWorkflowQuery {
+    /// The candidate WorkflowDocument serialised as JSON. Kept as a query
+    /// parameter so validation is a read operation the MCP catalog derives
+    /// like every other GET tool.
+    #[serde(default)]
+    pub document: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkflowValidateView {
+    pub valid: bool,
+    pub issues: Vec<AuthoringIssue>,
+}
+
+/// GET /api/workflows/validate?document=<json> — read-only validation through
+/// the same `WorkflowDocument` boundary the save route uses. Persists nothing
+/// and has no side effects, so it is safe to expose as an MCP read tool.
+#[utoipa::path(operation_id = "workflow_validate", get, path = "/api/workflows/validate", tag = "workflows", security(("bearer" = [])),
+    params(ValidateWorkflowQuery), responses((status = 200, body = WorkflowValidateView), (status = 422)))]
+pub async fn validate_workflow(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Query(q): Query<ValidateWorkflowQuery>,
+) -> ApiResult<Json<WorkflowValidateView>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, admin(Action::View))?;
+    if q.document.len() > MAX_VALIDATE_DOCUMENT_BYTES {
+        return Err(ApiError::Validation(format!(
+            "document is too large to validate ({} bytes; limit {})",
+            q.document.len(),
+            MAX_VALIDATE_DOCUMENT_BYTES
+        )));
+    }
+    let org_id = authed.principal.user.org_id;
+    let user_id = authed.principal.user.id;
+    let policy =
+        crate::routes::workflow_documents::org_node_policy(&state, org_id, user_id).await?;
+    let issues = match serde_json::from_str::<Value>(&q.document) {
+        Ok(document) => {
+            let mut issues = validate_candidate(&document);
+            if issues.is_empty() {
+                if let Ok(doc) = WorkflowDocument::parse(&document) {
+                    if let Err(error) =
+                        doc.validate_authority(&authed.principal.permissions, &policy)
+                    {
+                        issues.push(AuthoringIssue {
+                            code: "node_authority".to_string(),
+                            path: None,
+                            message: error.to_string(),
+                        });
+                    }
+                }
+            }
+            issues
+        }
+        Err(error) => vec![AuthoringIssue {
+            code: "not_json".to_string(),
+            path: None,
+            message: format!("document must be a JSON object: {error}"),
+        }],
+    };
+    Ok(Json(WorkflowValidateView {
+        valid: issues.is_empty(),
+        issues,
+    }))
+}
+
 fn empty_document() -> Value {
     json!({ "version": AUTHORED_DOCUMENT_VERSION, "nodes": [], "edges": [] })
 }
@@ -713,12 +1042,40 @@ impl AuthoringOutcome {
     }
 }
 
-/// Builds the initial message list: the compact system prompt plus the user's
-/// description (and the current document when editing).
+/// Context the workflow-authoring tool loop receives for one call. Loaded
+/// before the loop so tools answer org-scoped questions without touching the
+/// database inside the pure transport loop.
+#[derive(Debug, Clone, Default)]
+pub struct AuthoringContext {
+    pub capabilities: Value,
+    pub subject_kind: Option<String>,
+    pub trigger_event: Option<String>,
+    pub permissions: Vec<Permission>,
+    pub node_policy: Option<OrgNodePolicy>,
+}
+
+/// Builds the initial message list: the compact system prompt plus the
+/// product-owned skill overview and the user's description.
 pub fn build_messages(prompt: &str, base: Option<&Value>) -> Vec<LoopMessage> {
+    build_messages_with_context(prompt, base, &AuthoringContext::default())
+}
+
+pub fn build_messages_with_context(
+    prompt: &str,
+    base: Option<&Value>,
+    ctx: &AuthoringContext,
+) -> Vec<LoopMessage> {
+    let mut system = authoring_system_prompt();
+    system.push_str(&workflow_skills::prompt_overview());
+    if ctx.subject_kind.is_some() || ctx.trigger_event.is_some() {
+        system.push_str(&format!(
+            "\nCaller hints: subject_kind={:?}, trigger_event={:?}. Use tools to inspect templates, node help, capabilities, data fields and validate before answering.\n",
+            ctx.subject_kind, ctx.trigger_event
+        ));
+    }
     let mut messages = vec![LoopMessage {
         role: "system".to_string(),
-        content: authoring_system_prompt(),
+        content: system,
         tool_calls: None,
         tool_call_id: None,
     }];
@@ -750,8 +1107,28 @@ pub async fn run_authoring_loop(
     base: Option<&Value>,
     max_steps: usize,
 ) -> AuthoringOutcome {
-    let tools = vec![node_schema_tool()];
-    let mut messages = build_messages(prompt, base);
+    run_authoring_loop_with_context(
+        transport,
+        model,
+        prompt,
+        base,
+        max_steps,
+        &AuthoringContext::default(),
+    )
+    .await
+}
+
+pub async fn run_authoring_loop_with_context(
+    transport: &dyn ChatModelTransport,
+    model: &str,
+    prompt: &str,
+    base: Option<&Value>,
+    max_steps: usize,
+    ctx: &AuthoringContext,
+) -> AuthoringOutcome {
+    let mut tools = vec![node_schema_tool()];
+    tools.extend(workflow_skills::json_schema_tool_definitions());
+    let mut messages = build_messages_with_context(prompt, base, ctx);
     let mut steps = 0usize;
     let mut prompt_tokens = 0u32;
     let mut completion_tokens = 0u32;
@@ -797,15 +1174,22 @@ pub async fn run_authoring_loop(
             break;
         }
         for call in turn.tool_calls {
-            let (result, outcome) = handle_tool_call(&call);
+            let (result, outcome) = handle_tool_call(&call, ctx);
+            let argument = call
+                .arguments
+                .get("node_id")
+                .or_else(|| call.arguments.get("key"))
+                .or_else(|| call.arguments.get("topic"))
+                .or_else(|| call.arguments.get("query"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let raw = call.arguments.to_string();
+                    raw.chars().take(160).collect()
+                });
             tool_calls.push(AuthoringToolCall {
                 name: call.name.clone(),
-                argument: call
-                    .arguments
-                    .get("node_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                argument,
                 outcome: outcome.to_string(),
             });
             messages.push(LoopMessage {
@@ -844,22 +1228,174 @@ pub async fn run_authoring_loop(
     }
 }
 
-/// Dispatches one tool call. Only [`NODE_SCHEMA_TOOL`] is understood; anything
-/// else is answered typed (the model cannot invent a tool that does work).
-fn handle_tool_call(call: &ToolCallReq) -> (String, &'static str) {
-    if call.name == NODE_SCHEMA_TOOL {
-        let result = run_node_schema_tool(&call.arguments);
-        let outcome = if result.contains("\"found\":true") {
-            "ok"
-        } else {
-            "not_found"
-        };
-        (result, outcome)
-    } else {
-        (
+/// Dispatches one authoring tool call. Unknown tools are answered typed: the
+/// model cannot invent a tool that does work, and every tool here is a
+/// read-only/validate operation.
+fn handle_tool_call(call: &ToolCallReq, ctx: &AuthoringContext) -> (String, &'static str) {
+    let args = &call.arguments;
+    match call.name.as_str() {
+        NODE_SCHEMA_TOOL => {
+            let result = run_node_schema_tool(args);
+            let outcome = if result.contains("\"found\":true") {
+                "ok"
+            } else {
+                "not_found"
+            };
+            (result, outcome)
+        }
+        "search_nodes" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let family = args.get("family").and_then(Value::as_str);
+            let nodes: Vec<Value> = node_registry::agent_catalogue()
+                .into_iter()
+                .filter(|n| n.executable && family.is_none_or(|f| n.family.as_str() == f))
+                .filter(|n| {
+                    if query.is_empty() { return true; }
+                    let help = core_domain::node_help::help_for(n);
+                    let hay = format!("{} {} {} {}", n.id, n.label, help.summary, help.keywords.join(" ")).to_ascii_lowercase();
+                    query.split_whitespace().all(|w| hay.contains(w))
+                })
+                .take(25)
+                .map(|n| {
+                    let help = core_domain::node_help::help_for(n);
+                    json!({
+                        "id": n.id, "label": n.label, "family": n.family.as_str(),
+                        "summary": help.summary, "category": help.category,
+                        "repeatSafety": help.repeat_safety,
+                        "fields": help.fields.iter().map(|f| json!({"key": f.key, "label": f.label, "help": f.help})).collect::<Vec<_>>(),
+                        "setup": help.setup,
+                    })
+                })
+                .collect();
+            (json!({ "nodes": nodes }).to_string(), "ok")
+        }
+        "get_node_help" => {
+            let id = args.get("node_id").and_then(Value::as_str).unwrap_or("");
+            match node_registry::get(id) {
+                Some(node) if node.executable => {
+                    let help = core_domain::node_help::help_for(node);
+                    (
+                        json!({ "found": true, "id": node.id, "label": node.label, "help": help })
+                            .to_string(),
+                        "ok",
+                    )
+                }
+                _ => (
+                    json!({ "found": false, "error": format!("unknown executable node {id:?}") })
+                        .to_string(),
+                    "not_found",
+                ),
+            }
+        }
+        "list_workflow_templates" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let category = args.get("category").and_then(Value::as_str);
+            let mode = args.get("mode").and_then(Value::as_str);
+            let templates: Vec<Value> = workflow_templates::catalogue()
+                .into_iter()
+                .filter(|t| category.is_none_or(|c| t.category == c))
+                .filter(|t| mode.is_none_or(|m| t.execution_mode == m))
+                .filter(|t| {
+                    query.is_empty()
+                        || format!(
+                            "{} {} {} {}",
+                            t.key,
+                            t.name,
+                            t.description,
+                            t.tags.join(" ")
+                        )
+                        .to_ascii_lowercase()
+                        .contains(&query)
+                })
+                .map(|t| t.summary_json())
+                .collect();
+            (json!({ "templates": templates }).to_string(), "ok")
+        }
+        "get_workflow_template" => {
+            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+            match workflow_templates::get(key) {
+                Some(t) => (
+                    json!({ "found": true, "template": t.summary_json(), "document": t.document })
+                        .to_string(),
+                    "ok",
+                ),
+                None => (
+                    json!({ "found": false, "error": format!("unknown template {key:?}") })
+                        .to_string(),
+                    "not_found",
+                ),
+            }
+        }
+        "get_skill_topic" => {
+            let topic = args.get("topic").and_then(Value::as_str).unwrap_or("");
+            match workflow_skills::topic_json(topic) {
+                Some(t) => (json!({ "found": true, "topic": t }).to_string(), "ok"),
+                None => (json!({ "found": false, "error": format!("unknown skill topic {topic:?}"), "topics": workflow_skills::TOPICS.iter().map(|t| t.id).collect::<Vec<_>>() }).to_string(), "not_found"),
+            }
+        }
+        "list_workflow_examples" => {
+            let category = args.get("category").and_then(Value::as_str);
+            (workflow_skills::examples_json(category).to_string(), "ok")
+        }
+        "get_org_capabilities" => (
+            json!({ "capabilities": ctx.capabilities }).to_string(),
+            "ok",
+        ),
+        "describe_data_fields" => (
+            workflow_skills::data_fields_json(
+                ctx.subject_kind.as_deref(),
+                ctx.trigger_event.as_deref(),
+            )
+            .to_string(),
+            "ok",
+        ),
+        "preview_data_template" => {
+            let template = args.get("template").and_then(Value::as_str).unwrap_or("");
+            let fields = args.get("fields").cloned().unwrap_or_else(|| json!({}));
+            (
+                workflow_skills::preview_template_json(template, &fields).to_string(),
+                "ok",
+            )
+        }
+        "validate_workflow_draft" => {
+            let Some(doc_value) = args.get("document") else {
+                return (
+                    json!({ "valid": false, "error": "document is required" }).to_string(),
+                    "rejected",
+                );
+            };
+            let mut issues = validate_candidate(doc_value);
+            if issues.is_empty() {
+                if let (Some(policy), Ok(doc)) =
+                    (&ctx.node_policy, WorkflowDocument::parse(doc_value))
+                {
+                    if let Err(error) = doc.validate_authority(&ctx.permissions, policy) {
+                        issues.push(AuthoringIssue {
+                            code: "node_authority".to_string(),
+                            path: None,
+                            message: error.to_string(),
+                        });
+                    }
+                }
+            }
+            let valid = issues.is_empty();
+            (
+                json!({ "valid": valid, "issues": issues }).to_string(),
+                if valid { "ok" } else { "rejected" },
+            )
+        }
+        _ => (
             json!({ "error": format!("unknown tool {:?}", call.name) }).to_string(),
             "rejected",
-        )
+        ),
     }
 }
 
@@ -984,6 +1520,12 @@ pub struct AuthorWorkflowRequest {
     pub surface_key: String,
     /// The plain-English description of the workflow to author.
     pub prompt: String,
+    /// Optional caller hints: the subject the workflow should act on and the
+    /// trigger event the user picked. The draft is still validated alone.
+    #[serde(default)]
+    pub subject_kind: Option<String>,
+    #[serde(default)]
+    pub trigger_event: Option<String>,
     /// The current document, when editing an existing workflow. Validated
     /// first, so the returned diff is against a real document.
     #[schema(value_type = Object, nullable = true)]
@@ -1041,6 +1583,19 @@ pub struct AuthorWorkflowResponse {
     pub usage: AuthorUsage,
     pub model_info: AuthorModelInfo,
     pub catalogue: AuthorCatalogueInfo,
+    /// Human-readable draft explanation from the authoring answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+    /// Assumptions the draft makes; rendered in the review panel.
+    pub assumptions: Vec<String>,
+    /// Clarifying questions the model wants the person to answer.
+    pub clarification_questions: Vec<String>,
+    /// Setup requirements/capabilities found in the draft, with availability.
+    pub setup_requirements: Vec<Value>,
+    /// People/channel node types the draft uses, for review visibility.
+    pub people_channels: Vec<String>,
+    /// The product-owned skill pack version used for this draft.
+    pub skill_version: String,
     /// Set when the model transport failed; the caller reports this honestly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -1114,12 +1669,27 @@ pub async fn author(
         .map(|n| n as usize)
         .unwrap_or(MAX_AUTHORING_STEPS)
         .min(MAX_AUTHORING_STEPS);
-    let outcome = run_authoring_loop(
+    let policy =
+        crate::routes::workflow_documents::org_node_policy(&state, org_id, user_id).await?;
+    let mut ctx_tx = org_bound_tx(&state, org_id, user_id).await?;
+    let capabilities = serde_json::Value::Object(
+        crate::routes::workflow_templates::org_capability_map(&mut ctx_tx, org_id).await?,
+    );
+    ctx_tx.commit().await.map_err(ApiError::from)?;
+    let ctx = AuthoringContext {
+        capabilities: capabilities.clone(),
+        subject_kind: req.subject_kind.clone(),
+        trigger_event: req.trigger_event.clone(),
+        permissions: authed.principal.permissions.clone(),
+        node_policy: Some(policy),
+    };
+    let outcome = run_authoring_loop_with_context(
         transport.as_ref(),
         &call.model,
         &prompt,
         req.document.as_ref(),
         max_steps,
+        &ctx,
     )
     .await;
 
@@ -1156,6 +1726,12 @@ pub async fn author(
             digest: node_registry::catalogue_digest(),
             node_count: catalogue.len(),
         },
+        explanation: outcome.envelope.explanation.clone(),
+        assumptions: outcome.envelope.assumptions.clone(),
+        clarification_questions: outcome.envelope.clarification_questions.clone(),
+        setup_requirements: setup_requirements_for(outcome.document.as_ref(), &capabilities),
+        people_channels: people_channels_for(outcome.document.as_ref()),
+        skill_version: workflow_skills::SKILL_VERSION.to_string(),
         error: outcome.transport_error.clone(),
     };
     Ok(Json(response))

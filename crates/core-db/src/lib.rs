@@ -152,6 +152,7 @@ pub mod workflow_runs;
 pub mod workflow_schedules;
 pub mod workflow_subjects;
 pub mod workflow_tasks;
+pub mod workflow_templates;
 pub mod workspace;
 
 use sqlx::{

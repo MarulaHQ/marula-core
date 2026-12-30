@@ -73,7 +73,10 @@ export const SURFACE_SUBNAVS: SurfaceSubnavSet[] = [
     id: "automation-activity",
     label: "Automation activity",
     tabs: [
+      { label: "Workflows", href: "/automations" },
+      { label: "Templates & examples", href: "/automations/templates" },
       { label: "Runs", href: "/automations/runs" },
+      { label: "My tasks", href: "/automations/tasks" },
       // Deliveries are administered on the integrations page; the tab says so
       // rather than pretending the ledger lives under /automations.
       { label: "Webhook activity", href: "/settings/integrations" },

@@ -299,3 +299,204 @@ fn prompt_footprint_shows_the_on_demand_saving() {
     // The compact catalogue must be less than the inlined schemas alone.
     assert!(compact < inline);
 }
+
+#[test]
+fn authoring_tools_dispatch_read_and_validate_without_writing() {
+    let ctx = AuthoringContext {
+        capabilities: json!({ "email_transport": false, "ai_enabled": false }),
+        subject_kind: Some("ticket".into()),
+        trigger_event: Some("ticket.created".into()),
+        ..Default::default()
+    };
+    let call = |name: &str, arguments: Value| ToolCallReq {
+        id: "c".into(),
+        name: name.into(),
+        arguments,
+    };
+    let (result, outcome) =
+        handle_tool_call(&call("search_nodes", json!({"query": "human task"})), &ctx);
+    assert_eq!(outcome, "ok");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert!(parsed["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "human.task"));
+
+    let (result, outcome) = handle_tool_call(
+        &call("get_node_help", json!({"node_id": "human.task"})),
+        &ctx,
+    );
+    assert_eq!(outcome, "ok");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(parsed["help"]["category"], json!("people"));
+    assert!(parsed["help"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["key"] == "assignee"));
+
+    let (result, outcome) = handle_tool_call(&call("list_workflow_templates", json!({})), &ctx);
+    assert_eq!(outcome, "ok");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert!(!parsed["templates"].as_array().unwrap().is_empty());
+
+    let (result, outcome) = handle_tool_call(&call("get_org_capabilities", json!({})), &ctx);
+    assert_eq!(outcome, "ok");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(parsed["capabilities"]["email_transport"], json!(false));
+
+    let (result, outcome) = handle_tool_call(
+        &call(
+            "preview_data_template",
+            json!({"template": "Hi {client.name}", "fields": {"client.name": "Ada"}}),
+        ),
+        &ctx,
+    );
+    assert_eq!(outcome, "ok");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(parsed["rendered"], json!("Hi Ada"));
+
+    let bad = json!({ "version": "1", "nodes": [{ "id": "a", "node_type": "ticket.nope", "params": {} }], "edges": [] });
+    let (result, outcome) = handle_tool_call(
+        &call("validate_workflow_draft", json!({"document": bad})),
+        &ctx,
+    );
+    assert_eq!(outcome, "rejected");
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(parsed["valid"], json!(false));
+    assert!(!parsed["issues"].as_array().unwrap().is_empty());
+
+    let (_, outcome) = handle_tool_call(&call("save_workflow", json!({})), &ctx);
+    assert_eq!(outcome, "rejected", "unknown/write tools are refused");
+}
+
+#[test]
+fn authoring_prompt_includes_skill_overview_and_caller_hints() {
+    let ctx = AuthoringContext {
+        capabilities: json!({}),
+        subject_kind: Some("client".into()),
+        trigger_event: Some("client.created".into()),
+        ..Default::default()
+    };
+    let messages = build_messages_with_context("do it", None, &ctx);
+    let system = messages[0].content.as_str();
+    assert!(system.contains("AUTHORING SKILL"));
+    assert!(system.contains("subject_kind=Some(\"client\")"));
+    assert!(system.contains("Caller hints: subject_kind"));
+    assert!(system.contains("validate_workflow_draft"));
+}
+
+#[test]
+fn template_update_merge_keeps_local_edits_and_applies_template_changes() {
+    let base = json!({
+        "version": "1",
+        "loop_max_depth": 1,
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Base" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [{ "from": "note", "to": "stop" }]
+    });
+    let local = json!({
+        "version": "1",
+        "loop_max_depth": 1,
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Local edit" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [{ "from": "note", "to": "stop" }]
+    });
+    let latest = json!({
+        "version": "1",
+        "loop_max_depth": 1,
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Base" } },
+            { "id": "raise", "node_type": "ticket.setPriority", "params": { "priority": "p1" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [
+            { "from": "note", "to": "raise" },
+            { "from": "raise", "to": "stop" }
+        ]
+    });
+
+    let (merged, conflicts) = merge_template_update(&base, &local, &latest).expect("merge valid");
+    assert!(conflicts.is_empty(), "non-overlapping changes conflict");
+    let note = merged["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "note")
+        .unwrap();
+    assert_eq!(note["params"]["body"], json!("Local edit"));
+    assert!(merged["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "raise"));
+    assert_eq!(merged["edges"], latest["edges"]);
+}
+
+#[test]
+fn template_update_merge_is_conservative_on_conflicts_and_dangling_edges() {
+    let base = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Base" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [{ "from": "note", "to": "stop" }]
+    });
+    let local = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Local" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [{ "from": "note", "to": "stop" }]
+    });
+    let mut local_with_deletion = local.clone();
+    local_with_deletion["nodes"] = json!([
+        { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Local" } }
+    ]);
+    local_with_deletion["edges"] = json!([]);
+    let latest_with_extra = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Template" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} },
+            { "id": "extra", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [
+            { "from": "note", "to": "extra" },
+            { "from": "note", "to": "stop" }
+        ]
+    });
+
+    let (merged, conflicts) =
+        merge_template_update(&base, &local_with_deletion, &latest_with_extra)
+            .expect("merge valid");
+    let note = merged["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "note")
+        .unwrap();
+    assert_eq!(note["params"]["body"], json!("Local"));
+    assert!(conflicts.iter().any(|c| c == "nodes/note"));
+    // The locally deleted `stop` stays deleted and the template's untouched
+    // edge to it is dropped; the template's new `extra` node and edge arrive.
+    assert!(merged["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|n| n["id"] != "stop"));
+    assert_eq!(merged["edges"], json!([{ "from": "note", "to": "extra" }]));
+}

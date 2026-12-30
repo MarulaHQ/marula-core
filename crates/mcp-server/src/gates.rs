@@ -62,6 +62,11 @@ pub enum Gate {
 /// true are listed in [`TOOL_GATES`] and the namespace row holds the common
 /// case.
 pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
+    ("accounting", Gate::All(&["commercial:view"])),
+    (
+        "acquisition-costs",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("admin", Gate::All(&["admin:view"])),
     ("agent-proposals", Gate::All(&["admin:view"])),
     ("agent-skills", Gate::All(&["admin:view"])),
@@ -87,12 +92,14 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("client-loans", Gate::All(&["commercial:view"])),
     ("clients", Gate::All(&["clients:view"])),
     ("config-items", Gate::All(&["clients:view"])),
+    ("connector-connections", Gate::All(&["plugins:view"])),
     ("connectors", Gate::Session),
     (
         "contracts",
         Gate::All(&["commercial:view", "financial:read"]),
     ),
     ("credit-notes", Gate::All(&["commercial:view"])),
+    ("dashboards", Gate::All(&["reporting:view"])),
     ("day-pack", Gate::All(&["scheduling:view"])),
     ("dedupe", Gate::All(&["admin:view"])),
     (
@@ -114,6 +121,8 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("dispatch", Gate::All(&["scheduling:view"])),
     ("documents", Gate::All(&["documents:view"])),
     ("entity-dedupe", Gate::All(&["clients:view"])),
+    ("event-types", Gate::All(&["special:manage_plugins"])),
+    ("ewaste", Gate::All(&["commercial:view"])),
     ("fx", Gate::All(&["commercial:view"])),
     (
         "imports",
@@ -123,8 +132,10 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
         },
     ),
     ("invoice-candidates", Gate::All(&["financial:read"])),
+    ("inventory", Gate::All(&["commercial:view"])),
     ("invoices", Gate::All(&["commercial:view"])),
     ("kb", Gate::All(&["kb:view"])),
+    ("knowledge", Gate::All(&["kb:view"])),
     ("label-templates", Gate::Session),
     ("meeting-types", Gate::All(&["scheduling:view"])),
     ("notification-org-defaults", Gate::All(&["admin:view"])),
@@ -145,13 +156,20 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("pipeline", Gate::All(&["commercial:view"])),
     ("plugins", Gate::All(&["plugins:view"])),
     ("pm-schedules", Gate::All(&["tickets:view"])),
+    ("project-invoice-candidates", Gate::All(&["financial:read"])),
+    ("project-pods", Gate::All(&["projects:view"])),
     ("project-templates", Gate::All(&["projects:view"])),
     ("project-views", Gate::All(&["projects:view"])),
     ("projects", Gate::All(&["projects:view"])),
     ("provenance", Gate::All(&["special:view_audit_log"])),
     ("purchase-orders", Gate::All(&["commercial:view"])),
+    (
+        "purchase-receipts",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("quotes", Gate::All(&["commercial:view"])),
     ("rag", Gate::All(&["kb:view"])),
+    ("records", Gate::Session),
     // A snippet is composer material: staff read it, and its own writes are
     // admin-gated, so the read accepts either staff grant.
     ("reply-snippets", Gate::Any(&["tickets:view", "admin:view"])),
@@ -189,9 +207,15 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("tool-checkouts", Gate::All(&["commercial:view"])),
     ("tool-kits", Gate::All(&["commercial:view"])),
     ("tools", Gate::All(&["commercial:view"])),
+    (
+        "vendor-rentals",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("vendors", Gate::All(&["commercial:view"])),
     ("workflow-overrides", Gate::Session),
+    ("workflow-tasks", Gate::Session),
     ("workflows", Gate::All(&["admin:view"])),
+    ("workspace", Gate::Session),
 ];
 
 /// The tools whose handler enforces something other than their namespace's
@@ -199,6 +223,14 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
 /// narrower grant (portal administration), a self-scoped read with no
 /// permission check at all, or a branch the namespace row cannot express.
 pub const TOOL_GATES: &[(&str, Gate)] = &[
+    (
+        "accounting_package",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
+    (
+        "accounting_package_csv",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     (
         "billing_preview",
         Gate::All(&["commercial:view", "financial:read"]),
@@ -217,6 +249,7 @@ pub const TOOL_GATES: &[(&str, Gate)] = &[
     // The org's commercial facts: `authorize_org(.., View)` checks Admin:read,
     // not the membership read the `orgs` family row admits. Without this row a
     // key holding only org_usage:read would see a tool the handler refuses.
+    ("knowledge_get_totp_state", Gate::All(&["secrets:view"])),
     ("org_entitlement_get", Gate::All(&["admin:view"])),
     (
         "org_custom_domain_get",

@@ -106,6 +106,9 @@ export type PaletteAction = {
 export const ACTIONS: PaletteAction[] = [
   { id: "action-today", label: "Go to Today", hint: "Jump", href: "/today", icon: "today" },
   { id: "action-dispatch", label: "Go to Dispatch", hint: "Jump", href: "/dispatch", icon: "calendar" },
+  { id: "action-workflows", label: "Go to Workflows", hint: "Jump", href: "/automations", icon: "bolt" },
+  { id: "action-workflow-templates", label: "Go to Templates & examples", hint: "Jump", href: "/automations/templates", icon: "layers" },
+  { id: "action-workflow-tasks", label: "Go to My tasks", hint: "Jump", href: "/automations/tasks", icon: "inbox" },
   { id: "action-search", label: "Open the full search page", hint: "Search", href: "/search", icon: "search" },
 ];
 
