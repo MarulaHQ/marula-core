@@ -50,7 +50,8 @@ curl -sS -X POST "$MARULA_URL/api/v1/bi-connections" \
 ```
 
 `target_kind` is one of `metabase`, `superset`, `power_bi`, `generic_http` or
-`generic_csv`. The label is unique per organization and limited to 120
+`generic_csv`. Disabling the connection refuses its linked key on the dataset
+feed; deleting it revokes the key. The label is unique per organization and limited to 120
 characters. `config` accepts only the keys `base_url`, `workspace`, `project`,
 `sync_mode` and `notes`, each a string up to 500 characters. `base_url` must
 start with `http://` or `https://`. Any other key is rejected.
@@ -141,7 +142,7 @@ next page:
           Base,
           [
             RelativePath = "api/v1/analytics/datasets/profitability_daily/data",
-            Query = [limit = "500"] & (if cursor = null then {} else [cursor = cursor]),
+            Query = [limit = "500"] & (if cursor = null then [] else [cursor = cursor]),
             Headers = [#"x-api-key" = Key]
           ]
         )

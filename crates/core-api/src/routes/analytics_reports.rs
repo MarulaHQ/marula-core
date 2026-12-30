@@ -259,8 +259,8 @@ pub async fn utilization(
                             COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes
                                               WHEN $5::boolean IS FALSE THEN v.non_billable_minutes
                                               ELSE v.logged_minutes END), 0)::bigint AS logged_minutes,
-                            COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
-                            COALESCE(sum(CASE WHEN $5::boolean IS FALSE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
+                            COALESCE(sum(CASE WHEN $5::boolean IS NOT FALSE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
+                            COALESCE(sum(CASE WHEN $5::boolean IS NOT TRUE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
                             COALESCE(sum(v.entry_count), 0)::bigint AS entry_count
                      FROM ops.v1_utilisation_activity_daily v
                      WHERE v.day >= $1 AND v.day <= $2
@@ -348,8 +348,8 @@ pub async fn utilization(
                             COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes
                                               WHEN $5::boolean IS FALSE THEN v.non_billable_minutes
                                               ELSE v.logged_minutes END), 0)::bigint AS logged_minutes,
-                            COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
-                            COALESCE(sum(CASE WHEN $5::boolean IS FALSE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
+                            COALESCE(sum(CASE WHEN $5::boolean IS NOT FALSE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
+                            COALESCE(sum(CASE WHEN $5::boolean IS NOT TRUE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
                             COALESCE(sum(v.entry_count), 0)::bigint AS entry_count
                      FROM ops.v1_utilisation_activity_daily v
                      WHERE v.day >= $1 AND v.day <= $2
@@ -423,8 +423,8 @@ pub async fn utilization(
                           COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes
                                             WHEN $5::boolean IS FALSE THEN v.non_billable_minutes
                                             ELSE v.logged_minutes END), 0)::bigint AS logged_minutes,
-                          COALESCE(sum(CASE WHEN $5::boolean IS TRUE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
-                          COALESCE(sum(CASE WHEN $5::boolean IS FALSE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
+                          COALESCE(sum(CASE WHEN $5::boolean IS NOT FALSE THEN v.billable_minutes ELSE 0 END), 0)::bigint AS billable_minutes,
+                          COALESCE(sum(CASE WHEN $5::boolean IS NOT TRUE THEN v.non_billable_minutes ELSE 0 END), 0)::bigint AS non_billable_minutes,
                           COALESCE(sum(v.entry_count), 0)::bigint AS entry_count
                    FROM ops.v1_utilisation_activity_daily v
                    WHERE v.day >= $1 AND v.day <= $2
@@ -649,22 +649,21 @@ pub async fn mrr_variance(
     .await?;
 
     // Expected MRR per month: latest version per contract effective on or
-    // before month end, term check applied AFTER that selection (metric doc).
+    // before month end. Snapshot filters (client, contract type, currency)
+    // apply AFTER that selection so a superseded version of another type or
+    // currency can never be picked; the term check runs after selection too.
     let expected_rows = sqlx::query(
         r#"WITH months AS (
              SELECT generate_series($1::date, $2::date, interval '1 month')::date AS month
            ),
            latest AS (
              SELECT DISTINCT ON (m.month, cv.contract_id)
-                    m.month, cv.contract_id, cv.included, cv.fx_status,
-                    cv.base_mrr_amount_minor, cv.contract_effective_from, cv.contract_effective_until
+                    m.month, cv.contract_id, cv.client_id, cv.contract_type, cv.currency,
+                    cv.included, cv.fx_status, cv.base_mrr_amount_minor,
+                    cv.contract_effective_from, cv.contract_effective_until
              FROM months m
              JOIN ops.v1_contract_revenue_versions cv
                ON cv.version_effective_on <= (m.month + interval '1 month' - interval '1 day')::date
-             WHERE ($3::uuid IS NULL OR cv.client_id = $3)
-               AND ($4::text IS NULL OR cv.contract_type = $4)
-               AND ($5::text IS NULL OR cv.currency = $5)
-               AND (cardinality($6::uuid[]) = 0 OR cv.client_id IS NULL OR NOT (cv.client_id = ANY($6::uuid[])))
              ORDER BY m.month, cv.contract_id, cv.version_no DESC
            )
            SELECT month,
@@ -681,6 +680,10 @@ pub async fn mrr_variance(
                       AND fx_status = 'unconverted'
                   )::bigint AS unconverted_count
            FROM latest
+           WHERE ($3::uuid IS NULL OR client_id = $3)
+             AND ($4::text IS NULL OR contract_type = $4)
+             AND ($5::text IS NULL OR currency = $5)
+             AND (cardinality($6::uuid[]) = 0 OR client_id IS NULL OR NOT (client_id = ANY($6::uuid[])))
            GROUP BY month
            ORDER BY month"#,
     )
@@ -698,14 +701,21 @@ pub async fn mrr_variance(
                   COALESCE(sum(CASE WHEN rf.fx_status <> 'unconverted' THEN COALESCE(rf.base_amount_minor, 0) ELSE 0 END), 0)::bigint AS base_minor,
                   count(*) FILTER (WHERE rf.fx_status = 'unconverted')::bigint AS unconverted_count
            FROM ops.v1_profitability_revenue_facts rf
+           JOIN LATERAL (
+             SELECT cv.included, cv.contract_type
+             FROM ops.v1_contract_revenue_versions cv
+             WHERE cv.contract_id = rf.contract_id
+               AND cv.client_id = rf.client_id
+               AND cv.version_effective_on <= rf.occurred_on
+             ORDER BY cv.version_no DESC
+             LIMIT 1
+           ) cv ON TRUE
            WHERE rf.occurred_on >= $1
              AND rf.occurred_on < ($2::date + interval '1 month')
              AND rf.contract_id IS NOT NULL
-             AND EXISTS (
-               SELECT 1 FROM ops.v1_contract_revenue_versions cv
-               WHERE cv.contract_id = rf.contract_id AND cv.client_id = rf.client_id
-                 AND ($4::text IS NULL OR cv.contract_type = $4)
-             )
+             AND cv.included
+             AND cv.contract_type IN ('recurring', 'retainer', 'per_unit')
+             AND ($4::text IS NULL OR cv.contract_type = $4)
              AND ($3::uuid IS NULL OR rf.client_id = $3)
              AND ($5::text IS NULL OR rf.currency = $5)
              AND (cardinality($6::uuid[]) = 0 OR rf.client_id IS NULL OR NOT (rf.client_id = ANY($6::uuid[])))
@@ -726,15 +736,22 @@ pub async fn mrr_variance(
                   COALESCE(sum(CASE WHEN f.fx_status <> 'unconverted' THEN COALESCE(f.base_amount_minor, 0) ELSE 0 END), 0)::bigint AS base_minor,
                   count(*) FILTER (WHERE f.fx_status = 'unconverted')::bigint AS unconverted_count
            FROM ops.v1_invoice_payment_facts f
+           JOIN LATERAL (
+             SELECT cv.included, cv.contract_type
+             FROM ops.v1_contract_revenue_versions cv
+             WHERE cv.contract_id = f.contract_id
+               AND cv.client_id = f.client_id
+               AND cv.version_effective_on <= f.occurred_on
+             ORDER BY cv.version_no DESC
+             LIMIT 1
+           ) cv ON TRUE
            WHERE f.fact_kind = 'payment'
              AND f.occurred_on >= $1
              AND f.occurred_on < ($2::date + interval '1 month')
              AND f.contract_id IS NOT NULL
-             AND EXISTS (
-               SELECT 1 FROM ops.v1_contract_revenue_versions cv
-               WHERE cv.contract_id = f.contract_id AND cv.client_id = f.client_id
-                 AND ($4::text IS NULL OR cv.contract_type = $4)
-             )
+             AND cv.included
+             AND cv.contract_type IN ('recurring', 'retainer', 'per_unit')
+             AND ($4::text IS NULL OR cv.contract_type = $4)
              AND ($3::uuid IS NULL OR f.client_id = $3)
              AND ($5::text IS NULL OR f.currency = $5)
              AND (cardinality($6::uuid[]) = 0 OR f.client_id IS NULL OR NOT (f.client_id = ANY($6::uuid[])))
@@ -1201,7 +1218,9 @@ pub struct ProfitabilityFactRow {
     pub service_type: Option<String>,
     pub occurred_on: NaiveDate,
     pub currency: String,
-    pub original_amount_minor: i64,
+    /// Original-currency amount in minor units; null when the source amount is
+    /// unknown (uncosted labour with no resolvable cost rate).
+    pub original_amount_minor: Option<i64>,
     pub base_amount_minor: Option<i64>,
     pub fx_status: String,
     pub cost_status: Option<String>,
@@ -1697,9 +1716,25 @@ pub async fn churn_cohorts(
             cohort_size = cohort_size.max(size);
             let retained = states.values().filter(|s| s.active).count() as i64;
             let churned = states.values().filter(|s| s.churned_in_cell).count() as i64;
-            let revenue_retained: i64 = states.values().map(|s| s.base_mrr).sum();
-            let revenue_churned: i64 = states.values().map(|s| s.churn_lost).sum();
-            let unconverted: i64 = states.values().map(|s| s.unconverted).sum();
+            let revenue_retained: i64 = states
+                .values()
+                .filter(|s| s.active)
+                .map(|s| s.base_mrr)
+                .sum();
+            // Lifecycle churn does not end contracts, so a client inactive at
+            // cell end can still carry MRR. Count contract-movement losses plus
+            // that still-billed MRR as churned rather than retained.
+            let revenue_churned: i64 = states.values().map(|s| s.churn_lost).sum::<i64>()
+                + states
+                    .values()
+                    .filter(|s| !s.active)
+                    .map(|s| s.base_mrr)
+                    .sum::<i64>();
+            let unconverted: i64 = states
+                .values()
+                .filter(|s| s.active)
+                .map(|s| s.unconverted)
+                .sum();
             cells.push(CohortCell {
                 period_index: index,
                 period: *cell,
@@ -1725,8 +1760,16 @@ pub async fn churn_cohorts(
         .into_iter()
         .map(|(cell, states)| {
             let active = states.values().filter(|s| s.active).count() as i64;
-            let revenue: i64 = states.values().map(|s| s.base_mrr).sum();
-            let unconverted: i64 = states.values().map(|s| s.unconverted).sum();
+            let revenue: i64 = states
+                .values()
+                .filter(|s| s.active)
+                .map(|s| s.base_mrr)
+                .sum();
+            let unconverted: i64 = states
+                .values()
+                .filter(|s| s.active)
+                .map(|s| s.unconverted)
+                .sum();
             CohortPeriodSummary {
                 period: cell,
                 new_clients: period_new.get(&cell).copied().unwrap_or(0),
@@ -1867,12 +1910,16 @@ pub async fn utilization_entries(
                   te.client_id, te.client_name, te.ticket_id, te.ticket_number,
                   te.minutes, te.billable, te.work_type
            FROM ops.v1_time_entries te
+           LEFT JOIN ops.v1_profitability_cost_facts cf
+             ON cf.org_id = te.org_id
+            AND cf.fact_kind = 'labour'
+            AND cf.fact_id = te.id
            WHERE te.day_utc >= $1 AND te.day_utc <= $2
              AND ($3::uuid IS NULL OR te.user_id = $3)
-             AND ($4::uuid IS NULL OR te.client_id = $4)
+             AND ($4::uuid IS NULL OR COALESCE(cf.client_id, te.client_id) = $4)
              AND ($5::bool IS NULL OR te.billable = $5)
              AND ($6::text IS NULL OR COALESCE(NULLIF(btrim(te.work_type), ''), 'uncategorized') = $6)
-             AND (cardinality($7::uuid[]) = 0 OR te.client_id IS NULL OR NOT (te.client_id = ANY($7::uuid[])))
+             AND (cardinality($7::uuid[]) = 0 OR COALESCE(cf.client_id, te.client_id) IS NULL OR NOT (COALESCE(cf.client_id, te.client_id) = ANY($7::uuid[])))
            ORDER BY te.started_at DESC, te.id DESC
            LIMIT $8"#,
     )

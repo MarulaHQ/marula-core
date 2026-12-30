@@ -134,6 +134,44 @@ pub async fn get(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<Bi
     Ok(row_from(row))
 }
 
+/// Locks the connection row for the rest of the transaction, then returns the
+/// latest committed view of it. Credential rotation and deletion use this so
+/// concurrent mutations read the key id the previous writer installed instead
+/// of revoking a stale one and leaving the newer key live.
+pub async fn get_for_update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<BiConnectionRow> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM bi_connections WHERE org_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if locked.is_none() {
+        return Err(DbError::NotFound);
+    }
+    get(conn, org_id, id).await
+}
+
+/// True when this API key belongs to a BI connection that is disabled.
+pub async fn credential_disabled(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    key_id: Uuid,
+) -> DbResult<bool> {
+    let disabled: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM bi_connections WHERE org_id = $1 AND credential_key_id = $2 AND NOT enabled)",
+    )
+    .bind(org_id)
+    .bind(key_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(disabled)
+}
+
 pub async fn update(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -203,11 +241,15 @@ pub async fn set_credential(
     org_id: Uuid,
     id: Uuid,
     credential_key_id: Uuid,
+    credential_scopes: &[String],
 ) -> DbResult<BiConnectionRow> {
+    let scopes =
+        serde_json::to_value(credential_scopes).unwrap_or_else(|_| Value::Array(Vec::new()));
     let sql = format!(
         r#"WITH updated AS (
              UPDATE bi_connections
                 SET credential_key_id = $3,
+                    credential_scopes = $4,
                     updated_at = now()
               WHERE org_id = $1 AND id = $2
               RETURNING *
@@ -219,6 +261,7 @@ pub async fn set_credential(
         .bind(org_id)
         .bind(id)
         .bind(credential_key_id)
+        .bind(&scopes)
         .fetch_optional(conn)
         .await?
         .ok_or(DbError::NotFound)?;

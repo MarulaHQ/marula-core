@@ -32832,8 +32832,12 @@ export interface components {
             is_credit: boolean;
             /** Format: date */
             occurred_on: string;
-            /** Format: int64 */
-            original_amount_minor: number;
+            /**
+             * Format: int64
+             * @description Original-currency amount in minor units; null when the source amount is
+             *     unknown (uncosted labour with no resolvable cost rate).
+             */
+            original_amount_minor?: number | null;
             service_type?: string | null;
         };
         ProfitabilityFactsQuery: {

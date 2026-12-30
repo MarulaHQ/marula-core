@@ -7,9 +7,11 @@ import {
   availabilityWarningLabel,
   churnCohortQueryParams,
   cohortPeriodColumnLabel,
+  currencyExponent,
   dateRangeProblem,
   formatBucketLabel,
   formatCohortLabel,
+  formatMinorAmount,
   formatMinutes,
   formatMonthLabel,
   formatPercent,
@@ -190,6 +192,16 @@ describe("formatting helpers", () => {
     expect(formatMinutes(null)).toBe("—");
     expect(formatPercent(100)).toBe("100%");
     expect(formatPercent(null)).toBe("—");
+  });
+
+  it("scales minor-unit amounts by the currency exponent", () => {
+    expect(currencyExponent("USD")).toBe(2);
+    expect(currencyExponent("jpy")).toBe(0);
+    expect(currencyExponent("KWD")).toBe(3);
+    expect(formatMinorAmount(10_000, "JPY")).toContain("10,000");
+    expect(formatMinorAmount(10_000, "JPY")).not.toContain("100.00");
+    expect(formatMinorAmount(1_234, "KWD")).toContain("1.234");
+    expect(formatMinorAmount(null, "USD")).toBe("—");
   });
 
   it("maps movement and availability codes to readable labels", () => {

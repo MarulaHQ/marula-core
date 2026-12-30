@@ -43,12 +43,23 @@ non-financial datasets in the list and receives `403` for a financial dataset's
 schema or data. Dataset `gate` and `permissions` fields in the manifest state
 the gate each dataset requires.
 
-### Restricted clients
+### Personal scope and restricted clients
 
-For every dataset with a `client_id` column, the API excludes clients whose
-`restricted_to` list is non-empty and does not include the caller. Owners and
-admins see all clients. Every other interactive caller and every machine key
-gets the exclusion.
+Interactive non-managers also keep the report builder's personal row scope: a
+dataset whose view has a personal dimension (such as `user_id` or
+`assignee_id`) returns only the caller's own rows. Machine keys export the
+organization-wide dataset they are scoped for.
+
+The API excludes clients whose `restricted_to` list is non-empty and does not
+include the caller. Owners and admins see all clients. Every other interactive
+caller and every machine key gets the exclusion. The exclusion follows the
+effective client relationship: `sla_outcomes` resolves client through the
+ticket, and `time_entries` resolves a project-phase entry's client through the
+project even when the entry's own `client_id` is null. Genuinely clientless
+rows (internal time, tickets without a client) remain visible.
+
+A BI connection's linked key is refused with `403` while the connection is
+disabled. Rotating or deleting the connection revokes the old key.
 
 ## Endpoints
 

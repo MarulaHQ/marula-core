@@ -135,6 +135,27 @@ pub async fn require_auth(
         }
         let row = row.ok_or_else(|| ApiError::Unauthorized("invalid api key".into()))?;
 
+        // Enforce the scope-to-route boundary for operations with a published
+        // machine rule. A handler's permission check alone is not enough: an
+        // analytics scope grants Clients View internally, and the general
+        // `/api/clients` allowance must not turn that into contact access.
+        let canonical = if let Some(rest) = path.strip_prefix("/api/v1") {
+            format!("/api/v1{rest}")
+        } else if let Some(rest) = path.strip_prefix("/api") {
+            format!("/api/v1{rest}")
+        } else {
+            path.to_string()
+        };
+        // Service-account keys carry no `scopes` row: their authority is the
+        // account's grants, checked after this point.
+        if row.service_account_id.is_none()
+            && !crate::api_scopes::scopes_permit(&row.scopes, &canonical, request.method().as_str())
+        {
+            return Err(ApiError::Forbidden(
+                "api key scope does not allow this endpoint".into(),
+            ));
+        }
+
         // Throttled last-used stamp: at most one write per minute per key.
         if let Err(error) =
             core_db::webhooks::touch_api_key_last_used(&state.pool, row.id, 60).await

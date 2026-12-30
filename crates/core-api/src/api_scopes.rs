@@ -433,12 +433,22 @@ pub const RULES: &[MachineRule] = &[
     // scope published here would describe access the middleware refuses.
 ];
 
-/// Whether `path` is `prefix` itself or a child of it.
+/// Whether `path` is `prefix` itself or a child of it. A `{name}` segment in
+/// the published rule matches any one concrete request segment, so the same
+/// table serves documentation paths (`/api/v1/clients/{id}`) and the live
+/// middleware's request paths (`/api/v1/clients/<uuid>`).
 fn under(prefix: &str, path: &str) -> bool {
-    path == prefix
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
+    let mut path_segments = path.trim_start_matches('/').split('/');
+    for rule_segment in prefix.trim_start_matches('/').split('/') {
+        let Some(path_segment) = path_segments.next() else {
+            return false;
+        };
+        let is_placeholder = rule_segment.starts_with('{') && rule_segment.ends_with('}');
+        if !is_placeholder && rule_segment != path_segment {
+            return false;
+        }
+    }
+    true
 }
 
 /// The scopes that authorize a machine caller at this operation, if any.
@@ -455,6 +465,22 @@ pub fn scopes_for(path: &str, method: &str) -> Option<&'static [&'static str]> {
                 && (rule.methods.is_empty() || rule.methods.contains(&method.as_str()))
         })
         .map(|rule| rule.scopes)
+}
+
+/// Whether a key holding `scopes` may reach a concrete request path.
+///
+/// Operations with a published rule require one of the rule's scopes; a path
+/// with no rule keeps the middleware's existing allowance behavior. This is
+/// the scope-to-route boundary: a key carrying only an analytics scope cannot
+/// borrow the Clients View permission that scope grants internally to reach
+/// `/api/clients`, while a key that also holds `clients:read` keeps that access.
+pub fn scopes_permit(scopes: &[String], path: &str, method: &str) -> bool {
+    let Some(required) = scopes_for(path, method) else {
+        return true;
+    };
+    required
+        .iter()
+        .any(|scope| scopes.iter().any(|held| held == scope))
 }
 
 #[cfg(test)]
@@ -538,5 +564,37 @@ mod tests {
         );
         // And an operation no scope grants answers `None`, not an empty list.
         assert_eq!(scopes_for("/api/v1/agent-proposals", "get"), None);
+    }
+
+    #[test]
+    fn scopes_permit_matches_concrete_paths_and_preserves_other_scopes() {
+        let analytics = vec!["analytics:read".to_string()];
+        assert!(scopes_permit(
+            &analytics,
+            "/api/v1/analytics/datasets",
+            "GET"
+        ));
+        assert!(scopes_permit(
+            &analytics,
+            "/api/v1/analytics/datasets/profitability_daily/data",
+            "GET"
+        ));
+        assert!(!scopes_permit(&analytics, "/api/v1/clients", "GET"));
+        assert!(!scopes_permit(
+            &analytics,
+            "/api/v1/clients/abc/contacts",
+            "GET"
+        ));
+        let combined = vec!["analytics:read".to_string(), "clients:read".to_string()];
+        assert!(scopes_permit(&combined, "/api/v1/clients", "GET"));
+        let clients = vec!["clients:read".to_string()];
+        assert!(scopes_permit(
+            &clients,
+            "/api/v1/clients/abc/contacts",
+            "GET"
+        ));
+        assert!(!scopes_permit(&clients, "/api/v1/tickets", "GET"));
+        // A path with no published rule keeps the existing allowance behavior.
+        assert!(scopes_permit(&analytics, "/api/v1/me", "GET"));
     }
 }

@@ -404,7 +404,7 @@ export interface ProfitabilityFactRow {
   service_type: string | null;
   occurred_on: string;
   currency: string;
-  original_amount_minor: number;
+  original_amount_minor: number | null;
   base_amount_minor: number | null;
   fx_status: string;
   cost_status: string | null;
@@ -716,6 +716,35 @@ function isCurrencyCode(currency: string | null): currency is string {
   return currency !== null && /^[A-Za-z]{3}$/.test(currency);
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "JPY",
+  "KRW",
+  "VND",
+  "CLP",
+  "ISK",
+  "XOF",
+  "XAF",
+  "XPF",
+]);
+const THREE_DECIMAL_CURRENCIES = new Set([
+  "KWD",
+  "BHD",
+  "OMR",
+  "JOD",
+  "TND",
+  "LYD",
+  "IQD",
+]);
+
+/** ISO 4217 minor-unit exponent, mirroring `core_domain::money::CurrencyCode`. */
+export function currencyExponent(currency: string | null): number {
+  if (currency === null) return 2;
+  const code = currency.toUpperCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  return 2;
+}
+
 /** Formats a stored minor-unit amount in the org base currency (or a plain base value). */
 export function formatMinorAmount(
   minor: number | null | undefined,
@@ -725,11 +754,12 @@ export function formatMinorAmount(
   if (minor === null || minor === undefined || !Number.isFinite(minor)) return "—";
   if (isCurrencyCode(currency)) {
     try {
+      const exponent = currencyExponent(currency);
       return new Intl.NumberFormat(undefined, {
         style: "currency",
         currency: currency.toUpperCase(),
         ...(signed ? { signDisplay: "exceptZero" as const } : {}),
-      }).format(minor / 100);
+      }).format(minor / 10 ** exponent);
     } catch {
       // Invalid currency code: fall through to the plain base formatter.
     }

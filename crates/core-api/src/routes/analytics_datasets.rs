@@ -117,6 +117,32 @@ fn require_reporting_view(principal: &core_domain::entities::Principal) -> ApiRe
     )
 }
 
+/// A BI connection's linked API key is only usable while the connection is
+/// enabled. The key still authenticates in the middleware (so revocation stays
+/// a key concern); here the connection's own enabled switch refuses the feed.
+async fn require_enabled_bi_credential(
+    state: &AppState,
+    authed: &crate::auth::AuthedUser,
+) -> ApiResult<()> {
+    if !authed.via_api_key {
+        return Ok(());
+    }
+    let org_id = authed.principal.user.org_id;
+    let key_id = authed.principal.user.id;
+    let mut tx = state.reporting.begin().await.map_err(ApiError::from)?;
+    core_db::set_org(&mut tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
+    let disabled = core_db::bi_connections::credential_disabled(&mut tx, org_id, key_id)
+        .await
+        .map_err(ApiError::from)?;
+    tx.rollback().await.map_err(ApiError::from)?;
+    if disabled {
+        return Err(ApiError::Forbidden("BI connection is disabled".into()));
+    }
+    Ok(())
+}
+
 fn visible_dataset(view: ViewId, principal: &core_domain::entities::Principal) -> bool {
     gate_allowed_permissions(&principal.permissions, view)
 }
@@ -140,11 +166,12 @@ fn manifest_for(principal: &core_domain::entities::Principal) -> DatasetManifest
     responses((status = 200, body = DatasetManifest), (status = 403, description = "missing reporting view"))
 )]
 pub async fn list(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     extensions: Extensions,
 ) -> ApiResult<Json<DatasetManifest>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_reporting_view(&authed.principal)?;
+    require_enabled_bi_credential(&state, &authed).await?;
     Ok(Json(manifest_for(&authed.principal)))
 }
 
@@ -163,12 +190,13 @@ pub async fn list(
     )
 )]
 pub async fn schema(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     extensions: Extensions,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Dataset>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_reporting_view(&authed.principal)?;
+    require_enabled_bi_credential(&state, &authed).await?;
     let view = ViewId::parse(&slug).ok_or(ApiError::NotFound)?;
     require_view_gate(&authed.principal, view)?;
     let manifest = core_reports::dataset_manifest();
@@ -400,6 +428,29 @@ fn header_string(headers: &mut HeaderMap, name: &'static str, value: String) {
     }
 }
 
+/// Predicate excluding restricted clients for the dataset's effective client
+/// relationship. SLA outcomes carry no client column, so the ticket join
+/// resolves it; time entries resolve project-phase clients too (a project
+/// entry's own client_id is NULL while its client_name is the project client).
+fn client_exclusion_predicate(view: ViewId, bind_index: usize) -> Option<String> {
+    match view {
+        ViewId::SlaOutcomes => Some(format!(
+            r#"NOT EXISTS (SELECT 1 FROM ops.v1_tickets t WHERE t.org_id = d."org_id"
+               AND t.id = d."ticket_id" AND t.client_id = ANY(${bind_index}::uuid[]))"#
+        )),
+        ViewId::TimeEntries => Some(format!(
+            r#"((d."client_id" IS NOT NULL AND NOT (d."client_id" = ANY(${bind_index}::uuid[])))
+               OR (d."client_id" IS NULL AND NOT EXISTS (SELECT 1 FROM ops.v1_profitability_cost_facts cf
+                   WHERE cf.org_id = d."org_id" AND cf.fact_kind = 'labour' AND cf.fact_id = d."id"
+                     AND cf.client_id = ANY(${bind_index}::uuid[]))))"#
+        )),
+        _ if view.columns().iter().any(|c| c.name == "client_id") => Some(format!(
+            "((d.\"client_id\" IS NULL) OR NOT (d.\"client_id\" = ANY(${bind_index}::uuid[])))"
+        )),
+        _ => None,
+    }
+}
+
 /// GET /api/analytics/datasets/{view}/data — paged rows/export for one
 /// registered dataset.
 #[utoipa::path(
@@ -427,6 +478,7 @@ pub async fn data(
     require_reporting_view(&authed.principal)?;
     let view = ViewId::parse(&slug).ok_or(ApiError::NotFound)?;
     require_view_gate(&authed.principal, view)?;
+    require_enabled_bi_credential(&state, &authed).await?;
     let pk = view.primary_key();
     if pk.is_empty() {
         return Err(ApiError::Validation(format!(
@@ -493,12 +545,12 @@ pub async fn data(
             let n = filter_binds.len() + 1;
             match ty {
                 ValueType::Date => {
-                    where_parts.push(format!("(\"{col}\") >= ${n}::date"));
+                    where_parts.push(format!("(d.\"{col}\") >= ${n}::date"));
                     filter_binds.push(DbBind::Date(from));
                 }
                 ValueType::Timestamp => {
                     where_parts.push(format!(
-                        "(\"{col}\") >= (${n}::date::timestamp AT TIME ZONE 'UTC')"
+                        "(d.\"{col}\") >= (${n}::date::timestamp AT TIME ZONE 'UTC')"
                     ));
                     filter_binds.push(DbBind::Date(from));
                 }
@@ -513,12 +565,12 @@ pub async fn data(
             let n = filter_binds.len() + 1;
             match ty {
                 ValueType::Date => {
-                    where_parts.push(format!("(\"{col}\") <= ${n}::date"));
+                    where_parts.push(format!("(d.\"{col}\") <= ${n}::date"));
                     filter_binds.push(DbBind::Date(to));
                 }
                 ValueType::Timestamp => {
                     where_parts.push(format!(
-                        "(\"{col}\") < (((${n}::date) + 1)::timestamp AT TIME ZONE 'UTC')"
+                        "(d.\"{col}\") < (((${n}::date) + 1)::timestamp AT TIME ZONE 'UTC')"
                     ));
                     filter_binds.push(DbBind::Date(to));
                 }
@@ -556,19 +608,29 @@ pub async fn data(
             };
             let bind = bind_for_filter(col.value_type, &raw)?;
             let n = filter_binds.len() + 1;
-            where_parts.push(format!("(\"{name}\") = ${n}::{cast}"));
+            where_parts.push(format!("(d.\"{name}\") = ${n}::{cast}"));
             filter_binds.push(bind);
+        }
+    }
+
+    // Interactive non-managers keep the report builder's personal row scope:
+    // a view with a personal dimension is narrowed to the caller's own rows.
+    // Machine exports stay org-wide (they are authorized as a service key).
+    if !authed.via_api_key && !authed.principal.is_owner_or_admin() {
+        if let Some(dim) = view.personal_dim() {
+            let n = filter_binds.len() + 1;
+            where_parts.push(format!("(d.\"{dim}\" = ${n}::uuid)"));
+            filter_binds.push(DbBind::Uuid(authed.principal.user.id));
         }
     }
 
     let excluded =
         restricted_client_ids(&state, org_id_for_view(&view, &authed), &authed.principal).await?;
-    if view.columns().iter().any(|c| c.name == "client_id") && !excluded.is_empty() {
-        let n = filter_binds.len() + 1;
-        where_parts.push(format!(
-            "((\"client_id\" IS NULL) OR NOT (\"client_id\" = ANY(${n}::uuid[])))"
-        ));
-        filter_binds.push(DbBind::UuidList(excluded));
+    if !excluded.is_empty() {
+        if let Some(predicate) = client_exclusion_predicate(view, filter_binds.len() + 1) {
+            where_parts.push(predicate);
+            filter_binds.push(DbBind::UuidList(excluded));
+        }
     }
 
     let filter_binds_len = filter_binds.len();
@@ -586,8 +648,8 @@ pub async fn data(
         let sentinel = pk_sentinel_literal(col.value_type).ok_or_else(|| {
             ApiError::Validation("dataset primary key type cannot be cursor-encoded".into())
         })?;
-        order_parts.push(format!("(\"{name}\" IS NULL) ASC"));
-        order_parts.push(format!("COALESCE(\"{name}\", {sentinel}) ASC"));
+        order_parts.push(format!("(d.\"{name}\" IS NULL) ASC"));
+        order_parts.push(format!("COALESCE(d.\"{name}\", {sentinel}) ASC"));
     }
     let order_by = order_parts.join(", ");
 
@@ -611,8 +673,8 @@ pub async fn data(
                     "dataset primary key type cannot be cursor-encoded".into(),
                 ));
             };
-            lhs.push(format!("(\"{name}\" IS NULL)"));
-            lhs.push(format!("COALESCE(\"{name}\", {sentinel})"));
+            lhs.push(format!("(d.\"{name}\" IS NULL)"));
+            lhs.push(format!("COALESCE(d.\"{name}\", {sentinel})"));
             let (is_null, bind) = match &values[i] {
                 Value::Null => (
                     true,
@@ -659,7 +721,7 @@ pub async fn data(
         .map_err(ApiError::from)?;
 
     let count_sql = format!(
-        "SELECT count(*)::bigint AS total_rows FROM {} {filter_where}",
+        "SELECT count(*)::bigint AS total_rows FROM {} d {filter_where}",
         view.qualified_name()
     );
     let total_rows: i64 = fetch_rows(&mut tx, &count_sql, &filter_binds[..filter_binds_len])
@@ -673,15 +735,15 @@ pub async fn data(
         .iter()
         .map(|c| {
             if c.value_type == ValueType::Numeric {
-                format!("\"{}\"::text AS \"{}\"", c.name, c.name)
+                format!("d.\"{}\"::text AS \"{}\"", c.name, c.name)
             } else {
-                format!("\"{}\"", c.name)
+                format!("d.\"{}\"", c.name)
             }
         })
         .collect::<Vec<_>>()
         .join(", ");
     let data_sql = format!(
-        "SELECT {select_list} FROM {} {where_with_cursor} ORDER BY {order_by} LIMIT ${}",
+        "SELECT {select_list} FROM {} d {where_with_cursor} ORDER BY {order_by} LIMIT ${}",
         view.qualified_name(),
         filter_binds.len() + 1
     );

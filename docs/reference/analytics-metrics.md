@@ -309,16 +309,22 @@ The response carries `coverage_starts_on`, monthly `rows`, `summary` and
   `fx_status` is `unconverted`. The term check is applied after selecting the
   latest version, so an older version cannot replace a superseded term.
 - **Actual recurring revenue** comes from `ops.v1_profitability_revenue_facts`
-  rows with `occurred_on` in the month and a non-null `contract_id`, whose
-  contract has a matching `ops.v1_contract_revenue_versions` row for the same
-  contract and client (and the requested `contract_type` when given). It
-  includes invoices positive and credit notes negative, sums converted/base
-  amounts and counts unconverted rows. It is invoiced revenue for contracts
-  with recurring-revenue history, net of credits, not cash.
+  rows with `occurred_on` in the month and a non-null `contract_id`. For each
+  fact the query selects the latest `ops.v1_contract_revenue_versions` row for
+  the same contract and client with `version_effective_on <= occurred_on`
+  (`version_no DESC`); the fact counts only when that version is `included`
+  and has an MRR contract type (`recurring`, `retainer` or `per_unit`), and
+  matches the requested `contract_type` when given. Invoices issued after a
+  contract changes to a non-recurring type, or before it changes to a
+  recurring type, therefore do not count. It includes invoices positive and
+  credit notes negative, sums converted/base amounts and counts unconverted
+  rows. It is invoiced revenue for contracts in force as recurring at the fact
+  date, net of credits, not cash.
 - **Collected** comes from `ops.v1_invoice_payment_facts` with
-  `fact_kind = 'payment'`, an `occurred_on` in the month, a non-null
-  `contract_id` and the same contract-revenue-version existence check. It sums
-  converted/base payment amounts and counts unconverted rows.
+  `fact_kind = 'payment'`, an `occurred_on` in the month and a non-null
+  `contract_id`; it applies the same latest-version-on-the-fact-date rule
+  (`included` and an MRR contract type). It sums converted/base payment
+  amounts and counts unconverted rows.
 - **Movements** come from `ops.v1_contract_revenue_movements`: rows with
   `NOT is_opening` and `version_effective_on` in the month, grouped by
   `movement`. `base_minor` sums `delta_base_mrr_amount_minor` (NULL deltas
@@ -428,17 +434,21 @@ Restricted clients are excluded.
   `retained_clients` counts active clients, `churned_clients` counts clients
   with `churned_in_cell`, `retention_pct = retained_clients / size * 100`
   rounded to two decimals (null when `size = 0`).
-  `revenue_retained_base_minor` sums the clients' latest `base_mrr` in the
-  cell. `revenue_churned_base_minor` sums their `churn_lost`.
-  `unconverted_revenue_count` sums their unconverted counts.
+  `revenue_retained_base_minor` sums the latest `base_mrr` of the **active**
+  clients in the cell, and `unconverted_revenue_count` sums those active
+  clients' unconverted counts. `revenue_churned_base_minor` sums the clients'
+  `churn_lost` contract-movement losses plus the remaining `base_mrr` of
+  clients inactive at cell end (lifecycle churn does not end their contracts,
+  so that still-billed MRR is churned rather than retained).
   `cohort_size` is the largest cell size seen for that cohort in the returned
   window, so a `from` that cuts off the first cell reports the largest
   observed size rather than the original cohort size.
 - **`periods`:** one row per cell across all cohorts. `new_clients` counts
   `is_new_in_month` rows in the cell months. `churned_clients` counts distinct
   clients with `churned_in_month` in the cell. `active_clients`,
-  `revenue_base_minor` and `unconverted_revenue_count` come from each client's
-  latest month in the cell.
+  `revenue_base_minor` and `unconverted_revenue_count` come from each active
+  client's latest month in the cell (inactive clients do not contribute
+  retained revenue).
 - **`summary`:** `clients` is distinct clients in the returned rows.
   `new_clients` totals all new-client rows. `churned_clients` sums the
   distinct churned clients per period (a client churned in two periods is

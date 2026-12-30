@@ -21,13 +21,21 @@ pub fn first_of_month(date: NaiveDate) -> NaiveDate {
     NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap_or(date)
 }
 
+/// Shifts a first-of-month date by `delta` months, keeping day 1. Returns
+/// `None` when the shifted month is outside `NaiveDate`'s representable
+/// calendar (callers that walk a month range must not silently stall).
+#[must_use]
+pub fn checked_shift_month(month: NaiveDate, delta: i32) -> Option<NaiveDate> {
+    let zero = i64::from(month.year()) * 12 + i64::from(month.month() - 1) + i64::from(delta);
+    let year = i32::try_from(zero.div_euclid(12)).ok()?;
+    let month_no = u32::try_from(zero.rem_euclid(12) + 1).ok()?;
+    NaiveDate::from_ymd_opt(year, month_no, 1)
+}
+
 /// Shifts a first-of-month date by `delta` months, keeping day 1.
 #[must_use]
 pub fn shift_month(month: NaiveDate, delta: i32) -> NaiveDate {
-    let zero = i64::from(month.year()) * 12 + i64::from(month.month() - 1) + i64::from(delta);
-    let year = i32::try_from(zero.div_euclid(12)).unwrap_or(1970);
-    let month_no = u32::try_from(zero.rem_euclid(12) + 1).unwrap_or(1);
-    NaiveDate::from_ymd_opt(year, month_no, 1).unwrap_or(month)
+    checked_shift_month(month, delta).unwrap_or(month)
 }
 
 /// Last day of the month starting at `month`.
@@ -72,6 +80,11 @@ pub fn resolve_month_range(
     if span > MAX_MONTH_SPAN {
         return Err(ApiError::Validation(format!(
             "window spans {span} months; maximum is {MAX_MONTH_SPAN}"
+        )));
+    }
+    if checked_shift_month(end, 1).is_none() {
+        return Err(ApiError::Validation(format!(
+            "to month {end} has no representable successor"
         )));
     }
     Ok((start, end))
@@ -127,4 +140,16 @@ pub fn pct(numerator: i64, denominator: i64) -> Option<f64> {
 #[must_use]
 pub fn month_bucket(date: NaiveDate) -> NaiveDate {
     first_of_month(date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_month_range_rejects_an_end_month_without_a_successor() {
+        let err = resolve_month_range(Some(NaiveDate::MAX), Some(NaiveDate::MAX), Utc::now())
+            .expect_err("max representable month must not loop");
+        assert!(err.to_string().contains("representable successor"), "{err}");
+    }
 }

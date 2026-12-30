@@ -1179,6 +1179,37 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
         send_x_api_key(&app, Method::GET, "/api/v1/analytics/datasets", &new_key).await;
     assert_eq!(new_key_works.status(), 200, "rotated key works");
 
+    // The analytics scope grants Clients View internally for dataset gates,
+    // but the machine scope boundary keeps it away from `/api/clients`.
+    let clients_denied = send_x_api_key(&app, Method::GET, "/api/v1/clients", &new_key).await;
+    assert_eq!(
+        clients_denied.status(),
+        403,
+        "analytics-only key cannot read clients"
+    );
+    let combined = send(
+        &app,
+        Method::POST,
+        "/api/v1/api-keys",
+        Some(&owner),
+        Some(json!({
+            "name": "Analytics plus clients",
+            "scopes": ["analytics:read", "clients:read"]
+        })),
+    )
+    .await;
+    assert_eq!(combined.status(), 201, "combined-scope key created");
+    let combined_key = body_json(combined).await["raw_key"]
+        .as_str()
+        .expect("combined raw key")
+        .to_string();
+    let clients_allowed = send_x_api_key(&app, Method::GET, "/api/v1/clients", &combined_key).await;
+    assert_eq!(
+        clients_allowed.status(),
+        200,
+        "a key that separately holds clients:read keeps client access"
+    );
+
     // A financial connection mints the additional scope and can read financial data.
     let financial_created = send(
         &app,
@@ -1225,6 +1256,63 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
     .await;
     assert_eq!(financial_read.status(), 200, "financial dataset read");
 
+    // Rotating a financial connection down to non-financial persists the new
+    // scope list, and a later rotation without an override keeps it narrowed.
+    let narrowed = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/bi-connections/{}/credential",
+            financial_body["id"]
+                .as_str()
+                .expect("financial connection id")
+        ),
+        Some(&owner),
+        Some(json!({ "include_financial": false })),
+    )
+    .await;
+    assert_eq!(narrowed.status(), 200, "narrow financial credential");
+    let narrowed_body = body_json(narrowed).await;
+    assert_eq!(
+        narrowed_body["credential_scopes"],
+        json!(["analytics:read"])
+    );
+    let narrowed_key = narrowed_body["raw_key"]
+        .as_str()
+        .expect("narrowed raw key")
+        .to_string();
+    let financial_denied_again = send_x_api_key(
+        &app,
+        Method::GET,
+        "/api/v1/analytics/datasets/profitability_daily/data",
+        &narrowed_key,
+    )
+    .await;
+    assert_eq!(
+        financial_denied_again.status(),
+        403,
+        "narrowed rotation loses financial scope"
+    );
+    let rotated_again = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/bi-connections/{}/credential",
+            financial_body["id"]
+                .as_str()
+                .expect("financial connection id")
+        ),
+        Some(&owner),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(rotated_again.status(), 200, "rotate without override");
+    assert_eq!(
+        body_json(rotated_again).await["credential_scopes"],
+        json!(["analytics:read"]),
+        "later rotation keeps the persisted narrowed scopes"
+    );
+
     // Update and delete: delete revokes the credential too.
     let patched = send(
         &app,
@@ -1238,6 +1326,13 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
     let patched_body = body_json(patched).await;
     assert_eq!(patched_body["enabled"], json!(false));
     assert_eq!(patched_body["label"], json!("Metabase paused"));
+    let disabled_key =
+        send_x_api_key(&app, Method::GET, "/api/v1/analytics/datasets", &new_key).await;
+    assert_eq!(
+        disabled_key.status(),
+        403,
+        "disabled connection's credential is refused"
+    );
     let deleted = send(
         &app,
         Method::DELETE,
@@ -1254,4 +1349,304 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
         401,
         "deleted connection key revoked"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_bi_credential_rotations_leave_only_the_final_key_active() {
+    let (state, app) = test_state().await;
+    let slug = format!("bi-race-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "BI Race", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let org_id = me_org_id(&app, &owner).await;
+    let label = "Concurrent rotation";
+    let created = send(
+        &app,
+        Method::POST,
+        "/api/v1/bi-connections",
+        Some(&owner),
+        Some(json!({
+            "label": label,
+            "target_kind": "metabase",
+            "config": {},
+            "enabled": true,
+            "include_financial": false
+        })),
+    )
+    .await;
+    assert_eq!(created.status(), 201, "create connection");
+    let conn_id = body_json(created).await["id"]
+        .as_str()
+        .expect("connection id")
+        .to_string();
+    let path = format!("/api/v1/bi-connections/{conn_id}/credential");
+    let (app_a, app_b) = (app.clone(), app.clone());
+    let (owner_a, owner_b) = (owner.clone(), owner.clone());
+    let (path_a, path_b) = (path.clone(), path.clone());
+    let (first, second) = tokio::join!(
+        send(
+            &app_a,
+            Method::POST,
+            &path_a,
+            Some(&owner_a),
+            Some(json!({}))
+        ),
+        send(
+            &app_b,
+            Method::POST,
+            &path_b,
+            Some(&owner_b),
+            Some(json!({}))
+        )
+    );
+    assert_eq!(first.status(), 200, "first concurrent rotation");
+    assert_eq!(second.status(), 200, "second concurrent rotation");
+    let key_a = body_json(first).await["raw_key"]
+        .as_str()
+        .expect("first raw key")
+        .to_string();
+    let key_b = body_json(second).await["raw_key"]
+        .as_str()
+        .expect("second raw key")
+        .to_string();
+
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM api_keys WHERE org_id = $1 AND name = $2 AND revoked_at IS NULL",
+    )
+    .bind(org_id)
+    .bind(format!("BI: {label}"))
+    .fetch_one(&state.pool)
+    .await
+    .expect("count active keys");
+    assert_eq!(active, 1, "only the final rotated key may stay active");
+
+    let a = send_x_api_key(&app, Method::GET, "/api/v1/analytics/datasets", &key_a).await;
+    let b = send_x_api_key(&app, Method::GET, "/api/v1/analytics/datasets", &key_b).await;
+    let working = (a.status() == 200) as i64 + (b.status() == 200) as i64;
+    assert_eq!(working, 1, "exactly one returned key is usable");
+}
+
+#[tokio::test]
+async fn each_named_bi_recipe_walks_manifest_pages_and_csv_export() {
+    let (state, app) = test_state().await;
+    let slug = format!("bi-recipe-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "BI Recipes", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let org_id = me_org_id(&app, &owner).await;
+    // A second user gives the capacity mart at least two rows to page over.
+    let _ = token_for_role(
+        &state,
+        &app,
+        org_id,
+        &format!("recipe-user-{}@bi.test", Uuid::now_v7().simple()),
+        "read_only",
+        None,
+    )
+    .await;
+
+    for target_kind in ["metabase", "superset", "power_bi"] {
+        let created = send(
+            &app,
+            Method::POST,
+            "/api/v1/bi-connections",
+            Some(&owner),
+            Some(json!({
+                "label": format!("Recipe {target_kind}"),
+                "target_kind": target_kind,
+                "config": {},
+                "enabled": true,
+                "include_financial": false
+            })),
+        )
+        .await;
+        assert_eq!(created.status(), 201, "{target_kind} connection");
+        let raw_key = body_json(created).await["raw_key"]
+            .as_str()
+            .expect("raw key")
+            .to_string();
+
+        let manifest =
+            send_x_api_key(&app, Method::GET, "/api/v1/analytics/datasets", &raw_key).await;
+        assert_eq!(manifest.status(), 200, "{target_kind} manifest");
+        let manifest_body = body_json(manifest).await;
+        assert_eq!(manifest_body["manifest_version"], json!("1"));
+        assert!(manifest_body["datasets"]
+            .as_array()
+            .expect("datasets")
+            .iter()
+            .any(|d| d["slug"] == "utilisation_capacity_daily"));
+
+        let schema = send_x_api_key(
+            &app,
+            Method::GET,
+            "/api/v1/analytics/datasets/utilisation_capacity_daily",
+            &raw_key,
+        )
+        .await;
+        assert_eq!(schema.status(), 200, "{target_kind} schema");
+        assert_eq!(
+            body_json(schema).await["slug"],
+            json!("utilisation_capacity_daily")
+        );
+
+        let page1 = send_x_api_key(
+            &app,
+            Method::GET,
+            "/api/v1/analytics/datasets/utilisation_capacity_daily/data?limit=1",
+            &raw_key,
+        )
+        .await;
+        assert_eq!(page1.status(), 200, "{target_kind} page 1");
+        let page1_body = body_json(page1).await;
+        assert_eq!(page1_body["row_count"], json!(1));
+        let cursor = page1_body["next_cursor"]
+            .as_str()
+            .expect("next cursor")
+            .to_string();
+        let page2 = send_x_api_key(
+            &app,
+            Method::GET,
+            &format!(
+                "/api/v1/analytics/datasets/utilisation_capacity_daily/data?limit=1&cursor={cursor}"
+            ),
+            &raw_key,
+        )
+        .await;
+        assert_eq!(page2.status(), 200, "{target_kind} page 2");
+        let page2_body = body_json(page2).await;
+        assert_eq!(page2_body["row_count"], json!(1));
+        assert_ne!(page1_body["page_sha256"], page2_body["page_sha256"]);
+
+        let csv = send_x_api_key(
+            &app,
+            Method::GET,
+            "/api/v1/analytics/datasets/utilisation_capacity_daily/data?format=csv&limit=5",
+            &raw_key,
+        )
+        .await;
+        assert_eq!(csv.status(), 200, "{target_kind} csv export");
+        assert_eq!(
+            csv.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/csv; charset=utf-8")
+        );
+        assert!(csv.headers().get("x-row-count").is_some());
+    }
+}
+
+#[tokio::test]
+async fn analytics_marts_save_and_pin_through_definition_and_dashboard_cards() {
+    let (_state, app) = test_state().await;
+    let slug = format!("marts-save-pin-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Marts Save Pin", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+
+    let specs = [
+        (
+            "Utilization trend",
+            json!({
+                "view": "utilisation_activity_daily",
+                "filters": [],
+                "group_by": ["day"],
+                "measures": [{"agg": "sum", "column": "logged_minutes"}],
+                "viz": "line"
+            }),
+        ),
+        (
+            "MRR movements",
+            json!({
+                "view": "contract_revenue_movements",
+                "filters": [],
+                "group_by": ["movement"],
+                "measures": [{"agg": "sum", "column": "delta_base_mrr_amount_minor"}],
+                "viz": "bar"
+            }),
+        ),
+        (
+            "Profitability by client",
+            json!({
+                "view": "profitability_daily",
+                "filters": [],
+                "group_by": ["client_id"],
+                "measures": [{"agg": "sum", "column": "revenue_base_minor"}],
+                "viz": "bar"
+            }),
+        ),
+        (
+            "Client cohort months",
+            json!({
+                "view": "client_cohort_facts",
+                "filters": [],
+                "group_by": ["month"],
+                "measures": [{"agg": "count"}],
+                "viz": "table"
+            }),
+        ),
+    ];
+    let mut widget_ids = Vec::new();
+    for (name, spec) in specs {
+        let created = send(
+            &app,
+            Method::POST,
+            "/api/v1/report-definitions",
+            Some(&owner),
+            Some(json!({
+                "name": name,
+                "spec": spec,
+                "card": { "window_days": 30 },
+                "scope": "org",
+                "idempotency_key": Uuid::now_v7().to_string()
+            })),
+        )
+        .await;
+        assert_eq!(created.status(), 200, "save {name}");
+        let id = body_json(created).await["id"]
+            .as_str()
+            .expect("definition id")
+            .to_string();
+        widget_ids.push(format!("definition:{id}"));
+    }
+
+    let arrangement = json!({
+        "version": 2,
+        "widgets": widget_ids
+            .iter()
+            .map(|id| json!({ "id": id, "size": { "span": "half", "height": "regular" } }))
+            .collect::<Vec<_>>()
+    });
+    let put = send(
+        &app,
+        Method::PUT,
+        "/api/settings/user",
+        Some(&owner),
+        Some(json!({
+            "key": "dashboards.widgets",
+            "value": arrangement.to_string()
+        })),
+    )
+    .await;
+    assert_eq!(put.status(), 200, "pin saved reports");
+
+    let snapshot = send(
+        &app,
+        Method::GET,
+        "/api/dashboards/me/snapshot",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(snapshot.status(), 200, "pinned dashboard snapshot");
+    let body = body_json(snapshot).await;
+    for widget_id in &widget_ids {
+        assert!(
+            body["widgets"][widget_id]["rows"].is_array(),
+            "pinned card {widget_id} runs through the dashboard contract: {body}"
+        );
+    }
 }

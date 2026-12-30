@@ -516,7 +516,9 @@ pub async fn rotate_credential(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let before = core_db::bi_connections::get(&mut tx.tx, org_id, id).await?;
+    // Lock before reading the credential id so a concurrent rotation or delete
+    // serializes on this connection row and cannot revoke a stale key.
+    let before = core_db::bi_connections::get_for_update(&mut tx.tx, org_id, id).await?;
     let scopes = match body.as_ref().and_then(|b| b.include_financial) {
         Some(include) => scopes_for(include),
         None if before.credential_scopes.is_empty() => scopes_for(false),
@@ -544,7 +546,8 @@ pub async fn rotate_credential(
             }
         }
     }
-    let row = core_db::bi_connections::set_credential(&mut tx.tx, org_id, id, key_id).await?;
+    let row =
+        core_db::bi_connections::set_credential(&mut tx.tx, org_id, id, key_id, &scopes).await?;
     audit(
         &mut tx.tx,
         org_id,
@@ -588,7 +591,7 @@ pub async fn remove(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let before = core_db::bi_connections::get(&mut tx.tx, org_id, id).await?;
+    let before = core_db::bi_connections::get_for_update(&mut tx.tx, org_id, id).await?;
     core_db::bi_connections::delete(&mut tx.tx, org_id, id).await?;
     if let Some(key_id) = before.credential_key_id {
         match core_db::webhooks::revoke_api_key(&mut *tx.tx, org_id, key_id).await {
