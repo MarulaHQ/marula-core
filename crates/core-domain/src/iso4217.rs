@@ -1,7 +1,8 @@
 //! ISO 4217 currency table.
 //!
 //! Pinned edition: ISO 4217:2015, List One (current currency codes) as
-//! published through the 2025 amendments (including XCG); pinned 2026-12-30. The table is
+//! published through the 2025 amendments (including XCG), plus ZWL retained
+//! for historical documents; pinned 2026-12-30. The table is
 //! **manually checked in** as source. There is no build script, parser, or
 //! network access behind it. To update, edit the sorted entries below and bump
 //! the pinned date in this header.
@@ -254,6 +255,9 @@ pub static ISO_4217: &[IsoCurrency] = &[
     std_("ZAR", "710", 2),
     std_("ZMW", "967", 2),
     std_("ZWG", "924", 2),
+    // Withdrawn from the active list in 2024 but kept so historical ZWL
+    // documents remain readable and correctable without conversion.
+    std_("ZWL", "932", 2),
 ];
 
 /// Looks up an uppercase ISO 4217 code by binary search.

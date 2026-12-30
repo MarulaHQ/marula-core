@@ -686,12 +686,32 @@ pub struct IssueInvoiceFx<'a> {
     pub line_bases: &'a [(Uuid, i64)],
 }
 
+/// Locks the invoice row for the issue transaction so the caller reads a
+/// stable header and line set until commit. A missing invoice is left for
+/// `get_invoice` to map to its normal visibility answer.
+pub async fn lock_invoice_for_issue(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<()> {
+    let _: Option<Uuid> = sqlx::query_scalar!(
+        r#"SELECT id FROM invoices WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Issues a DRAFT invoice in one transaction-shaped connection path: the
 /// lines' FX snapshot columns are written FIRST (while the parent is still
 /// `draft`, as the 0282 trigger requires), then the header flips to
 /// `issued` with its own snapshot and the issue/due dates. `None` means the
 /// invoice was not a draft at write time. Base-currency invoices pass
-/// `fx = None`, so every snapshot column stays NULL.
+/// `fx = None`, so every snapshot column stays NULL. Callers must supply a
+/// transaction-bound connection so a failed header write rolls the line
+/// snapshots back with it.
 pub async fn issue_invoice(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -715,6 +735,19 @@ pub async fn issue_invoice(
         return Ok(None);
     }
     if let Some(fx) = fx {
+        let line_count: i64 = sqlx::query_scalar!(
+            r#"SELECT count(*)::bigint FROM invoice_lines
+               WHERE org_id = $1 AND invoice_id = $2"#,
+            org_id,
+            id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if line_count != fx.line_bases.len() as i64 {
+            return Err(DbError::Conflict(
+                "invoice lines changed while issuing; retry".into(),
+            ));
+        }
         let ids: Vec<Uuid> = fx.line_bases.iter().map(|(line_id, _)| *line_id).collect();
         let bases: Vec<i64> = fx.line_bases.iter().map(|(_, base)| *base).collect();
         let updated = sqlx::query!(

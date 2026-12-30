@@ -227,6 +227,11 @@ impl Invoice {
     /// paid total, and an invalid issue/due window.
     pub fn validate_for_issue(&self, lines: &[InvoiceLine]) -> Result<(), DomainError> {
         self.validate()?;
+        if self.status != InvoiceStatus::Draft {
+            return Err(DomainError::Validation(
+                "only draft invoices can be issued".into(),
+            ));
+        }
         if self.client_id.is_nil() {
             return Err(DomainError::Validation(
                 "invoice client_id is required".into(),

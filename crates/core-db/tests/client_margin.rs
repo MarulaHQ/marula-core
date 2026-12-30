@@ -652,7 +652,8 @@ async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_expli
     assert_eq!(r.unconverted_credit_minor, 2_000);
 
     let unconverted_invoice: i64 = sqlx::query_scalar(
-        "SELECT unconverted_invoice_minor FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2",
+        "SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint \
+         FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2",
     )
     .bind(org)
     .bind(client)

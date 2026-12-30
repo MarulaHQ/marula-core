@@ -430,6 +430,10 @@ async fn issue_inner(
                     .into(),
             ));
         }
+        // The base read, explicit rate conversion and INSERT must share one
+        // organization lock so change_base_currency cannot flip the base
+        // between the read and the commit.
+        core_db::orgs::lock_base_currency_scope(&mut ctx.tx, ctx.org_id).await?;
         let base_raw = core_db::fx::base_currency(&mut *ctx.tx, ctx.org_id).await?;
         let base = CurrencyCode::new_document(&base_raw)?.as_str().to_string();
         let (currency, invoice_snapshot) = match req.invoice_id {

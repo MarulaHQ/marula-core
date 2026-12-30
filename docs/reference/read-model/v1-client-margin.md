@@ -41,7 +41,10 @@ report builder refuses stored specs on this view.
   of its own locked `base_total_minor`. A foreign credit with no snapshot
   contributes 0 to revenue and its original amount lands in
   `unconverted_credit_minor`. The view never borrows the issuing invoice's rate
-  and never mixes original and base amounts in one sum.
+  and never mixes original and base amounts in one sum. Each unconverted bucket
+  is the original-currency amount of one event; keep currencies separate when
+  aggregating and never add those amounts across currencies or into a base
+  total.
 - **Time**: every entry attributed to a client, billable or not. Cost is
   incurred by the work, not by its billing classification or by an approval
   having been recorded. Entries with no client (internal work, or project time

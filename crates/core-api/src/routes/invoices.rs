@@ -330,7 +330,7 @@ fn format_minor(minor: i64, currency: &str) -> String {
     if exponent == 0 {
         return format!("{sign}{abs}");
     }
-    let scale = 10_i64.pow(exponent);
+    let scale = 10_u64.pow(exponent);
     format!(
         "{sign}{}.{:0width$}",
         abs / scale,
@@ -1622,6 +1622,12 @@ pub async fn issue_invoice(
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
+        // Serialize with another issue/void/edit before reading the header
+        // and lines, so the snapshot is computed from the rows this
+        // transaction will actually update.
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
@@ -2351,7 +2357,10 @@ pub async fn send_statement(
         )
         .await?
         .into_iter()
-        .filter(|i| i.total_minor > i.total_paid_minor)
+        // One statement is one currency: the total and row formatting use
+        // the triggering invoice's currency, so other-currency open invoices
+        // stay for their own statement rather than mixing in one sum.
+        .filter(|i| i.currency == invoice.currency && i.total_minor > i.total_paid_minor)
         .collect::<Vec<_>>();
         if open.is_empty() {
             return Err(ApiError::Conflict(

@@ -206,6 +206,11 @@ pub(crate) async fn lock_snapshot(
     as_of: NaiveDate,
 ) -> ApiResult<Option<LockedSnapshot>> {
     core_db::set_org(tx, org_id).await.map_err(ApiError::from)?;
+    // Serialize with change_base_currency so the base cannot flip between
+    // resolving the rate and committing the snapshot that names it.
+    core_db::orgs::lock_base_currency_scope(tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
     let base = core_db::fx::base_currency(&mut **tx, org_id)
         .await
         .map_err(ApiError::from)?;

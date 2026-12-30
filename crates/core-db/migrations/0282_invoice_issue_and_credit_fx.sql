@@ -124,7 +124,9 @@ $$;
 
 -- Credit notes: snapshot immutable once written (counters and status stay
 -- mutable until the document is voided). `credit_note_lines` already refuses
--- every UPDATE via 0260's append-only trigger.
+-- every UPDATE via 0260's append-only trigger. Legacy foreign credits with
+-- NULL snapshots stay NULL and are refused at apply rather than assigned a
+-- current rate; no historical provenance is invented here.
 CREATE OR REPLACE FUNCTION fx_guard_credit_notes() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
