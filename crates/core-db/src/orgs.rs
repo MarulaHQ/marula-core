@@ -114,6 +114,23 @@ pub async fn update_profile(
     })
 }
 
+/// Counts recurring-revenue versions for one org. A revenue version stores a
+/// frozen `base_currency` and base amount, so changing the org's base currency
+/// while any version exists would leave old facts denominated in a base the
+/// org no longer reports in. The guard refuses it like an existing snapshot.
+pub async fn count_revenue_versions<'e, E>(executor: E, org_id: Uuid) -> DbResult<i64>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let n: Option<i64> = sqlx::query_scalar!(
+        r#"SELECT (SELECT count(*) FROM contract_revenue_versions WHERE org_id = $1)"#,
+        org_id
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(n.unwrap_or(0))
+}
+
 /// Counts conversion snapshots across the five lock moments (ADR 0002)
 /// for one org. Used by the base-currency guard and the lane's tests.
 pub async fn count_fx_snapshots<'e, E>(executor: E, org_id: Uuid) -> DbResult<i64>
@@ -162,6 +179,21 @@ where
     Ok(n.unwrap_or(0))
 }
 
+/// Serializes a base-currency change with recurring-revenue writes. Both paths
+/// take this row lock before reading `orgs.base_currency` or checking revenue
+/// history, so a first revenue version cannot be recorded against the old base
+/// while a currency change is committing.
+pub async fn lock_base_currency_scope(conn: &mut PgConnection, org_id: Uuid) -> DbResult<()> {
+    sqlx::query!(
+        r#"SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE"#,
+        org_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(())
+}
+
 /// Changes the org base currency (ADR 0002, FX1). Governed: the write is
 /// REFUSED while any conversion snapshot exists — snapshots are locked to
 /// the base they were taken against, so a base change requires a full
@@ -172,11 +204,22 @@ where
 /// into a non-base currency they never agreed to. Only a truly
 /// money-empty org (or one that has completed the documented governed
 /// re-snapshot) may change its base.
+///
+/// Callers run this inside a transaction: the org row lock taken before the
+/// checks is released at commit, serializing with live revenue writes.
 pub async fn change_base_currency(
     conn: &mut PgConnection,
     org_id: Uuid,
     base_currency: &str,
 ) -> DbResult<Org> {
+    lock_base_currency_scope(&mut *conn, org_id).await?;
+    let revenue_versions = count_revenue_versions(&mut *conn, org_id).await?;
+    if revenue_versions > 0 {
+        return Err(DbError::Conflict(format!(
+            "org has {revenue_versions} recurring-revenue version(s) locked to the current base currency; \
+             changing the base currency requires the documented full re-snapshot path"
+        )));
+    }
     let snapshots = count_fx_snapshots(&mut *conn, org_id).await?;
     if snapshots > 0 {
         return Err(DbError::Conflict(format!(

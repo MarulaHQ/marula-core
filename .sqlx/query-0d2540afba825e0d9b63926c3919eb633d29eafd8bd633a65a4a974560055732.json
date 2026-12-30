@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM contract_revenue_versions WHERE version_effective_on <> (SELECT coverage_starts_on FROM contract_revenue_coverage WHERE org_id = (SELECT org_id FROM contract_revenue_versions LIMIT 1))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0d2540afba825e0d9b63926c3919eb633d29eafd8bd633a65a4a974560055732"
+}

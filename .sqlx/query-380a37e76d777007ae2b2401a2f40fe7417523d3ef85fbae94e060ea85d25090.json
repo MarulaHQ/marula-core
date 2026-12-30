@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(MAX(version_no), 0) + 1 AS \"next!: i32\"\n           FROM contract_revenue_versions\n           WHERE org_id = $1 AND contract_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "next!: i32",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "380a37e76d777007ae2b2401a2f40fe7417523d3ef85fbae94e060ea85d25090"
+}

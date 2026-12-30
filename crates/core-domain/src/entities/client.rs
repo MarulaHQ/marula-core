@@ -4,6 +4,52 @@ use super::stock::CustodyClass;
 use crate::error::DomainError;
 use crate::ids::{ClientId, ContactId, DeviceAssetId, DocumentLayoutId, OrgId, SiteId, UserId};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use std::str::FromStr;
+
+/// Lifecycle states a client can rest in. `active` is the default for every
+/// client; `churned` is an explicit, dated human decision and never inferred
+/// from contract activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLifecycleState {
+    Active,
+    Churned,
+}
+
+impl ClientLifecycleState {
+    pub const ALL: [ClientLifecycleState; 2] = [Self::Active, Self::Churned];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Churned => "churned",
+        }
+    }
+}
+
+impl std::fmt::Display for ClientLifecycleState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ClientLifecycleState {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "active" => Ok(Self::Active),
+            "churned" => Ok(Self::Churned),
+            other => Err(DomainError::Validation(format!(
+                "invalid client lifecycle state: {other}"
+            ))),
+        }
+    }
+}
+
+/// Maximum stored churn or reactivation reason length, in characters.
+pub const LIFECYCLE_REASON_MAX_CHARS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -18,8 +64,136 @@ pub struct Client {
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<uuid::Uuid>))]
     pub restricted_to: Vec<UserId>,
     pub notes: Option<String>,
+    /// Current lifecycle state. The append-only `client_lifecycle_events`
+    /// history is the authority; these row fields are updated in the same
+    /// transaction as every event.
+    pub lifecycle_state: ClientLifecycleState,
+    /// Effective start date, recorded in UTC. Backfilled clients use the UTC
+    /// date of `created_at`.
+    pub lifecycle_started_on: NaiveDate,
+    /// Effective churn date when `lifecycle_state = churned`; cleared on
+    /// reactivation (the history keeps it).
+    pub lifecycle_ended_on: Option<NaiveDate>,
+    /// Churn reason when `lifecycle_state = churned`; cleared on reactivation
+    /// (the history keeps it).
+    pub lifecycle_end_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// One append-only lifecycle event for a client. `effective_on` is the date
+/// the state applies; `created_at` is when the row was recorded.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ClientLifecycleEvent {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub id: uuid::Uuid,
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub org_id: OrgId,
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub client_id: ClientId,
+    pub state: ClientLifecycleState,
+    pub effective_on: NaiveDate,
+    pub reason: Option<String>,
+    /// The user who recorded the event; `None` only for the backfilled
+    /// opening event, where no actor existed in the old schema.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub actor_user_id: Option<UserId>,
+    /// `live` for API writes, `backfill` for rows created by the upgrade
+    /// migration.
+    pub origin: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Validates a start date chosen when creating a client. Defaults come from
+/// the UTC creation date; a person may backdate the start, not postdate it.
+pub fn validate_lifecycle_start(
+    started_on: NaiveDate,
+    today_utc: NaiveDate,
+) -> Result<(), DomainError> {
+    if started_on > today_utc {
+        return Err(DomainError::Validation(
+            "client start date cannot be in the future (UTC)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Normalises an optional reason and enforces the shared length rule.
+pub fn normalize_lifecycle_reason(reason: Option<&str>) -> Result<Option<String>, DomainError> {
+    let trimmed = reason.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(value) = trimmed {
+        if value.chars().count() > LIFECYCLE_REASON_MAX_CHARS {
+            return Err(DomainError::Validation(format!(
+                "reason must be {LIFECYCLE_REASON_MAX_CHARS} characters or fewer"
+            )));
+        }
+    }
+    Ok(trimmed.map(str::to_string))
+}
+
+/// Validates one lifecycle transition (`active → churned` or
+/// `churned → active`) against the current client state and the effective
+/// date of the latest recorded event. Returns the normalised reason to store.
+///
+/// Rules, all in UTC dates:
+/// - the target state must differ from the current state;
+/// - `effective_on` cannot precede the client start date or the latest
+///   lifecycle event's effective date;
+/// - `effective_on` cannot be in the future (today UTC is the latest date);
+/// - churning requires a non-empty reason of at most
+///   [`LIFECYCLE_REASON_MAX_CHARS`] characters; reactivation's reason is
+///   optional.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_lifecycle_transition(
+    current: ClientLifecycleState,
+    started_on: NaiveDate,
+    ended_on: Option<NaiveDate>,
+    latest_effective_on: NaiveDate,
+    next: ClientLifecycleState,
+    effective_on: NaiveDate,
+    reason: Option<&str>,
+    today_utc: NaiveDate,
+) -> Result<Option<String>, DomainError> {
+    if current == next {
+        return Err(DomainError::Validation(match next {
+            ClientLifecycleState::Active => "client is already active".into(),
+            ClientLifecycleState::Churned => "client is already churned".into(),
+        }));
+    }
+    if effective_on < started_on {
+        return Err(DomainError::Validation(format!(
+            "effective date {} cannot be before the client start date {}",
+            effective_on, started_on
+        )));
+    }
+    if effective_on < latest_effective_on {
+        return Err(DomainError::Validation(format!(
+            "effective date {} cannot precede the latest lifecycle change {}",
+            effective_on, latest_effective_on
+        )));
+    }
+    if effective_on > today_utc {
+        return Err(DomainError::Validation(format!(
+            "effective date {} cannot be in the future (UTC today is {})",
+            effective_on, today_utc
+        )));
+    }
+    if let Some(ended) = ended_on {
+        if effective_on < ended {
+            return Err(DomainError::Validation(format!(
+                "effective date {} cannot precede the recorded end date {}",
+                effective_on, ended
+            )));
+        }
+    }
+    let normalized = normalize_lifecycle_reason(reason)?;
+    if next == ClientLifecycleState::Churned && normalized.is_none() {
+        return Err(DomainError::Validation(
+            "a reason is required to mark a client churned".into(),
+        ));
+    }
+    Ok(normalized)
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -571,5 +745,177 @@ mod tests {
             "an unknown scope is refused, not guessed"
         );
         assert!(custody_class_for_asset("client", "borrowed").is_err());
+    }
+
+    #[test]
+    fn lifecycle_start_allows_backdating_but_not_a_future_date() {
+        let today = date(2026, 12, 29);
+        assert!(validate_lifecycle_start(date(2026, 1, 1), today).is_ok());
+        assert!(validate_lifecycle_start(today, today).is_ok());
+        assert!(validate_lifecycle_start(date(2026, 12, 30), today).is_err());
+    }
+
+    #[test]
+    fn churn_requires_reason_and_valid_effective_date() {
+        let today = date(2026, 12, 29);
+        let started = date(2026, 1, 15);
+        let ok = validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            date(2026, 6, 30),
+            Some("  moved in-house  "),
+            today,
+        )
+        .expect("valid churn");
+        assert_eq!(ok.as_deref(), Some("moved in-house"));
+
+        // Reason is mandatory and whitespace is not a reason.
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            date(2026, 6, 30),
+            None,
+            today,
+        )
+        .is_err());
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            date(2026, 6, 30),
+            Some("   "),
+            today,
+        )
+        .is_err());
+
+        // Date cannot precede the start date or be absurdly far ahead.
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            date(2026, 1, 14),
+            Some("early"),
+            today,
+        )
+        .is_err());
+        assert!(
+            validate_lifecycle_transition(
+                ClientLifecycleState::Active,
+                started,
+                None,
+                started,
+                ClientLifecycleState::Churned,
+                today + chrono::Duration::days(1),
+                Some("future"),
+                today,
+            )
+            .is_err(),
+            "a future effective date would describe a state that is not current"
+        );
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            today,
+            Some("today"),
+            today,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn lifecycle_transitions_must_move_and_respect_the_latest_event() {
+        let today = date(2026, 12, 29);
+        let started = date(2026, 1, 15);
+        let churned_on = date(2026, 6, 30);
+
+        // Already churned cannot churn again.
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Churned,
+            started,
+            Some(churned_on),
+            churned_on,
+            ClientLifecycleState::Churned,
+            date(2026, 7, 1),
+            Some("again"),
+            today,
+        )
+        .is_err());
+        // Already active cannot be reactivated.
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Active,
+            date(2026, 7, 1),
+            None,
+            today,
+        )
+        .is_err());
+
+        // Reactivation works on or after the churn date and clears the reason.
+        let reactivated = validate_lifecycle_transition(
+            ClientLifecycleState::Churned,
+            started,
+            Some(churned_on),
+            churned_on,
+            ClientLifecycleState::Active,
+            churned_on,
+            None,
+            today,
+        )
+        .expect("same-day reactivation");
+        assert_eq!(reactivated, None);
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Churned,
+            started,
+            Some(churned_on),
+            churned_on,
+            ClientLifecycleState::Active,
+            date(2026, 6, 29),
+            None,
+            today,
+        )
+        .is_err());
+
+        // A second event cannot be backdated before the latest recorded one.
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            date(2026, 5, 1),
+            ClientLifecycleState::Churned,
+            date(2026, 4, 30),
+            Some("backdated"),
+            today,
+        )
+        .is_err());
+
+        // Reason length is bounded.
+        let long = "x".repeat(LIFECYCLE_REASON_MAX_CHARS + 1);
+        assert!(validate_lifecycle_transition(
+            ClientLifecycleState::Active,
+            started,
+            None,
+            started,
+            ClientLifecycleState::Churned,
+            date(2026, 6, 30),
+            Some(&long),
+            today,
+        )
+        .is_err());
     }
 }

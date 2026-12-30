@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT previous_base_currency,\n                  base_currency AS \"base_currency!\",\n                  delta_base_mrr_amount_minor\n           FROM ops.v1_contract_revenue_movements\n           WHERE org_id = $1 AND contract_id = $2 AND version_no = 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "previous_base_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "base_currency!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "delta_base_mrr_amount_minor",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "0501c15ddf71b21e47f8d3ba95e6686ef820852f431da48299cbb1cde4fbf978"
+}

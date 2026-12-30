@@ -22,9 +22,10 @@ Marula publishes a versioned set of SQL views under the `ops` schema (`ops.v1_*`
 
 - [`v1-tickets`](../../reference/read-model/v1-tickets.md)
 - `v1-time-entries`, `v1-invoices`, `v1-invoice-lines`, `v1-sla-outcomes`, `v1-fx-reconciliation`, `v1-clients`, `v1-contacts`, `v1-sites`, `v1-board-statuses`, `v1-first-response`, `v1-gap-days`, and `v1-undo-stacks`
-- Browse every column and type in the full [Read-model view catalog](../../reference/read-model.md)
+- `ops.v1_client_lifecycle`, `ops.v1_client_lifecycle_events`, `ops.v1_contract_revenue_versions`, `ops.v1_contract_revenue_movements`, and `ops.v1_contract_revenue_coverage` — available to SQL and BI clients now, not yet in the in-app Report Builder picker; read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md) for their definitions and the backfill cutover rule
+- Browse every column and type in the full [Read-model view catalog](../reference/read-model.md)
 
-The in-app **Report Builder** (`/reports`) queries these exact same `ops.v1_*` views, so numbers on your internal dashboards and external BI tools always match.
+The in-app **Report Builder** (`/reports`) queries the core `ops.v1_*` views, so numbers on your internal dashboards and external BI tools always match.
 
 ## 3. Why you should query views instead of raw tables
 

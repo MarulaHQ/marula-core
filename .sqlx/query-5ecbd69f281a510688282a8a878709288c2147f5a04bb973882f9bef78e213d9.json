@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contract_revenue_versions\n             (id, org_id, contract_id, client_id, version_no, origin, movement,\n              contract_type, contract_status, included, currency, billing_frequency,\n              period_amount_minor, monthly_amount_minor, unit_price_minor, unit_quantity,\n              contract_effective_from, contract_effective_until, version_effective_on,\n              base_currency, base_monthly_amount_minor,\n              fx_rate_used, fx_rate_date, fx_source, recorded_at, recorded_by)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,\n                   $17, $18, $19, $20, $21, $22::text::numeric, $23, $24, $25, $26)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Date",
+        "Date",
+        "Date",
+        "Text",
+        "Int8",
+        "Text",
+        "Date",
+        "Text",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5ecbd69f281a510688282a8a878709288c2147f5a04bb973882f9bef78e213d9"
+}

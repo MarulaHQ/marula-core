@@ -71,6 +71,8 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   already_seeded: "The demo org is already seeded — use the force-reseed control to wipe and start over.",
   version_conflict:
     "Someone else updated this while you were editing. Refresh to load their changes, then re-apply yours.",
+  revenue_version_conflict:
+    "This contract's revenue history was just updated elsewhere. Refresh and retry.",
   idempotency_key_reused:
     "This change was already submitted. Refresh — if it's missing, try once more.",
   pre_close_checklist_blocked:

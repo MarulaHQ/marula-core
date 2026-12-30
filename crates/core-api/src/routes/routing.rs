@@ -822,7 +822,10 @@ pub async fn journey_start_set(
             &mut ctx,
             instant::ClaimSpec {
                 entity: "journey_start_point",
-                entity_id: Some(row_id),
+                // The upsert's logical target is the technician; the date is
+                // bound by the request fingerprint. The row id changes for a
+                // fresh insert, but the claim must stay stable for replays.
+                entity_id: Some(user_id),
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },

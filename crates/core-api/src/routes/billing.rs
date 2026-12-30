@@ -665,6 +665,10 @@ pub async fn create(
             .unwrap_or_else(|_| serde_json::json!({})),
         )
         .await?;
+        crate::routes::revenue_history::append_contract_revenue_version(
+            &mut ctx, &contract, user_id,
+        )
+        .await?;
         let detail = ContractDetail {
             contract: contract.clone(),
             rates,
@@ -904,6 +908,10 @@ pub async fn patch(
                 contract: updated.clone(),
             })
             .unwrap_or_else(|_| serde_json::json!({})),
+        )
+        .await?;
+        crate::routes::revenue_history::append_contract_revenue_version(
+            &mut ctx, &updated, user_id,
         )
         .await?;
         let change_orders =

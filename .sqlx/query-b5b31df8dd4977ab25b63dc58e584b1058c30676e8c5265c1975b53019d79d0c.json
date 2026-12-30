@@ -1,0 +1,173 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, contract_id, client_id, version_no, origin, movement,\n                  contract_type, contract_status, included, currency, billing_frequency,\n                  period_amount_minor, monthly_amount_minor, unit_price_minor,\n                  unit_quantity, contract_effective_from, contract_effective_until,\n                  version_effective_on, base_currency, base_monthly_amount_minor,\n                  fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source,\n                  recorded_at, recorded_by\n           FROM contract_revenue_versions\n           WHERE org_id = $1 AND contract_id = $2\n           ORDER BY version_no DESC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "contract_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "version_no",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "origin",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "movement",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "contract_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "contract_status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "included",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "billing_frequency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "period_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "monthly_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "unit_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 15,
+        "name": "unit_quantity",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "contract_effective_from",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 17,
+        "name": "contract_effective_until",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 18,
+        "name": "version_effective_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 19,
+        "name": "base_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "base_monthly_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 21,
+        "name": "fx_rate_used",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 22,
+        "name": "fx_rate_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 23,
+        "name": "fx_source",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 24,
+        "name": "recorded_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 25,
+        "name": "recorded_by",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+      null,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "b5b31df8dd4977ab25b63dc58e584b1058c30676e8c5265c1975b53019d79d0c"
+}

@@ -209,8 +209,10 @@ export default function ClientsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
+  const [startedOn, setStartedOn] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const todayUtc = new Date().toISOString().slice(0, 10);
 
   const isAdmin = (me?.permissions ?? []).includes("special:manage_users") ?? false;
   // The Account owner column carries initials beside the name, so the person
@@ -482,6 +484,10 @@ export default function ClientsPage() {
       name: name.trim(),
       notes: notes.trim() === "" ? null : notes.trim(),
       restricted_to: [],
+      lifecycle_state: "active",
+      lifecycle_started_on: startedOn === "" ? todayUtc : startedOn,
+      lifecycle_ended_on: null,
+      lifecycle_end_reason: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -498,6 +504,7 @@ export default function ClientsPage() {
         idempotency_key: base.idempotency_key,
         name: name.trim(),
         notes: notes.trim() === "" ? null : notes.trim(),
+        lifecycle_started_on: startedOn === "" ? null : startedOn,
       }),
       request: (client, body) => client.POST("/api/v1/clients", { body }),
       versions: (response) => [[response.id, response.mutation.version]],
@@ -510,6 +517,7 @@ export default function ClientsPage() {
     setCreateOpen(false);
     setName("");
     setNotes("");
+    setStartedOn("");
     void refresh();
   };
 
@@ -563,6 +571,7 @@ export default function ClientsPage() {
             open={createOpen}
             onOpenChange={(open) => {
               setCreateOpen(open);
+              if (open) setStartedOn("");
               if (!open) setCreateError(null);
             }}
           >
@@ -601,6 +610,19 @@ export default function ClientsPage() {
                     placeholder="Optional"
                   />
                   <FieldHint>Internal notes; never shown to portal users.</FieldHint>
+                </div>
+                <div>
+                  <Label htmlFor="client-started-on">Client since</Label>
+                  <Input
+                    id="client-started-on"
+                    type="date"
+                    value={startedOn === "" ? todayUtc : startedOn}
+                    max={todayUtc}
+                    onChange={(e) => setStartedOn(e.target.value)}
+                  />
+                  <FieldHint>
+                    The UTC date the relationship started. Defaults to today and becomes the first lifecycle event; it cannot be in the future.
+                  </FieldHint>
                 </div>
                 {createError !== null ? (
                   <p role="alert" className="text-[13px]" style={{ color: "var(--m-status-danger-fg)" }}>
@@ -806,12 +828,19 @@ export default function ClientsPage() {
                     {cell("client") ? (
                       <Td>
                         <div className="flex min-w-0 flex-col leading-[1.3]">
-                          <Link
-                            href={`/clients/${client.id}`}
-                            className="truncate font-semibold underline decoration-transparent underline-offset-2 transition-colors duration-[100ms] hover:decoration-[var(--m-border-strong)]"
-                          >
-                            {client.name}
-                          </Link>
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <Link
+                              href={`/clients/${client.id}`}
+                              className="truncate font-semibold underline decoration-transparent underline-offset-2 transition-colors duration-[100ms] hover:decoration-[var(--m-border-strong)]"
+                            >
+                              {client.name}
+                            </Link>
+                            {client.lifecycle_state === "churned" ? (
+                              <Badge tone="neutral" data-testid="client-churned-mark">
+                                Churned
+                              </Badge>
+                            ) : null}
+                          </span>
                           {duplicate !== null ? (
                             /* P3 row mark: a blush pill in the row's own
                                second line naming the duplicate, plus a

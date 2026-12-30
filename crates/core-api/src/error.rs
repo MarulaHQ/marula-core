@@ -724,6 +724,12 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "ai_request_duplicate",
             "this request was already recorded on this surface",
         )),
+        // Migration 0279: revenue versions are numbered per contract; a
+        // collision means two writers raced the same next version.
+        "contract_revenue_versions_version_key" => Some((
+            "revenue_version_conflict",
+            "this contract's revenue history was just updated; reload and retry",
+        )),
         _ => None,
     }
 }

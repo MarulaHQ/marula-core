@@ -13,8 +13,13 @@ Authoritative per-view docs live in
 [`docs/reference/read-model.md`](../../reference/read-model.md):
 
 - [v1-board-statuses](../../reference/read-model/v1-board-statuses.md)
+- [v1-client-lifecycle](../../reference/read-model/v1-client-lifecycle.md)
+- [v1-client-lifecycle-events](../../reference/read-model/v1-client-lifecycle-events.md)
 - [v1-clients](../../reference/read-model/v1-clients.md)
 - [v1-contacts](../../reference/read-model/v1-contacts.md)
+- [v1-contract-revenue-versions](../../reference/read-model/v1-contract-revenue-versions.md)
+- [v1-contract-revenue-movements](../../reference/read-model/v1-contract-revenue-movements.md)
+- [v1-contract-revenue-coverage](../../reference/read-model/v1-contract-revenue-coverage.md)
 - [v1-first-response](../../reference/read-model/v1-first-response.md)
 - [v1-fx-reconciliation](../../reference/read-model/v1-fx-reconciliation.md)
 - [v1-gap-days](../../reference/read-model/v1-gap-days.md)

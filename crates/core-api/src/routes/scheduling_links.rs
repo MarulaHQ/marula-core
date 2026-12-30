@@ -593,7 +593,8 @@ pub async fn create_meeting_type(
             &mut tx,
             instant::ClaimSpec {
                 entity: "meeting_type",
-                entity_id: Some(mt.id),
+                // A retry builds a fresh id; record fills the committed id.
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -904,7 +905,8 @@ pub async fn create_link(
             &mut tx,
             instant::ClaimSpec {
                 entity: "scheduling_link",
-                entity_id: Some(link.id),
+                // A retry builds a fresh id; record fills the committed id.
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
