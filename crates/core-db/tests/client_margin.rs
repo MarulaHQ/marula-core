@@ -594,7 +594,7 @@ async fn cross_currency_revenue_uses_the_locked_base_snapshot() {
 #[tokio::test]
 async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_explicit() {
     let db = test_db().await;
-    let org = seed_org(&db.admin, 5, None).await;
+    let org = seed_org(&db.admin, 10, None).await;
     let client = seed_client(&db.admin, org, 40).await;
     let (_, contract) = seed_ticket_and_contract(&db.admin, org, client, 40).await;
     // Issuing invoice: 100.00 EUR at 1.10 -> 110.00 base.

@@ -196,6 +196,17 @@ pub async fn lock_base_currency_scope(conn: &mut PgConnection, org_id: Uuid) -> 
     Ok(())
 }
 
+/// Shared companion to [`lock_base_currency_scope`] for snapshot writers.
+/// Concurrent FX snapshot writes in one org stay concurrent, while a
+/// `change_base_currency` exclusive lock waits for them and they wait for it.
+pub async fn lock_base_currency_shared(conn: &mut PgConnection, org_id: Uuid) -> DbResult<()> {
+    sqlx::query!(r#"SELECT id FROM orgs WHERE id = $1 FOR SHARE"#, org_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    Ok(())
+}
+
 /// Changes the org base currency (ADR 0002, FX1). Governed: the write is
 /// REFUSED while any conversion snapshot exists — snapshots are locked to
 /// the base they were taken against, so a base change requires a full

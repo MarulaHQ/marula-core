@@ -944,7 +944,8 @@ pub async fn create_run(
                 .await
                 .map_err(ApiError::from)?;
             let provider = crate::routes::fx::ManualFxRateProvider::new();
-            let issue_rate: Option<core_domain::fx::FxRate> = if contract.currency != base {
+            let issue_rate: Option<(core_domain::fx::FxRate, chrono::NaiveDate)> =
+                if contract.currency != base {
                 Some(
                     provider
                         .resolve_in_tx(
@@ -966,7 +967,7 @@ pub async fn create_run(
             };
             let issue_rate_columns = issue_rate
                 .as_ref()
-                .map(|rate| {
+                .map(|(rate, rate_date)| {
                     let original = core_domain::money::Money::new(
                         invoice_total_minor,
                         core_domain::money::CurrencyCode::new(&contract.currency)
@@ -976,7 +977,7 @@ pub async fn create_run(
                         &original,
                         &core_domain::money::CurrencyCode::new(&base).map_err(ApiError::from)?,
                         rate.clone(),
-                        today,
+                        *rate_date,
                         provider.name(),
                     )
                     .map_err(ApiError::from)
@@ -984,7 +985,7 @@ pub async fn create_run(
                 .transpose()?;
             let base_of = |minor: i64| -> ApiResult<i64> {
                 match &issue_rate {
-                    Some(rate) => {
+                    Some((rate, _)) => {
                         let m = core_domain::money::Money::new(
                             minor,
                             core_domain::money::CurrencyCode::new(&contract.currency)
@@ -1750,7 +1751,7 @@ pub async fn issue_invoice(
         .await?;
 
         let issued =
-            core_db::invoices::issue_invoice(&mut *ctx.tx, org_id, id, issued_at, due_on, fx_arg)
+            core_db::invoices::issue_invoice(&mut ctx.tx, org_id, id, issued_at, due_on, fx_arg)
                 .await?
                 .ok_or_else(|| ApiError::Conflict("invoice left its draft state; retry".into()))?;
         let updated_lines = core_db::invoices::list_lines(&mut *ctx.tx, org_id, id).await?;

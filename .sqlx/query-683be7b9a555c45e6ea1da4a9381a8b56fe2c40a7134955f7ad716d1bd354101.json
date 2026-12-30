@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invoice_lines AS l\n               SET fx_rate_used = $3::text::numeric, fx_rate_date = $4, fx_source = $5,\n                   base_amount_minor = u.base\n               FROM UNNEST($6::uuid[], $7::bigint[]) AS u(line_id, base)\n               WHERE l.org_id = $1 AND l.invoice_id = $2 AND l.id = u.line_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Date",
+        "Text",
+        "UuidArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "683be7b9a555c45e6ea1da4a9381a8b56fe2c40a7134955f7ad716d1bd354101"
+}

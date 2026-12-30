@@ -848,14 +848,22 @@ async fn webhook_audit_rows(state: &AppState, org_id: Uuid) -> i64 {
 /// backend executing a prepared statement can report its text differently
 /// between server versions, and `invoice_payments` survives that, while the
 /// poll query itself cannot match because it is never in a `Lock` wait.
-async fn wait_for_the_parked_receipt_inserts(pool: &PgPool, want: i64) {
+async fn wait_for_the_parked_receipt_inserts(pool: &PgPool, want: i64, blocker_pid: i32) {
     for _ in 0..200 {
         let parked: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE datname = current_database() \
-               AND wait_event_type = 'Lock' \
-               AND query LIKE '%invoice_payments%'",
+            "WITH RECURSIVE waits(pid) AS ( \
+               SELECT pid FROM pg_stat_activity \
+                WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) \
+               UNION \
+               SELECT a.pid FROM pg_stat_activity a \
+                 JOIN waits w ON w.pid = ANY(pg_blocking_pids(a.pid)) \
+             ) \
+             SELECT count(*) FROM pg_stat_activity a \
+               JOIN waits w ON w.pid = a.pid \
+              WHERE a.wait_event_type = 'Lock' \
+                AND a.query LIKE '%invoice_payments%'",
         )
+        .bind(blocker_pid)
         .fetch_one(pool)
         .await
         .expect("activity probe");
@@ -882,6 +890,10 @@ async fn a_webhook_settlement_on_a_moved_total_is_refused_and_writes_nothing() {
         .fetch_one(&mut *mover)
         .await
         .expect("hold the invoice row");
+    let mover_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *mover)
+        .await
+        .expect("mover backend pid");
 
     let event = settlement_event(&invoice, 2_500);
     let app_for_delivery = app.clone();
@@ -889,7 +901,7 @@ async fn a_webhook_settlement_on_a_moved_total_is_refused_and_writes_nothing() {
 
     // The settlement reads 100.00, then parks on the receipt insert behind the
     // row lock. The total moves and commits while it waits.
-    wait_for_the_parked_receipt_inserts(&state.pool, 1).await;
+    wait_for_the_parked_receipt_inserts(&state.pool, 1, mover_pid).await;
     sqlx::query("UPDATE invoices SET total_minor = 12_500, updated_at = now() WHERE id = $1")
         .bind(invoice.invoice_id)
         .execute(&mut *mover)
@@ -1091,6 +1103,10 @@ async fn two_concurrent_deliveries_of_one_partial_settlement_land_once() {
         .fetch_one(&mut *hold)
         .await
         .expect("hold the invoice row");
+    let hold_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .expect("hold backend pid");
 
     let event = settlement_event(&invoice, 2_500);
     let first = tokio::spawn({
@@ -1104,7 +1120,7 @@ async fn two_concurrent_deliveries_of_one_partial_settlement_land_once() {
         async move { deliver(&app, &event).await }
     });
 
-    wait_for_the_parked_receipt_inserts(&state.pool, 2).await;
+    wait_for_the_parked_receipt_inserts(&state.pool, 2, hold_pid).await;
     hold.commit().await.expect("release the invoice row");
 
     let first = first.await.expect("first delivery task");

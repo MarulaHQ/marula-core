@@ -736,7 +736,7 @@ pub async fn issue_invoice(
     }
     if let Some(fx) = fx {
         let line_count: i64 = sqlx::query_scalar!(
-            r#"SELECT count(*)::bigint FROM invoice_lines
+            r#"SELECT count(*)::bigint AS "n!" FROM invoice_lines
                WHERE org_id = $1 AND invoice_id = $2"#,
             org_id,
             id,

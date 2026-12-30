@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**822 paths · 1087 operations · 1753 schemas.**
+**822 paths · 1087 operations · 1747 schemas.**
 
 ## accounting
 
@@ -688,9 +688,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/invoices/{id}/dunning` <a id="invoices_dunning_transition"></a> | POST /api/invoices/{id}/dunning — move an ISSUED invoice's dunning state forward (none → reminder_sent → overdue → final_notice → collections; skipping rungs is allowed, backwards is refused). States are data: the write emits `invoice.dunning_changed` and lands in the write trail. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [DunningTransitionRequest](#schema-dunningtransitionrequest) |
 | `POST` | `/api/v1/invoices/{id}/dunning/statement` <a id="invoices_dunning_statement"></a> | POST /api/invoices/{id}/dunning/statement — generate an account statement (the client's OPEN invoices with outstanding balances) and queue it to the client's contacts through the outbound ledger (`MailTransport`; none-mode stays queued like every other leg). The statement rides the dunning path but is a document delivery, not a dunning-state change. Instant-first gated (IF1). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [SendStatementRequest](#schema-sendstatementrequest) |
 | `POST` | `/api/v1/invoices/{id}/export` <a id="invoices_export"></a> | POST /api/invoices/{id}/export — send one invoice to one connection. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExportRequest](#schema-exportrequest) |
+| `POST` | `/api/v1/invoices/{id}/issue` <a id="invoices_issue"></a> | POST /api/invoices/{id}/issue — issue a DRAFT invoice: set the issue/due dates, lock the FX snapshot exactly once when the currency differs from the org base (lines first, then the header), emit `invoice.issued`, and return the fresh invoice + lines. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueInvoiceRequest](#schema-issueinvoicerequest) |
 | `GET` | `/api/v1/invoices/{id}/payments` <a id="invoices_payments_list"></a> | GET /api/invoices/{id}/payments — the payment receipts. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/invoices/{id}/payments` <a id="invoices_payments_create"></a> | POST /api/invoices/{id}/payments — record a payment through the `PaymentProvider` seam. The charge runs INSIDE the mutation transaction so receipt, payment row, and invoice status commit (or roll back) atomically. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RecordPaymentRequest](#schema-recordpaymentrequest) |
-| `POST` | `/api/v1/invoices/{id}/void` <a id="invoices_void"></a> | POST /api/invoices/{id}/void — withdraw an ISSUED invoice. Terminal: consumption markers stay, so re-running the window can never double-bill. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidInvoiceRequest](#schema-voidinvoicerequest) |
+| `POST` | `/api/v1/invoices/{id}/void` <a id="invoices_void"></a> | POST /api/invoices/{id}/void — withdraw a DRAFT or ISSUED invoice. Terminal: consumption markers stay, so re-running the window can never double-bill. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidInvoiceRequest](#schema-voidinvoicerequest) |
 
 ## kb
 
@@ -1259,7 +1260,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `GET` | `/api/v1/report-catalog` <a id="report_catalog"></a> | GET /api/report-catalog — the fixed field catalog for the R6 builder (ADR 0001): per-view projected columns + filterable inventory with value classes. Static data served from the same Rust constants the compiler validates against, so the UI can never offer an identifier the backend would reject. | `200`, `401` | — |
-| `GET` | `/api/v1/report-catalog/datasets` <a id="report_dataset_manifest"></a> | GET /api/report-catalog/datasets — the versioned machine-readable dataset manifest (issue 423): views, columns, measures, grain, coverage, metric definitions, gates and example SQL. Metadata only; row access stays behind the report run routes and their view gates. | `200`, `401` | — |
 
 ## report-definitions
 
@@ -1757,7 +1757,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 |---|---|---|
 | <a id="schema-acceptinviterequest"></a>`AcceptInviteRequest` | object |  |
 | <a id="schema-acceptobservedrequest"></a>`AcceptObservedRequest` | composite |  |
-| <a id="schema-accessgate"></a>`AccessGate` | string | Extra permission gate a mart requires on top of `reporting:view`. Financial marts carry the two existing money gates (`invoicing:view` and `financial:read`); client lifecycle/cohort marts carry `clients:view` because they expose client-level records without a staff personal dimension. Utilisation/team marts have no extra gate: their personal dimension (`user_id`) still self-scopes non-managers. |
 | <a id="schema-accountingpackageview"></a>`AccountingPackageView` | object | The accountant package: one period, every money row, every class resolved to an account, and the stable reference that names each row. |
 | <a id="schema-accounttotalview"></a>`AccountTotalView` | object | A total per account, in the org base currency where a row has one. |
 | <a id="schema-acquiredfor"></a>`AcquiredFor` | string |  |
@@ -1974,7 +1973,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-catalogitemmutationresponse"></a>`CatalogItemMutationResponse` | composite | Instant-first mutation response (IF2) for catalog mutations. |
 | <a id="schema-catalogitemview"></a>`CatalogItemView` | object | RB2 (ADR 0004): a catalog item as the CALLER may see it. `unit_price` is the commercial surface; `cost_minor` (and the gross margin derived from it) is financial data — it serializes `null` for callers without `financial:read` (dispatchers and technicians by default), which is the "those values render blank" rule. The write trail keeps full fidelity server-side; only client-facing views redact. |
 | <a id="schema-cataloglistquery"></a>`CatalogListQuery` | object |  |
-| <a id="schema-catalogmeasure"></a>`CatalogMeasure` | object | One named measure advertised by a catalog view / dataset manifest. |
 | <a id="schema-catalogshape"></a>`CatalogShape` | object | One card shape, described for the authoring agent. The prose is served, not duplicated in a prompt: a model that reads this catalogue authors against the same rules the compiler enforces. |
 | <a id="schema-cataloguenode"></a>`CatalogueNode` | object | One node as the authoring prompt sees it: NO schemas. Schemas are fetched per node, on demand, through [`NODE_SCHEMA_TOOL`]. `idempotent` and `agent_description` ride here so the model can reason about repeat safety before it ever fetches a schema. |
 | <a id="schema-catalogview"></a>`CatalogView` | object | The field catalog of ONE versioned view: every projected column plus the narrower filterable inventory. Identifiers here are the ONLY ones a builder may reference — the server re-validates every spec against the same Rust catalog at save and run time. |
@@ -2223,11 +2221,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-customizationmanifest"></a>`CustomizationManifest` | object | The customization manifest envelope, `manifest_version` 1. |
 | <a id="schema-dashboardsnapshot"></a>`DashboardSnapshot` | object | One dashboard as a JSON object keyed by widget id. |
 | <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
-| <a id="schema-dataset"></a>`Dataset` | object |  |
-| <a id="schema-datasetcolumn"></a>`DatasetColumn` | object |  |
-| <a id="schema-datasetmanifest"></a>`DatasetManifest` | object |  |
-| <a id="schema-datasetmeasure"></a>`DatasetMeasure` | object |  |
-| <a id="schema-datasettimeanchor"></a>`DatasetTimeAnchor` | object |  |
 | <a id="schema-daycapacity"></a>`DayCapacity` | object | One technician's capacity for one day of the horizon. |
 | <a id="schema-daypackavailabilityview"></a>`DayPackAvailabilityView` | object |  |
 | <a id="schema-daypackcounts"></a>`DayPackCounts` | object |  |
@@ -2503,6 +2496,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ipreservationrecord"></a>`IpReservationRecord` | object |  |
 | <a id="schema-issuecreditnoterequest"></a>`IssueCreditNoteRequest` | composite | POST /api/credit-notes body. |
 | <a id="schema-issuedinvoice"></a>`IssuedInvoice` | object | One issued invoice: the document plus its lines. |
+| <a id="schema-issueinvoicerequest"></a>`IssueInvoiceRequest` | composite | POST /api/invoices/{id}/issue body: optional issue/due dates (default: today and today + 30 days; the draft's stale due date is never reused). |
+| <a id="schema-issueinvoiceresponse"></a>`IssueInvoiceResponse` | composite | POST /api/invoices/{id}/issue response: the issued document, its lines (now carrying the locked FX snapshot when foreign currency), and the instant-first mutation metadata. |
 | <a id="schema-issueloanrequest"></a>`IssueLoanRequest` | composite | POST /api/client-loans. |
 | <a id="schema-journeylegview"></a>`JourneyLegView` | object |  |
 | <a id="schema-journeystartmutationresponse"></a>`JourneyStartMutationResponse` | object |  |
@@ -2610,7 +2605,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-mergeresolutions"></a>`MergeResolutions` | object |  |
 | <a id="schema-mergeresponse"></a>`MergeResponse` | object |  |
 | <a id="schema-mergeworkbenchview"></a>`MergeWorkbenchView` | object |  |
-| <a id="schema-metricdefinition"></a>`MetricDefinition` | object |  |
 | <a id="schema-mfaresetresponse"></a>`MfaResetResponse` | object |  |
 | <a id="schema-mfastepuprequest"></a>`MfaStepUpRequest` | object |  |
 | <a id="schema-mfastepupresponse"></a>`MfaStepUpResponse` | object |  |
@@ -3509,4 +3503,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1753 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1747 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
