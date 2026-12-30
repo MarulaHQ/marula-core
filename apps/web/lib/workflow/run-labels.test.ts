@@ -48,7 +48,10 @@ describe("run status vocabulary", () => {
 
   it("labels every trigger kind", () => {
     expect(triggerLabel("event")).toBe("From an event");
+    expect(triggerLabel("resume")).toBe("Resumed");
     expect(triggerLabel("operator_retry")).toBe("Operator retry");
+    expect(triggerLabel("manual")).toBe("Manual run");
+    expect(triggerLabel("schedule")).toBe("Scheduled run");
   });
 });
 

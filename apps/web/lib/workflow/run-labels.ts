@@ -69,6 +69,7 @@ const RUN_TRIGGER_LABEL: Record<WorkflowRunTrigger, string> = {
   resume: "Resumed",
   operator_retry: "Operator retry",
   manual: "Manual run",
+  schedule: "Scheduled run",
 };
 
 export function triggerLabel(trigger: WorkflowRunTrigger): string {
