@@ -1,0 +1,14 @@
+{
+  "event_type": "workflow.simulated",
+  "entity": "workflow",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "mode": "deterministic",
+    "steps": 3,
+    "subject_id": null,
+    "subject_kind": "organization",
+    "workflow_id": "00000000-0000-0000-0000-00000000001b"
+  }
+}

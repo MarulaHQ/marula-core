@@ -24,12 +24,15 @@ use axum::{
 };
 use core_db::automations::{WorkflowDocumentRecord, WorkflowRulePatch};
 use core_domain::automations::AutomationSubjectKind;
+use core_domain::entities::Actor;
 use core_domain::entities::Principal;
-use core_domain::events::types;
+use core_domain::events::{is_engine_lifecycle_event, types};
 use core_domain::policy::{Action, Module, Permission};
 use core_domain::settings::WORKFLOW_DISABLED_NODE_KINDS;
 use core_domain::workflow_document::{OrgNodePolicy, WorkflowDocument};
+use core_domain::workflow_subjects::WorkflowTriggerFilter;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// Admin-surface permission helper, the same shape the SLA and automation
@@ -51,15 +54,43 @@ pub struct WorkflowDocumentView {
     pub enabled: bool,
     pub trigger_event: String,
     pub revision: i32,
-    /// `"ticket"` or `"board"` — the tier of subject the document runs against.
+    /// The closed subject kind the workflow runs against.
     pub subject_kind: String,
+    /// Closed trigger filter: board/client/exact event payload fields.
+    #[schema(value_type = Object)]
+    pub trigger_filter: serde_json::Value,
+    /// The workflow owner/author every node executes as.
     #[schema(value_type = Option<uuid::Uuid>)]
     pub created_by: Option<Uuid>,
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub owner_user_id: Option<Uuid>,
+    /// `deterministic` (no AI node) or `ai_augmented` (named AI steps).
+    pub execution_mode: String,
+    pub uses_ai: bool,
+    /// AI steps and their required surfaces.
+    pub ai_nodes: Vec<serde_json::Value>,
     #[schema(value_type = Object)]
     pub definition: serde_json::Value,
 }
 
 fn document_view(rec: WorkflowDocumentRecord) -> WorkflowDocumentView {
+    let meta = WorkflowDocument::parse(&rec.definition)
+        .map(|doc| doc.execution_metadata())
+        .unwrap_or_else(|_| json!({ "mode": "deterministic", "uses_ai": false, "ai_nodes": [] }));
+    let execution_mode = meta
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("deterministic")
+        .to_string();
+    let uses_ai = meta
+        .get("uses_ai")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ai_nodes = meta
+        .get("ai_nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     WorkflowDocumentView {
         id: rec.id,
         name: rec.name,
@@ -67,7 +98,12 @@ fn document_view(rec: WorkflowDocumentRecord) -> WorkflowDocumentView {
         trigger_event: rec.trigger_event,
         revision: rec.revision,
         subject_kind: rec.subject_kind.as_str().to_string(),
+        trigger_filter: rec.trigger_filter,
         created_by: rec.created_by,
+        owner_user_id: rec.created_by,
+        execution_mode,
+        uses_ai,
+        ai_nodes,
         definition: rec.definition,
     }
 }
@@ -85,6 +121,9 @@ pub struct CreateWorkflowDocumentRequest {
     /// `"ticket"` or `"board"`; omitted means `"ticket"` (the simple tier's
     /// default). A board-subject document runs against events with no ticket.
     pub subject_kind: Option<String>,
+    /// Closed trigger filter (board/client/exact event payload fields).
+    #[serde(default)]
+    pub trigger_filter: Option<serde_json::Value>,
     /// The workflow document (see WorkflowDocument schema); parsed and
     /// validated before storage.
     pub definition: serde_json::Value,
@@ -98,6 +137,11 @@ pub struct UpdateWorkflowDocumentRequest {
     pub definition: Option<serde_json::Value>,
     pub enabled: Option<bool>,
     pub subject_kind: Option<String>,
+    #[serde(default)]
+    pub trigger_filter: Option<serde_json::Value>,
+    /// Transfer ownership/authority to another active member (audited).
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
 }
 
 /// Parses and validates a document through core-domain. Every author-time
@@ -148,12 +192,23 @@ fn gate_authority(
 /// (the CHECK constraint admits only `ticket`/`board`).
 fn subject_kind_of(raw: Option<&str>) -> ApiResult<AutomationSubjectKind> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None | Some("ticket") => Ok(AutomationSubjectKind::Ticket),
-        Some("board") => Ok(AutomationSubjectKind::Board),
-        Some(other) => Err(ApiError::Validation(format!(
-            "subject_kind must be \"ticket\" or \"board\", got \"{other}\""
-        ))),
+        None => Ok(AutomationSubjectKind::Ticket),
+        Some(value) => AutomationSubjectKind::parse(value).ok_or_else(|| {
+            ApiError::Validation(format!(
+                "subject_kind must be one of ticket, board, client, asset, user, invoice, contract, organization; got {value:?}"
+            ))
+        }),
     }
+}
+
+/// Validates a closed trigger filter, returning the JSON that is stored.
+fn trigger_filter_of(raw: Option<&Value>) -> ApiResult<Value> {
+    let Some(raw) = raw else {
+        return Ok(json!({}));
+    };
+    let filter = WorkflowTriggerFilter::from_value(Some(raw)).map_err(ApiError::Validation)?;
+    serde_json::to_value(filter)
+        .map_err(|e| ApiError::Validation(format!("trigger_filter cannot serialize: {e}")))
 }
 
 /// GET /api/workflows/documents
@@ -232,8 +287,14 @@ pub async fn create(
     if trigger_event.is_empty() {
         return Err(ApiError::Validation("trigger_event is required".into()));
     }
+    if is_engine_lifecycle_event(&trigger_event) {
+        return Err(ApiError::Validation(format!(
+            "trigger_event {trigger_event:?} is an engine lifecycle event and cannot start a workflow"
+        )));
+    }
     let doc = validate_definition(&req.definition)?;
     let subject_kind = subject_kind_of(req.subject_kind.as_deref())?;
+    let trigger_filter = trigger_filter_of(req.trigger_filter.as_ref())?;
 
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
@@ -241,7 +302,7 @@ pub async fn create(
     gate_authority(&doc, &authed.principal, &policy)?;
     let id = Uuid::now_v7();
     let saved = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-        let rec = core_db::automations::insert_workflow(
+        let rec = core_db::automations::insert_workflow_with_filter(
             &mut *ctx.tx,
             id,
             org_id,
@@ -249,6 +310,7 @@ pub async fn create(
             &name,
             &trigger_event,
             subject_kind,
+            trigger_filter,
             req.definition.clone(),
         )
         .await?;
@@ -281,25 +343,132 @@ pub async fn update(
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    if let Some(definition) = &req.definition {
-        let doc = validate_definition(definition)?;
-        let policy = org_node_policy(&state, org_id, user_id).await?;
-        gate_authority(&doc, &authed.principal, &policy)?;
-    }
+    let policy = org_node_policy(&state, org_id, user_id).await?;
+    let new_doc = match &req.definition {
+        Some(definition) => {
+            let doc = validate_definition(definition)?;
+            gate_authority(&doc, &authed.principal, &policy)?;
+            Some(doc)
+        }
+        None => None,
+    };
+    let trigger_filter = match &req.trigger_filter {
+        Some(raw) => Some(trigger_filter_of(Some(raw))?),
+        None => None,
+    };
     let subject_kind = req
         .subject_kind
         .as_deref()
         .map(|raw| subject_kind_of(Some(raw)))
         .transpose()?;
+    let trigger_event = req
+        .trigger_event
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .map(|event| {
+            if is_engine_lifecycle_event(&event) {
+                Err(ApiError::Validation(format!(
+                    "trigger_event {event:?} is an engine lifecycle event and cannot start a workflow"
+                )))
+            } else {
+                Ok(event)
+            }
+        })
+        .transpose()?;
 
     let patch = WorkflowRulePatch {
         name: req.name.clone(),
-        trigger_event: req.trigger_event.as_ref().map(|s| s.trim().to_string()),
+        trigger_event,
         definition: req.definition.clone(),
         enabled: req.enabled,
         subject_kind,
+        trigger_filter,
     };
-    let saved = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+    let new_owner = req.owner_user_id;
+    let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
+        let current = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
+        // Transferring ownership is audited, and the new owner must be able
+        // to hold the document's authority or the next run would refuse.
+        if let Some(owner) = new_owner {
+            if Some(owner) != current.created_by {
+                if owner == Uuid::nil() {
+                    return Err(ApiError::Validation(
+                        "owner_user_id must be a real user".into(),
+                    ));
+                }
+                let user = core_db::users::get_user(&mut *ctx.tx, org_id, owner)
+                    .await
+                    .map_err(|_| {
+                        ApiError::Validation("owner_user_id names no user in this org".into())
+                    })?;
+                if !user.is_active {
+                    return Err(ApiError::Validation(
+                        "owner_user_id names an inactive user".into(),
+                    ));
+                }
+                let roles =
+                    core_db::users::effective_roles_for_user(&mut *ctx.tx, owner, org_id).await?;
+                let owner_principal = crate::auth::middleware::principal_for(user, roles);
+                let doc = match &new_doc {
+                    Some(doc) => doc.clone(),
+                    None => WorkflowDocument::parse(&current.definition).map_err(|e| {
+                        ApiError::Validation(format!("stored document does not validate: {e}"))
+                    })?,
+                };
+                gate_authority(&doc, &owner_principal, &policy)?;
+                core_db::automations::set_author(&mut *ctx.tx, org_id, id, owner).await?;
+                core_db::audit::insert(
+                    &mut *ctx.tx,
+                    &core_domain::audit::AuditEvent {
+                        id: Uuid::now_v7(),
+                        org_id,
+                        actor: Actor::Human(user_id),
+                        action: "workflow.owner_transferred".into(),
+                        entity_type: Some("automation_rule".into()),
+                        entity_id: Some(id.to_string()),
+                        detail: json!({
+                            "workflow_id": id,
+                            "from_owner": current.created_by,
+                            "to_owner": owner,
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await?;
+            }
+        }
+        // A replacement document must remain runnable by every attached
+        // enabled schedule: scheduled jobs receive no operator inputs, and
+        // the schedule scope must still match the workflow subject kind.
+        if let Some(doc) = &new_doc {
+            let schedules =
+                core_db::workflow_schedules::list_for_workflow(&mut ctx.tx, org_id, id).await?;
+            let enabled: Vec<_> = schedules.into_iter().filter(|s| s.enabled).collect();
+            if !enabled.is_empty() {
+                let effective_trigger = patch
+                    .trigger_event
+                    .as_deref()
+                    .unwrap_or(current.trigger_event.as_str());
+                if effective_trigger != core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER {
+                    return Err(ApiError::Validation(format!(
+                        "workflow has enabled schedules; trigger_event must remain {}",
+                        core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER
+                    )));
+                }
+                let effective_subject_kind = patch.subject_kind.unwrap_or(current.subject_kind);
+                crate::routes::workflow_schedules::validate_scheduled_document(doc)?;
+                for schedule in &enabled {
+                    let spec = schedule
+                        .spec()
+                        .map_err(|e| ApiError::Internal(anyhow::anyhow!(e)))?;
+                    crate::routes::workflow_schedules::scope_matches_workflow(
+                        effective_subject_kind,
+                        &spec,
+                    )?;
+                }
+            }
+        }
         let rec = core_db::automations::update_workflow(&mut *ctx.tx, org_id, id, patch).await?;
         ctx.emit(
             types::AUTOMATION_RULE_UPDATED,

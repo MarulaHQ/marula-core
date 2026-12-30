@@ -528,6 +528,25 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "asset_already_on_loan",
             "that unit is already on an open client agreement",
         )),
+        // Migration 0280: one schedule per workflow+scope, one ledger row per
+        // schedule slot, one human task per run/node/iteration. The sweep and
+        // the task creation path check first; these arms cover a racing pair.
+        "uq_workflow_schedules_workflow_scope" => Some((
+            "workflow_schedule_scope_taken",
+            "this workflow already has a schedule for that scope",
+        )),
+        "uq_workflow_schedule_runs_slot" => Some((
+            "workflow_schedule_slot_taken",
+            "that schedule slot has already been claimed",
+        )),
+        "uq_workflow_tasks_run_node_iter" => Some((
+            "workflow_task_already_exists",
+            "a human task already exists for that workflow step",
+        )),
+        "uq_workflow_ai_results_request" => Some((
+            "workflow_ai_result_already_exists",
+            "a completed result already exists for that AI invocation",
+        )),
         // Migration 0237: a vendor's unit is promised to one agreement at a time.
         "uq_vendor_rentals_open_asset" => Some((
             "unit_already_rented",

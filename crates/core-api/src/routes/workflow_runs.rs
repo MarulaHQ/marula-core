@@ -34,7 +34,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use core_domain::audit::AuditEvent;
-use core_domain::entities::Actor;
+use core_domain::automations::AutomationSubjectKind;
+use core_domain::entities::{Actor, Principal};
 use core_domain::policy::{Action, Module, Permission};
 use core_domain::workflow_runs::{RetryMode, RunStatus, RunTrigger, StepStatus};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,52 @@ fn admin(action: Action) -> Permission {
         module: Module::Admin,
         action,
     }
+}
+
+/// A viewer outside a client's scope must not read the run's inputs,
+/// subject fields or AI evidence. The run ledger carries subject kind/id
+/// only, so resolve the subject's current client scope inside the caller's
+/// transaction and fail closed when the subject cannot be resolved.
+async fn require_run_visible(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    principal: &Principal,
+    run: &core_db::workflow_runs::RunRow,
+) -> ApiResult<()> {
+    let Some(kind_raw) = run.subject_kind.as_deref() else {
+        return Ok(());
+    };
+    let Some(kind) = AutomationSubjectKind::parse(kind_raw) else {
+        return Ok(());
+    };
+    if kind == AutomationSubjectKind::Organization {
+        return Ok(());
+    }
+    let Some(subject_id) = run.subject_id else {
+        return Ok(());
+    };
+    let resolved = match core_db::workflow_subjects::resolve_subject(
+        &mut *conn,
+        org_id,
+        kind,
+        Some(subject_id),
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(core_db::DbError::NotFound) => {
+            if principal.is_owner_or_admin() {
+                return Ok(());
+            }
+            return Err(ApiError::NotFound);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(client_id) = resolved.client_id {
+        crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
+            .await?;
+    }
+    Ok(())
 }
 
 /// A run as the operator surface reads it. The document snapshot is NOT
@@ -67,6 +114,18 @@ pub struct RunView {
     pub trigger_event_id: Option<Uuid>,
     pub trigger_job_id: Option<Uuid>,
     pub trigger_user_id: Option<Uuid>,
+    /// The workflow owner/author the nodes execute as.
+    pub owner_user_id: Option<Uuid>,
+    /// The closed subject kind and record id this run acts on (null for
+    /// legacy rows that predate subject recording).
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
+    /// Typed manual/schedule inputs validated before the run started.
+    #[schema(value_type = Object)]
+    pub inputs: serde_json::Value,
+    /// Schedule slot origin when a schedule fired this run.
+    pub schedule_id: Option<Uuid>,
+    pub schedule_slot: Option<DateTime<Utc>>,
     /// The parked run this row continues. A row is an EXECUTION ATTEMPT;
     /// a resume is a new row, never an edit of the parked one.
     pub resumed_from: Option<Uuid>,
@@ -101,6 +160,10 @@ pub struct RunStepView {
     pub output: Option<serde_json::Value>,
     pub error_code: Option<String>,
     pub error: Option<String>,
+    /// Per-step AI evidence (surface/provider/model, tokens/cost, decision
+    /// answers/verdicts, or a typed refusal). Absent for non-AI steps.
+    #[schema(value_type = Option<Object>)]
+    pub ai: Option<serde_json::Value>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
@@ -113,6 +176,9 @@ pub struct RunDetailView {
     #[serde(flatten)]
     pub run: RunView,
     pub rule_definition: serde_json::Value,
+    /// Deterministic vs AI-augmented metadata derived from the snapshot.
+    #[schema(value_type = Object)]
+    pub execution_metadata: serde_json::Value,
     pub resume_cursor: Option<serde_json::Value>,
     /// The whole trace in execution order.
     pub steps: Vec<RunStepView>,
@@ -158,6 +224,12 @@ pub struct RunListQuery {
     /// Optional rule filter: only that workflow's runs.
     #[serde(default)]
     pub rule_id: Option<Uuid>,
+    /// Optional subject-kind filter.
+    #[serde(default)]
+    pub subject_kind: Option<String>,
+    /// Optional subject-id filter.
+    #[serde(default)]
+    pub subject_id: Option<Uuid>,
     /// Cursor from the previous page's `next_cursor`.
     #[serde(default)]
     pub cursor: Option<String>,
@@ -191,10 +263,19 @@ pub async fn get(
         .await
         .map_err(ApiError::from)?;
     let run = core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    require_run_visible(&mut tx, org_id, &authed.principal, &run).await?;
     let steps = core_db::workflow_runs::steps_for_run(&mut tx, org_id, id).await?;
+    let execution_metadata = core_domain::workflow_document::WorkflowDocument::parse(
+        &run.rule_definition,
+    )
+    .map(|doc| doc.execution_metadata())
+    .unwrap_or_else(
+        |_| serde_json::json!({ "mode": "deterministic", "uses_ai": false, "ai_nodes": [] }),
+    );
     Ok(Json(RunDetailView {
         run: RunView::from_row(run.clone(), false, false),
         rule_definition: run.rule_definition,
+        execution_metadata,
         resume_cursor: run.resume_cursor,
         steps: steps.into_iter().map(RunStepView::from_row).collect(),
     }))
@@ -258,6 +339,15 @@ pub async fn list(
         ),
         None => None,
     };
+    let subject_kind = match q.subject_kind.as_deref() {
+        Some(kind) => Some(
+            AutomationSubjectKind::parse(kind)
+                .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {kind:?}")))?
+                .as_str()
+                .to_string(),
+        ),
+        None => None,
+    };
     let cursor_parts = decode_cursor(q.cursor.as_deref())?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
@@ -278,7 +368,13 @@ pub async fn list(
         &core_db::workflow_runs::RunFilter {
             status,
             rule_id: q.rule_id,
+            subject_kind,
+            subject_id: q.subject_id,
             cursor,
+            visibility: Some(core_db::workflow_runs::RunVisibility {
+                viewer_id: authed.principal.user.id,
+                sees_every_client: authed.principal.is_owner_or_admin(),
+            }),
         },
         q.limit.unwrap_or(50),
     )
@@ -297,13 +393,11 @@ pub async fn list(
     } else {
         None
     };
-    Ok(Json(RunListResponse {
-        runs: page
-            .into_iter()
-            .map(|row| RunView::from_row(row.run, row.superseded, row.retried))
-            .collect(),
-        next_cursor,
-    }))
+    let runs = page
+        .into_iter()
+        .map(|row| RunView::from_row(row.run, row.superseded, row.retried))
+        .collect();
+    Ok(Json(RunListResponse { runs, next_cursor }))
 }
 
 /// GET /api/workflows/runs/{id}/steps — one run's step trace, paged.
@@ -327,7 +421,8 @@ pub async fn list_steps(
         .map_err(ApiError::from)?;
     // The run must be visible in scope before its trace is read: a 404 on
     // the run and a 404 on the trace are the same fact.
-    core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    let run = core_db::workflow_runs::get_run(&mut tx, org_id, id).await?;
+    require_run_visible(&mut tx, org_id, &authed.principal, &run).await?;
     let cursor = match cursor_parts {
         Some((step_index, attempt, step_id)) => Some((
             step_index
@@ -384,6 +479,7 @@ pub async fn retry(
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let principal = authed.principal.clone();
 
     let outcome = org_tx::with_org_tx(
         &state,
@@ -420,7 +516,8 @@ pub async fn retry(
             // The run must be visible in scope: under RLS that also means it
             // exists, and a write that did not land because the target left the
             // visible scope reconciles by resyncing, not by re-POSTing.
-            core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?;
+            let failed_run = core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?;
+            require_run_visible(&mut ctx.tx, org_id, &principal, &failed_run).await?;
 
             // The re-run is a job on the EXISTING queue, and the retry row
             // records which job: the two are one fact, so the job is enqueued
@@ -562,6 +659,12 @@ impl RunView {
             trigger_event_id: row.trigger_event_id,
             trigger_job_id: row.trigger_job_id,
             trigger_user_id: row.trigger_user_id,
+            owner_user_id: row.owner_user_id,
+            subject_kind: row.subject_kind,
+            subject_id: row.subject_id,
+            inputs: row.inputs,
+            schedule_id: row.schedule_id,
+            schedule_slot: row.schedule_slot,
             resumed_from: row.resumed_from,
             retry_of: row.retry_of,
             superseded,
@@ -592,6 +695,7 @@ impl RunStepView {
             output: row.output,
             error_code: row.error_code,
             error: row.error,
+            ai: row.ai,
             started_at: row.started_at,
             finished_at: row.finished_at,
         }

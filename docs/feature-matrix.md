@@ -12,8 +12,8 @@ is planned. Every row is checked against the code, not against a plan.
 
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
-Last checked against `main` on 2026-11-21. The API column counts the documented
-surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
+Last checked against `main` on 2026-12-30. The API column counts the documented
+surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
 
@@ -167,6 +167,12 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Workflow documents | Versioned and validated documents behind the canvas | Web, API | Shipped | `crates/core-api/src/routes/workflow_documents.rs` |
 | Node registry | Built-in nodes and plugin-contributed nodes | Web, API | Shipped | `crates/core-domain/src/node_registry.rs` |
 | Runs | Run ledger, steps, retries and per-client overrides | Web, API | Shipped | `crates/core-api/src/routes/workflow_runs.rs` |
+| Workflow subjects and triggers | Ticket, board, client, asset, user, invoice, contract and organization subjects, closed trigger filters and typed inputs | API | Built | `crates/core-domain/src/workflow_subjects.rs`, `crates/core-db/src/workflow_subjects.rs` |
+| Manual runs and simulation | Run now with validated inputs; side-effect-free simulation of steps, effects, human tasks and AI previews | API | Built | `crates/core-api/src/routes/workflow_execution.rs`, `crates/core-domain/src/workflow_sim.rs` |
+| Workflow schedules | Typed daily/weekly/monthly cadence in IANA timezones, org or subject scope, idempotent slot ledger, missed-slot skipping and audited writes | API | Built | `crates/core-api/src/routes/workflow_schedules.rs`, `crates/worker/src/workflow_schedule_sweep.rs` |
+| Human tasks | First-class assigned work with instructions, due/expiry, forms, evidence, atomic complete/waive and an inbox with overdue projection; distinct from approval gates | API | Built | `crates/core-api/src/routes/workflow_tasks.rs`, `crates/core-db/src/workflow_tasks.rs` |
+| Deterministic and AI-augmented modes | Explicit execution mode, per-step AI evidence, typed AI refusals with routing and retry protection | API | Built | `crates/core-api/src/routes/internal.rs`, `crates/worker/src/workflow.rs` |
+| Node coverage contract | Every executable registry node has a worker executor path and test; non-executable nodes are refused at author time | API | Built | `crates/worker/src/workflow.rs`, `crates/core-domain/src/node_registry.rs` |
 | Canvas | The visual authoring surface | Web | Shipped | `apps/web/app/automations/canvas` |
 | Domain events | A typed event catalogue with a deprecation clock | API | Shipped | `crates/core-events` |
 | Outbound webhooks | Subscriptions, signed deliveries, a ledger and a test | Web, API | Shipped | `crates/core-api/src/routes/webhooks.rs` |
@@ -271,7 +277,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Plugin credentials | Secrets handed to a plugin without exposing them | API | Shipped | `crates/core-api/src/routes/plugin_credentials.rs` |
 | Install health | Pins, lifecycle state, last-good digest and quarantine | Web, API | Shipped | `crates/plugin-host/src/lifecycle.rs` |
 | Themes | Three presets, per-person override and theme packs | Web, API | Shipped | `packages/ui/src/theme.ts` |
-| API contract | 658 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
+| API contract | 821 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
 | SDK | A typed client generated from the OpenAPI pin | CLI | Shipped | `packages/sdk` |
 | API reference | An interactive reference served by the API | API | Shipped | `crates/core-api/src/routes/openapi.rs` |
 | Entitlement artifact | A signed file is verified and its revision reported | API | Shipped | `crates/core-api/src/routes/entitlements.rs` |

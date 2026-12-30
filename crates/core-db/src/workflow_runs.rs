@@ -66,6 +66,19 @@ pub struct RunRow {
     pub trigger_event_id: Option<Uuid>,
     pub trigger_job_id: Option<Uuid>,
     pub trigger_user_id: Option<Uuid>,
+    /// The workflow owner/author the nodes execute as. For event/schedule
+    /// starts this is the rule's author; for a manual start it is the rule's
+    /// author while `trigger_user_id` records the starter.
+    pub owner_user_id: Option<Uuid>,
+    /// True for runs created after migration 0280 recorded an explicit owner:
+    /// a NULL owner on such a row means the owner user was deleted and must
+    /// not silently fall back to the manual starter at execution time.
+    pub owner_recorded: bool,
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
+    pub inputs: Value,
+    pub schedule_id: Option<Uuid>,
+    pub schedule_slot: Option<DateTime<Utc>>,
     pub resumed_from: Option<Uuid>,
     pub retry_of: Option<Uuid>,
     pub resume_cursor: Option<Value>,
@@ -108,6 +121,7 @@ pub struct RunStepRow {
     pub output: Option<Value>,
     pub error_code: Option<String>,
     pub error: Option<String>,
+    pub ai: Option<Value>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
@@ -131,6 +145,12 @@ pub struct NewRun {
     /// queue, never a fork of it.
     pub trigger_job_id: Option<Uuid>,
     pub trigger_user_id: Option<Uuid>,
+    pub owner_user_id: Option<Uuid>,
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
+    pub inputs: Value,
+    pub schedule_id: Option<Uuid>,
+    pub schedule_slot: Option<DateTime<Utc>>,
     /// The parked run this row continues. Set by [`begin_resumed`] and by
     /// nothing else: a row that continues a parked run IS the continuation,
     /// so the pointer is written with the row rather than patched in after
@@ -155,24 +175,40 @@ pub struct NewStep {
     pub input: Value,
 }
 
+/// Client visibility applied to the run listing. `None` on a filter means
+/// the caller has already constrained the read (internal maintenance); HTTP
+/// readers always pass one so the query itself hides runs whose subject
+/// belongs to a restricted client the viewer cannot see. Enforced in SQL so
+/// keyset paging stays correct instead of returning short pages.
+#[derive(Debug, Clone)]
+pub struct RunVisibility {
+    pub viewer_id: Uuid,
+    pub sees_every_client: bool,
+}
+
 /// Filters for the run listing. All optional; unset = unfiltered.
 #[derive(Debug, Default, Clone)]
 pub struct RunFilter {
     pub status: Option<RunStatus>,
     pub rule_id: Option<Uuid>,
+    pub subject_kind: Option<String>,
+    pub subject_id: Option<Uuid>,
     /// Keyset cursor: strictly older than (created_at, id).
     pub cursor: Option<(DateTime<Utc>, Uuid)>,
+    /// Per-client restriction applied inside the query before LIMIT.
+    pub visibility: Option<RunVisibility>,
 }
 
 /// The run's ledger columns, in the order every read selects them.
 const RUN_COLUMNS: &str = "id, org_id, rule_id, rule_name, rule_version, rule_definition, \
      catalogue_version, status, trigger_kind, trigger_event_id, trigger_job_id, \
-     trigger_user_id, resumed_from, retry_of, resume_cursor, wake_at, wake_on, \
+     trigger_user_id, owner_user_id, owner_recorded, subject_kind, subject_id, inputs, schedule_id, \
+     schedule_slot, resumed_from, retry_of, resume_cursor, wake_at, wake_on, \
      error_code, error, started_at, finished_at, created_at, updated_at";
 
 /// The step's ledger columns, in the order every read selects them.
 const STEP_COLUMNS: &str = "id, org_id, run_id, step_index, node_id, node_label, attempt, \
-     iteration, status, input, output, error_code, error, started_at, finished_at";
+     iteration, status, input, output, error_code, error, ai, started_at, finished_at";
 
 // --- the write contract the executor consumes, in call order ----------------
 //
@@ -198,8 +234,10 @@ pub async fn insert_run(
         "INSERT INTO workflow_runs
             (id, org_id, rule_id, rule_name, rule_version, rule_definition,
              catalogue_version, status, trigger_kind, trigger_event_id,
-             trigger_job_id, trigger_user_id, resumed_from, resume_cursor)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+              trigger_job_id, trigger_user_id, owner_user_id, owner_recorded, subject_kind,
+             subject_id, inputs, schedule_id, schedule_slot, resumed_from, resume_cursor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 ($13::uuid IS NOT NULL), $14, $15, $16, $17, $18, $19, $20)
          RETURNING {RUN_COLUMNS}"
     ))
     .bind(id)
@@ -214,6 +252,12 @@ pub async fn insert_run(
     .bind(run.trigger_event_id)
     .bind(run.trigger_job_id)
     .bind(run.trigger_user_id)
+    .bind(run.owner_user_id)
+    .bind(run.subject_kind.as_deref())
+    .bind(run.subject_id)
+    .bind(&run.inputs)
+    .bind(run.schedule_id)
+    .bind(run.schedule_slot)
     .bind(run.resumed_from)
     .bind(run.resume_cursor.as_ref())
     .fetch_one(&mut *conn)
@@ -254,17 +298,74 @@ pub async fn list_runs(
          WHERE r.org_id = $1
            AND ($2::text IS NULL OR r.status = $2)
            AND ($3::uuid IS NULL OR r.rule_id = $3)
+           AND ($6::text IS NULL OR r.subject_kind = $6)
+           AND ($7::uuid IS NULL OR r.subject_id = $7)
            AND ($4::timestamptz IS NULL OR $5::uuid IS NULL OR
                 (r.created_at, r.id) < ($4::timestamptz, $5::uuid))
+           AND ($9::text IS NULL OR $10::boolean
+                OR r.subject_kind IS NULL
+                OR r.subject_kind IN ('organization', 'board', 'user')
+                OR r.subject_id IS NULL
+                OR (
+                  CASE r.subject_kind
+                    WHEN 'ticket' THEN EXISTS (
+                      SELECT 1 FROM tickets s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'client' THEN EXISTS (
+                      SELECT 1 FROM clients s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'asset' THEN EXISTS (
+                      SELECT 1 FROM device_assets s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'invoice' THEN EXISTS (
+                      SELECT 1 FROM invoices s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    WHEN 'contract' THEN EXISTS (
+                      SELECT 1 FROM contracts s WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                    ELSE true
+                  END
+                  AND NOT EXISTS (
+                    SELECT 1 FROM clients c
+                    WHERE c.org_id = r.org_id
+                      AND c.id = CASE r.subject_kind
+                        WHEN 'client' THEN r.subject_id
+                        WHEN 'ticket' THEN (
+                          SELECT s.client_id FROM tickets s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'asset' THEN (
+                          SELECT s.client_id FROM device_assets s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'invoice' THEN (
+                          SELECT s.client_id FROM invoices s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        WHEN 'contract' THEN (
+                          SELECT s.client_id FROM contracts s
+                          WHERE s.org_id = r.org_id AND s.id = r.subject_id)
+                        ELSE NULL
+                      END
+                      AND jsonb_array_length(c.restricted_to) > 0
+                      AND NOT (c.restricted_to ? $9::text)
+                  )
+                ))
          ORDER BY r.created_at DESC, r.id DESC
-         LIMIT $6"
+         LIMIT $8"
     ))
     .bind(org_id)
     .bind(filter.status.map(|s| s.as_str()))
     .bind(filter.rule_id)
     .bind(filter.cursor.map(|c| c.0))
     .bind(filter.cursor.map(|c| c.1))
+    .bind(filter.subject_kind.as_deref())
+    .bind(filter.subject_id)
     .bind(limit.clamp(1, 200))
+    .bind(
+        filter
+            .visibility
+            .as_ref()
+            .map(|v| v.viewer_id.to_string()),
+    )
+    .bind(
+        filter
+            .visibility
+            .as_ref()
+            .is_some_and(|v| v.sees_every_client),
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
@@ -488,6 +589,29 @@ pub async fn park_step(
     Ok(())
 }
 
+/// Records per-step AI evidence (surface/provider/model, usage and
+/// decision answers/verdict, or a typed refusal) on the step row. The
+/// column is additive and mutable; identity/input columns stay immutable.
+pub async fn set_step_ai(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    step_id: Uuid,
+    ai: &Value,
+) -> DbResult<()> {
+    let res = sqlx::query!(
+        "UPDATE workflow_run_steps SET ai = $3 WHERE org_id = $1 AND id = $2",
+        org_id,
+        step_id,
+        ai
+    )
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
 /// Parks a run: `waiting`, with where it resumes from, when it wakes and
 /// what it waits on. Only a RUNNING run can park — a run that already
 /// finished was never parked, and rewriting it into `waiting` would be the
@@ -523,6 +647,18 @@ pub async fn park_run(
 /// `resumed_from` and the cursor it continues from. The parked row is not
 /// touched — this is the function that makes A2 true, so it deliberately
 /// contains no statement that could edit it.
+/// The execution owner a continuation/retry inherits. A recorded owner is
+/// authoritative even when NULL (deleted user -> refuse, never switch to the
+/// manual starter); only legacy rows without the owner_recorded marker fall
+/// back to trigger_user_id.
+fn resolved_owner(run: &RunRow) -> Option<Uuid> {
+    if run.owner_recorded {
+        run.owner_user_id
+    } else {
+        run.owner_user_id.or(run.trigger_user_id)
+    }
+}
+
 pub async fn begin_resumed(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -550,6 +686,7 @@ pub async fn begin_resumed(
         )));
     }
     let parent = get_run(&mut *conn, org_id, parent_run_id).await?;
+    let owner_user_id = resolved_owner(&parent);
     // The parked row carries the state the continuation continues from; a
     // parent that is not parked has nothing to continue.
     if parent.status != RunStatus::Waiting {
@@ -570,7 +707,15 @@ pub async fn begin_resumed(
             trigger: RunTrigger::Resume,
             trigger_event_id: parent.trigger_event_id,
             trigger_job_id,
-            trigger_user_id: None,
+            // Carry the manual starter forward: a continuation that parks
+            // again must still resolve `assignee.kind = starter`.
+            trigger_user_id: parent.trigger_user_id,
+            owner_user_id,
+            subject_kind: parent.subject_kind.clone(),
+            subject_id: parent.subject_id,
+            inputs: parent.inputs.clone(),
+            schedule_id: parent.schedule_id,
+            schedule_slot: parent.schedule_slot,
             // The pointer and the cursor are written WITH the row: the
             // continuation carries the state it continues from forward. The
             // parked row is still not touched, which is the point.
@@ -580,6 +725,53 @@ pub async fn begin_resumed(
         RunStatus::Running,
     )
     .await
+}
+
+/// The continuation of `parent_run_id` created by `trigger_job_id`, if one
+/// exists. Lets a replayed wake job distinguish its own unfinished
+/// continuation from a competing wake, so only the replay can recover it.
+pub async fn continuation_for_job(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    parent_run_id: Uuid,
+    trigger_job_id: Uuid,
+) -> DbResult<Option<RunRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {RUN_COLUMNS} FROM workflow_runs
+         WHERE org_id = $1 AND resumed_from = $2 AND trigger_job_id = $3
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1"
+    ))
+    .bind(org_id)
+    .bind(parent_run_id)
+    .bind(trigger_job_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|row| run_from_row(&row).0))
+}
+
+/// Persists a running executor's cursor checkpoint. Only a running row may
+/// advance its checkpoint; parked and terminal rows keep their own rules.
+pub async fn checkpoint_run_cursor(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    cursor: &Value,
+) -> DbResult<()> {
+    let res = sqlx::query!(
+        "UPDATE workflow_runs
+         SET resume_cursor = $3, updated_at = now()
+         WHERE org_id = $1 AND id = $2 AND status = 'running'",
+        org_id,
+        run_id,
+        cursor
+    )
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
 }
 
 /// Moves a run from parked (or queued-for-retry) to executing. The wake-at
@@ -688,10 +880,11 @@ pub async fn retry_run(
         "INSERT INTO workflow_runs
             (id, org_id, rule_id, rule_name, rule_version, rule_definition,
              catalogue_version, status, trigger_kind, trigger_event_id,
-             trigger_job_id, trigger_user_id, retry_of, resume_cursor,
-             wake_at, wake_on)
+             trigger_job_id, trigger_user_id, owner_user_id, owner_recorded, subject_kind,
+             subject_id, inputs, schedule_id, schedule_slot, retry_of,
+             resume_cursor, wake_at, wake_on)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'waiting', 'operator_retry', $8,
-                 $9, $10, $11, $12, now(), 'queue')
+                 $9, $10, $11, true, $12, $13, $14, $15, $16, $17, $18, now(), 'queue')
          RETURNING {RUN_COLUMNS}"
     ))
     .bind(id)
@@ -704,6 +897,12 @@ pub async fn retry_run(
     .bind(run.trigger_event_id)
     .bind(trigger_job_id)
     .bind(actor_id)
+    .bind(resolved_owner(&run))
+    .bind(run.subject_kind.as_deref())
+    .bind(run.subject_id)
+    .bind(&run.inputs)
+    .bind(run.schedule_id)
+    .bind(run.schedule_slot)
     .bind(run_id)
     .bind(&cursor)
     .fetch_one(&mut *conn)
@@ -824,6 +1023,13 @@ fn run_from_row(row: &sqlx::postgres::PgRow) -> (RunRow, bool, bool) {
         trigger_event_id: row.get("trigger_event_id"),
         trigger_job_id: row.get("trigger_job_id"),
         trigger_user_id: row.get("trigger_user_id"),
+        owner_user_id: row.get("owner_user_id"),
+        owner_recorded: row.get("owner_recorded"),
+        subject_kind: row.get("subject_kind"),
+        subject_id: row.get("subject_id"),
+        inputs: row.get("inputs"),
+        schedule_id: row.get("schedule_id"),
+        schedule_slot: row.get("schedule_slot"),
         resumed_from: row.get("resumed_from"),
         retry_of: row.get("retry_of"),
         resume_cursor: row.get("resume_cursor"),
@@ -859,6 +1065,7 @@ fn step_from_row(row: &sqlx::postgres::PgRow) -> RunStepRow {
         output: row.get("output"),
         error_code: row.get("error_code"),
         error: row.get("error"),
+        ai: row.try_get("ai").unwrap_or(None),
         started_at: row.get("started_at"),
         finished_at: row.get("finished_at"),
     }

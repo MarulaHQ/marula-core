@@ -414,6 +414,9 @@ pub async fn match_rules(pool: &PgPool, envelope: &Envelope) -> Vec<MatchedRule>
         let subject_fits = match rule.subject_kind {
             AutomationSubjectKind::Ticket => subject.ticket_id().is_some(),
             AutomationSubjectKind::Board => subject.ticket_id().is_none(),
+            // The expanded subject vocabulary is the workflow engine's; the
+            // simple rule builder stays ticket/board-scoped.
+            _ => false,
         };
         if !subject_fits {
             continue;

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workflow_schedules SET last_error = $3, updated_at = now()\n                     WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "30a49226ab1bf1f00cdfd9cddd0cba1774eb64247ee0ce693da88b156001d40c"
+}

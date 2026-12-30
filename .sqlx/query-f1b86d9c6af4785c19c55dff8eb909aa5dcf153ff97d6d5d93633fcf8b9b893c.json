@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clients SET restricted_to = $1::jsonb WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f1b86d9c6af4785c19c55dff8eb909aa5dcf153ff97d6d5d93633fcf8b9b893c"
+}

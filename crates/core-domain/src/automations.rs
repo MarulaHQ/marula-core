@@ -47,7 +47,7 @@ pub struct TicketSnapshot {
 /// declares a rule that evaluates over a board with no ticket, so it can
 /// fire on a ticket-less envelope (lane 1's inbound receiver emits those,
 /// carrying `board_id`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationSubjectKind {
@@ -56,24 +56,66 @@ pub enum AutomationSubjectKind {
     Ticket,
     /// The subject is a board; ticket-less envelopes may match.
     Board,
+    /// The subject is a client / company record.
+    Client,
+    /// The subject is an asset / device / configuration item.
+    Asset,
+    /// The subject is a staff user.
+    User,
+    /// The subject is an invoice.
+    Invoice,
+    /// The subject is a contract.
+    Contract,
+    /// An org-wide workflow started with typed inputs or a schedule.
+    Organization,
 }
 
 impl AutomationSubjectKind {
+    /// Every subject kind, in the order a picker lists them.
+    pub const ALL: [AutomationSubjectKind; 8] = [
+        Self::Ticket,
+        Self::Board,
+        Self::Client,
+        Self::Asset,
+        Self::User,
+        Self::Invoice,
+        Self::Contract,
+        Self::Organization,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Ticket => "ticket",
             Self::Board => "board",
+            Self::Client => "client",
+            Self::Asset => "asset",
+            Self::User => "user",
+            Self::Invoice => "invoice",
+            Self::Contract => "contract",
+            Self::Organization => "organization",
+        }
+    }
+
+    /// Strict parser for wire/storage values. Unknown values fail closed.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "ticket" => Some(Self::Ticket),
+            "board" => Some(Self::Board),
+            "client" => Some(Self::Client),
+            "asset" => Some(Self::Asset),
+            "user" => Some(Self::User),
+            "invoice" => Some(Self::Invoice),
+            "contract" => Some(Self::Contract),
+            "organization" => Some(Self::Organization),
+            _ => None,
         }
     }
 
     /// Reads the nullable `automation_rules.subject_kind` column: NULL,
     /// blank or unrecognized is a ticket subject (the historical value, and
-    /// the CHECK constraint already admits no third literal).
+    /// the CHECK constraint already admits no other literal).
     pub fn from_db(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some("board") => Self::Board,
-            _ => Self::Ticket,
-        }
+        value.and_then(Self::parse).unwrap_or(Self::Ticket)
     }
 
     /// True when the rule cannot fire without a resolved ticket.

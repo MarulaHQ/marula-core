@@ -44,11 +44,15 @@ pub enum NotificationKind {
     /// fail-closed path when the scanner was unreachable. Org owners and
     /// admins receive it; the message never becomes a ticket.
     ScanDetection,
+    /// A workflow human task was assigned or updated on a run.
+    WorkflowTask,
+    /// A workflow human task is past its due date and still open.
+    WorkflowTaskOverdue,
 }
 
 impl NotificationKind {
     /// Every kind, stable order — drives preference screens and defaults.
-    pub const ALL: [NotificationKind; 13] = [
+    pub const ALL: [NotificationKind; 15] = [
         NotificationKind::Mention,
         NotificationKind::Assignment,
         NotificationKind::SlaRisk,
@@ -62,6 +66,8 @@ impl NotificationKind {
         NotificationKind::StockLow,
         NotificationKind::DedupeReport,
         NotificationKind::ScanDetection,
+        NotificationKind::WorkflowTask,
+        NotificationKind::WorkflowTaskOverdue,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -79,6 +85,8 @@ impl NotificationKind {
             NotificationKind::DedupeReport => "dedupe_report",
             NotificationKind::StockLow => "stock_low",
             NotificationKind::ScanDetection => "scan_detection",
+            NotificationKind::WorkflowTask => "workflow_task",
+            NotificationKind::WorkflowTaskOverdue => "workflow_task_overdue",
         }
     }
 }
@@ -100,6 +108,8 @@ impl std::str::FromStr for NotificationKind {
             "dedupe_report" => Ok(NotificationKind::DedupeReport),
             "stock_low" => Ok(NotificationKind::StockLow),
             "scan_detection" => Ok(NotificationKind::ScanDetection),
+            "workflow_task" => Ok(NotificationKind::WorkflowTask),
+            "workflow_task_overdue" => Ok(NotificationKind::WorkflowTaskOverdue),
             other => Err(crate::DomainError::Validation(format!(
                 "invalid notification kind: {other}"
             ))),
@@ -187,12 +197,14 @@ mod tests {
             NotificationKind::StockLow => 10,
             NotificationKind::DedupeReport => 11,
             NotificationKind::ScanDetection => 12,
+            NotificationKind::WorkflowTask => 13,
+            NotificationKind::WorkflowTaskOverdue => 14,
         }
     }
 
     /// Bumped by hand when a variant or a match arm is added. The equality
     /// checks below fail loudly if it is not.
-    const VARIANT_COUNT: u8 = 13;
+    const VARIANT_COUNT: u8 = 15;
 
     #[test]
     fn all_lists_every_kind_exactly_once() {

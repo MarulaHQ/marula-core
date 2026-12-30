@@ -61,6 +61,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Set workflow categories](admin-workflow-categories.md) — Customize board columns and ticket categories while keeping SLA timers and billing tied to stable underlying stages.
 - [Configure SLA calendars & escalation ladders](admin-sla-calendars.md) — Define business hours and holidays alongside priority escalation rules.
 - [Author automation rules](admin-automation-rules.md) — Create event-driven rules, test them with a dry run against sample tickets, and route incoming alerts.
+- [Run and schedule workflows](admin-workflows.md) — Start workflows on demand or on a schedule, assign human tasks, preview changes and separate deterministic work from AI-augmented steps.
 - [Configure email](admin-email.md) — Route inbound support emails to boards, set up SPF/DKIM/DMARC records, configure Postmark or SMTP sending, and manage organization-wide signature policies.
 - [Edit the emails Marula sends](admin-email-templates.md) — Change the outbound invitation and confirmation messages, and the reset mail, insert the right placeholders, and preview with sample values without sending.
 - [Write knowledge and keep client records current](admin-knowledge-base.md) — Publish an article through the three-condition portal gate, manage categories and secret grants, and keep the client's infrastructure records feeding the expiry rollup.

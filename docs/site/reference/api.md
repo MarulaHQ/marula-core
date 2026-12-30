@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**811 paths · 1073 operations · 1724 schemas.**
+**821 paths · 1086 operations · 1745 schemas.**
 
 ## accounting
 
@@ -1709,15 +1709,27 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 |---|---|---|---|---|
 | `GET` | `/api/v1/workflow-overrides/registry` <a id="workflow_overrides_registry"></a> | GET /api/workflow-overrides/registry — the closed set of overridable constructs with their typed value kinds (the UI renders the editor FROM this; policy §4.5: customizations are data against a typed registry). | `200`, `401` | — |
 
+## workflow-tasks
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/workflow-tasks` <a id="workflow_tasks_inbox"></a> | GET /api/workflow-tasks — the caller's inbox (assigned to them, to a role they hold, or to everyone), with the overdue projection count. | `200`, `400`, `401`, `422` | — |
+| `GET` | `/api/v1/workflow-tasks/{id}` <a id="workflow_tasks_get"></a> | GET /api/workflow-tasks/{id} — one task the caller may see. | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/workflow-tasks/{id}/complete` <a id="workflow_task_complete"></a> | POST /api/workflow-tasks/{id}/complete — complete with evidence; atomic on `status = 'open'`, enqueues the run wake in the same transaction. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [CompleteTaskRequest](#schema-completetaskrequest) |
+| `POST` | `/api/v1/workflow-tasks/{id}/waive` <a id="workflow_task_waive"></a> | POST /api/workflow-tasks/{id}/waive — waive with a required reason. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [WaiveTaskRequest](#schema-waivetaskrequest) |
+
 ## workflows
 
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
+| `GET` | `/api/v1/workflows/applicable` <a id="workflow_applicable"></a> | GET /api/workflows/applicable?subject_kind=&subject_id= — the enabled workflows a record view may offer for this subject. | `200`, `400`, `401`, `403`, `404`, `422` | — |
 | `POST` | `/api/v1/workflows/author` <a id="workflow_author"></a> | POST /api/workflows/author — author a workflow draft from a sentence. | `200`, `400`, `401`, `403`, `415`, `422` | [AuthorWorkflowRequest](#schema-authorworkflowrequest) |
 | `GET` | `/api/v1/workflows/documents` <a id="workflow_documents_list"></a> | GET /api/workflows/documents | `200`, `401` | — |
 | `POST` | `/api/v1/workflows/documents` <a id="workflow_documents_create"></a> | POST /api/workflows/documents — the document is validated before storage (see [`validate_definition`]); the row is created as revision 1. | `200`, `400`, `401`, `415`, `422` | [CreateWorkflowDocumentRequest](#schema-createworkflowdocumentrequest) |
 | `GET` | `/api/v1/workflows/documents/{id}` <a id="workflow_documents_get"></a> | GET /api/workflows/documents/{id} | `200`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/workflows/documents/{id}` <a id="workflow_documents_update"></a> | PATCH /api/workflows/documents/{id} — replacing the document validates it and advances the revision. | `200`, `400`, `401`, `404`, `415`, `422` | [UpdateWorkflowDocumentRequest](#schema-updateworkflowdocumentrequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/run` <a id="workflow_document_run"></a> | POST /api/workflows/documents/{id}/run — operator Run now with inputs. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [ManualRunRequest](#schema-manualrunrequest) |
+| `POST` | `/api/v1/workflows/documents/{id}/simulate` <a id="workflow_document_simulate"></a> | POST /api/workflows/documents/{id}/simulate — side-effect-free preview. | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [SimulateWorkflowRequest](#schema-simulateworkflowrequest) |
 | `GET` | `/api/v1/workflows/nodes` <a id="workflow_nodes_list"></a> | GET /api/workflows/nodes — the catalogue, filtered. Declarations carry no org data, so any authed org member may read; each consuming surface keeps its own data gates. | `200`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/nodes/{id}` <a id="workflow_nodes_get"></a> | GET /api/workflows/nodes/{id} — one node with both schemas parsed. The on-demand schema leg the authoring model uses, so exposing the catalogue to a prompt costs one call per node it actually needs rather than the whole catalogue inlined. | `200`, `400`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/plugin-nodes` <a id="workflow_plugin_nodes"></a> | GET /api/workflows/plugin-nodes — the org's plugin-contributed workflow nodes, parsed through the same contract the registry uses. | `200`, `401` | — |
@@ -1725,6 +1737,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/workflows/runs/{id}` <a id="workflow_run_detail"></a> | GET /api/workflows/runs/{id} — one run with its whole trace. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/workflows/runs/{id}/retry` <a id="workflow_run_retry"></a> | POST /api/workflows/runs/{id}/retry — re-run a failed run as a NEW row. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RetryRunRequest](#schema-retryrunrequest) |
 | `GET` | `/api/v1/workflows/runs/{id}/steps` <a id="workflow_run_steps"></a> | GET /api/workflows/runs/{id}/steps — one run's step trace, paged. | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/schedules` <a id="workflow_schedules_list"></a> | GET /api/workflows/schedules — the org's schedules, optionally filtered. | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/workflows/schedules` <a id="workflow_schedules_create"></a> | POST /api/workflows/schedules — create one schedule for a scheduled workflow and scope; duplicate scope is a typed 409. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [WorkflowScheduleCreateRequest](#schema-workflowschedulecreaterequest) |
+| `DELETE` | `/api/v1/workflows/schedules/{id}` <a id="workflow_schedules_delete"></a> | DELETE /api/workflows/schedules/{id} — audited removal; the ledger rows cascade with the schedule. | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/schedules/{id}` <a id="workflow_schedules_get"></a> | GET /api/workflows/schedules/{id} | `200`, `400`, `401`, `404`, `422` | — |
+| `PATCH` | `/api/v1/workflows/schedules/{id}` <a id="workflow_schedules_update"></a> | PATCH /api/workflows/schedules/{id} — update, enable or disable. A schedule-defining change recomputes `next_run_at` from now; enabling a disabled schedule also moves `next_run_at` forward so a stale past slot is never claimed. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [WorkflowScheduleUpdateRequest](#schema-workflowscheduleupdaterequest) |
+| `GET` | `/api/v1/workflows/schedules/{id}/runs` <a id="workflow_schedules_runs"></a> | GET /api/workflows/schedules/{id}/runs — the per-slot ledger. | `200`, `400`, `401`, `404`, `422` | — |
 
 ## workspace
 
@@ -1798,6 +1816,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-apikeyview"></a>`ApiKeyView` | object |  |
 | <a id="schema-appendpluginversionrequest"></a>`AppendPluginVersionRequest` | object |  |
 | <a id="schema-appendversionrequest"></a>`AppendVersionRequest` | object |  |
+| <a id="schema-applicablequery"></a>`ApplicableQuery` | object |  |
+| <a id="schema-applicableworkflowsresponse"></a>`ApplicableWorkflowsResponse` | object |  |
+| <a id="schema-applicableworkflowview"></a>`ApplicableWorkflowView` | object |  |
 | <a id="schema-applycreditnoterequest"></a>`ApplyCreditNoteRequest` | composite | POST /api/credit-notes/{id}/apply body. |
 | <a id="schema-applyresponse"></a>`ApplyResponse` | object |  |
 | <a id="schema-applytagrequest"></a>`ApplyTagRequest` | composite |  |
@@ -2021,6 +2042,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-committedchunkref"></a>`CommittedChunkRef` | object | One committed chunk's position in the resume view. |
 | <a id="schema-completeallrequest"></a>`CompleteAllRequest` | composite | POST /api/tickets/{id}/checklist/complete-all request: the close gate's Option A batch — every listed item flips to `checked` and each lands its auto-append note, ALL in one transaction with per-item idempotency keys (duplicate-proof at the envelope, scored as REPORTED auto notes via `workflow_meta.auto = true`). |
 | <a id="schema-completenessgap"></a>`CompletenessGap` | object | One named scoring leg that couldn't earn its weight. |
+| <a id="schema-completetaskrequest"></a>`CompleteTaskRequest` | composite |  |
 | <a id="schema-configitemmutationresponse"></a>`ConfigItemMutationResponse` | composite | Instant-first mutation response (IF2). |
 | <a id="schema-configitemview"></a>`ConfigItemView` | composite |  |
 | <a id="schema-configsourcelink"></a>`ConfigSourceLink` | object | A feeder's per-source record link (ADR 0003). 0..N per config item; the unique key is `(org, source_system, external_id)`. |
@@ -2557,6 +2579,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-manifesttaxonomytype"></a>`ManifestTaxonomyType` | object | One ticket type (flat list). |
 | <a id="schema-manifesttransition"></a>`ManifestTransition` | object | One allowed status change, `from` → `to`, both ids from the SAME board. |
 | <a id="schema-manifestwebhook"></a>`ManifestWebhook` | object | One webhook subscription. The HMAC signing secret is structurally absent: it exists only at creation time and in the sealed column. |
+| <a id="schema-manualrunrequest"></a>`ManualRunRequest` | composite |  |
+| <a id="schema-manualrunresponse"></a>`ManualRunResponse` | object |  |
 | <a id="schema-markreadbulkrequest"></a>`MarkReadBulkRequest` | object |  |
 | <a id="schema-markreadresult"></a>`MarkReadResult` | object |  |
 | <a id="schema-massinput"></a>`MassInput` | object | The write shape of a mass: exactly one of `{value, unit}` or `{weight_ng}`. |
@@ -3045,13 +3069,17 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-schedulechangeview"></a>`ScheduleChangeView` | object | One change the engine proposes or applied. |
 | <a id="schema-schedulecollisionview"></a>`ScheduleCollisionView` | object | Someone else's work that would sit at the same time as the proposed move. |
 | <a id="schema-schedulelistquery"></a>`ScheduleListQuery` | object | GET /api/report-schedules query. |
+| <a id="schema-schedulelistview"></a>`ScheduleListView` | object |  |
 | <a id="schema-schedulemove"></a>`ScheduleMove` | object | One task the coordinator placed. `duration_minutes: None` means "leave the length alone"; `Some(None)` clears it together with the start. |
 | <a id="schema-schedulemutationresponse"></a>`ScheduleMutationResponse` | object |  |
 | <a id="schema-scheduleplanrequest"></a>`SchedulePlanRequest` | object |  |
 | <a id="schema-scheduleplanresponse"></a>`SchedulePlanResponse` | object |  |
 | <a id="schema-schedulerestore"></a>`ScheduleRestore` | object |  |
 | <a id="schema-schedulerevertrequest"></a>`ScheduleRevertRequest` | object |  |
+| <a id="schema-schedulerunsquery"></a>`ScheduleRunsQuery` | object |  |
+| <a id="schema-schedulerunsresponse"></a>`ScheduleRunsResponse` | object |  |
 | <a id="schema-schedulescalerequest"></a>`ScheduleScaleRequest` | object |  |
+| <a id="schema-scheduleview"></a>`ScheduleView` | object | One schedule as the API reads it. |
 | <a id="schema-schedulinggroup"></a>`SchedulingGroup` | object | A free-form admin-defined group/department — a pure availability pool ("Service Desk"). Deliberately NOT the org chart: no reporting lines, no permissions; membership only feeds unioned availability. |
 | <a id="schema-schedulinglink"></a>`SchedulingLink` | object | A shareable booking link. The raw token is generated at create, returned ONCE in the create response, and never stored (only its SHA-256 hash); the tech's visible lifecycle is the view/schedule/ revoke timestamps. |
 | <a id="schema-schedulinglinkbooking"></a>`SchedulingLinkBooking` | object | The link → booking trail row (mirrors the appointment for audit). |
@@ -3129,6 +3157,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-similarticketcandidate"></a>`SimilarTicketCandidate` | object |  |
 | <a id="schema-similarticketsquery"></a>`SimilarTicketsQuery` | object |  |
 | <a id="schema-similarticketsresponse"></a>`SimilarTicketsResponse` | object |  |
+| <a id="schema-simulateworkflowrequest"></a>`SimulateWorkflowRequest` | object |  |
+| <a id="schema-simulationresponse"></a>`SimulationResponse` | object |  |
 | <a id="schema-site"></a>`Site` | object |  |
 | <a id="schema-sitelistquery"></a>`SiteListQuery` | object | GET /api/clients/{id}/sites |
 | <a id="schema-skillcatalogentry"></a>`SkillCatalogEntry` | object | GET /api/dispatch/skills envelope entry: the org skill catalog with holder counts (`active` = non-expired as of now). |
@@ -3196,9 +3226,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-tagview"></a>`TagView` | object | One tag + how many tickets currently carry it. |
 | <a id="schema-targetstatusoption"></a>`TargetStatusOption` | object | One target-board status option inside a `board_move_status_conflict` 409 — everything the client needs to render the pick list. |
 | <a id="schema-taskgateitem"></a>`TaskGateItem` | object | One unassigned task on the close gate's typed 409 (§4.1): the row the UI must resolve (Option A batch-close / Option B manual work) — decision text, and whether it is a REQUIRED template item (enforcement pill). |
+| <a id="schema-taskinboxquery"></a>`TaskInboxQuery` | object |  |
+| <a id="schema-taskinboxresponse"></a>`TaskInboxResponse` | object |  |
 | <a id="schema-tasklistquery"></a>`TaskListQuery` | object |  |
 | <a id="schema-taskmutationresponse"></a>`TaskMutationResponse` | composite |  |
 | <a id="schema-taskstatus"></a>`TaskStatus` | string | Lifecycle of a task. `completed` is reached ONLY through the dedicated complete endpoint, which enforces dependency readiness and emits the completion (+ milestone billing seam) events. |
+| <a id="schema-taskview"></a>`TaskView` | object | One task as the inbox/detail surface reads it. |
 | <a id="schema-taxcodeview"></a>`TaxCodeView` | object | One tax code in the customer's books, neutral-shaped (G2). |
 | <a id="schema-taxmappinglistquery"></a>`TaxMappingListQuery` | object | GET /accounting/tax-mappings query. |
 | <a id="schema-taxmappingview"></a>`TaxMappingView` | object | One Marula→vendor tax code mapping. |
@@ -3421,6 +3454,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-voidinvoicerequest"></a>`VoidInvoiceRequest` | composite |  |
 | <a id="schema-voipcalllogrequest"></a>`VoipCallLogRequest` | object |  |
 | <a id="schema-voipcalllogresponse"></a>`VoipCallLogResponse` | object |  |
+| <a id="schema-waivetaskrequest"></a>`WaiveTaskRequest` | composite |  |
 | <a id="schema-warrantystate"></a>`WarrantyState` | string | Which side of the warranty horizon an asset sits on. |
 | <a id="schema-warrantywindow"></a>`WarrantyWindow` | object | The warranty horizon for one device asset: the end date, which side of it today falls, and how many whole days are left (negative once ended). |
 | <a id="schema-webauthnbeginresponse"></a>`WebauthnBeginResponse` | object |  |
@@ -3443,7 +3477,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-workflowretrymode"></a>`WorkflowRetryMode` | string | How far back a retry re-executes. |
 | <a id="schema-workflowrunstatus"></a>`WorkflowRunStatus` | string | What one execution attempt is doing. `Waiting` is the parked state and is as terminal-as-nothing: it is waiting for a clock or an event, not for a worker. |
 | <a id="schema-workflowruntrigger"></a>`WorkflowRunTrigger` | string | Why a run row exists. The two chain kinds are pinned to their pointer in the database (`workflow_runs_trigger_shape`), so a row can never claim to be a resume without naming the run it continues. |
+| <a id="schema-workflowschedulecreaterequest"></a>`WorkflowScheduleCreateRequest` | composite |  |
+| <a id="schema-workflowschedulelistquery"></a>`WorkflowScheduleListQuery` | object |  |
+| <a id="schema-workflowschedulemutationresponse"></a>`WorkflowScheduleMutationResponse` | object |  |
+| <a id="schema-workflowscheduleupdaterequest"></a>`WorkflowScheduleUpdateRequest` | composite |  |
 | <a id="schema-workflowstepstatus"></a>`WorkflowStepStatus` | string | What one step attempt is doing. Wider than the run's because a step can be SKIPPED: a branch not taken is a recorded fact, not a step that never happened. |
+| <a id="schema-workflowtaskmutationresponse"></a>`WorkflowTaskMutationResponse` | object |  |
 | <a id="schema-worknextentryview"></a>`WorkNextEntryView` | object | One row of a technician's curated queue, as the board renders it. |
 | <a id="schema-worknextmutation"></a>`WorkNextMutation` | object |  |
 | <a id="schema-worknextqueuequery"></a>`WorkNextQueueQuery` | object |  |
@@ -3461,4 +3500,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1724 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1745 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

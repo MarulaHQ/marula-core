@@ -2864,6 +2864,65 @@ pub async fn get_org_usage(
 
 // --- completion edge -----------------------------------------------------------------
 
+/// Records one workflow AI node call's usage row + provenance audit in the
+/// caller's transaction. Mirrors the transcription/authoring helpers so
+/// caps and the usage ledger see workflow spend exactly like every other
+/// edge.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_workflow_usage(
+    tx: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    call: &AuthorizedAiCall,
+    surface: &str,
+    prompt_tokens: i32,
+    completion_tokens: i32,
+    request_id: &str,
+) -> ApiResult<()> {
+    core_db::ai_policy::record_usage(
+        &mut *tx,
+        &core_db::ai_policy::AiUsageNew {
+            id: Uuid::now_v7(),
+            org_id,
+            user_id,
+            surface: surface.to_string(),
+            provider: call.provider.clone(),
+            model: call.model.clone(),
+            prompt_tokens,
+            completion_tokens,
+            cost_weight: call.cost_weight,
+            request_id: Some(request_id.to_string()),
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    core_db::audit::insert(
+        &mut *tx,
+        &AuditEvent {
+            id: Uuid::now_v7(),
+            org_id,
+            actor: Actor::Human(user_id),
+            action: "ai.workflow_node_call".into(),
+            entity_type: Some("workflow_node".into()),
+            entity_id: Some(surface.to_string()),
+            detail: serde_json::json!({
+                "surface": surface,
+                "provider": call.provider,
+                "model": call.model,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "cost_weight": call.cost_weight,
+                "request_id": request_id,
+            }),
+            ip: None,
+            occurred_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    Ok(())
+}
+
 /// The shared authorization pipeline (ADR 0008 §1). Surface checks →
 /// model resolution → caps (hard bound BEFORE dispatch) → sealed
 /// credential slot (+ tamper check) → soft-cap warn. The HTTP handler and

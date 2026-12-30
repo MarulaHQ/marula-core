@@ -455,6 +455,13 @@ pub fn issue_from_error(error: &WorkflowDocError) -> AuthoringIssue {
         WorkflowDocError::AuthorityUnderivable { id, .. } => {
             ("authority_underivable", Some(id.clone()), error.to_string())
         }
+        WorkflowDocError::InputInvalid(_) => ("input_invalid", None, error.to_string()),
+        WorkflowDocError::ModeConflict { id, .. } => {
+            ("mode_conflict", Some(id.clone()), error.to_string())
+        }
+        WorkflowDocError::InvalidHumanTask { id, .. } => {
+            ("invalid_human_task", Some(id.clone()), error.to_string())
+        }
     };
     AuthoringIssue {
         code: code.to_string(),

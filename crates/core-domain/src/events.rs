@@ -144,6 +144,16 @@ pub mod types {
     pub const TIME_ENTRY_FIXED: &str = "time_entry.fixed";
     pub const TIME_ENTRY_APPROVAL_REJECTED: &str = "time_entry.approval_rejected";
     pub const NOTIFICATION_CREATED: &str = "notification.created";
+    // Workflow engine expansion (issue #525): explicit workflow lifecycle,
+    // human task and schedule-origin events.
+    pub const WORKFLOW_STARTED: &str = "workflow.started";
+    pub const WORKFLOW_SIMULATED: &str = "workflow.simulated";
+    pub const WORKFLOW_TASK_ASSIGNED: &str = "workflow.task_assigned";
+    pub const WORKFLOW_TASK_COMPLETED: &str = "workflow.task_completed";
+    pub const WORKFLOW_TASK_WAIVED: &str = "workflow.task_waived";
+    pub const WORKFLOW_TASK_EXPIRED: &str = "workflow.task_expired";
+    pub const WORKFLOW_SCHEDULE_FIRED: &str = "workflow.schedule_fired";
+    pub const WORKFLOW_SCHEDULE_MISSED: &str = "workflow.schedule_missed";
     /// Emitted when a user marks notifications read (single, bulk, or all).
     pub const NOTIFICATION_READ: &str = "notification.read";
     /// Emitted when a user overrides one preference row.
@@ -3309,6 +3319,16 @@ pub struct SecretRotationDue {
     pub title: String,
     /// The scheduled instant the reminder fired for (RFC 3339).
     pub rotate_at: String,
+}
+
+/// True for the workflow engine's own lifecycle events. These are emitted
+/// by the engine while it starts runs, assigns/completes human tasks and
+/// claims schedule slots; they are deliberately NOT executable trigger
+/// events, because a workflow triggered by one could start another run for
+/// every run it starts (an unbounded recursion that event-id dedupe cannot
+/// stop). Ordinary business events remain triggerable.
+pub fn is_engine_lifecycle_event(event_type: &str) -> bool {
+    event_type.trim().starts_with("workflow.")
 }
 
 /// `secret.share_link_created` — a one-time share link came into being.

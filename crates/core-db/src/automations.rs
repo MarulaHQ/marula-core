@@ -186,18 +186,30 @@ pub struct WorkflowRuleRecord {
     pub org_id: Uuid,
     pub name: String,
     pub revision: i32,
-    /// The author. A workflow runs as its author, never as a system user
-    /// (spec item B); the executor refuses a document with no author.
+    /// The author/owner. A workflow runs as its owner, never as a system
+    /// user (spec item B); the executor refuses a document with no owner.
     pub created_by: Option<Uuid>,
     pub definition: Value,
+    pub subject_kind: AutomationSubjectKind,
+    pub trigger_filter: Value,
 }
 
-type WorkflowRuleRowTuple = (Uuid, Uuid, String, i32, Option<Uuid>, Value);
+type WorkflowRuleRowTuple = (
+    Uuid,
+    Uuid,
+    String,
+    i32,
+    Option<Uuid>,
+    Value,
+    Option<String>,
+    Value,
+);
 
-const WORKFLOW_COLUMNS: &str = "id, org_id, name, revision, created_by, definition";
+const WORKFLOW_COLUMNS: &str =
+    "id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter";
 
 fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
-    let (id, org_id, name, revision, created_by, definition) = row;
+    let (id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter) = row;
     WorkflowRuleRecord {
         id,
         org_id,
@@ -205,6 +217,8 @@ fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
         revision,
         created_by,
         definition,
+        subject_kind: AutomationSubjectKind::from_db(subject_kind.as_deref()),
+        trigger_filter,
     }
 }
 
@@ -269,6 +283,7 @@ pub struct WorkflowDocumentRecord {
     pub trigger_event: String,
     pub enabled: bool,
     pub subject_kind: AutomationSubjectKind,
+    pub trigger_filter: Value,
 }
 
 type WorkflowDocumentRowTuple = (
@@ -281,14 +296,25 @@ type WorkflowDocumentRowTuple = (
     String,
     bool,
     Option<String>,
+    Value,
 );
 
-const WORKFLOW_DOCUMENT_COLUMNS: &str =
-    "id, org_id, name, revision, created_by, definition, trigger_event, enabled, subject_kind";
+const WORKFLOW_DOCUMENT_COLUMNS: &str = "id, org_id, name, revision, created_by, definition, \
+    trigger_event, enabled, subject_kind, trigger_filter";
 
 fn workflow_document_from(row: WorkflowDocumentRowTuple) -> WorkflowDocumentRecord {
-    let (id, org_id, name, revision, created_by, definition, trigger_event, enabled, subject_kind) =
-        row;
+    let (
+        id,
+        org_id,
+        name,
+        revision,
+        created_by,
+        definition,
+        trigger_event,
+        enabled,
+        subject_kind,
+        trigger_filter,
+    ) = row;
     WorkflowDocumentRecord {
         id,
         org_id,
@@ -299,6 +325,7 @@ fn workflow_document_from(row: WorkflowDocumentRowTuple) -> WorkflowDocumentReco
         trigger_event,
         enabled,
         subject_kind: AutomationSubjectKind::from_db(subject_kind.as_deref()),
+        trigger_filter,
     }
 }
 
@@ -319,12 +346,43 @@ pub async fn insert_workflow<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
+    insert_workflow_with_filter(
+        executor,
+        id,
+        org_id,
+        created_by,
+        name,
+        trigger_event,
+        subject_kind,
+        serde_json::json!({}),
+        definition,
+    )
+    .await
+}
+
+/// The full insert: same as [`insert_workflow`] plus the closed trigger
+/// filter (migration 0280).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_workflow_with_filter<'e, E>(
+    executor: E,
+    id: Uuid,
+    org_id: Uuid,
+    created_by: Option<Uuid>,
+    name: &str,
+    trigger_event: &str,
+    subject_kind: AutomationSubjectKind,
+    trigger_filter: Value,
+    definition: Value,
+) -> DbResult<WorkflowDocumentRecord>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let row = sqlx::query_as::<_, WorkflowDocumentRowTuple>(&format!(
         "INSERT INTO automation_rules
               (id, org_id, subject_kind, name, trigger_event, conditions, actions,
-               enabled, revision, definition, created_by)
+               enabled, revision, definition, created_by, trigger_filter)
             VALUES ($1, $2, $3, $4, $5, '[]'::jsonb, '[]'::jsonb,
-                    true, 1, $6, $7)
+                    true, 1, $6, $7, $8)
             RETURNING {WORKFLOW_DOCUMENT_COLUMNS}"
     ))
     .bind(id)
@@ -334,6 +392,7 @@ where
     .bind(trigger_event)
     .bind(definition)
     .bind(created_by)
+    .bind(trigger_filter)
     .fetch_one(executor)
     .await?;
     Ok(workflow_document_from(row))
@@ -389,6 +448,7 @@ pub struct WorkflowRulePatch {
     pub definition: Option<Value>,
     pub enabled: Option<bool>,
     pub subject_kind: Option<AutomationSubjectKind>,
+    pub trigger_filter: Option<Value>,
 }
 
 /// COALESCE-style partial update over document rows only (`definition IS NOT
@@ -409,6 +469,7 @@ where
               definition = COALESCE($5::jsonb, definition),
               enabled = COALESCE($6, enabled),
               subject_kind = COALESCE($7, subject_kind),
+              trigger_filter = COALESCE($8::jsonb, trigger_filter),
               revision = CASE WHEN $5::jsonb IS NOT NULL
                               THEN revision + 1 ELSE revision END,
               updated_at = now()
@@ -422,6 +483,7 @@ where
     .bind(patch.definition.clone())
     .bind(patch.enabled)
     .bind(patch.subject_kind.map(|kind| kind.as_str()))
+    .bind(patch.trigger_filter.clone())
     .fetch_optional(executor)
     .await?
     .ok_or(DbError::NotFound)?;

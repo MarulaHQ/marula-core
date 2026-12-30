@@ -16599,6 +16599,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflow-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workflow-tasks — the caller's inbox (assigned to them, to a role
+         *     they hold, or to everyone), with the overdue projection count.
+         */
+        get: operations["workflow_tasks_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflow-tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflow-tasks/{id} — one task the caller may see. */
+        get: operations["workflow_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflow-tasks/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/workflow-tasks/{id}/complete — complete with evidence; atomic
+         *     on `status = 'open'`, enqueues the run wake in the same transaction.
+         */
+        post: operations["workflow_task_complete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflow-tasks/{id}/waive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/workflow-tasks/{id}/waive — waive with a required reason. */
+        post: operations["workflow_task_waive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/applicable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workflows/applicable?subject_kind=&subject_id= — the enabled
+         *     workflows a record view may offer for this subject.
+         */
+        get: operations["workflow_applicable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/author": {
         parameters: {
             query?: never;
@@ -16661,6 +16755,40 @@ export interface paths {
          *     and advances the revision.
          */
         patch: operations["workflow_documents_update"];
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/workflows/documents/{id}/run — operator Run now with inputs. */
+        post: operations["workflow_document_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/workflows/documents/{id}/simulate — side-effect-free preview. */
+        post: operations["workflow_document_simulate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/workflows/nodes": {
@@ -16797,6 +16925,71 @@ export interface paths {
         };
         /** GET /api/workflows/runs/{id}/steps — one run's step trace, paged. */
         get: operations["workflow_run_steps"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/schedules — the org's schedules, optionally filtered. */
+        get: operations["workflow_schedules_list"];
+        put?: never;
+        /**
+         * POST /api/workflows/schedules — create one schedule for a scheduled
+         *     workflow and scope; duplicate scope is a typed 409.
+         */
+        post: operations["workflow_schedules_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/schedules/{id} */
+        get: operations["workflow_schedules_get"];
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/workflows/schedules/{id} — audited removal; the ledger rows
+         *     cascade with the schedule.
+         */
+        delete: operations["workflow_schedules_delete"];
+        options?: never;
+        head?: never;
+        /**
+         * PATCH /api/workflows/schedules/{id} — update, enable or disable. A
+         *     schedule-defining change recomputes `next_run_at` from now; enabling a
+         *     disabled schedule also moves `next_run_at` forward so a stale past slot
+         *     is never claimed.
+         */
+        patch: operations["workflow_schedules_update"];
+        trace?: never;
+    };
+    "/api/v1/workflows/schedules/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/schedules/{id}/runs — the per-slot ledger. */
+        get: operations["workflow_schedules_runs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -17553,6 +17746,25 @@ export interface components {
              *     which is how an author starts a version from what shipped.
              */
             spec?: unknown;
+        };
+        ApplicableQuery: {
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind: string;
+        };
+        ApplicableWorkflowView: {
+            ai_nodes: unknown[];
+            execution_mode: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            subject_kind: string;
+            trigger_event: string;
+            trigger_filter: unknown;
+            uses_ai: boolean;
+        };
+        ApplicableWorkflowsResponse: {
+            workflows: components["schemas"]["ApplicableWorkflowView"][];
         };
         /** @description POST /api/credit-notes/{id}/apply body. */
         ApplyCreditNoteRequest: components["schemas"]["MutationParams"] & {
@@ -20550,6 +20762,13 @@ export interface components {
              */
             task_ids: string[];
         };
+        CompleteTaskRequest: components["schemas"]["MutationParams"] & {
+            fields?: {
+                [key: string]: unknown;
+            };
+            files?: string[];
+            note?: string | null;
+        };
         /** @description One named scoring leg that couldn't earn its weight. */
         CompletenessGap: {
             hint: string;
@@ -22976,6 +23195,8 @@ export interface components {
             subject_kind?: ("ticket" | "board") | null;
             /** @description Domain event type the document is triggered by, e.g. "ticket.created". */
             trigger_event: string;
+            /** @description Closed trigger filter (board/client/exact event payload fields). */
+            trigger_filter?: unknown;
         };
         /**
          * @description The create response. `token` is the RAW shareable token — shown ONCE,
@@ -28915,6 +29136,25 @@ export interface components {
             id: string;
             url: string;
         };
+        ManualRunRequest: components["schemas"]["MutationParams"] & {
+            /** @description Typed inputs validated against the document's declared inputs. */
+            inputs?: unknown;
+            /** @description Subject record id; omitted only for organization-wide workflows. */
+            subject_id?: string | null;
+            /** @description Subject kind; omitted defaults to the document's declared subject. */
+            subject_kind?: string | null;
+        };
+        ManualRunResponse: {
+            /** Format: uuid */
+            job_id?: string | null;
+            mutation: components["schemas"]["MutationMeta"];
+            status: string;
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind: string;
+            /** Format: uuid */
+            workflow_id: string;
+        };
         MarkReadBulkRequest: {
             /** @description 1..=500 notification ids. */
             ids: string[];
@@ -29529,7 +29769,7 @@ export interface components {
             user_id: string;
         };
         /** @enum {string} */
-        NotificationKind: "mention" | "assignment" | "sla_risk" | "sla_breach" | "escalation" | "missing_time" | "ticket_update" | "report_delivery" | "ai_cap_warn" | "secret_rotation" | "stock_low" | "dedupe_report" | "scan_detection";
+        NotificationKind: "mention" | "assignment" | "sla_risk" | "sla_breach" | "escalation" | "missing_time" | "ticket_update" | "report_delivery" | "ai_cap_warn" | "secret_rotation" | "stock_low" | "dedupe_report" | "scan_detection" | "workflow_task" | "workflow_task_overdue";
         /** @description One page of the inbox plus the cursor to continue with. */
         NotificationPage: {
             items: components["schemas"]["Notification"][];
@@ -35374,6 +35614,8 @@ export interface components {
          *     run explains itself without a second table.
          */
         RunDetailView: components["schemas"]["RunView"] & {
+            /** @description Deterministic vs AI-augmented metadata derived from the snapshot. */
+            execution_metadata: Record<string, never>;
             resume_cursor?: unknown;
             rule_definition: unknown;
             /** @description The whole trace in execution order. */
@@ -35395,6 +35637,13 @@ export interface components {
             rule_id?: string | null;
             /** @description Optional status filter: running | waiting | succeeded | failed | abandoned. */
             status?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional subject-id filter.
+             */
+            subject_id?: string | null;
+            /** @description Optional subject-kind filter. */
+            subject_kind?: string | null;
         };
         RunListResponse: {
             /** @description Opaque cursor for the next page; `null` on the last one. */
@@ -35454,6 +35703,11 @@ export interface components {
         };
         /** @description One step attempt inside a run. */
         RunStepView: {
+            /**
+             * @description Per-step AI evidence (surface/provider/model, tokens/cost, decision
+             *     answers/verdicts, or a typed refusal). Absent for non-AI steps.
+             */
+            ai?: Record<string, never> | null;
             /** Format: int32 */
             attempt: number;
             error?: string | null;
@@ -35490,6 +35744,13 @@ export interface components {
             finished_at?: string | null;
             /** Format: uuid */
             id: string;
+            /** @description Typed manual/schedule inputs validated before the run started. */
+            inputs: Record<string, never>;
+            /**
+             * Format: uuid
+             * @description The workflow owner/author the nodes execute as.
+             */
+            owner_user_id?: string | null;
             /**
              * Format: uuid
              * @description The parked run this row continues. A row is an EXECUTION ATTEMPT;
@@ -35508,9 +35769,23 @@ export interface components {
             rule_name: string;
             /** Format: int32 */
             rule_version: number;
+            /**
+             * Format: uuid
+             * @description Schedule slot origin when a schedule fired this run.
+             */
+            schedule_id?: string | null;
+            /** Format: date-time */
+            schedule_slot?: string | null;
             /** Format: date-time */
             started_at: string;
             status: components["schemas"]["WorkflowRunStatus"];
+            /** Format: uuid */
+            subject_id?: string | null;
+            /**
+             * @description The closed subject kind and record id this run acts on (null for
+             *     legacy rows that predate subject recording).
+             */
+            subject_kind?: string | null;
             /**
              * @description Derived, never stored: a later run continues this one. Storing the
              *     flag would be a mutation of the parked row wearing a different name.
@@ -35671,6 +35946,9 @@ export interface components {
              */
             limit?: number | null;
         };
+        ScheduleListView: {
+            schedules: components["schemas"]["ScheduleView"][];
+        };
         /**
          * @description One task the coordinator placed. `duration_minutes: None` means "leave the
          *     length alone"; `Some(None)` clears it together with the start.
@@ -35710,6 +35988,14 @@ export interface components {
         ScheduleRevertRequest: {
             restore: components["schemas"]["ScheduleRestore"][];
         };
+        ScheduleRunsQuery: {
+            /** Format: int64 */
+            limit?: number | null;
+        };
+        ScheduleRunsResponse: {
+            /** @description Per-slot ledger rows, newest slot first. */
+            runs: unknown[];
+        };
         ScheduleScaleRequest: {
             /**
              * Format: double
@@ -35723,6 +36009,42 @@ export interface components {
              */
             reschedule?: boolean;
             to_start_at?: string | null;
+        };
+        /** @description One schedule as the API reads it. */
+        ScheduleView: {
+            cadence: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by?: string | null;
+            /**
+             * Format: int32
+             * @description 0 means the last calendar day of the month; 1..=28 is a fixed day.
+             */
+            day_of_month?: number | null;
+            /** Format: int32 */
+            day_of_week?: number | null;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            last_error?: string | null;
+            /** Format: date-time */
+            last_run_at?: string | null;
+            name: string;
+            /** Format: date-time */
+            next_run_at: string;
+            scope_key: string;
+            scope_kind: string;
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind?: string | null;
+            /** @description `HH:MM:SS` wall-clock time in the schedule timezone. */
+            time_of_day: string;
+            timezone: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            workflow_id: string;
         };
         /**
          * @description A free-form admin-defined group/department — a pure availability
@@ -36819,6 +37141,30 @@ export interface components {
             /** Format: uuid */
             ticket_id: string;
         };
+        SimulateWorkflowRequest: {
+            /**
+             * @description Mark AI steps as explicitly requested in the preview metadata;
+             *     simulation still never calls a model (it is side-effect-free).
+             */
+            include_ai?: boolean;
+            inputs?: unknown;
+            subject_id?: string | null;
+            subject_kind?: string | null;
+        };
+        SimulationResponse: {
+            ai_steps: unknown[];
+            effects: unknown[];
+            human_tasks: unknown[];
+            mode: string;
+            steps: Record<string, never>[];
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind: string;
+            uses_ai: boolean;
+            warnings: string[];
+            /** Format: uuid */
+            workflow_id: string;
+        };
         Site: {
             address?: string | null;
             /**
@@ -37732,6 +38078,32 @@ export interface components {
             required: boolean;
             text: string;
         };
+        TaskInboxQuery: {
+            /** @description Include closed history when no status filter is given. */
+            history?: boolean;
+            /** Format: int64 */
+            limit?: number | null;
+            /** @description Only open tasks past their due date. */
+            overdue?: boolean;
+            /** Format: uuid */
+            run_id?: string | null;
+            /** @description Optional status filter: open | completed | waived | expired | cancelled. */
+            status?: string | null;
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind?: string | null;
+            /** Format: uuid */
+            workflow_id?: string | null;
+        };
+        TaskInboxResponse: {
+            /**
+             * Format: int64
+             * @description Open tasks past due for this viewer (same assignment + ClientScope
+             *     filters as the inbox).
+             */
+            overdue_count: number;
+            tasks: components["schemas"]["TaskView"][];
+        };
         TaskListQuery: {
             /** Format: uuid */
             assignee_id?: string | null;
@@ -37754,6 +38126,53 @@ export interface components {
          * @enum {string}
          */
         TaskStatus: "pending" | "in_progress" | "blocked" | "completed" | "cancelled";
+        /** @description One task as the inbox/detail surface reads it. */
+        TaskView: {
+            assignee_kind: string;
+            assignee_role?: string | null;
+            /** Format: uuid */
+            assignee_user_id?: string | null;
+            checklist: string[];
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: date-time */
+            completed_at?: string | null;
+            /** Format: uuid */
+            completed_by?: string | null;
+            completion_fields: Record<string, never>;
+            completion_files: string[];
+            completion_note?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at?: string | null;
+            evidence: Record<string, never>;
+            /** Format: date-time */
+            expired_at?: string | null;
+            /** Format: date-time */
+            expires_at: string;
+            form: Record<string, never>[];
+            /** Format: uuid */
+            id: string;
+            instructions?: string | null;
+            /** Format: int32 */
+            iteration: number;
+            node_id: string;
+            /** @description Past due and still open (derived at read time, never stored). */
+            overdue: boolean;
+            /** Format: uuid */
+            rule_id?: string | null;
+            /** Format: uuid */
+            run_id: string;
+            status: string;
+            /** Format: uuid */
+            subject_id?: string | null;
+            subject_kind?: string | null;
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            waiver_reason?: string | null;
+        };
         /** @description One tax code in the customer's books, neutral-shaped (G2). */
         TaxCodeView: {
             active: boolean;
@@ -40021,8 +40440,11 @@ export interface components {
             definition?: unknown;
             enabled?: boolean | null;
             name?: string | null;
+            /** @description Transfer ownership/authority to another active member (audited). */
+            owner_user_id?: string | null;
             subject_kind?: ("ticket" | "board") | null;
             trigger_event?: string | null;
+            trigger_filter?: unknown;
         };
         UpsertEdgeSourceRequest: {
             /**
@@ -40542,6 +40964,9 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        WaiveTaskRequest: components["schemas"]["MutationParams"] & {
+            reason: string;
+        };
         /**
          * @description Which side of the warranty horizon an asset sits on.
          * @enum {string}
@@ -40788,18 +41213,30 @@ export interface components {
          *     version the executor records on each run.
          */
         WorkflowDocumentView: {
-            /** Format: uuid */
+            /** @description AI steps and their required surfaces. */
+            ai_nodes: unknown[];
+            /**
+             * Format: uuid
+             * @description The workflow owner/author every node executes as.
+             */
             created_by?: string | null;
             definition: Record<string, never>;
             enabled: boolean;
+            /** @description `deterministic` (no AI node) or `ai_augmented` (named AI steps). */
+            execution_mode: string;
             /** Format: uuid */
             id: string;
             name: string;
+            /** Format: uuid */
+            owner_user_id?: string | null;
             /** Format: int32 */
             revision: number;
-            /** @description `"ticket"` or `"board"` — the tier of subject the document runs against. */
+            /** @description The closed subject kind the workflow runs against. */
             subject_kind: string;
             trigger_event: string;
+            /** @description Closed trigger filter: board/client/exact event payload fields. */
+            trigger_filter: Record<string, never>;
+            uses_ai: boolean;
         };
         /**
          * @description How far back a retry re-executes.
@@ -40819,7 +41256,55 @@ export interface components {
          *     claim to be a resume without naming the run it continues.
          * @enum {string}
          */
-        WorkflowRunTrigger: "event" | "resume" | "operator_retry" | "manual";
+        WorkflowRunTrigger: "event" | "resume" | "operator_retry" | "manual" | "schedule";
+        WorkflowScheduleCreateRequest: components["schemas"]["MutationParams"] & {
+            cadence: string;
+            day_of_month?: number | null;
+            day_of_week?: number | null;
+            enabled?: boolean | null;
+            name: string;
+            /** @description `organization` (default) or `subject`. */
+            scope_kind?: string | null;
+            subject_id?: string | null;
+            subject_kind?: string | null;
+            /** @description `HH:MM` or `HH:MM:SS` wall-clock time. */
+            time_of_day: string;
+            timezone: string;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowScheduleListQuery: {
+            /**
+             * Format: uuid
+             * @description Only this subject's schedules.
+             */
+            subject_id?: string | null;
+            /** @description Only this subject kind's schedules. */
+            subject_kind?: string | null;
+            /**
+             * Format: uuid
+             * @description Only this workflow's schedules.
+             */
+            workflow_id?: string | null;
+        };
+        WorkflowScheduleMutationResponse: {
+            mutation: components["schemas"]["MutationMeta"];
+            schedule: components["schemas"]["ScheduleView"];
+        };
+        WorkflowScheduleUpdateRequest: components["schemas"]["MutationParams"] & {
+            cadence?: string | null;
+            /** @description Present-but-null clears the day; omit to keep the stored value. */
+            day_of_month?: number | null;
+            /** @description Present-but-null clears the day; omit to keep the stored value. */
+            day_of_week?: number | null;
+            enabled?: boolean | null;
+            name?: string | null;
+            scope_kind?: string | null;
+            subject_id?: string | null;
+            subject_kind?: string | null;
+            time_of_day?: string | null;
+            timezone?: string | null;
+        };
         /**
          * @description What one step attempt is doing. Wider than the run's because a step can
          *     be SKIPPED: a branch not taken is a recorded fact, not a step that
@@ -40827,6 +41312,10 @@ export interface components {
          * @enum {string}
          */
         WorkflowStepStatus: "running" | "waiting" | "succeeded" | "failed" | "abandoned" | "skipped";
+        WorkflowTaskMutationResponse: {
+            mutation: components["schemas"]["MutationMeta"];
+            task: components["schemas"]["TaskView"];
+        };
         WorkspaceBootstrapQuery: {
             /**
              * Format: int64
@@ -78160,6 +78649,210 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    workflow_tasks_inbox: {
+        parameters: {
+            query?: {
+                /** @description Optional status filter: open | completed | waived | expired | cancelled. */
+                status?: string;
+                /** @description Include closed history when no status filter is given. */
+                history?: boolean;
+                /** @description Only open tasks past their due date. */
+                overdue?: boolean;
+                workflow_id?: string;
+                run_id?: string;
+                subject_kind?: string;
+                subject_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskInboxResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description task not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_task_complete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteTaskRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowTaskMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description not entitled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description task not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description already closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_task_waive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WaiveTaskRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowTaskMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description not entitled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description task not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description already closed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_applicable: {
+        parameters: {
+            query: {
+                subject_kind: string;
+                subject_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplicableWorkflowsResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description subject visibility or permission refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description subject not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
     workflow_author: {
         parameters: {
             query?: never;
@@ -78314,6 +79007,105 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    workflow_document_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualRunResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description owner/operator authority or ClientScope refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description workflow or subject not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid inputs, subject or document */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_document_simulate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SimulateWorkflowRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimulationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description document authority or subject visibility refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description workflow or subject not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid document, subject or inputs */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     workflow_nodes_list: {
         parameters: {
             query?: {
@@ -78400,6 +79192,10 @@ export interface operations {
                 status?: string;
                 /** @description Optional rule filter: only that workflow's runs. */
                 rule_id?: string;
+                /** @description Optional subject-kind filter. */
+                subject_kind?: string;
+                /** @description Optional subject-id filter. */
+                subject_id?: string;
                 /** @description Cursor from the previous page's `next_cursor`. */
                 cursor?: string;
                 /** @description Page size (default 50, capped at 200). */
@@ -78529,6 +79325,240 @@ export interface operations {
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
             /** @description run not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_schedules_list: {
+        parameters: {
+            query?: {
+                /** @description Only this workflow's schedules. */
+                workflow_id?: string;
+                /** @description Only this subject kind's schedules. */
+                subject_kind?: string;
+                /** @description Only this subject's schedules. */
+                subject_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleListView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_schedules_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowScheduleCreateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowScheduleMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description subject outside ClientScope or admin permission missing */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description workflow or subject not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a schedule already exists for this workflow and scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid schedule shape or workflow trigger */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_schedules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description schedule not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_schedules_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description schedule not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_schedules_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowScheduleUpdateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowScheduleMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description subject outside ClientScope or admin permission missing */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description schedule not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description version conflict or duplicate workflow and scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid schedule shape */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_schedules_runs: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleRunsResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description schedule not visible in scope */
             404: {
                 headers: {
                     [name: string]: unknown;

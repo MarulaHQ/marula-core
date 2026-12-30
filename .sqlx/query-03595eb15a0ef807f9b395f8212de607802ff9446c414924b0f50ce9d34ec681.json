@@ -1,0 +1,202 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id, t.org_id, t.run_id, t.rule_id, t.node_id, t.iteration, t.title,\n                  t.instructions, t.assignee_kind, t.assignee_user_id, t.assignee_role,\n                  t.subject_kind, t.subject_id, t.client_id, t.status, t.due_at,\n                  t.expires_at, t.form, t.checklist, t.evidence, t.completed_at,\n                  t.completed_by, t.completion_note, t.completion_fields,\n                  t.completion_files, t.waiver_reason, t.expired_at, t.created_at,\n                  t.updated_at\n           FROM workflow_tasks t\n           WHERE t.org_id = $1\n             AND (t.assignee_user_id = $2 OR lower(t.assignee_role) = ANY($3::text[]) OR t.assignee_role = '*')\n             AND (t.client_id IS NULL OR $4::boolean\n                  OR EXISTS (SELECT 1 FROM clients c\n                             WHERE c.org_id = t.org_id AND c.id = t.client_id\n                               AND (jsonb_array_length(c.restricted_to) = 0\n                                    OR c.restricted_to ? $5::text)))\n             AND (t.status = $6::text\n                  OR ($6::text IS NULL AND ($7::boolean OR t.status = 'open')))\n             AND ($8::uuid IS NULL OR t.rule_id = $8)\n             AND ($9::uuid IS NULL OR t.run_id = $9)\n             AND ($10::text IS NULL OR t.subject_kind = $10)\n             AND ($11::uuid IS NULL OR t.subject_id = $11)\n             AND ($12::boolean = false\n                  OR (t.status = 'open' AND t.due_at IS NOT NULL AND t.due_at < now()))\n           ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END,\n                    t.due_at ASC NULLS LAST, t.created_at DESC, t.id DESC\n           LIMIT $13",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "run_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "node_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "iteration",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "instructions",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "assignee_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "assignee_user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "assignee_role",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "subject_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 14,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "due_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "form",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 18,
+        "name": "checklist",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 19,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 20,
+        "name": "completed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 21,
+        "name": "completed_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 22,
+        "name": "completion_note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
+        "name": "completion_fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 24,
+        "name": "completion_files",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 25,
+        "name": "waiver_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "expired_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 27,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 28,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray",
+        "Bool",
+        "Text",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "03595eb15a0ef807f9b395f8212de607802ff9446c414924b0f50ce9d34ec681"
+}

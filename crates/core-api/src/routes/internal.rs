@@ -2630,9 +2630,11 @@ pub async fn workflow_node(
     let effect_node = node_id.clone();
     let effect_params = params.clone();
     let effect_context = context.clone();
+    let ai_state = state.clone();
     let result = org_tx::with_org_tx(&state, org_id, actor, move |mut ctx| async move {
         let output = execute_workflow_node(
             &mut ctx,
+            &ai_state,
             &pool,
             &*store,
             &plugin_pool,
@@ -2690,7 +2692,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 8] = [
+const SEAM_NODE_IDS: [&str; 11] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2699,6 +2701,9 @@ const SEAM_NODE_IDS: [&str; 8] = [
     "ticket.internalNote",
     "notification.send",
     "plugin.action",
+    "decision.ask",
+    "ai.completion",
+    "ai.transcription",
 ];
 
 /// The authority one node requires. `None` means the seam does not know the
@@ -2748,6 +2753,13 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             board_op: None,
         },
         "plugin.action" => NodeAuthority::InstallGrant,
+        "decision.ask" | "ai.completion" | "ai.transcription" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
         _ => return None,
     })
 }
@@ -2850,6 +2862,7 @@ async fn audit_node_refusal(
 #[allow(clippy::too_many_arguments)]
 async fn execute_workflow_node(
     ctx: &mut org_tx::OrgTx<'_>,
+    state: &AppState,
     pool: &sqlx::PgPool,
     store: &dyn core_store::ObjectStore,
     plugins: &plugin_exec::PoolSlot,
@@ -3230,10 +3243,526 @@ async fn execute_workflow_node(
             .await?;
             Ok(json!({ "entryKey": entry_key, "commentId": comment.id }))
         }
+        "decision.ask" => ai_decision_ask(state, ctx, org_id, params, context).await,
+        "ai.completion" => ai_completion(state, ctx, org_id, params, context).await,
+        "ai.transcription" => {
+            ai_transcription(state, ctx, store, org_id, params, context).await
+        }
         other => Err(ApiError::Validation(format!(
             "unsupported workflow operation {other:?}: the executor has no org-scoped path for this node yet"
         ))),
     }
+}
+
+/// Typed refusal for a decision/AI edge that went quiet or was refused.
+fn ai_quiet_refusal(
+    surface: &str,
+    quiet: &crate::routes::decision_edge::DecisionQuiet,
+) -> ApiError {
+    use crate::routes::decision_edge::DecisionQuiet;
+    let (reason, message) = match quiet {
+        DecisionQuiet::FeaturesDisabled => (
+            "ai_features_disabled",
+            "AI features are switched off for this organization".to_string(),
+        ),
+        DecisionQuiet::Unconfigured => (
+            "ai_decision_unconfigured",
+            format!("the '{surface}' decision surface is not configured or enabled"),
+        ),
+        DecisionQuiet::NotGranted => (
+            "ai_surface_not_granted",
+            format!("no admin grant covers this run's owner on '{surface}'"),
+        ),
+        DecisionQuiet::Admission(r) => (ai_static_reason(r), quiet.reason()),
+        DecisionQuiet::StateBudgetExceeded { .. } => (
+            "ai_state_budget_exceeded",
+            "the composed decision state exceeded the budget".to_string(),
+        ),
+        DecisionQuiet::ProviderDown(_) => (
+            "ai_decision_provider_down",
+            "the decision provider failed or was unreachable".to_string(),
+        ),
+        DecisionQuiet::ConfigRefused(r, detail) => (ai_static_reason(r), detail.clone()),
+    };
+    ApiError::AiCallRefused {
+        reason,
+        message,
+        surface: surface.to_string(),
+    }
+}
+
+fn ai_static_reason(reason: &str) -> &'static str {
+    match reason {
+        "ai_features_disabled" => "ai_features_disabled",
+        "ai_surface_disabled" => "ai_surface_disabled",
+        "ai_surface_not_granted" => "ai_surface_not_granted",
+        "ai_surface_internal" => "ai_surface_internal",
+        "ai_model_not_allowed" => "ai_model_not_allowed",
+        "ai_model_not_capable" => "ai_model_not_capable",
+        "ai_no_models_configured" => "ai_no_models_configured",
+        "ai_hard_cap_reached" => "ai_hard_cap_reached",
+        "ai_no_credential" => "ai_no_credential",
+        "ai_decision_unconfigured" => "ai_decision_unconfigured",
+        "ai_state_budget_exceeded" => "ai_state_budget_exceeded",
+        "ai_decision_provider_down" => "ai_decision_provider_down",
+        "state_budget_exceeded" => "ai_state_budget_exceeded",
+        "invalid_config" | "invalid_thresholds" | "empty_question_set" => {
+            "ai_decision_config_refused"
+        }
+        _ => "ai_admission_refused",
+    }
+}
+
+/// The owning run's id from the worker context. Required to tie durable AI
+/// results to the run-retention cleanup via the `workflow_ai_results` FK.
+fn ai_run_id(context: &Value) -> ApiResult<Uuid> {
+    context
+        .get("run_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| ApiError::Validation("workflow AI node requires context.run_id".into()))
+}
+
+fn ai_request_id(context: &Value, suffix: &str) -> String {
+    // The worker's queue job id is stable across a replay of the same job;
+    // fall back to the run id for callers that only carry a run context.
+    let scope = context
+        .get("call_scope")
+        .and_then(Value::as_str)
+        .or_else(|| context.get("run_id").and_then(Value::as_str))
+        .unwrap_or("unknown");
+    let node_key = context
+        .get("node_key")
+        .or_else(|| context.get("node_id"))
+        .and_then(Value::as_str)
+        .unwrap_or(suffix);
+    format!("workflow:{scope}:{node_key}")
+}
+
+/// The user-facing decision surfaces a workflow node may name. The enum in
+/// the catalogue is the author-time half; this list is the runtime half so a
+/// hand-edited document can never reach an internal surface through this arm.
+const WORKFLOW_DECISION_SURFACES: [&str; 6] = [
+    "decision_ticket_triage",
+    "decision_alert_triage",
+    "decision_dispatch",
+    "decision_billing_audit",
+    "decision_contract_scope",
+    "decision_record_dedupe",
+];
+
+fn decision_verdicts(run: &crate::routes::decision_edge::DecisionRun) -> Value {
+    use core_decision::provider::Answer;
+    let mut out = serde_json::Map::new();
+    for question in &run.config.questions {
+        let Some(answer) = run
+            .response
+            .answers
+            .iter()
+            .find(|a| a.id() == question.id.as_str())
+        else {
+            continue;
+        };
+        let value = match answer {
+            Answer::Choice { confidence, .. } => *confidence,
+            Answer::Score { level, .. } => *level as f64,
+            Answer::Noul { probability, .. } => *probability,
+        };
+        let verdict = if value >= question.thresholds.act {
+            "act"
+        } else if value >= question.thresholds.review {
+            "review"
+        } else {
+            "ignore"
+        };
+        out.insert(
+            question.id.clone(),
+            json!({
+                "verdict": verdict,
+                "confidence": value,
+                "thresholdAct": question.thresholds.act,
+                "thresholdReview": question.thresholds.review,
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
+async fn ai_decision_ask(
+    state: &AppState,
+    ctx: &mut org_tx::OrgTx<'_>,
+    org_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let surface = params
+        .get("surface")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::Validation("decision.ask: surface is required".into()))?;
+    if !WORKFLOW_DECISION_SURFACES.contains(&surface) {
+        return Err(ApiError::AiCallRefused {
+            reason: "ai_surface_internal",
+            message: format!(
+                "decision.ask may only name a user-facing decision surface; '{surface}' is not one"
+            ),
+            surface: surface.to_string(),
+        });
+    }
+    let entity_type = params
+        .get("subject")
+        .and_then(|s| s.get("entityType"))
+        .and_then(Value::as_str)
+        .or_else(|| context.get("subject_kind").and_then(Value::as_str))
+        .unwrap_or("ticket");
+    let entity_id = params
+        .get("subject")
+        .and_then(|s| s.get("entityId"))
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .or_else(|| {
+            context
+                .get("subject_id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+        });
+    let composed_state = params
+        .get("context")
+        .cloned()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| {
+            json!({
+                "event": context.get("event").cloned().unwrap_or(Value::Null),
+                "subject": context.get("subject").cloned().unwrap_or(Value::Null),
+                "inputs": context.get("inputs").cloned().unwrap_or_else(|| json!({})),
+            })
+        });
+    let request_id = ai_request_id(context, "decision.ask");
+    let run_id = ai_run_id(context)?;
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
+    let inventories = crate::routes::decision_config::org_inventories(&mut ctx.tx, org_id).await;
+    let run = crate::routes::decision_edge::decide(
+        state,
+        crate::routes::decision_edge::DecisionAsk {
+            org_id,
+            user_id: ctx.user_id,
+            surface_key: surface,
+            entity_type,
+            entity_id,
+            state: composed_state,
+            request_id: request_id.clone(),
+            inventories: inventories.clone(),
+        },
+    )
+    .await?;
+    let run = match run {
+        Ok(run) => run,
+        Err(quiet) => return Err(ai_quiet_refusal(surface, &quiet)),
+    };
+    let answers =
+        crate::routes::decision_edge::answers_to_json(&run.config, &run.response, &inventories);
+    let verdicts = decision_verdicts(&run);
+    let question_ids: Vec<String> = run.config.questions.iter().map(|q| q.id.clone()).collect();
+    let ai_meta = json!({
+        "nodeType": "decision.ask",
+        "surface": surface,
+        "provider": run.provider,
+        "model": run.model,
+        "mode": run.mode,
+        "promptTokens": run.response.usage.prompt_tokens,
+        "completionTokens": run.response.usage.completion_tokens,
+        "costWeight": 1,
+        "requestId": request_id,
+        "answers": answers,
+        "verdicts": verdicts,
+    });
+    let output = json!({
+        "answers": answers,
+        "questionIds": question_ids,
+        "verdicts": verdicts,
+        "cost": 1,
+        "available": true,
+        "ai": ai_meta,
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        run_id,
+        &request_id,
+        "decision.ask",
+        &output,
+    )
+    .await?;
+    Ok(output)
+}
+
+fn ai_completion_messages(params: &Value) -> Vec<crate::routes::chat_runner::LoopMessage> {
+    use crate::routes::chat_runner::LoopMessage;
+    let mut messages = vec![LoopMessage {
+        role: "system".into(),
+        content: "You are a workflow action in Marula. Follow the user's instruction exactly and return only the requested text.".into(),
+        tool_calls: None,
+        tool_call_id: None,
+    }];
+    if let Some(context) = params.get("context").filter(|v| !v.is_null()) {
+        messages.push(LoopMessage {
+            role: "user".into(),
+            content: format!(
+                "Context (JSON):\n{}\n\nInstruction:\n{}",
+                serde_json::to_string(context).unwrap_or_else(|_| "{}".into()),
+                params.get("prompt").and_then(Value::as_str).unwrap_or("")
+            ),
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    } else {
+        messages.push(LoopMessage {
+            role: "user".into(),
+            content: params
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            tool_calls: None,
+            tool_call_id: None,
+        });
+    }
+    messages
+}
+
+async fn ai_completion(
+    state: &AppState,
+    ctx: &mut org_tx::OrgTx<'_>,
+    org_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let surface = params
+        .get("surface")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("general_chat")
+        .to_string();
+    let prompt = params
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::Validation("ai.completion: prompt is required".into()))?;
+    let mut prompt_params = params.clone();
+    prompt_params["prompt"] = json!(prompt);
+    let request_id = ai_request_id(context, "ai.completion");
+    let run_id = ai_run_id(context)?;
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
+    let call = crate::routes::ai_policy::authorize_surface_call(
+        state,
+        &mut ctx.tx,
+        crate::routes::ai_policy::AiAdmissionAsk {
+            org_id,
+            user_id: ctx.user_id,
+            surface_key: &surface,
+            provider_ask: None,
+            model_ask: None,
+            required_capabilities: &[crate::routes::ai_policy::AiEdge::Completion],
+            internal_core_call: false,
+        },
+    )
+    .await?;
+    let transport = crate::routes::chat_runner::resolve_transport(org_id, &call);
+    let request = crate::routes::chat_runner::ModelCallRequest {
+        model: Some(call.model.clone()),
+        messages: ai_completion_messages(&prompt_params),
+        tools: Vec::new(),
+        response_format: None,
+    };
+    let turn = transport
+        .call(&request)
+        .await
+        .map_err(|error| ApiError::AiCallRefused {
+            reason: "ai_provider_error",
+            message: error.to_string(),
+            surface: surface.clone(),
+        })?;
+    crate::routes::ai_policy::record_workflow_usage(
+        &mut ctx.tx,
+        org_id,
+        ctx.user_id,
+        &call,
+        &surface,
+        turn.prompt_tokens as i32,
+        turn.completion_tokens as i32,
+        &request_id,
+    )
+    .await?;
+    let ai_meta = json!({
+        "nodeType": "ai.completion",
+        "surface": surface,
+        "provider": call.provider,
+        "model": call.model,
+        "promptTokens": turn.prompt_tokens,
+        "completionTokens": turn.completion_tokens,
+        "costWeight": call.cost_weight,
+        "requestId": request_id,
+        "available": true,
+    });
+    let output = json!({
+        "text": turn.content,
+        "finishReason": "stop",
+        "cost": call.cost_weight,
+        "provider": call.provider,
+        "model": call.model,
+        "supportedSurface": surface,
+        "available": true,
+        "ai": ai_meta,
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        run_id,
+        &request_id,
+        "ai.completion",
+        &output,
+    )
+    .await?;
+    Ok(output)
+}
+
+async fn ai_transcription(
+    state: &AppState,
+    ctx: &mut org_tx::OrgTx<'_>,
+    store: &dyn core_store::ObjectStore,
+    org_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let attachment_id = params
+        .get("attachmentId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| ApiError::Validation("ai.transcription: attachmentId is required".into()))?;
+    let principal = seam_principal(&mut ctx.tx, org_id, ctx.user_id).await?;
+    // Match the direct transcription route's tickets:view matrix permission
+    // before reading the attachment.
+    require_permission(
+        &principal,
+        crate::routes::attachments::tickets(Action::View),
+    )?;
+    let attachment = core_db::attachments::get(&mut *ctx.tx, org_id, attachment_id).await?;
+    if let Some(ticket_id) = attachment.ticket_id {
+        let ticket = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, ticket_id).await?;
+        crate::routes::board_access::authorize_board_op(
+            &mut ctx.tx,
+            &principal,
+            ticket.board_id,
+            core_domain::policy::BoardOp::View,
+        )
+        .await?;
+    } else if !principal.is_owner_or_admin() && attachment.email_message_id.is_none() {
+        return Err(ApiError::Forbidden(
+            "ai.transcription requires owner or admin for an unowned attachment".into(),
+        ));
+    }
+    if !crate::routes::transcription::is_transcribable(&attachment.content_type) {
+        return Err(ApiError::Validation(format!(
+            "attachment is not transcribable audio ({})",
+            attachment.content_type
+        )));
+    }
+    let request_id = ai_request_id(context, "ai.transcription");
+    let run_id = ai_run_id(context)?;
+    core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
+    if let Some(cached) =
+        core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
+    {
+        return Ok(cached);
+    }
+    let call = crate::routes::ai_policy::authorize_surface_call(
+        state,
+        &mut ctx.tx,
+        crate::routes::ai_policy::AiAdmissionAsk {
+            org_id,
+            user_id: ctx.user_id,
+            surface_key: "transcription",
+            provider_ask: None,
+            model_ask: None,
+            required_capabilities: &[crate::routes::ai_policy::AiEdge::Completion],
+            internal_core_call: false,
+        },
+    )
+    .await?;
+    let obj = store
+        .get(&attachment.storage_key)
+        .await
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!(e.to_string())))?;
+    let owned_bytes =
+        axum::body::to_bytes(axum::body::Body::from_stream(obj.stream), 25 * 1024 * 1024)
+            .await
+            .map_err(|e| ApiError::Internal(anyhow::anyhow!(e.to_string())))?;
+    let bytes = owned_bytes.to_vec();
+    let transcript = crate::routes::transcription::call_transcription_provider(
+        &call.provider,
+        &call.model,
+        &String::from_utf8_lossy(&call.plaintext_secret),
+        &attachment.content_type,
+        &bytes,
+    )
+    .await?;
+    let metered = crate::routes::transcription::metered_tokens(
+        transcript.usage,
+        transcript.duration,
+        bytes.len(),
+        &transcript.text,
+    );
+    crate::routes::ai_policy::record_workflow_usage(
+        &mut ctx.tx,
+        org_id,
+        ctx.user_id,
+        &call,
+        "transcription",
+        metered.prompt,
+        metered.completion,
+        &request_id,
+    )
+    .await?;
+    let ai_meta = json!({
+        "nodeType": "ai.transcription",
+        "surface": "transcription",
+        "provider": call.provider,
+        "model": call.model,
+        "promptTokens": metered.prompt,
+        "completionTokens": metered.completion,
+        "costWeight": call.cost_weight,
+        "requestId": request_id,
+        "available": true,
+    });
+    let output = json!({
+        "text": transcript.text,
+        "durationSeconds": transcript.duration,
+        "language": params.get("language").cloned().unwrap_or(Value::Null),
+        "cost": call.cost_weight,
+        "provider": call.provider,
+        "model": call.model,
+        "available": true,
+        "ai": ai_meta,
+    });
+    core_db::ai_policy::store_workflow_ai_result(
+        &mut ctx.tx,
+        org_id,
+        run_id,
+        &request_id,
+        "ai.transcription",
+        &output,
+    )
+    .await?;
+    Ok(output)
 }
 
 /// Resolves the ticket a node acts on. An explicit `params.ticketId` wins;
@@ -3297,6 +3826,15 @@ async fn seam_principal(
 /// envelope's payload, as the executor sends it), then a top-level
 /// `ticket_id`. `subject.ticket_id` covers an envelope that nests the ticket.
 fn trigger_ticket_id(context: &Value) -> Option<Uuid> {
+    if context.get("subject_kind").and_then(Value::as_str) == Some("ticket") {
+        if let Some(id) = context
+            .get("subject_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            return Some(id);
+        }
+    }
     ["event.ticket_id", "ticket_id", "event.subject.ticket_id"]
         .iter()
         .find_map(|path| {
@@ -3327,6 +3865,16 @@ mod workflow_ticket_tests {
         );
         assert_eq!(
             trigger_ticket_id(&json!({ "event": { "subject": { "ticket_id": id } } })),
+            uuid::Uuid::parse_str(id).ok()
+        );
+        // A resumed run after a human-task wake has no event; its persisted
+        // ticket subject still names the ticket the node acts on.
+        assert_eq!(
+            trigger_ticket_id(&json!({
+                "subject_kind": "ticket",
+                "subject_id": id,
+                "event": null
+            })),
             uuid::Uuid::parse_str(id).ok()
         );
     }

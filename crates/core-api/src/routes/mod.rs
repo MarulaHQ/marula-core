@@ -176,9 +176,12 @@ pub mod webhook_receiver;
 pub mod webhooks;
 pub mod workflow_authoring;
 pub mod workflow_documents;
+pub mod workflow_execution;
 pub mod workflow_nodes;
 pub mod workflow_overrides;
 pub mod workflow_runs;
+pub mod workflow_schedules;
+pub mod workflow_tasks;
 pub mod workspace;
 
 use crate::auth::handlers as auth_handlers;
@@ -1067,6 +1070,42 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(
             &rp("/workflows/documents/{id}"),
             get(workflow_documents::get).patch(workflow_documents::update),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/run"),
+            post(workflow_execution::run_manual),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/simulate"),
+            post(workflow_execution::simulate),
+        )
+        .route(
+            &rp("/workflows/applicable"),
+            get(workflow_execution::applicable),
+        )
+        .route(
+            &rp("/workflows/schedules"),
+            get(workflow_schedules::list).post(workflow_schedules::create),
+        )
+        .route(
+            &rp("/workflows/schedules/{id}"),
+            get(workflow_schedules::get)
+                .patch(workflow_schedules::update)
+                .delete(workflow_schedules::delete),
+        )
+        .route(
+            &rp("/workflows/schedules/{id}/runs"),
+            get(workflow_schedules::list_runs),
+        )
+        .route(&rp("/workflow-tasks"), get(workflow_tasks::inbox))
+        .route(&rp("/workflow-tasks/{id}"), get(workflow_tasks::get_task))
+        .route(
+            &rp("/workflow-tasks/{id}/complete"),
+            post(workflow_tasks::complete_task),
+        )
+        .route(
+            &rp("/workflow-tasks/{id}/waive"),
+            post(workflow_tasks::waive_task),
         )
         // "Describe it" → a valid workflow draft (Wave 43 lane 17). NOT a
         // write: it authors a document from a sentence, validates it through

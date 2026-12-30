@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, s.org_id, s.workflow_id, s.name, s.cadence, s.time_of_day,\n                  s.day_of_week, s.day_of_month, s.timezone, s.scope_kind, s.scope_key,\n                  s.subject_kind, s.subject_id, s.enabled, s.next_run_at, s.last_run_at,\n                  s.last_error, s.created_by, s.created_at, s.updated_at\n           FROM workflow_schedules s\n           WHERE s.enabled AND s.next_run_at <= $1\n             AND EXISTS (\n               SELECT 1 FROM automation_rules r\n               WHERE r.id = s.workflow_id AND r.enabled AND r.definition IS NOT NULL\n                 AND r.trigger_event = 'trigger.schedule'\n             )\n           ORDER BY s.next_run_at, s.id\n           LIMIT $2\n           FOR UPDATE OF s SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "workflow_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "cadence",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "time_of_day",
+        "type_info": "Time"
+      },
+      {
+        "ordinal": 6,
+        "name": "day_of_week",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "day_of_month",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 8,
+        "name": "timezone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "scope_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "scope_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "subject_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "subject_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "next_run_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "last_run_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 16,
+        "name": "last_error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "created_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 19,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0cfd155a93f10c6bcfbbf74c5b321cf55a2156ca0744ae9ffda763ef815edf39"
+}

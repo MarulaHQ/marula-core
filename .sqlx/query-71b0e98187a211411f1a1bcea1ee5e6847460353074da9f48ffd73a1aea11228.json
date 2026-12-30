@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM workflow_schedule_runs x\n         WHERE x.created_at < now() - make_interval(days => COALESCE(\n             (SELECT CASE\n                       WHEN s.value #>> '{}' ~ '^[0-9]+$' THEN (s.value #>> '{}')::int\n                     END\n                FROM settings s\n               WHERE s.org_id = x.org_id AND s.scope = 'org' AND s.key = $1),\n             $2::int))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "71b0e98187a211411f1a1bcea1ee5e6847460353074da9f48ffd73a1aea11228"
+}

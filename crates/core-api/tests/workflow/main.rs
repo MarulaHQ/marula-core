@@ -20,6 +20,7 @@ mod error_envelope_flow;
 mod internal_effects_principal_flow;
 mod provenance_flow;
 mod workflow_authoring_flow;
+mod workflow_engine_flow;
 mod workflow_node_authority_flow;
 mod workflow_overrides_flow;
 mod workflow_run_ledger_flow;
