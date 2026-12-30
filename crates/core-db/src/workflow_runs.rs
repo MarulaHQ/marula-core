@@ -727,6 +727,53 @@ pub async fn begin_resumed(
     .await
 }
 
+/// The continuation of `parent_run_id` created by `trigger_job_id`, if one
+/// exists. Lets a replayed wake job distinguish its own unfinished
+/// continuation from a competing wake, so only the replay can recover it.
+pub async fn continuation_for_job(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    parent_run_id: Uuid,
+    trigger_job_id: Uuid,
+) -> DbResult<Option<RunRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {RUN_COLUMNS} FROM workflow_runs
+         WHERE org_id = $1 AND resumed_from = $2 AND trigger_job_id = $3
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1"
+    ))
+    .bind(org_id)
+    .bind(parent_run_id)
+    .bind(trigger_job_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|row| run_from_row(&row).0))
+}
+
+/// Persists a running executor's cursor checkpoint. Only a running row may
+/// advance its checkpoint; parked and terminal rows keep their own rules.
+pub async fn checkpoint_run_cursor(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    cursor: &Value,
+) -> DbResult<()> {
+    let res = sqlx::query!(
+        "UPDATE workflow_runs
+         SET resume_cursor = $3, updated_at = now()
+         WHERE org_id = $1 AND id = $2 AND status = 'running'",
+        org_id,
+        run_id,
+        cursor
+    )
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
 /// Moves a run from parked (or queued-for-retry) to executing. The wake-at
 /// and the wake reason are consumed; the cursor is NOT, because a running
 /// executor keeps its live state there.

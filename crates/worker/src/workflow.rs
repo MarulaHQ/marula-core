@@ -152,9 +152,6 @@ struct RunContext {
     subject_owner_id: Option<uuid::Uuid>,
     /// Manual/schedule typed inputs, carried across resumes.
     inputs: BTreeMap<String, Value>,
-    /// True when this attempt CONTINUES a parked run: a park node the run
-    /// stops at re-evaluates rather than parking again blindly.
-    resumed: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -612,7 +609,6 @@ async fn process_start<E: EffectApi>(
         subject: subject_snapshot,
         subject_owner_id,
         inputs,
-        resumed: false,
     };
     // Wave 56: the graph is re-checked as it stands now, before a single step
     // runs. A published document whose author has since lost the authority it
@@ -698,6 +694,22 @@ async fn process_resume<E: EffectApi>(
     }
     if parent.status != RunStatus::Waiting {
         // Already resumed by another wake or terminal: nothing to do.
+        return JobResult::done();
+    }
+    // A replayed wake whose earlier attempt already created the continuation:
+    // a still-running child is recovered from its durable cursor; a parked or
+    // terminal child (or another job's child) is already handled.
+    let existing_child =
+        match runs_db::continuation_for_job(&mut tx, job.org_id, parent_id, job.id).await {
+            Ok(child) => child,
+            Err(error) => return JobResult::retry(format!("continuation lookup failed: {error}")),
+        };
+    if let Some(child) = existing_child {
+        if child.status == RunStatus::Running {
+            let fallback = parent.resume_cursor.clone();
+            drop(tx);
+            return recover_continuation(pool, effects, job, event, child, fallback).await;
+        }
         return JobResult::done();
     }
     let owner = if parent.owner_recorded {
@@ -788,16 +800,42 @@ async fn process_resume<E: EffectApi>(
     // The continuation is a NEW row; the parked row is never rewritten.
     let run = match runs_db::begin_resumed(&mut tx, job.org_id, parent_id, Some(job.id)).await {
         Ok(run) => run,
-        // A second wake found the child: the first already continued it.
-        Err(core_db::DbError::Conflict(_)) => return JobResult::done(),
+        Err(core_db::DbError::Conflict(_)) => {
+            // A competing wake may have created the child between our lookup
+            // and the locked insert. Only the same job may recover a still
+            // running child; any other child stays the duplicate-wake guard.
+            let existing =
+                match runs_db::continuation_for_job(&mut tx, job.org_id, parent_id, job.id).await {
+                    Ok(child) => child,
+                    Err(error) => {
+                        return JobResult::retry(format!("continuation lookup failed: {error}"))
+                    }
+                };
+            if let Some(child) = existing {
+                if child.status == RunStatus::Running {
+                    let fallback = parent.resume_cursor.clone();
+                    drop(tx);
+                    return recover_continuation(pool, effects, job, event, child, fallback).await;
+                }
+            }
+            return JobResult::done();
+        }
         Err(error) => return JobResult::retry(format!("begin_resumed failed: {error}")),
     };
+    // Loop protection: a resumed run may not re-enter past the document's
+    // bound (spec item D). Persist the incremented cursor before commit so a
+    // replay recovers the continuation at this depth.
+    let over_depth = cursor.depth >= doc.loop_max_depth;
+    if !over_depth {
+        cursor.depth += 1;
+        if let Err(error) = checkpoint_cursor(&mut tx, job.org_id, run.id, &cursor).await {
+            return JobResult::retry(error);
+        }
+    }
     if let Err(error) = tx.commit().await {
         return JobResult::retry(format!("begin_resumed commit failed: {error}"));
     }
-    // Loop protection: a resumed run may not re-enter past the document's
-    // bound (spec item D).
-    if cursor.depth >= doc.loop_max_depth {
+    if over_depth {
         if let Ok(mut conn) = pool.acquire().await {
             let _ = runs_db::finish_run(
                 &mut conn,
@@ -811,7 +849,6 @@ async fn process_resume<E: EffectApi>(
         }
         return JobResult::done();
     }
-    cursor.depth += 1;
     let subject_kind = parent
         .subject_kind
         .as_deref()
@@ -873,9 +910,138 @@ async fn process_resume<E: EffectApi>(
         subject: subject_snapshot,
         subject_owner_id,
         inputs,
-        resumed: true,
     };
     execute_run(pool, effects, &ctx, &doc, cursor).await
+}
+
+/// Continues an existing running continuation when its wake job is replayed
+/// after a crash. The cursor checkpoint on the child row carries durable
+/// execution progress; a competing wake's child is never recovered here.
+async fn recover_continuation<E: EffectApi>(
+    pool: &PgPool,
+    effects: &E,
+    job: &ClaimedJob,
+    event: Value,
+    child: core_db::workflow_runs::RunRow,
+    fallback_cursor: Option<Value>,
+) -> JobResult {
+    let doc = match WorkflowDocument::parse(&child.rule_definition) {
+        Ok(doc) => doc,
+        Err(error) => return JobResult::dead(format!("invalid workflow document: {error}")),
+    };
+    let owner = if child.owner_recorded {
+        child.owner_user_id
+    } else {
+        child.owner_user_id.or(child.trigger_user_id)
+    };
+    let Some(author) = owner else {
+        return JobResult::dead("parked run has no owner; refusing to resume as a system user");
+    };
+    {
+        let mut conn = match pool.acquire().await {
+            Ok(conn) => conn,
+            Err(error) => return JobResult::retry(format!("db acquire failed: {error}")),
+        };
+        match authority_gate(&mut conn, job.org_id, author, &doc).await {
+            Ok(None) => {}
+            Ok(Some(refusal)) => {
+                return refuse_run(
+                    &mut conn,
+                    job.org_id,
+                    child.id,
+                    child.rule_id,
+                    author,
+                    &refusal,
+                )
+                .await
+            }
+            Err(error) => return JobResult::retry(format!("authority re-check failed: {error}")),
+        }
+    }
+    let cursor_value = match child.resume_cursor.clone().or(fallback_cursor) {
+        Some(value) => value,
+        None => return JobResult::retry("continuation has no durable cursor"),
+    };
+    let mut cursor: WorkflowCursor = match serde_json::from_value(cursor_value) {
+        Ok(cursor) => cursor,
+        Err(error) => return JobResult::dead(format!("continuation cursor invalid: {error}")),
+    };
+    let subject_kind = child
+        .subject_kind
+        .as_deref()
+        .and_then(AutomationSubjectKind::parse);
+    let subject_id = child.subject_id;
+    let resolved_subject = match (subject_kind, subject_id) {
+        (Some(kind), id) => match pool.acquire().await {
+            Ok(mut subject_conn) => {
+                core_db::workflow_subjects::resolve_subject(&mut subject_conn, job.org_id, kind, id)
+                    .await
+                    .ok()
+            }
+            Err(_) => None,
+        },
+        _ => None,
+    };
+    let subject_snapshot = resolved_subject
+        .as_ref()
+        .map(|s| s.snapshot.clone())
+        .unwrap_or_else(|| {
+            let mut obj = event.as_object().cloned().unwrap_or_default();
+            if let (Some(kind), Some(id)) = (subject_kind, subject_id) {
+                obj.insert("id".into(), json!(id));
+                obj.insert(kind.as_str().to_string(), json!(id));
+            }
+            Value::Object(obj)
+        });
+    let subject_owner_id = resolved_subject.as_ref().and_then(|s| s.owner_user_id);
+    let inputs: BTreeMap<String, Value> = child
+        .inputs
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    cursor.inputs = inputs.clone();
+    let ctx = RunContext {
+        org_id: job.org_id,
+        run_id: child.id,
+        call_scope: job.id.to_string(),
+        rule_id: child.rule_id,
+        actor_user_id: author,
+        event,
+        event_type: job
+            .payload
+            .get("event_type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        event_entity: job
+            .payload
+            .get("event_entity")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        starter_user_id: child.trigger_user_id,
+        subject_kind,
+        subject_id,
+        subject: subject_snapshot,
+        subject_owner_id,
+        inputs,
+    };
+    execute_run(pool, effects, &ctx, &doc, cursor).await
+}
+
+async fn checkpoint_cursor(
+    conn: &mut sqlx::PgConnection,
+    org_id: uuid::Uuid,
+    run_id: uuid::Uuid,
+    cursor: &WorkflowCursor,
+) -> Result<(), String> {
+    let value = serde_json::to_value(cursor)
+        .map_err(|error| format!("cursor serialize failed: {error}"))?;
+    runs_db::checkpoint_run_cursor(conn, org_id, run_id, &value)
+        .await
+        .map_err(|error| format!("cursor checkpoint failed: {error}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1331,7 +1497,13 @@ async fn execute_run<E: EffectApi>(
         )
         .await
         {
-            NodeFlow::Continue => {}
+            NodeFlow::Continue => {
+                if let Err(error) =
+                    checkpoint_cursor(&mut conn, ctx.org_id, ctx.run_id, &cursor).await
+                {
+                    return JobResult::retry(error);
+                }
+            }
             NodeFlow::Parked => return park_run(&mut conn, ctx, cursor).await,
             NodeFlow::Stop(status, code, error) => {
                 return match runs_db::finish_run(
@@ -1525,7 +1697,7 @@ async fn run_one_node<E: EffectApi>(
     // A gate the EXPIRY resolved must not leave its approval behind as a
     // decision someone still owes: the run is no longer waiting on it.
     if node.node_type == FLOW_AWAIT_APPROVAL
-        && ctx.resumed
+        && cursor.parked_node.as_deref() == Some(node.id.as_str())
         && ctx.event.is_null()
         && !matches!(&exec, NodeExec::Parked { .. })
     {
@@ -2268,6 +2440,13 @@ async fn run_foreach<E: EffectApi>(
     } else {
         None
     };
+    if saved.is_some() {
+        // The wake satisfied the body node that parked, not the foreach
+        // container: the saved sub-cursor carries the parked node id.
+        cursor.parked_node = None;
+        cursor.wake_at = None;
+        cursor.wake_on = None;
+    }
     let items = if let Some(resume) = &saved {
         // A wake iterates the exact collection resolved at first entry, even
         // if the event/subject/input source changed while the body parked.
@@ -3218,8 +3397,9 @@ fn parking_node(
     node: &WorkflowNode,
     node_type: &str,
 ) -> NodeExec {
-    // A resume carries which run this is; a first entry parks immediately.
-    if !ctx.resumed {
+    // Only the node that actually parked consumes this wake; a later
+    // parking node in the same walk must park normally.
+    if cursor.parked_node.as_deref() != Some(node.id.as_str()) {
         return park_decision(node, node_type);
     }
     // Resumed: was the wait satisfied? The event TYPE rides beside the
@@ -3919,7 +4099,7 @@ mod tests {
             json!({ "proposal_id": uuid::Uuid::nil(), "approved_by": uuid::Uuid::nil() }),
             None,
         );
-        decided.resumed = true;
+        cursor.parked_node = Some("g".into());
         decided.event_type = Some(core_domain::events::types::AGENT_PROPOSAL_APPROVED.into());
         match parking_node(&decided, &cursor, &gate, FLOW_AWAIT_APPROVAL) {
             NodeExec::Succeeded { output, edges } => {
@@ -3936,7 +4116,6 @@ mod tests {
         // The expiry: a null event is the timeout, and `onExpiry: fail` ends
         // the run instead of firing the branch the gate guards.
         let mut expired = test_ctx(Value::Null, None);
-        expired.resumed = true;
         expired.event_type = None;
         match parking_node(&expired, &cursor, &gate, FLOW_AWAIT_APPROVAL) {
             NodeExec::Terminal { status, code, .. } => {
@@ -4099,7 +4278,6 @@ mod tests {
             subject: Value::Object(Default::default()),
             subject_owner_id: None,
             inputs: Default::default(),
-            resumed: false,
         }
     }
 

@@ -467,3 +467,138 @@ async fn scheduled_start_is_refused_without_a_valid_schedule() {
     assert_eq!(row.schedule_id, Some(schedule_id));
     assert_eq!(row.status, RunStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn human_task_wake_lets_a_following_delay_park() {
+    let pool = test_pool().await;
+    let fx = seed(
+        &pool,
+        6,
+        "ticket.created",
+        doc(
+            json!([
+                {
+                    "id": "task",
+                    "node_type": "human.task",
+                    "params": {
+                        "title": "Do the work",
+                        "assignee": { "kind": "starter" },
+                        "expiresIn": "24h",
+                        "evidence": { "requireNote": true, "minAttachments": 0 }
+                    }
+                },
+                { "id": "delay", "node_type": "flow.delay", "params": { "duration": "1h" } },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ]),
+            json!([
+                { "from": "task", "to": "delay" },
+                { "from": "delay", "to": "stop" }
+            ]),
+        ),
+    )
+    .await;
+    let run_id = start_manual(&pool, &fx, json!({})).await;
+    let task = core_db::workflow_tasks::get_task_for_node(
+        &mut pool.acquire().await.expect("conn"),
+        fx.org,
+        run_id,
+        "task",
+        0,
+    )
+    .await
+    .expect("task");
+    core_db::workflow_tasks::complete_task(
+        &mut pool.acquire().await.expect("conn"),
+        fx.org,
+        task.id,
+        fx.author,
+        Some("done"),
+        &json!({}),
+        &json!([]),
+        chrono::Utc::now(),
+    )
+    .await
+    .expect("complete");
+
+    resume(&pool, &fx, run_id).await;
+    let (child_id, status) = latest_run_status(&pool, fx.org, fx.rule).await;
+    assert_eq!(
+        status, "waiting",
+        "a delay after a task wake must park instead of completing immediately"
+    );
+    assert_ne!(child_id, run_id, "the wake created a continuation");
+    let child =
+        core_db::workflow_runs::get_run(&mut pool.acquire().await.expect("conn"), fx.org, child_id)
+            .await
+            .expect("continuation");
+    assert!(child.wake_at.is_some(), "the delay recorded its wake time");
+}
+
+#[tokio::test]
+async fn replayed_human_task_wake_recovers_its_running_continuation() {
+    let pool = test_pool().await;
+    let fx = seed(&pool, 7, "ticket.created", human_task_doc("fail")).await;
+    let parent_id = start_manual(&pool, &fx, json!({})).await;
+    let task = core_db::workflow_tasks::get_task_for_node(
+        &mut pool.acquire().await.expect("conn"),
+        fx.org,
+        parent_id,
+        "task",
+        0,
+    )
+    .await
+    .expect("task");
+    core_db::workflow_tasks::complete_task(
+        &mut pool.acquire().await.expect("conn"),
+        fx.org,
+        task.id,
+        fx.author,
+        Some("done"),
+        &json!({}),
+        &json!([]),
+        chrono::Utc::now(),
+    )
+    .await
+    .expect("complete");
+
+    let wake = job(fx.org, json!({ "op": "resume", "run_id": parent_id }));
+    enqueue(&pool, &wake).await;
+    // Crash window: the first attempt created the continuation and stopped
+    // before executing it or settling its job.
+    let child = {
+        let mut tx = pool.begin().await.expect("tx");
+        let child =
+            core_db::workflow_runs::begin_resumed(&mut tx, fx.org, parent_id, Some(wake.id))
+                .await
+                .expect("first continuation");
+        tx.commit().await.expect("commit");
+        child
+    };
+
+    let effects = RecordingEffectApi::new(EffectOutcome::Applied);
+    let result = process_resume_job(&pool, &effects, &wake).await;
+    assert!(
+        matches!(result.outcome, JobOutcome::Done),
+        "replayed wake settles: {}",
+        result.error
+    );
+    let finished =
+        core_db::workflow_runs::get_run(&mut pool.acquire().await.expect("conn"), fx.org, child.id)
+            .await
+            .expect("continuation");
+    assert_eq!(
+        finished.status,
+        RunStatus::Succeeded,
+        "the replayed wake finishes the existing continuation"
+    );
+    let children: i64 = sqlx::query_scalar!(
+        "SELECT count(*)::bigint FROM workflow_runs WHERE org_id = $1 AND resumed_from = $2",
+        fx.org,
+        parent_id
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count")
+    .unwrap_or(0);
+    assert_eq!(children, 1, "a replay never mints a second continuation");
+}

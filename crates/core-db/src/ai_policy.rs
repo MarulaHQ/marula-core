@@ -946,17 +946,19 @@ pub async fn workflow_ai_result(
 pub async fn store_workflow_ai_result(
     conn: &mut PgConnection,
     org_id: Uuid,
+    run_id: Uuid,
     request_id: &str,
     node_type: &str,
     response: &Value,
 ) -> DbResult<()> {
     sqlx::query!(
         "INSERT INTO workflow_ai_results
-           (id, org_id, request_id, node_type, response)
-         VALUES ($1, $2, $3, $4, $5)
+           (id, org_id, run_id, request_id, node_type, response)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (org_id, request_id) DO NOTHING",
         Uuid::now_v7(),
         org_id,
+        run_id,
         request_id,
         node_type,
         response

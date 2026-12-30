@@ -502,7 +502,7 @@ async fn run_list_hides_restricted_client_subjects_before_paging() {
             visibility: Some(viewer_scope.clone()),
             ..Default::default()
         },
-        100,
+        2,
     )
     .await
     .expect("visible runs");

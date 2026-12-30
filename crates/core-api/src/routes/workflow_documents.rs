@@ -438,6 +438,37 @@ pub async fn update(
                 .await?;
             }
         }
+        // A replacement document must remain runnable by every attached
+        // enabled schedule: scheduled jobs receive no operator inputs, and
+        // the schedule scope must still match the workflow subject kind.
+        if let Some(doc) = &new_doc {
+            let schedules =
+                core_db::workflow_schedules::list_for_workflow(&mut ctx.tx, org_id, id).await?;
+            let enabled: Vec<_> = schedules.into_iter().filter(|s| s.enabled).collect();
+            if !enabled.is_empty() {
+                let effective_trigger = patch
+                    .trigger_event
+                    .as_deref()
+                    .unwrap_or(current.trigger_event.as_str());
+                if effective_trigger != core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER {
+                    return Err(ApiError::Validation(format!(
+                        "workflow has enabled schedules; trigger_event must remain {}",
+                        core_domain::workflow_schedules::WORKFLOW_SCHEDULE_TRIGGER
+                    )));
+                }
+                let effective_subject_kind = patch.subject_kind.unwrap_or(current.subject_kind);
+                crate::routes::workflow_schedules::validate_scheduled_document(doc)?;
+                for schedule in &enabled {
+                    let spec = schedule
+                        .spec()
+                        .map_err(|e| ApiError::Internal(anyhow::anyhow!(e)))?;
+                    crate::routes::workflow_schedules::scope_matches_workflow(
+                        effective_subject_kind,
+                        &spec,
+                    )?;
+                }
+            }
+        }
         let rec = core_db::automations::update_workflow(&mut *ctx.tx, org_id, id, patch).await?;
         ctx.emit(
             types::AUTOMATION_RULE_UPDATED,

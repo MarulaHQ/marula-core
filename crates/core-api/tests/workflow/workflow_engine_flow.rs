@@ -183,6 +183,21 @@ async fn scheduled_workflow_authoring_manual_run_simulation_and_schedules() {
     .await;
     assert_eq!(response.status(), 409);
 
+    // Replacing the document cannot drop a default an enabled schedule needs.
+    let response = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workflows/documents/{workflow_id}"),
+        Some(&token),
+        Some(json!({ "definition": scheduled_doc() })),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        422,
+        "an enabled schedule refuses a replacement with an unsatisfied required input"
+    );
+
     // Disable + rename is audited and moves next_run_at only when needed.
     let response = send(
         &app,

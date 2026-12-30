@@ -209,7 +209,7 @@ fn parse_subject_kind(raw: Option<&str>) -> ApiResult<Option<AutomationSubjectKi
 /// The workflow's declared subject must agree with the schedule's scope:
 /// organization-wide workflows take organization schedules, subject
 /// workflows take a subject schedule of the same kind.
-fn scope_matches_workflow(
+pub(crate) fn scope_matches_workflow(
     workflow_subject: AutomationSubjectKind,
     spec: &WorkflowScheduleSpec,
 ) -> ApiResult<()> {
@@ -287,11 +287,9 @@ async fn validate_subject_scope(
 /// A scheduled job carries no operator inputs, so a workflow with a required
 /// input that has no default cannot run on a schedule. Refuse to save/enable
 /// a schedule that the worker would only dead-letter at its first slot.
-fn validate_scheduled_inputs(
-    workflow: &core_db::automations::WorkflowDocumentRecord,
+pub(crate) fn validate_scheduled_document(
+    doc: &core_domain::workflow_document::WorkflowDocument,
 ) -> ApiResult<()> {
-    let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
-        .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
     core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(&json!({}))).map_err(
         |e| {
             ApiError::Validation(format!(
@@ -300,6 +298,14 @@ fn validate_scheduled_inputs(
         },
     )?;
     Ok(())
+}
+
+fn validate_scheduled_inputs(
+    workflow: &core_db::automations::WorkflowDocumentRecord,
+) -> ApiResult<()> {
+    let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
+        .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
+    validate_scheduled_document(&doc)
 }
 
 /// Encodes omitted vs explicitly-null for a double-option field in an

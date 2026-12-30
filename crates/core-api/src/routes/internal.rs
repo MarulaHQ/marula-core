@@ -3313,6 +3313,16 @@ fn ai_static_reason(reason: &str) -> &'static str {
     }
 }
 
+/// The owning run's id from the worker context. Required to tie durable AI
+/// results to the run-retention cleanup via the `workflow_ai_results` FK.
+fn ai_run_id(context: &Value) -> ApiResult<Uuid> {
+    context
+        .get("run_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| ApiError::Validation("workflow AI node requires context.run_id".into()))
+}
+
 fn ai_request_id(context: &Value, suffix: &str) -> String {
     // The worker's queue job id is stable across a replay of the same job;
     // fall back to the run id for callers that only carry a run context.
@@ -3427,6 +3437,7 @@ async fn ai_decision_ask(
             })
         });
     let request_id = ai_request_id(context, "decision.ask");
+    let run_id = ai_run_id(context)?;
     core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
@@ -3480,6 +3491,7 @@ async fn ai_decision_ask(
     core_db::ai_policy::store_workflow_ai_result(
         &mut ctx.tx,
         org_id,
+        run_id,
         &request_id,
         "decision.ask",
         &output,
@@ -3543,6 +3555,7 @@ async fn ai_completion(
     let mut prompt_params = params.clone();
     prompt_params["prompt"] = json!(prompt);
     let request_id = ai_request_id(context, "ai.completion");
+    let run_id = ai_run_id(context)?;
     core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
@@ -3613,6 +3626,7 @@ async fn ai_completion(
     core_db::ai_policy::store_workflow_ai_result(
         &mut ctx.tx,
         org_id,
+        run_id,
         &request_id,
         "ai.completion",
         &output,
@@ -3663,6 +3677,7 @@ async fn ai_transcription(
         )));
     }
     let request_id = ai_request_id(context, "ai.transcription");
+    let run_id = ai_run_id(context)?;
     core_db::ai_policy::lock_workflow_ai_request(&mut ctx.tx, org_id, &request_id).await?;
     if let Some(cached) =
         core_db::ai_policy::workflow_ai_result(&mut ctx.tx, org_id, &request_id).await?
@@ -3741,6 +3756,7 @@ async fn ai_transcription(
     core_db::ai_policy::store_workflow_ai_result(
         &mut ctx.tx,
         org_id,
+        run_id,
         &request_id,
         "ai.transcription",
         &output,

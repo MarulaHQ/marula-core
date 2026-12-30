@@ -361,12 +361,17 @@ ON CONFLICT (event_type) DO NOTHING;
 CREATE TABLE workflow_ai_results (
   id uuid PRIMARY KEY,
   org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  -- The run that owns this invocation. Purging an expired terminal run
+  -- cascades its cached AI responses, so replay-only storage stays bounded
+  -- by the run-retention window instead of growing forever.
+  run_id uuid NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
   request_id text NOT NULL CHECK (btrim(request_id) <> '' AND char_length(request_id) <= 300),
   node_type text NOT NULL CHECK (node_type IN ('decision.ask','ai.completion','ai.transcription')),
   response jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uq_workflow_ai_results_request UNIQUE (org_id, request_id)
 );
+CREATE INDEX workflow_ai_results_run_idx ON workflow_ai_results (run_id);
 
 ALTER TABLE workflow_ai_results ENABLE ROW LEVEL SECURITY;
 CREATE POLICY workflow_ai_results_org ON workflow_ai_results
