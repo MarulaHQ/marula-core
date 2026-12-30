@@ -997,15 +997,29 @@ async fn seeded_secrets_open_with_the_seed_key() {
 async fn seeded_automation_rules_deserialize_as_typed_documents() {
     let (db, _guard) = fresh_demo_db().await;
 
+    // Template-lineage workflows carry a `definition` instead of legacy
+    // conditions/actions; the two demo rules below are the legacy rows.
     let rules: Vec<(String, serde_json::Value, serde_json::Value)> = sqlx::query_as(
-        "SELECT name, conditions, actions FROM automation_rules WHERE org_id = $1 ORDER BY name",
+        "SELECT name, conditions, actions FROM automation_rules \
+         WHERE org_id = $1 AND template_key IS NULL ORDER BY name",
     )
     .bind(DEMO_ORG_ID)
     .fetch_all(&db.admin)
     .await
     .expect("seeded automation rules");
 
-    assert_eq!(rules.len(), 2, "the demo seeds two automation rules");
+    assert_eq!(rules.len(), 2, "the demo seeds two legacy automation rules");
+    let templates: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM automation_rules WHERE org_id = $1 AND template_key IS NOT NULL",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&db.admin)
+    .await
+    .expect("seeded template workflow count");
+    assert!(
+        templates >= 1,
+        "the demo seeds the default workflow template"
+    );
     for (name, conditions, actions) in rules {
         let parsed: Vec<core_domain::automations::AutomationCondition> =
             serde_json::from_value(conditions.clone()).unwrap_or_else(|e| {

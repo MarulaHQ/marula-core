@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, EmptyState, Spinner, useFocusTrap } from "@marula-core/ui";
+import { Badge, Button, EmptyState, Spinner, SurfaceHeader, useFocusTrap } from "@marula-core/ui";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -107,23 +107,14 @@ export default function WorkflowTemplatesPage() {
   return (
     <PageFrame>
       <div style={{ display: "grid", gap: 16, paddingTop: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <h1 style={{ margin: 0, fontSize: 24 }}>Workflow templates &amp; examples</h1>
-          <span style={{ flex: 1 }} />
-          <Link
-            href="/automations/canvas?ai=1"
-            style={{
-              background: "var(--m-primary)",
-              color: "var(--m-primary-ink, var(--m-surface))",
-              borderRadius: 8,
-              padding: "6px 12px",
-              fontSize: 13,
-              fontWeight: 600,
-            }}
-          >
-            Build with AI
-          </Link>
-        </div>
+        <SurfaceHeader
+          title="Workflow templates & examples"
+          actions={
+            <Button variant="primary" size="sm" asChild>
+              <Link href="/automations/canvas?ai=1">Build with AI</Link>
+            </Button>
+          }
+        />
         <WorkflowStudioNav />
         <p style={{ margin: 0, color: "var(--m-text-secondary)", fontSize: 13 }}>
           Start from a shipped template or a small example. Every template creates an editable

@@ -10,7 +10,7 @@ const TABS = [
   { href: "/automations/tasks", label: "My tasks" },
 ];
 
-/** Shared tab row for the unified Workflow Studio surfaces (#539). */
+/** Shared tab row for the unified Workflow Studio surfaces (issue 539). */
 export function WorkflowStudioNav() {
   const pathname = usePathname();
   return (

@@ -30113,7 +30113,7 @@ export interface components {
             executor: string;
             family: components["schemas"]["NodeFamily"];
             /**
-             * @description Complete human authoring metadata (issue #539): summary, when/when
+             * @description Complete human authoring metadata (issue 539): summary, when/when
              *     not, field labels/hints/examples, output hint, repeat safety, setup
              *     and AI notes. Single source shared by palette, inspector, AI tools,
              *     skills and docs.

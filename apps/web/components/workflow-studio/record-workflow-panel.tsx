@@ -12,7 +12,7 @@ import {
 } from "../../lib/workflow-canvas/api";
 
 /**
- * Compact Workflows / Tasks panel for record pages (issue #539).
+ * Compact Workflows / Tasks panel for record pages (issue 539).
  * Lists applicable enabled workflows and this record's workflow tasks, and
  * offers Run now for manual workflows. It never crowds the record: a single
  * collapsed summary is enough when there is nothing to show.

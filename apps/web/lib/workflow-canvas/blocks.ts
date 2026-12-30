@@ -1,4 +1,4 @@
-// Template nodes / blocks for the workflow canvas (issue #539).
+// Template nodes / blocks for the workflow canvas (issue 539).
 //
 // Purpose: curated drag-and-drop partial workflows built from live executable
 // registry nodes. A block expands into ordinary WorkflowDocument nodes/edges —

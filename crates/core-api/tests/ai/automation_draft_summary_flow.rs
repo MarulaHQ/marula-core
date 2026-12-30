@@ -234,11 +234,13 @@ async fn a_summarized_draft_streams_its_frames_and_persists_nothing() {
 
     // The summary is a summary: no rule, no transcript, no draft row. The
     // usage ledger row is the only durable fact.
-    let rules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM automation_rules WHERE org_id = $1")
-        .bind(org_id)
-        .fetch_one(&pool)
-        .await
-        .expect("rule count");
+    let rules: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM automation_rules WHERE org_id = $1 AND template_key IS NULL",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("rule count");
     assert_eq!(rules, 0, "summarising a draft never writes a rule");
     let (surface, prompt, completion): (String, i32, i32) = sqlx::query_as(
         "SELECT surface, prompt_tokens, completion_tokens FROM ai_usage_ledger WHERE org_id = $1",

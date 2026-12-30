@@ -60,7 +60,7 @@ pub struct NodeView {
     /// lane 20, item C). A palette should gray out a node whose flag is
     /// false: `WorkflowDocument::validate` refuses to save one.
     pub executable: bool,
-    /// Complete human authoring metadata (issue #539): summary, when/when
+    /// Complete human authoring metadata (issue 539): summary, when/when
     /// not, field labels/hints/examples, output hint, repeat safety, setup
     /// and AI notes. Single source shared by palette, inspector, AI tools,
     /// skills and docs.

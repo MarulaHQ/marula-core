@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, EmptyState, Spinner } from "@marula-core/ui";
+import { Badge, Button, EmptyState, Spinner, SurfaceHeader } from "@marula-core/ui";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageFrame } from "../../../components/knowledge/ledger";
@@ -169,17 +169,20 @@ export default function WorkflowTasksPage() {
   return (
     <PageFrame>
       <div style={{ display: "grid", gap: 16, paddingTop: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <h1 style={{ margin: 0, fontSize: 24 }}>My tasks</h1>
-          <Badge tone={overdue > 0 ? "danger" : "neutral"}>
-            {openTasks.length} open{overdue > 0 ? ` · ${overdue} overdue` : ""}
-          </Badge>
-          <span style={{ flex: 1 }} />
-          <label className="wf-check" style={{ fontSize: 13 }}>
-            <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
-            Show completed history
-          </label>
-        </div>
+        <SurfaceHeader
+          title="My tasks"
+          meta={
+            <Badge tone={overdue > 0 ? "danger" : "neutral"}>
+              {openTasks.length} open{overdue > 0 ? ` · ${overdue} overdue` : ""}
+            </Badge>
+          }
+          actions={
+            <label className="wf-check" style={{ fontSize: 13 }}>
+              <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+              Show completed history
+            </label>
+          }
+        />
         <WorkflowStudioNav />
         <p style={{ margin: 0, fontSize: 13, color: "var(--m-text-secondary)" }}>
           Work assigned to you or your roles by workflows. Complete with evidence, or waive with a

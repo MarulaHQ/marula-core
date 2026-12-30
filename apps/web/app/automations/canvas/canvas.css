@@ -648,7 +648,7 @@
   }
 }
 
-/* #539 studio additions: advanced code editor, AI panel, template blocks. */
+/* Issue 539 studio additions: advanced code editor, AI panel, template blocks. */
 .wf-advanced {
   min-height: 0;
   background: var(--m-canvas);
