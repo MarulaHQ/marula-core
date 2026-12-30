@@ -275,6 +275,7 @@ pub async fn create(
                         let current = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id)
                             .await
                             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                        ensure_client_visible(&current, &authed.principal)?;
                         object.insert(
                             "lifecycle_state".into(),
                             serde_json::to_value(current.lifecycle_state).unwrap_or(Value::Null),
