@@ -294,6 +294,9 @@ describe("/settings/payroll", () => {
     expect(screen.getByTestId("payroll-settings-page")).not.toHaveTextContent(
       "sk-secret-value",
     );
+    expect(
+      (screen.getByTestId("payroll-new-secret-api_key") as HTMLInputElement).value,
+    ).toBe("");
   });
 
   it("mappings: search filters workers and save shows a clear saved state", async () => {

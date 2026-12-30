@@ -342,6 +342,44 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
     }
 }
 
+/// Validates a caller-presented version against an existing entity without
+/// allocating a seq. Mirrors the gate inside [`entity_seq`], for flows that
+/// write a NEW entity derived from a source row (a retry validates the source
+/// run's version, then creates the new run at seq 1).
+pub async fn check_version(
+    ctx: &mut OrgTx<'_>,
+    entity: &'static str,
+    entity_id: Uuid,
+    version: Option<i64>,
+) -> ApiResult<()> {
+    let Some(provided) = version else {
+        return Ok(());
+    };
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM entity_write_seqs \
+         WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
+    )
+    .bind(ctx.org_id)
+    .bind(entity)
+    .bind(entity_id)
+    .fetch_optional(&mut *ctx.tx)
+    .await?;
+    let expected = current.unwrap_or(0);
+    if expected == 0 {
+        if provided != 0 {
+            return Err(ApiError::VersionConflict {
+                expected: 0,
+                provided,
+            });
+        }
+        return Ok(());
+    }
+    if provided != expected {
+        return Err(ApiError::VersionConflict { expected, provided });
+    }
+    Ok(())
+}
+
 /// Enforces the If-Match-style version gate and allocates the entity's
 /// next monotonic seq. Call once per write, at the point the entity id is
 /// known; the row lock on the counter serializes concurrent writers to the

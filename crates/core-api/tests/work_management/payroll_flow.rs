@@ -1185,6 +1185,34 @@ async fn payroll_uncertain_submission_stays_submitted_and_resends_same_run() {
     let submit_url = format!("/api/v1/org/payroll/runs/{run_id}/submit");
     let request_key = Uuid::now_v7().to_string();
 
+    // A stale version is rejected in phase 1 before the provider call, so the
+    // run stays ready and no export attempt starts.
+    let stale = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({
+            "idempotency_key": Uuid::now_v7().to_string(),
+            "version": 0,
+        })),
+    )
+    .await;
+    assert_eq!(stale.status(), 409, "stale version rejected before submit");
+    let still_ready = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{run_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(still_ready["status"], json!("ready"));
+    assert_eq!(still_ready["error_code"], json!(null));
+
     // Network timeout: acceptance unknown -> 503, run stays submitted with
     // the error recorded, no provider reference, and the request key is not
     // burned by a stored response.
@@ -1339,7 +1367,10 @@ async fn payroll_uncertain_submission_stays_submitted_and_resends_same_run() {
             axum::http::Method::POST,
             &format!("/api/v1/org/payroll/runs/{failed_id}/retry"),
             Some(&owner),
-            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+            Some(json!({
+                "idempotency_key": Uuid::now_v7().to_string(),
+                "version": failed["mutation"]["version"],
+            })),
         )
         .await,
     )
@@ -1347,6 +1378,7 @@ async fn payroll_uncertain_submission_stays_submitted_and_resends_same_run() {
     assert_eq!(retry["status"], json!("ready"));
     assert_ne!(retry["id"], json!(failed_id));
     assert_eq!(retry["retry_of_run_id"], json!(failed_id));
+    assert_eq!(retry["mutation"]["version"], json!(1));
 }
 
 #[tokio::test]

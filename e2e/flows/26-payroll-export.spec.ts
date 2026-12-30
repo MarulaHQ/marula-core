@@ -9,6 +9,7 @@
 // historic period so other flows' approved time can never hold this export,
 // creates connections only when absent (one connection per provider per org),
 // and uses unique idempotency keys.
+import { createHash } from "node:crypto";
 import { expect, test } from "../helpers/harness";
 import {
   authedFetch,
@@ -51,6 +52,44 @@ const PERIOD_FROM = "2001-02-02";
 const PERIOD_TO = "2001-02-04";
 const ENTRY_STARTED = "2001-02-03T12:00:00.000Z";
 const ENTRY_ENDED = "2001-02-03T13:00:00.000Z";
+
+/** Minimal RFC 4180 row parser for the downloaded file assertions. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        quoted = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (ch !== "\r") {
+      field += ch;
+    }
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
 
 test("payroll export: approved-time preview, file download, and stub API submit @surface:settings", async ({
   authedPage,
@@ -145,17 +184,37 @@ test("payroll export: approved-time preview, file download, and stub API submit 
   ]);
   expect(download.suggestedFilename()).toMatch(/^payroll-.*\.csv$/);
   const stream = await download.createReadStream();
-  let csv = "";
-  for await (const chunk of stream) csv += chunk.toString("utf8");
-  expect(csv).toContain("worker_id,worker_name,worker_email,provider_worker_id,");
-  expect(csv).toContain("EMP-generic_csv");
-  expect(csv).toContain("GENERIC_CSV-remote");
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  const csvBytes = Buffer.concat(chunks);
+  const csv = csvBytes.toString("utf8");
+  // The downloaded bytes match the hash displayed on the run.
+  const displayedHash = await authedPage.getByTestId("payroll-run-hash").textContent();
+  expect(createHash("sha256").update(csvBytes).digest("hex")).toBe(displayedHash);
+  const rows = parseCsv(csv);
+  const header = rows[0] ?? [];
+  const entryRow = rows.find(
+    (row) => row[header.indexOf("entry_id")] === entry.id,
+  );
+  expect(entryRow, "the staged entry appears in the downloaded CSV").toBeTruthy();
+  expect(entryRow?.[header.indexOf("worker_id")]).toBe(me.user_id);
+  expect(entryRow?.[header.indexOf("minutes")]).toBe("60");
+  expect(entryRow?.[header.indexOf("provider_worker_id")]).toBe("EMP-generic_csv");
+  expect(entryRow?.[header.indexOf("provider_pay_code")]).toBe("GENERIC_CSV-remote");
 
   // --- stub API: generate -> explicit submit -> succeeded -------------------
   await authedPage.getByTestId("payroll-export-connection").selectOption(stubConn.id);
   await authedPage.getByTestId("payroll-period-from").fill(from);
   await authedPage.getByTestId("payroll-period-to").fill(to);
-  await authedPage.getByTestId("payroll-generate-button").click();
+  const [stubRunResponse] = await Promise.all([
+    authedPage.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().endsWith("/api/v1/org/payroll/runs"),
+    ),
+    authedPage.getByTestId("payroll-generate-button").click(),
+  ]);
+  const stubRun = (await stubRunResponse.json()) as { id: string };
   await expect(authedPage.getByTestId("payroll-run-status")).toHaveText("Ready", {
     timeout: 20_000,
   });
@@ -169,6 +228,9 @@ test("payroll export: approved-time preview, file download, and stub API submit 
   await expect(authedPage.getByTestId("payroll-run-provider-reference")).toContainText(
     "stub-",
   );
-  // History lists the run that just succeeded.
-  await expect(authedPage.getByTestId("payroll-history")).toContainText("Stub API");
+  // History lists the new run by id under the reused connection's own label.
+  const historyRow = authedPage.getByTestId(`payroll-history-run-${stubRun.id}`);
+  await expect(historyRow).toBeVisible({ timeout: 20_000 });
+  await expect(historyRow).toContainText(stubConn.label);
+  await expect(historyRow).toContainText("Succeeded");
 });

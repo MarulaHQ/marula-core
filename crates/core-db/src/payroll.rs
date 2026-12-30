@@ -109,6 +109,29 @@ pub async fn get_connection(
     row_to_connection(&row)
 }
 
+/// Lock the connection row in share mode so a concurrent mapping edit
+/// (`bump_mapping_version`, which updates this row) cannot commit between
+/// reading `mapping_version` and the mapping rows for one snapshot.
+pub async fn lock_connection_for_mapping_snapshot(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<PayrollConnectionRow> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM payroll_provider_connections
+          WHERE org_id = $1 AND id = $2
+          FOR SHARE",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if locked.is_none() {
+        return Err(DbError::NotFound);
+    }
+    get_connection(conn, org_id, id).await
+}
+
 pub async fn get_connection_by_provider(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,

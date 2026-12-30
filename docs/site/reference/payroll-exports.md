@@ -126,7 +126,7 @@ Columns, fixed order:
 
 `worker_id, worker_name, worker_email, provider_worker_id, employee_status, entry_id, work_date, started_at, ended_at, minutes, billable, work_type, category_slug, category_label, pay_code_key, provider_pay_code, notes, ticket_reference`
 
-The file has LF line endings, RFC 4180 quoting, no timestamps in the payload, entries sorted by `(worker_id, started_at, entry_id)`, and a trailing newline. A cell whose first visible character is a spreadsheet formula introducer takes a leading apostrophe, matching the report CSV exports; numbers and ISO dates stay untouched. The same dataset and mappings always produce the same bytes and SHA-256, which is stored as `content_hash` on the run and echoed in the download response header `x-content-sha256`.
+The file has LF line endings, RFC 4180 quoting, no generation timestamp, and each row carries the entry's own `started_at` and `ended_at`. Entries are sorted by `(worker_id, started_at, entry_id)`, with a trailing newline. A cell whose first visible character is a spreadsheet formula introducer takes a leading apostrophe, matching the report CSV exports; numbers and ISO dates stay untouched. The same dataset and mappings always produce the same bytes and SHA-256, which is stored as `content_hash` on the run and echoed in the download response header `x-content-sha256`.
 
 ## Run ledger and immutability
 

@@ -55,6 +55,7 @@ import {
 
 const READ = "payroll:read";
 const MANAGE = "payroll:manage";
+const PAGE_SIZE = 10;
 
 type StatusTone = "neutral" | "success" | "warning" | "danger";
 
@@ -176,15 +177,32 @@ export default function PayrollSettingsPage() {
   const [history, setHistory] = useState<RunSummaryView[] | null>(null);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const PAGE_SIZE = 10;
   const mappingRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const previewRequestRef = useRef(0);
   const mappingConnectionIdRef = useRef(mappingConnectionId);
+  const historyStatusRef = useRef(historyStatus);
+  const historyOffsetRef = useRef(historyOffset);
+  const workerDraftsRef = useRef(workerDrafts);
+  const payCodeDraftsRef = useRef(payCodeDrafts);
+  const createKeyRef = useRef<{ signature: string; key: string } | null>(null);
+  const retryKeyRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     mappingConnectionIdRef.current = mappingConnectionId;
   }, [mappingConnectionId]);
+  useEffect(() => {
+    historyStatusRef.current = historyStatus;
+  }, [historyStatus]);
+  useEffect(() => {
+    historyOffsetRef.current = historyOffset;
+  }, [historyOffset]);
+  useEffect(() => {
+    workerDraftsRef.current = workerDrafts;
+  }, [workerDrafts]);
+  useEffect(() => {
+    payCodeDraftsRef.current = payCodeDrafts;
+  }, [payCodeDrafts]);
 
   const loadConnections = useCallback(async () => {
     const result = await payrollApi.connections();
@@ -217,20 +235,33 @@ export default function PayrollSettingsPage() {
 
   const loadHistory = useCallback(async () => {
     const requestId = ++historyRequestRef.current;
+    const status = historyStatusRef.current;
+    const offset = historyOffsetRef.current;
     const result = await payrollApi.listRuns({
-      status: historyStatus === "" ? undefined : historyStatus,
+      status: status === "" ? undefined : status,
       limit: PAGE_SIZE,
-      offset: historyOffset,
+      offset,
     });
     if (historyRequestRef.current !== requestId) return;
     if (!result.ok) {
       setHistoryError(result.message);
       return;
     }
+    // A shrinking result set can leave the current page empty (for example
+    // after submitting the only run on page 2): clamp to the last valid page.
+    const maxOffset =
+      result.data.total === 0
+        ? 0
+        : Math.floor((result.data.total - 1) / PAGE_SIZE) * PAGE_SIZE;
+    if (offset > maxOffset) {
+      historyOffsetRef.current = maxOffset;
+      setHistoryOffset(maxOffset);
+      return;
+    }
     setHistory(result.data.runs);
     setHistoryTotal(result.data.total);
     setHistoryError(null);
-  }, [historyStatus, historyOffset]);
+  }, []);
 
   useEffect(() => {
     if (auth.status !== "authed" || !canRead) return;
@@ -259,7 +290,7 @@ export default function PayrollSettingsPage() {
   useEffect(() => {
     if (auth.status !== "authed" || !canRead) return;
     void loadHistory();
-  }, [auth.status, canRead, loadHistory]);
+  }, [auth.status, canRead, historyStatus, historyOffset, loadHistory]);
 
   // Load mapping data whenever the selected mapping connection changes. Clear
   // the previous connection's rows immediately and ignore a superseded
@@ -270,7 +301,9 @@ export default function PayrollSettingsPage() {
     setHealth(null);
     setWorkerMappings([]);
     setPayCodeMappings([]);
+    workerDraftsRef.current = {};
     setWorkerDrafts({});
+    payCodeDraftsRef.current = {};
     setPayCodeDrafts({});
     setMappingError(null);
     setSavingWorker(null);
@@ -305,11 +338,13 @@ export default function PayrollSettingsPage() {
       for (const mapping of workersResult.data.mappings) {
         drafts[mapping.user_id] = mapping.provider_worker_id;
       }
+      workerDraftsRef.current = drafts;
       setWorkerDrafts(drafts);
       const codeDrafts: Record<string, string> = {};
       for (const mapping of codesResult.data.mappings) {
         codeDrafts[mapping.source_key] = mapping.provider_pay_code;
       }
+      payCodeDraftsRef.current = codeDrafts;
       setPayCodeDrafts(codeDrafts);
       setMappingError(null);
     })();
@@ -506,6 +541,24 @@ export default function PayrollSettingsPage() {
     );
   }, [allWorkers, workerSearch, workerDrafts]);
 
+  function updateWorkerDraft(userId: string, value: string) {
+    setSavedWorker(null);
+    setWorkerDrafts((prev) => {
+      const next = { ...prev, [userId]: value };
+      workerDraftsRef.current = next;
+      return next;
+    });
+  }
+
+  function updatePayCodeDraft(sourceKey: string, value: string) {
+    setSavedPayCode(null);
+    setPayCodeDrafts((prev) => {
+      const next = { ...prev, [sourceKey]: value };
+      payCodeDraftsRef.current = next;
+      return next;
+    });
+  }
+
   async function saveWorkerMapping(userId: string) {
     const connectionId = mappingConnectionId;
     const value = (workerDrafts[userId] ?? "").trim();
@@ -525,21 +578,26 @@ export default function PayrollSettingsPage() {
       setMappingError(result.message);
       return;
     }
-    setSavedWorker(userId);
+    // Only acknowledge the saved row when the draft still matches what was
+    // submitted; edits made while the request was pending stay untouched, and
+    // other rows' unsaved drafts are never overwritten by the refresh.
+    const current = workerDraftsRef.current[userId];
+    if (current !== undefined && current.trim() === value) {
+      setSavedWorker(userId);
+      const next = {
+        ...workerDraftsRef.current,
+        [userId]: result.data.mapping.provider_worker_id,
+      };
+      workerDraftsRef.current = next;
+      setWorkerDrafts(next);
+    }
     const [healthResult, workersResult] = await Promise.all([
       payrollApi.mappingHealth(connectionId),
       payrollApi.workerMappings(connectionId, ""),
     ]);
     if (mappingConnectionIdRef.current !== connectionId) return;
     if (healthResult.ok) setHealth(healthResult.data);
-    if (workersResult.ok) {
-      setWorkerMappings(workersResult.data.mappings);
-      const drafts: Record<string, string> = {};
-      for (const mapping of workersResult.data.mappings) {
-        drafts[mapping.user_id] = mapping.provider_worker_id;
-      }
-      setWorkerDrafts((prev) => ({ ...prev, ...drafts }));
-    }
+    if (workersResult.ok) setWorkerMappings(workersResult.data.mappings);
   }
 
   async function savePayCodeMapping(sourceKey: string) {
@@ -561,21 +619,23 @@ export default function PayrollSettingsPage() {
       setMappingError(result.message);
       return;
     }
-    setSavedPayCode(sourceKey);
+    const current = payCodeDraftsRef.current[sourceKey];
+    if (current !== undefined && current.trim() === value) {
+      setSavedPayCode(sourceKey);
+      const next = {
+        ...payCodeDraftsRef.current,
+        [sourceKey]: result.data.mapping.provider_pay_code,
+      };
+      payCodeDraftsRef.current = next;
+      setPayCodeDrafts(next);
+    }
     const [healthResult, codesResult] = await Promise.all([
       payrollApi.mappingHealth(connectionId),
       payrollApi.payCodeMappings(connectionId),
     ]);
     if (mappingConnectionIdRef.current !== connectionId) return;
     if (healthResult.ok) setHealth(healthResult.data);
-    if (codesResult.ok) {
-      setPayCodeMappings(codesResult.data.mappings);
-      const drafts: Record<string, string> = {};
-      for (const mapping of codesResult.data.mappings) {
-        drafts[mapping.source_key] = mapping.provider_pay_code;
-      }
-      setPayCodeDrafts((prev) => ({ ...prev, ...drafts }));
-    }
+    if (codesResult.ok) setPayCodeMappings(codesResult.data.mappings);
   }
 
   async function runPreview() {
@@ -609,23 +669,39 @@ export default function PayrollSettingsPage() {
     }
     setGenerating(true);
     setRunError(null);
+    const signature = JSON.stringify({
+      kind: "create",
+      exportConnectionId,
+      periodFrom,
+      periodTo,
+      timezone: timezone.trim(),
+    });
+    if (createKeyRef.current?.signature !== signature) {
+      createKeyRef.current = { signature, key: newPayrollKey() };
+    }
     const result = await payrollApi.createRun({
       connection_id: exportConnectionId,
       period_from: periodFrom,
       period_to: periodTo,
       ...(timezone.trim() === "" ? {} : { timezone: timezone.trim() }),
-      idempotency_key: newPayrollKey(),
+      idempotency_key: createKeyRef.current.key,
     });
     setGenerating(false);
     if (!result.ok) {
+      // Keep the operation key after an ambiguous failure so a committed
+      // create replays instead of creating a second immutable run.
+      const ambiguous = result.status === 0 || result.status >= 500;
+      if (!ambiguous) createKeyRef.current = null;
       setRunError(result.message);
       return;
     }
+    createKeyRef.current = null;
     setRunResult(result.data);
-    if (historyOffset === 0) {
+    if (historyOffsetRef.current === 0) {
       await loadHistory();
     } else {
       // The offset change triggers the history effect with the new page 0.
+      historyOffsetRef.current = 0;
       setHistoryOffset(0);
     }
   }
@@ -646,12 +722,17 @@ export default function PayrollSettingsPage() {
   async function retryRun(id: string) {
     setRunBusy(true);
     setRunError(null);
-    const result = await payrollApi.retryRun(id, newPayrollKey());
+    const requestKey = retryKeyRef.current[id] ?? newPayrollKey();
+    retryKeyRef.current[id] = requestKey;
+    const result = await payrollApi.retryRun(id, requestKey);
     setRunBusy(false);
     if (!result.ok) {
+      const ambiguous = result.status === 0 || result.status >= 500;
+      if (!ambiguous) delete retryKeyRef.current[id];
       setRunError(result.message);
       return;
     }
+    delete retryKeyRef.current[id];
     setRunResult(result.data);
     await loadHistory();
   }
@@ -1136,10 +1217,7 @@ export default function PayrollSettingsPage() {
                               disabled={!canManage}
                               value={workerDrafts[row.user_id] ?? row.provider_worker_id}
                               onChange={(event) =>
-                                setWorkerDrafts((prev) => ({
-                                  ...prev,
-                                  [row.user_id]: event.target.value,
-                                }))
+                                updateWorkerDraft(row.user_id, event.target.value)
                               }
                             />
                             {canManage && (
@@ -1205,10 +1283,7 @@ export default function PayrollSettingsPage() {
                             disabled={!canManage}
                             value={payCodeDrafts[option.key] ?? ""}
                             onChange={(event) =>
-                              setPayCodeDrafts((prev) => ({
-                                ...prev,
-                                [option.key]: event.target.value,
-                              }))
+                              updatePayCodeDraft(option.key, event.target.value)
                             }
                           />
                           {canManage && (
@@ -1481,6 +1556,8 @@ export default function PayrollSettingsPage() {
               data-testid="payroll-history-status"
               value={historyStatus}
               onChange={(event) => {
+                historyStatusRef.current = event.target.value;
+                historyOffsetRef.current = 0;
                 setHistoryStatus(event.target.value);
                 setHistoryOffset(0);
               }}
@@ -1583,9 +1660,11 @@ export default function PayrollSettingsPage() {
                 variant="secondary"
                 data-testid="payroll-history-prev"
                 disabled={historyOffset === 0}
-                onClick={() =>
-                  setHistoryOffset((prev) => Math.max(0, prev - PAGE_SIZE))
-                }
+                onClick={() => {
+                  const next = Math.max(0, historyOffsetRef.current - PAGE_SIZE);
+                  historyOffsetRef.current = next;
+                  setHistoryOffset(next);
+                }}
               >
                 Previous
               </Button>
@@ -1593,7 +1672,11 @@ export default function PayrollSettingsPage() {
                 variant="secondary"
                 data-testid="payroll-history-next"
                 disabled={historyOffset + PAGE_SIZE >= historyTotal}
-                onClick={() => setHistoryOffset((prev) => prev + PAGE_SIZE)}
+                onClick={() => {
+                  const next = historyOffsetRef.current + PAGE_SIZE;
+                  historyOffsetRef.current = next;
+                  setHistoryOffset(next);
+                }}
               >
                 Next
               </Button>

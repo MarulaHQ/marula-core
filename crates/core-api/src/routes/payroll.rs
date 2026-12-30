@@ -1461,7 +1461,8 @@ pub async fn list_worker_mappings(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let conn = core_db::payroll::get_connection(&mut tx.tx, org_id, id).await?;
+    let conn =
+        core_db::payroll::lock_connection_for_mapping_snapshot(&mut tx.tx, org_id, id).await?;
     let rows =
         core_db::payroll::list_worker_mappings(&mut tx.tx, org_id, id, q.search.as_deref()).await?;
     tx.commit().await?;
@@ -1661,7 +1662,8 @@ pub async fn list_pay_code_mappings(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let conn = core_db::payroll::get_connection(&mut tx.tx, org_id, id).await?;
+    let conn =
+        core_db::payroll::lock_connection_for_mapping_snapshot(&mut tx.tx, org_id, id).await?;
     let rows = core_db::payroll::list_pay_code_mappings(&mut tx.tx, org_id, id).await?;
     tx.commit().await?;
     Ok(Json(PayCodeMappingListResponse {
@@ -1851,7 +1853,8 @@ pub async fn mapping_health(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let conn = core_db::payroll::get_connection(&mut tx.tx, org_id, id).await?;
+    let conn =
+        core_db::payroll::lock_connection_for_mapping_snapshot(&mut tx.tx, org_id, id).await?;
     let staff = core_db::payroll::list_mappable_staff(&mut tx.tx, org_id).await?;
     let categories = core_db::payroll::list_time_category_keys(&mut tx.tx, org_id).await?;
     let worker_rows = core_db::payroll::list_worker_mappings(&mut tx.tx, org_id, id, None).await?;
@@ -2004,9 +2007,10 @@ pub async fn preview(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-    let conn = core_db::payroll::get_connection(&mut tx.tx, org_id, q.connection_id)
-        .await
-        .map_err(ApiError::from)?;
+    let conn =
+        core_db::payroll::lock_connection_for_mapping_snapshot(&mut tx.tx, org_id, q.connection_id)
+            .await
+            .map_err(ApiError::from)?;
     let timezone = resolve_timezone(&mut tx, org_id, q.timezone.as_deref()).await?;
     let period = core_payroll::PayPeriod {
         from: q.period_from,
@@ -2059,9 +2063,13 @@ async fn build_run(
     input: RunBuildInput<'_>,
 ) -> ApiResult<BuiltRun> {
     let org_id = ctx.org_id;
-    let conn = core_db::payroll::get_connection(&mut ctx.tx, org_id, input.connection_id)
-        .await
-        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+    let conn = core_db::payroll::lock_connection_for_mapping_snapshot(
+        &mut ctx.tx,
+        org_id,
+        input.connection_id,
+    )
+    .await
+    .map_err(|e| instant::mutation_scope_err(e.into()))?;
     let provider = resolve_provider(state, &conn.provider_key).ok_or_else(|| {
         ApiError::Conflict(format!(
             "payroll provider {:?} is not available in this build",
@@ -2421,6 +2429,7 @@ pub async fn retry_run(
                 source.status
             )));
         }
+        instant::check_version(&mut ctx, ENTITY_RUN, source.id, version).await?;
         let built = build_run(
             state_ref,
             &mut ctx,
@@ -2441,7 +2450,7 @@ pub async fn retry_run(
             instant::SeqSpec {
                 entity: ENTITY_RUN,
                 entity_id: built.row.id,
-                version,
+                version: None,
             },
         )
         .await?;
@@ -2646,41 +2655,101 @@ pub async fn submit_run(
         }
     }
 
-    // Phase 1: claim the attempt (submitted) and commit BEFORE the provider
-    // call, so a crash leaves an honest state; provider idempotency key (the
-    // run id) makes the replay safe.
-    {
+    // Phase 1: validate/reserve the mutation version, claim the attempt
+    // (submitted), and commit BEFORE the provider call, so a rejected version
+    // never starts an export and a crash leaves an honest state; the provider
+    // idempotency key (the run id) makes the replay safe.
+    let reserved_seq = {
+        let mut ctx = org_tx::begin(&state, org_id, user_id).await?;
+        let seq = match instant::entity_seq(
+            &mut ctx,
+            instant::SeqSpec {
+                entity: ENTITY_RUN,
+                entity_id: id,
+                version,
+            },
+        )
+        .await
+        {
+            Ok(seq) => seq,
+            Err(error) => {
+                if matches!(error, ApiError::VersionConflict { .. }) {
+                    let current = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    if current.status == "succeeded" {
+                        let _ = ctx.tx.rollback().await;
+                        let outcome = record_existing_run(
+                            &state,
+                            org_id,
+                            user_id,
+                            id,
+                            key.as_deref(),
+                            version,
+                            &fingerprint,
+                            provenance.clone(),
+                        )
+                        .await?;
+                        return Ok(Json(outcome));
+                    }
+                }
+                return Err(error);
+            }
+        };
         let phase1_actor = actor.clone();
-        let submitted = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-            let row = core_db::payroll::mark_run_submitted(&mut ctx.tx, org_id, id, staff_id)
-                .await
-                .map_err(|e| instant::mutation_scope_err(e.into()))?;
-            core_db::audit::insert(
-                &mut *ctx.tx,
-                &audit_event(
-                    org_id,
-                    phase1_actor,
-                    "payroll.export_submitted",
-                    ENTITY_RUN,
-                    &id.to_string(),
-                    json!({ "run_id": id, "connection_id": row.connection_id }),
-                ),
-            )
-            .await?;
-            ctx.emit(
-                types::PAYROLL_EXPORT_STATE_CHANGED,
+        let row =
+            match core_db::payroll::mark_run_submitted(&mut ctx.tx, org_id, id, staff_id).await {
+                Ok(row) => row,
+                Err(core_db::DbError::Conflict(_)) => {
+                    let current = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    if current.status == "succeeded" {
+                        let _ = ctx.tx.rollback().await;
+                        let outcome = record_existing_run(
+                            &state,
+                            org_id,
+                            user_id,
+                            id,
+                            key.as_deref(),
+                            version,
+                            &fingerprint,
+                            provenance.clone(),
+                        )
+                        .await?;
+                        return Ok(Json(outcome));
+                    }
+                    return Err(instant::mutation_scope_err(
+                        core_db::DbError::Conflict(
+                            "only a ready payroll export can be submitted".into(),
+                        )
+                        .into(),
+                    ));
+                }
+                Err(error) => return Err(instant::mutation_scope_err(error.into())),
+            };
+        core_db::audit::insert(
+            &mut *ctx.tx,
+            &audit_event(
+                org_id,
+                phase1_actor,
+                "payroll.export_submitted",
                 ENTITY_RUN,
-                Some(id.to_string().as_str()),
-                &export_event_payload(&row),
-            )
-            .await?;
-            Ok((ctx, ()))
-        })
-        .await;
-        // A run that was already succeeded by a racing request accepts the
-        // mark as a no-op via the succeeded branch above; other errors bubble.
-        submitted?;
-    }
+                &id.to_string(),
+                json!({ "run_id": id, "connection_id": row.connection_id }),
+            ),
+        )
+        .await?;
+        ctx.emit(
+            types::PAYROLL_EXPORT_STATE_CHANGED,
+            ENTITY_RUN,
+            Some(id.to_string().as_str()),
+            &export_event_payload(&row),
+        )
+        .await?;
+        ctx.commit().await?;
+        seq
+    };
 
     let provider_result = match reconciled {
         Some(result) => result,
@@ -2891,22 +2960,13 @@ pub async fn submit_run(
             }
         };
         let view = run_detail(&row, pre_artifact.is_some() || row.content_hash.is_some())?;
-        let seq = instant::entity_seq(
-            &mut ctx,
-            instant::SeqSpec {
-                entity: ENTITY_RUN,
-                entity_id: id,
-                version,
-            },
-        )
-        .await?;
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
                 entity: ENTITY_RUN,
                 entity_id: id,
                 op: "submit",
-                seq,
+                seq: reserved_seq,
                 before: None,
                 after: run_payload_value(&view),
                 updated_at: row.updated_at,

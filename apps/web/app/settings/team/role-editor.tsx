@@ -39,6 +39,8 @@ export const ROLE_SPECIALS = [
   "special:manage_boards",
   "settings:edit",
   "settings:view",
+  "payroll:read",
+  "payroll:manage",
 ] as const;
 
 export function RoleMatrixEditor({

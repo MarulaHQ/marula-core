@@ -70,4 +70,50 @@ describe("payrollApi mutations", () => {
     expect(init.method).toBe("PUT");
     expect(new Headers(init.headers).get("content-type")).toBe("application/json");
   });
+
+  it("maps a 403 response to the forbidden contract", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
+    // sanity: a bodyless success still completes
+    const removed = await payrollApi.deleteWorkerMapping("conn-1", "user-1");
+    if (!removed.ok) throw new Error("expected a bodyless 204 success");
+    expect(removed.status).toBe(204);
+    expect(removed.data).toBeNull();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { message: "payroll is limited" } }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const denied = await payrollApi.createRun({
+      connection_id: "90000000-0000-4000-8000-000000000001",
+      period_from: "2026-03-01",
+      period_to: "2026-03-15",
+      idempotency_key: "k",
+    });
+    if (denied.ok) throw new Error("expected a forbidden failure");
+    expect(denied.status).toBe(403);
+    expect(denied.forbidden).toBe(true);
+    expect(denied.message).toBe("payroll is limited");
+  });
+
+  it("maps a rejected fetch to the transport-failure contract", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("network down");
+      }),
+    );
+    const result = await payrollApi.listRuns({ limit: 10, offset: 0 });
+    if (result.ok) throw new Error("expected a transport failure");
+    expect(result.status).toBe(0);
+    expect(result.forbidden).toBe(false);
+    expect(result.message).toMatch(/could not be reached/i);
+  });
 });

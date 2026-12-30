@@ -118,7 +118,6 @@ impl FixturePayrollProvider {
 fn idempotency_record(
     provider: &FixturePayrollProvider,
     key: &str,
-    digest: &str,
 ) -> Result<Option<SubmissionReceipt>, ProviderError> {
     let map = provider
         .submissions
@@ -129,7 +128,7 @@ fn idempotency_record(
     Ok(map.get(key).map(|record| SubmissionReceipt {
         provider_reference: record.provider_reference.clone(),
         status: "submitted".into(),
-        detail: Some(format!("idempotent replay of {digest}")),
+        detail: None,
     }))
 }
 
@@ -239,7 +238,7 @@ impl PayrollProvider for FixturePayrollProvider {
             .unwrap_or_else(|| artifact_sha256(req.idempotency_key.as_bytes()));
         // Idempotent replay: the same ledger key returns the first receipt
         // and never creates a second submission.
-        if let Some(existing) = idempotency_record(self, req.idempotency_key, &digest)? {
+        if let Some(existing) = idempotency_record(self, req.idempotency_key)? {
             return Ok(existing);
         }
         let mode = mode_from_settings(&ctx.settings)
@@ -434,7 +433,7 @@ mod tests {
             .submit(&ctx(), &req(&dataset, &workers, &codes, &artifact))
             .await
             .expect("replay");
-        assert_eq!(second.provider_reference, first.provider_reference);
+        assert_eq!(second, first);
         assert_eq!(provider.submission_count(), 1);
         assert_eq!(provider.call_count(), 2);
 
