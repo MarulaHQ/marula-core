@@ -1038,6 +1038,40 @@ pub async fn mark_run_submission_uncertain(
     get_run(conn, org_id, run_id).await
 }
 
+/// Preserve an unknown acceptance outcome recorded before a crash or an
+/// expired lease. Unlike [`mark_run_submission_uncertain`], an error already
+/// stored on the run is kept so recovery does not erase the first failure.
+pub async fn mark_run_submission_outcome_unknown(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    error_code: &str,
+    error_detail: Option<&str>,
+) -> DbResult<PayrollRunRow> {
+    let affected = sqlx::query!(
+        "UPDATE payroll_export_runs
+            SET status = 'submitted',
+                error_code = COALESCE(error_code, $3),
+                error_detail = COALESCE(error_detail, $4),
+                submission_uncertain = true,
+                updated_at = now()
+          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready')",
+        org_id,
+        run_id,
+        error_code,
+        error_detail,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(DbError::Conflict(
+            "this payroll export is already in a state that cannot be marked uncertain".into(),
+        ));
+    }
+    get_run(conn, org_id, run_id).await
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SubmissionAttemptRow {
     pub id: Uuid,

@@ -1566,6 +1566,167 @@ async fn payroll_overlapping_same_key_submit_is_rejected_while_in_flight() {
 }
 
 #[tokio::test]
+async fn payroll_expired_lease_resume_preserves_uncertain_outcome() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    let slug = format!("payroll-expired-lease-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll Expired Lease Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        60,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    let conn_id = create_stub_connection(
+        &app,
+        &owner,
+        json!({ "fixture_mode": "fail_rejected", "fixture_delay_ms": 60000 }),
+    )
+    .await;
+    put_basic_stub_mappings(&app, &owner, &conn_id, owner_user_id).await;
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    let version = run["mutation"]["version"]
+        .as_i64()
+        .expect("run mutation version");
+    let submit_url = format!("/api/v1/org/payroll/runs/{run_id}/submit");
+    let request_key = Uuid::now_v7().to_string();
+
+    let first_app = app.clone();
+    let first_owner = owner.clone();
+    let first_url = submit_url.clone();
+    let first_key = request_key.clone();
+    let first = tokio::spawn(async move {
+        send(
+            &first_app,
+            axum::http::Method::POST,
+            &first_url,
+            Some(&first_owner),
+            Some(json!({ "idempotency_key": first_key, "version": version })),
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let pending: i64 = sqlx::query_scalar!(
+            "SELECT count(*) FROM payroll_export_submission_attempts
+              WHERE org_id = $1 AND request_key = $2 AND state = 'pending'",
+            org_id,
+            request_key,
+        )
+        .fetch_one(&state.pool)
+        .await
+        .expect("attempt count")
+        .unwrap_or(0);
+        if pending > 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first submit never reached the provider call"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Simulate a process crash during the provider call: cancel the request
+    // before it records an outcome and let its in-flight lease expire.
+    first.abort();
+    let _ = first.await;
+    sqlx::query!(
+        "UPDATE payroll_export_submission_attempts
+            SET lease_expires_at = now() - interval '1 minute'
+          WHERE org_id = $1 AND request_key = $2",
+        org_id,
+        request_key,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("expire lease");
+
+    let patch = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "fixture_mode": "fail_rejected" } })),
+    )
+    .await;
+    assert_eq!(patch.status(), 200, "drop fixture delay for the resume");
+
+    let resumed = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key, "version": version })),
+    )
+    .await;
+    assert_eq!(resumed.status(), 200, "resume returns the run");
+    let body = body_json(resumed).await;
+    assert_eq!(
+        body["status"],
+        json!("submitted"),
+        "a rejection after an expired lease cannot fail the run"
+    );
+    assert_eq!(body["error_code"], json!("network_failed"));
+    let uncertain: bool = sqlx::query_scalar!(
+        "SELECT submission_uncertain FROM payroll_export_runs
+          WHERE org_id = $1 AND id = $2",
+        org_id,
+        Uuid::parse_str(&run_id).expect("run uuid"),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("run uncertainty");
+    assert!(uncertain, "expired lease keeps the run acceptance-unknown");
+
+    let retry = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{run_id}/retry"),
+        Some(&owner),
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(
+        retry.status(),
+        409,
+        "an expired-lease outcome blocks retry under a new provider key"
+    );
+}
+
+#[tokio::test]
 async fn payroll_inactive_worker_with_approved_time_can_be_mapped() {
     let (state, app) = test_state().await;
     let slug = format!("payroll-inactive-{}", Uuid::now_v7().simple());

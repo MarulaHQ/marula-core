@@ -2744,6 +2744,22 @@ pub async fn submit_run(
             }
             match attempt.state.as_str() {
                 "pending" | "uncertain" | "failed" => {
+                    if attempt.state == "pending" {
+                        // The lease expired while this attempt was pending, so
+                        // an earlier provider call may have been accepted
+                        // without its result being recorded. Keep the run
+                        // uncertain until this call settles so a rejection
+                        // cannot make it retryable under a new provider key.
+                        core_db::payroll::mark_run_submission_outcome_unknown(
+                            &mut ctx.tx,
+                            org_id,
+                            id,
+                            "network_failed",
+                            Some("previous submission attempt lease expired before recording an outcome"),
+                        )
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    }
                     // Renew the in-flight lease before calling the provider. A
                     // rejection that could not fail the run while another
                     // attempt was unresolved also leaves the key resumable.
