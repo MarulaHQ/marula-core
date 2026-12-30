@@ -712,7 +712,15 @@ export default function PayrollSettingsPage() {
     const result = await payrollApi.submitRun(id, newPayrollKey());
     setRunBusy(false);
     if (!result.ok) {
-      setRunError(result.message);
+      const message = result.message;
+      // An uncertain submission (503) has already committed `submitted` and
+      // its error on the run; refresh the run and history so the card does not
+      // keep showing Ready while preserving the error message and resend path.
+      if (result.status === 503) {
+        const [freshRun] = await Promise.all([payrollApi.getRun(id), loadHistory()]);
+        if (freshRun.ok) setRunResult(freshRun.data);
+      }
+      setRunError(message);
       return;
     }
     setRunResult(result.data);

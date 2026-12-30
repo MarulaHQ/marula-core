@@ -222,7 +222,7 @@ pub struct MutationMeta {
     pub idempotency_key: Option<String>,
 }
 
-fn request_hash(entity: &str, fingerprint: &Value) -> String {
+pub(crate) fn request_hash(entity: &str, fingerprint: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(entity.as_bytes());
     hasher.update([0]);
@@ -355,13 +355,13 @@ pub async fn check_version(
     let Some(provided) = version else {
         return Ok(());
     };
-    let current: Option<i64> = sqlx::query_scalar(
+    let current = sqlx::query_scalar!(
         "SELECT seq FROM entity_write_seqs \
          WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
+        ctx.org_id,
+        entity,
+        entity_id,
     )
-    .bind(ctx.org_id)
-    .bind(entity)
-    .bind(entity_id)
     .fetch_optional(&mut *ctx.tx)
     .await?;
     let expected = current.unwrap_or(0);
@@ -377,6 +377,39 @@ pub async fn check_version(
     if provided != expected {
         return Err(ApiError::VersionConflict { expected, provided });
     }
+    Ok(())
+}
+
+/// Current monotonic seq for an entity, or 0 when no write has allocated one.
+/// Used to resume a request-key reservation without incrementing twice.
+pub async fn current_seq(
+    ctx: &mut OrgTx<'_>,
+    entity: &'static str,
+    entity_id: Uuid,
+) -> ApiResult<i64> {
+    let current = sqlx::query_scalar!(
+        "SELECT seq FROM entity_write_seqs \
+         WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
+        ctx.org_id,
+        entity,
+        entity_id,
+    )
+    .fetch_optional(&mut *ctx.tx)
+    .await?;
+    Ok(current.unwrap_or(0))
+}
+
+/// Release an idempotency claim inserted by this transaction when the request
+/// turned out non-terminal (for example a rejection while another submission
+/// attempt on the same run is still acceptance-unknown).
+pub async fn release_claim(ctx: &mut OrgTx<'_>, key: &str) -> ApiResult<()> {
+    sqlx::query!(
+        "DELETE FROM idempotency_keys WHERE org_id = $1 AND key = $2",
+        ctx.org_id,
+        key,
+    )
+    .execute(&mut *ctx.tx)
+    .await?;
     Ok(())
 }
 

@@ -271,7 +271,27 @@ async function request<T>(
         // fall through with the 401 response
       }
     }
-    const body: unknown = await response.json().catch(() => null);
+    // 204/205 responses have no body and complete successfully (DELETE).
+    if (response.status === 204 || response.status === 205) {
+      return { ok: true, data: null as T, status: response.status };
+    }
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      if (response.ok) {
+        // A 2xx response whose required JSON body cannot be read may follow a
+        // committed mutation; report it as ambiguous (status 0) so callers
+        // retain their idempotency key instead of rotating it.
+        return {
+          ok: false,
+          status: 0,
+          forbidden: false,
+          message:
+            "The payroll service response was interrupted — check the connection and try again.",
+        };
+      }
+    }
     if (!response.ok) {
       return {
         ok: false,

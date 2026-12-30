@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_provider_connections\n            SET status = $3, status_detail = $4, last_tested_at = $5, updated_at = now()\n          WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b72508fa36a38ce85f0910c7a8d1eb01711ae1deb83c9a30eea1c54196042677"
+}

@@ -491,6 +491,67 @@ describe("/settings/payroll", () => {
     expect(mock.callsTo("POST", `/api/v1/org/payroll/runs/${RUN_ID}/submit`)).toHaveLength(1);
   });
 
+  it("uncertain submit refreshes the run and history while keeping the error", async () => {
+    const stubConn = connection({
+      id: STUB_CONN_ID,
+      provider_key: "stub_api",
+      provider_name: "Stub API (test provider)",
+      label: "Stub API",
+      secrets_set: ["api_key"],
+      run_count: 0,
+    });
+    baseRoutes(OWNER_ME, [connection(), stubConn]);
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/mappings/health`, () => ({
+      json: { mapping_version: 0, unmapped_workers: [], unmapped_pay_codes: [], pay_code_options: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/worker-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/pay-code-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    const ready = runDetail({
+      connection_id: STUB_CONN_ID,
+      connection_label: "Stub API",
+      provider_key: "stub_api",
+    });
+    const submitted = runDetail({
+      connection_id: STUB_CONN_ID,
+      connection_label: "Stub API",
+      provider_key: "stub_api",
+      status: "submitted",
+      error_code: "network_failed",
+      error_detail: "provider did not answer",
+      has_artifact: false,
+    });
+    mock.on("POST", "/api/v1/org/payroll/runs", () => ({ json: ready }));
+    mock.on("POST", `/api/v1/org/payroll/runs/${RUN_ID}/submit`, () => ({
+      status: 503,
+      json: { error: { message: "payroll submission outcome is unknown (network_failed)" } },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/runs/${RUN_ID}`, () => ({ json: submitted }));
+    renderPage();
+    await screen.findByTestId("payroll-connection-list");
+    await screen.findByTestId("payroll-export-connection");
+    fireEvent.change(screen.getByTestId("payroll-export-connection"), {
+      target: { value: STUB_CONN_ID },
+    });
+    fireEvent.change(screen.getByTestId("payroll-period-from"), { target: { value: "2026-03-01" } });
+    fireEvent.change(screen.getByTestId("payroll-period-to"), { target: { value: "2026-03-07" } });
+    fireEvent.click(screen.getByTestId("payroll-generate-button"));
+    expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Ready");
+    const historyBefore = mock.callsTo("GET", "/api/v1/org/payroll/runs").length;
+    fireEvent.click(screen.getByTestId("payroll-run-submit"));
+    expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Submitted");
+    expect(await screen.findByTestId("payroll-run-error-code")).toHaveTextContent("network_failed");
+    expect(screen.getByTestId("payroll-run-error")).toHaveTextContent(
+      "payroll submission outcome is unknown (network_failed)",
+    );
+    expect(screen.getByTestId("payroll-run-submit")).toBeDefined();
+    expect(mock.callsTo("GET", `/api/v1/org/payroll/runs/${RUN_ID}`)).toHaveLength(1);
+    expect(mock.callsTo("GET", "/api/v1/org/payroll/runs").length).toBeGreaterThan(historyBefore);
+  });
+
   it("replaces and clears write-only credentials without echoing the value", async () => {
     const stubConn = connection({
       id: STUB_CONN_ID,

@@ -116,4 +116,21 @@ describe("payrollApi mutations", () => {
     expect(result.forbidden).toBe(false);
     expect(result.message).toMatch(/could not be reached/i);
   });
+
+  it("treats an unreadable 2xx JSON body as an ambiguous failure", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{not-json", { status: 200 })),
+    );
+    const result = await payrollApi.createRun({
+      connection_id: "90000000-0000-4000-8000-000000000001",
+      period_from: "2026-03-01",
+      period_to: "2026-03-15",
+      idempotency_key: "k",
+    });
+    if (result.ok) throw new Error("expected an ambiguous failure");
+    expect(result.status).toBe(0);
+    expect(result.forbidden).toBe(false);
+    expect(result.message).toMatch(/response was interrupted/i);
+  });
 });

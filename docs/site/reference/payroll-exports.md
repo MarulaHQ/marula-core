@@ -66,7 +66,7 @@ Mappings belong to one connection, per organization.
 
 Rules:
 
-- A mapping is validated when saved (non-empty bounded provider id/code. The worker must be an active member of the workspace) and at export time (provider-side validation).
+- A mapping is validated when saved (non-empty bounded provider id/code, and the worker must belong to the workspace, including inactive members) and at export time (provider-side validation).
 - An unmapped worker or pay code **holds** the export with a typed, itemised refusal naming every affected person, entry id and minutes. No default substitution and no silent drop occurs.
 - Every mapping change bumps the connection's `mapping_version`. Each export run snapshots the mapping set and version it used. Changing or deleting a mapping never rewrites past runs.
 

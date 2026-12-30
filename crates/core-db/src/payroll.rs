@@ -6,12 +6,11 @@
 //! Every query is org-scoped and relies on the tables' RLS policies; callers
 //! run inside an org-bound transaction (`set_org_and_user`).
 //!
-//! Query style: the statements use runtime `sqlx::query` / `query_scalar`
-//! with explicit row mapping, matching `accounting_export` and
-//! `connector_connections`. They assemble a closed set of filter fragments
-//! (run-list filters) and use `ON CONFLICT (…)` inference against named
-//! composite constraints; a compiled `query!` cache entry would need
-//! re-preparing whenever a filter or constraint moved, with no type gain.
+//! Query style: fixed statements use the `sqlx::query!` / `query_as!` /
+//! `query_scalar!` macros backed by the committed `.sqlx/` cache. The few
+//! runtime statements are limited to SQL assembled from a closed set of known
+//! fragments: the shared `SELECT_CONNECTION` / `SELECT_RUN` projections with a
+//! fixed predicate, the closed `list_runs` filter clauses, and dynamic tests.
 //!
 //! Non-purpose: no permission checks, no credential decryption, no provider
 //! calls. Those belong to core-api.
@@ -84,6 +83,7 @@ pub async fn list_connections(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<PayrollConnectionRow>> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
     let rows = sqlx::query(&format!(
         "{SELECT_CONNECTION} WHERE c.org_id = $1 ORDER BY c.created_at, c.id"
     ))
@@ -98,6 +98,7 @@ pub async fn get_connection(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<PayrollConnectionRow> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
     let row = sqlx::query(&format!(
         "{SELECT_CONNECTION} WHERE c.org_id = $1 AND c.id = $2"
     ))
@@ -117,13 +118,13 @@ pub async fn lock_connection_for_mapping_snapshot(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<PayrollConnectionRow> {
-    let locked: Option<Uuid> = sqlx::query_scalar(
+    let locked = sqlx::query_scalar!(
         "SELECT id FROM payroll_provider_connections
           WHERE org_id = $1 AND id = $2
           FOR SHARE",
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
     if locked.is_none() {
@@ -137,6 +138,7 @@ pub async fn get_connection_by_provider(
     org_id: Uuid,
     provider_key: &str,
 ) -> DbResult<Option<PayrollConnectionRow>> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
     let row = sqlx::query(&format!(
         "{SELECT_CONNECTION} WHERE c.org_id = $1 AND c.provider_key = $2"
     ))
@@ -164,25 +166,24 @@ pub async fn create_connection(
     spec: &NewPayrollConnection<'_>,
 ) -> DbResult<PayrollConnectionRow> {
     // ON CONFLICT (org_id, provider_key) DO NOTHING so a racing create is a
-    // typed conflict rather than a unique-violation leak; runtime query
-    // because of the constraint-name inference.
-    let inserted: Option<Uuid> = sqlx::query_scalar(
+    // typed conflict rather than a unique-violation leak.
+    let inserted = sqlx::query_scalar!(
         "INSERT INTO payroll_provider_connections
              (id, org_id, provider_key, label, base_url, settings, sealed_secrets,
               secret_version, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $7 IS NULL THEN 0 ELSE 1 END, $8)
+                 CASE WHEN $7::bytea IS NULL THEN 0 ELSE 1 END, $8)
          ON CONFLICT (org_id, provider_key) DO NOTHING
          RETURNING id",
+        spec.id,
+        spec.org_id,
+        spec.provider_key,
+        spec.label,
+        spec.base_url,
+        spec.settings,
+        spec.sealed_secrets,
+        spec.created_by,
     )
-    .bind(spec.id)
-    .bind(spec.org_id)
-    .bind(spec.provider_key)
-    .bind(spec.label)
-    .bind(spec.base_url)
-    .bind(spec.settings)
-    .bind(spec.sealed_secrets)
-    .bind(spec.created_by)
     .fetch_optional(&mut *conn)
     .await?;
     let id = inserted.ok_or_else(|| {
@@ -207,7 +208,7 @@ pub async fn update_connection(
     id: Uuid,
     spec: &PayrollConnectionUpdate<'_>,
 ) -> DbResult<PayrollConnectionRow> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "UPDATE payroll_provider_connections
             SET label = COALESCE($3, label),
                 base_url = CASE WHEN $4 THEN $5 ELSE base_url END,
@@ -220,16 +221,16 @@ pub async fn update_connection(
                                       ELSE secret_version END,
                 updated_at = now()
           WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+        spec.label,
+        spec.base_url.is_some(),
+        spec.base_url.flatten(),
+        spec.settings,
+        spec.sealed_secrets.is_some(),
+        spec.sealed_secrets,
+        spec.clear_secrets,
     )
-    .bind(org_id)
-    .bind(id)
-    .bind(spec.label)
-    .bind(spec.base_url.is_some())
-    .bind(spec.base_url.flatten())
-    .bind(spec.settings)
-    .bind(spec.sealed_secrets.is_some())
-    .bind(spec.sealed_secrets)
-    .bind(spec.clear_secrets)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -247,16 +248,16 @@ pub async fn update_connection_status(
     status_detail: Option<&str>,
     tested_at: DateTime<Utc>,
 ) -> DbResult<PayrollConnectionRow> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "UPDATE payroll_provider_connections
             SET status = $3, status_detail = $4, last_tested_at = $5, updated_at = now()
           WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+        status,
+        status_detail,
+        tested_at,
     )
-    .bind(org_id)
-    .bind(id)
-    .bind(status)
-    .bind(status_detail)
-    .bind(tested_at)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -271,25 +272,27 @@ pub async fn delete_connection(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<()> {
-    let run_count: i64 = sqlx::query_scalar(
+    let run_count = sqlx::query_scalar!(
         "SELECT count(*) FROM payroll_export_runs WHERE org_id = $1 AND connection_id = $2",
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .fetch_one(&mut *conn)
-    .await?;
+    .await?
+    .unwrap_or(0);
     if run_count > 0 {
         return Err(DbError::Conflict(
             "this connection has payroll export history and cannot be deleted".into(),
         ));
     }
-    let affected =
-        sqlx::query("DELETE FROM payroll_provider_connections WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
+    let affected = sqlx::query!(
+        "DELETE FROM payroll_provider_connections WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
     if affected == 0 {
         return Err(DbError::NotFound);
     }
@@ -298,7 +301,7 @@ pub async fn delete_connection(
 
 // --- mappings -----------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct WorkerMappingRow {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -313,51 +316,34 @@ pub struct WorkerMappingRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const SELECT_WORKER_MAPPING: &str = "SELECT m.id, m.org_id, m.connection_id, m.user_id,
-        u.display_name AS user_display_name, u.email AS user_email,
-        m.provider_worker_id, m.provider_display_name, m.provider_status,
-        m.mapping_version, m.updated_at
-   FROM payroll_worker_mappings m
-   JOIN users u ON u.id = m.user_id AND u.org_id = m.org_id";
-
-fn row_to_worker_mapping(r: &sqlx::postgres::PgRow) -> DbResult<WorkerMappingRow> {
-    Ok(WorkerMappingRow {
-        id: r.try_get("id")?,
-        org_id: r.try_get("org_id")?,
-        connection_id: r.try_get("connection_id")?,
-        user_id: r.try_get("user_id")?,
-        user_display_name: r.try_get("user_display_name")?,
-        user_email: r.try_get("user_email")?,
-        provider_worker_id: r.try_get("provider_worker_id")?,
-        provider_display_name: r.try_get("provider_display_name")?,
-        provider_status: r.try_get("provider_status")?,
-        mapping_version: r.try_get("mapping_version")?,
-        updated_at: r.try_get("updated_at")?,
-    })
-}
-
 pub async fn list_worker_mappings(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     connection_id: Uuid,
     search: Option<&str>,
 ) -> DbResult<Vec<WorkerMappingRow>> {
-    let query = format!(
-        "{SELECT_WORKER_MAPPING}
-         WHERE m.org_id = $1 AND m.connection_id = $2
-           AND ($3::text IS NULL
-                OR u.display_name ILIKE '%' || $3 || '%'
-                OR u.email ILIKE '%' || $3 || '%'
-                OR m.provider_worker_id ILIKE '%' || $3 || '%')
-         ORDER BY u.display_name, u.email, m.user_id"
-    );
-    let rows = sqlx::query(&query)
-        .bind(org_id)
-        .bind(connection_id)
-        .bind(search.map(str::trim).filter(|s| !s.is_empty()))
-        .fetch_all(&mut *conn)
-        .await?;
-    rows.iter().map(row_to_worker_mapping).collect()
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    let rows = sqlx::query_as!(
+        WorkerMappingRow,
+        r#"SELECT m.id, m.org_id, m.connection_id, m.user_id,
+                  u.display_name AS user_display_name, u.email AS user_email,
+                  m.provider_worker_id, m.provider_display_name, m.provider_status,
+                  m.mapping_version, m.updated_at
+             FROM payroll_worker_mappings m
+             JOIN users u ON u.id = m.user_id AND u.org_id = m.org_id
+            WHERE m.org_id = $1 AND m.connection_id = $2
+              AND ($3::text IS NULL
+                   OR u.display_name ILIKE '%' || $3 || '%'
+                   OR u.email ILIKE '%' || $3 || '%'
+                   OR m.provider_worker_id ILIKE '%' || $3 || '%')
+            ORDER BY u.display_name, u.email, m.user_id"#,
+        org_id,
+        connection_id,
+        search,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
 }
 
 pub async fn get_worker_mapping(
@@ -366,17 +352,23 @@ pub async fn get_worker_mapping(
     connection_id: Uuid,
     user_id: Uuid,
 ) -> DbResult<WorkerMappingRow> {
-    let row = sqlx::query(&format!(
-        "{SELECT_WORKER_MAPPING}
-         WHERE m.org_id = $1 AND m.connection_id = $2 AND m.user_id = $3"
-    ))
-    .bind(org_id)
-    .bind(connection_id)
-    .bind(user_id)
+    let row = sqlx::query_as!(
+        WorkerMappingRow,
+        r#"SELECT m.id, m.org_id, m.connection_id, m.user_id,
+                  u.display_name AS user_display_name, u.email AS user_email,
+                  m.provider_worker_id, m.provider_display_name, m.provider_status,
+                  m.mapping_version, m.updated_at
+             FROM payroll_worker_mappings m
+             JOIN users u ON u.id = m.user_id AND u.org_id = m.org_id
+            WHERE m.org_id = $1 AND m.connection_id = $2 AND m.user_id = $3"#,
+        org_id,
+        connection_id,
+        user_id,
+    )
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
-    row_to_worker_mapping(&row)
+    Ok(row)
 }
 
 #[derive(Debug, Clone)]
@@ -396,7 +388,7 @@ pub async fn upsert_worker_mapping(
     conn: &mut sqlx::PgConnection,
     spec: &WorkerMappingUpsert<'_>,
 ) -> DbResult<WorkerMappingRow> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO payroll_worker_mappings
              (id, org_id, connection_id, user_id, provider_worker_id,
               provider_display_name, provider_status, mapping_version, created_by)
@@ -407,16 +399,16 @@ pub async fn upsert_worker_mapping(
                 provider_status = EXCLUDED.provider_status,
                 mapping_version = EXCLUDED.mapping_version,
                 updated_at = now()",
+        spec.id,
+        spec.org_id,
+        spec.connection_id,
+        spec.user_id,
+        spec.provider_worker_id,
+        spec.provider_display_name,
+        spec.provider_status,
+        spec.mapping_version,
+        spec.created_by,
     )
-    .bind(spec.id)
-    .bind(spec.org_id)
-    .bind(spec.connection_id)
-    .bind(spec.user_id)
-    .bind(spec.provider_worker_id)
-    .bind(spec.provider_display_name)
-    .bind(spec.provider_status)
-    .bind(spec.mapping_version)
-    .bind(spec.created_by)
     .execute(&mut *conn)
     .await?;
     get_worker_mapping(conn, spec.org_id, spec.connection_id, spec.user_id).await
@@ -428,13 +420,13 @@ pub async fn delete_worker_mapping(
     connection_id: Uuid,
     user_id: Uuid,
 ) -> DbResult<()> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "DELETE FROM payroll_worker_mappings
           WHERE org_id = $1 AND connection_id = $2 AND user_id = $3",
+        org_id,
+        connection_id,
+        user_id,
     )
-    .bind(org_id)
-    .bind(connection_id)
-    .bind(user_id)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -444,7 +436,7 @@ pub async fn delete_worker_mapping(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct PayCodeMappingRow {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -456,37 +448,24 @@ pub struct PayCodeMappingRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const PAY_CODE_COLUMNS: &str = "id, org_id, connection_id, source_key, provider_pay_code,
-     provider_label, mapping_version, updated_at";
-
-fn row_to_pay_code_mapping(r: &sqlx::postgres::PgRow) -> DbResult<PayCodeMappingRow> {
-    Ok(PayCodeMappingRow {
-        id: r.try_get("id")?,
-        org_id: r.try_get("org_id")?,
-        connection_id: r.try_get("connection_id")?,
-        source_key: r.try_get("source_key")?,
-        provider_pay_code: r.try_get("provider_pay_code")?,
-        provider_label: r.try_get("provider_label")?,
-        mapping_version: r.try_get("mapping_version")?,
-        updated_at: r.try_get("updated_at")?,
-    })
-}
-
 pub async fn list_pay_code_mappings(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     connection_id: Uuid,
 ) -> DbResult<Vec<PayCodeMappingRow>> {
-    let rows = sqlx::query(&format!(
-        "SELECT {PAY_CODE_COLUMNS} FROM payroll_pay_code_mappings
+    let rows = sqlx::query_as!(
+        PayCodeMappingRow,
+        "SELECT id, org_id, connection_id, source_key, provider_pay_code,
+                provider_label, mapping_version, updated_at
+           FROM payroll_pay_code_mappings
           WHERE org_id = $1 AND connection_id = $2
-          ORDER BY source_key"
-    ))
-    .bind(org_id)
-    .bind(connection_id)
+          ORDER BY source_key",
+        org_id,
+        connection_id,
+    )
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter().map(row_to_pay_code_mapping).collect()
+    Ok(rows)
 }
 
 #[derive(Debug, Clone)]
@@ -505,7 +484,8 @@ pub async fn upsert_pay_code_mapping(
     conn: &mut sqlx::PgConnection,
     spec: &PayCodeMappingUpsert<'_>,
 ) -> DbResult<PayCodeMappingRow> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query_as!(
+        PayCodeMappingRow,
         "INSERT INTO payroll_pay_code_mappings
              (id, org_id, connection_id, source_key, provider_pay_code,
               provider_label, mapping_version, created_by)
@@ -515,19 +495,20 @@ pub async fn upsert_pay_code_mapping(
                 provider_label = EXCLUDED.provider_label,
                 mapping_version = EXCLUDED.mapping_version,
                 updated_at = now()
-         RETURNING {PAY_CODE_COLUMNS}"
-    ))
-    .bind(spec.id)
-    .bind(spec.org_id)
-    .bind(spec.connection_id)
-    .bind(spec.source_key)
-    .bind(spec.provider_pay_code)
-    .bind(spec.provider_label)
-    .bind(spec.mapping_version)
-    .bind(spec.created_by)
+         RETURNING id, org_id, connection_id, source_key, provider_pay_code,
+                   provider_label, mapping_version, updated_at",
+        spec.id,
+        spec.org_id,
+        spec.connection_id,
+        spec.source_key,
+        spec.provider_pay_code,
+        spec.provider_label,
+        spec.mapping_version,
+        spec.created_by,
+    )
     .fetch_one(&mut *conn)
     .await?;
-    row_to_pay_code_mapping(&row)
+    Ok(row)
 }
 
 pub async fn delete_pay_code_mapping(
@@ -536,13 +517,13 @@ pub async fn delete_pay_code_mapping(
     connection_id: Uuid,
     source_key: &str,
 ) -> DbResult<()> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "DELETE FROM payroll_pay_code_mappings
           WHERE org_id = $1 AND connection_id = $2 AND source_key = $3",
+        org_id,
+        connection_id,
+        source_key,
     )
-    .bind(org_id)
-    .bind(connection_id)
-    .bind(source_key)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -557,14 +538,14 @@ pub async fn bump_mapping_version(
     org_id: Uuid,
     connection_id: Uuid,
 ) -> DbResult<i32> {
-    let version: Option<i32> = sqlx::query_scalar(
+    let version = sqlx::query_scalar!(
         "UPDATE payroll_provider_connections
             SET mapping_version = mapping_version + 1, updated_at = now()
           WHERE org_id = $1 AND id = $2
           RETURNING mapping_version",
+        org_id,
+        connection_id,
     )
-    .bind(org_id)
-    .bind(connection_id)
     .fetch_optional(&mut *conn)
     .await?;
     version.ok_or(DbError::NotFound)
@@ -576,16 +557,16 @@ pub async fn user_in_org(
     org_id: Uuid,
     user_id: Uuid,
 ) -> DbResult<bool> {
-    let exists: bool = sqlx::query_scalar(
+    let exists = sqlx::query_scalar!(
         "SELECT EXISTS (
              SELECT 1 FROM users WHERE org_id = $1 AND id = $2
          )",
+        org_id,
+        user_id,
     )
-    .bind(org_id)
-    .bind(user_id)
     .fetch_one(&mut *conn)
     .await?;
-    Ok(exists)
+    Ok(exists.unwrap_or(false))
 }
 
 /// Staff users eligible for the mapping surface: active members plus
@@ -595,7 +576,7 @@ pub async fn list_mappable_staff(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<(Uuid, String, String)>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT u.id, u.display_name, u.email FROM users u
           WHERE u.org_id = $1
             AND (u.is_active OR EXISTS (
@@ -604,19 +585,14 @@ pub async fn list_mappable_staff(
                      AND e.approval_status = 'approved'
                 ))
           ORDER BY u.display_name, u.email, u.id",
+        org_id,
     )
-    .bind(org_id)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|r| {
-            Ok((
-                r.try_get("id")?,
-                r.try_get("display_name")?,
-                r.try_get("email")?,
-            ))
-        })
-        .collect()
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.id, r.display_name, r.email))
+        .collect())
 }
 
 /// Org time categories (slug, label), for the mapping surface.
@@ -624,17 +600,15 @@ pub async fn list_time_category_keys(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<(String, String)>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT slug, label FROM time_categories
           WHERE org_id = $1 AND NOT retired
           ORDER BY position, slug",
+        org_id,
     )
-    .bind(org_id)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|r| Ok((r.try_get("slug")?, r.try_get("label")?)))
-        .collect()
+    Ok(rows.into_iter().map(|r| (r.slug, r.label)).collect())
 }
 
 /// Load every time entry whose `started_at` falls in the half-open UTC
@@ -647,45 +621,44 @@ pub async fn load_entry_inputs(
     start_utc: DateTime<Utc>,
     end_utc: DateTime<Utc>,
 ) -> DbResult<Vec<core_payroll::SourceTimeEntry>> {
-    let rows = sqlx::query(
-        "SELECT e.id, e.user_id, u.display_name, u.email, e.started_at, e.ended_at,
-                e.minutes, e.billable, e.approval_status, e.work_type, e.notes,
-                t.number AS ticket_reference,
-                tc.slug AS category_slug, tc.label AS category_label
-           FROM time_entries e
-           JOIN users u ON u.id = e.user_id AND u.org_id = e.org_id
-           LEFT JOIN tickets t ON t.id = e.ticket_id AND t.org_id = e.org_id
-           LEFT JOIN time_categories tc
-             ON tc.org_id = e.org_id AND tc.slug = e.work_type
-          WHERE e.org_id = $1 AND e.started_at >= $2 AND e.started_at < $3
-          ORDER BY e.started_at, e.id",
+    let rows = sqlx::query!(
+        r#"SELECT e.id, e.user_id, u.display_name, u.email, e.started_at, e.ended_at,
+                  e.minutes, e.billable, e.approval_status, e.work_type, e.notes,
+                  t.number AS "ticket_reference?",
+                  tc.slug AS "category_slug?", tc.label AS "category_label?"
+             FROM time_entries e
+             JOIN users u ON u.id = e.user_id AND u.org_id = e.org_id
+             LEFT JOIN tickets t ON t.id = e.ticket_id AND t.org_id = e.org_id
+             LEFT JOIN time_categories tc
+               ON tc.org_id = e.org_id AND tc.slug = e.work_type
+            WHERE e.org_id = $1 AND e.started_at >= $2 AND e.started_at < $3
+            ORDER BY e.started_at, e.id"#,
+        org_id,
+        start_utc,
+        end_utc,
     )
-    .bind(org_id)
-    .bind(start_utc)
-    .bind(end_utc)
     .fetch_all(&mut *conn)
     .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(core_payroll::SourceTimeEntry {
-                entry_id: r.try_get("id")?,
-                worker_id: r.try_get("user_id")?,
-                display_name: r.try_get("display_name")?,
-                email: r.try_get("email")?,
-                employee_status: None,
-                started_at: r.try_get("started_at")?,
-                ended_at: r.try_get("ended_at")?,
-                minutes: r.try_get::<i32, _>("minutes")? as i64,
-                billable: r.try_get("billable")?,
-                approval_status: r.try_get("approval_status")?,
-                work_type: r.try_get("work_type")?,
-                time_category_slug: r.try_get("category_slug")?,
-                time_category_label: r.try_get("category_label")?,
-                notes: r.try_get("notes")?,
-                reference: r.try_get("ticket_reference")?,
-            })
+    Ok(rows
+        .into_iter()
+        .map(|r| core_payroll::SourceTimeEntry {
+            entry_id: r.id,
+            worker_id: r.user_id,
+            display_name: r.display_name,
+            email: r.email,
+            employee_status: None,
+            started_at: r.started_at,
+            ended_at: r.ended_at,
+            minutes: i64::from(r.minutes),
+            billable: r.billable,
+            approval_status: r.approval_status,
+            work_type: r.work_type,
+            time_category_slug: r.category_slug,
+            time_category_label: r.category_label,
+            notes: r.notes,
+            reference: r.ticket_reference,
         })
-        .collect()
+        .collect())
 }
 
 // --- runs ---------------------------------------------------------------------
@@ -717,6 +690,7 @@ pub struct PayrollRunRow {
     pub diff: Option<Value>,
     pub error_code: Option<String>,
     pub error_detail: Option<String>,
+    pub submission_uncertain: bool,
     pub submitted_by: Option<Uuid>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub created_by: Option<Uuid>,
@@ -729,8 +703,8 @@ const SELECT_RUN: &str = "SELECT r.id, r.org_id, r.connection_id, c.label AS con
         r.retry_of_run_id, r.previous_run_id, r.dataset_snapshot, r.mapping_snapshot,
         r.mapping_version, r.total_minutes, r.total_entries, r.total_workers,
         r.content_hash, r.artifact_filename, r.provider_reference, r.refusal, r.diff,
-        r.error_code, r.error_detail, r.submitted_by, r.submitted_at, r.created_by,
-        r.created_at, r.updated_at
+        r.error_code, r.error_detail, r.submission_uncertain, r.submitted_by,
+        r.submitted_at, r.created_by, r.created_at, r.updated_at
    FROM payroll_export_runs r
    JOIN payroll_provider_connections c
      ON c.id = r.connection_id AND c.org_id = r.org_id";
@@ -762,6 +736,7 @@ fn row_to_run(r: &sqlx::postgres::PgRow) -> DbResult<PayrollRunRow> {
         diff: r.try_get("diff")?,
         error_code: r.try_get("error_code")?,
         error_detail: r.try_get("error_detail")?,
+        submission_uncertain: r.try_get("submission_uncertain")?,
         submitted_by: r.try_get("submitted_by")?,
         submitted_at: r.try_get("submitted_at")?,
         created_by: r.try_get("created_by")?,
@@ -775,6 +750,7 @@ pub async fn get_run(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<PayrollRunRow> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
     let row = sqlx::query(&format!("{SELECT_RUN} WHERE r.org_id = $1 AND r.id = $2"))
         .bind(org_id)
         .bind(id)
@@ -794,6 +770,7 @@ pub async fn latest_run_for_period(
     period_to: NaiveDate,
     timezone: &str,
 ) -> DbResult<Option<PayrollRunRow>> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
     let row = sqlx::query(&format!(
         "{SELECT_RUN}
          WHERE r.org_id = $1 AND r.connection_id = $2
@@ -843,7 +820,7 @@ pub async fn insert_run(
     conn: &mut sqlx::PgConnection,
     spec: &NewPayrollRun<'_>,
 ) -> DbResult<PayrollRunRow> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO payroll_export_runs
              (id, org_id, connection_id, provider_key, period_from, period_to, timezone,
               status, run_version, retry_of_run_id, previous_run_id, dataset_snapshot,
@@ -851,31 +828,31 @@ pub async fn insert_run(
               content_hash, artifact_filename, refusal, diff, error_code, error_detail, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  $18, $19, $20, $21, $22, $23, $24)",
+        spec.id,
+        spec.org_id,
+        spec.connection_id,
+        spec.provider_key,
+        spec.period_from,
+        spec.period_to,
+        spec.timezone,
+        spec.status,
+        spec.run_version,
+        spec.retry_of_run_id,
+        spec.previous_run_id,
+        spec.dataset_snapshot,
+        spec.mapping_snapshot,
+        spec.mapping_version,
+        spec.total_minutes,
+        spec.total_entries,
+        spec.total_workers,
+        spec.content_hash,
+        spec.artifact_filename,
+        spec.refusal,
+        spec.diff,
+        spec.error_code,
+        spec.error_detail,
+        spec.created_by,
     )
-    .bind(spec.id)
-    .bind(spec.org_id)
-    .bind(spec.connection_id)
-    .bind(spec.provider_key)
-    .bind(spec.period_from)
-    .bind(spec.period_to)
-    .bind(spec.timezone)
-    .bind(spec.status)
-    .bind(spec.run_version)
-    .bind(spec.retry_of_run_id)
-    .bind(spec.previous_run_id)
-    .bind(spec.dataset_snapshot)
-    .bind(spec.mapping_snapshot)
-    .bind(spec.mapping_version)
-    .bind(spec.total_minutes)
-    .bind(spec.total_entries)
-    .bind(spec.total_workers)
-    .bind(spec.content_hash)
-    .bind(spec.artifact_filename)
-    .bind(spec.refusal)
-    .bind(spec.diff)
-    .bind(spec.error_code)
-    .bind(spec.error_detail)
-    .bind(spec.created_by)
     .execute(&mut *conn)
     .await?;
     get_run(conn, spec.org_id, spec.id).await
@@ -919,6 +896,8 @@ pub async fn list_runs(
     }
     let where_sql = clauses.join(" AND ");
 
+    // Runtime SQL: WHERE clauses are assembled from a closed set of known
+    // predicate fragments (each with one bind), documented on `list_runs`.
     let count_sql =
         format!("SELECT count(*) AS total FROM payroll_export_runs r WHERE {where_sql}");
     let mut count_query = sqlx::query(&count_sql).bind(org_id);
@@ -972,15 +951,25 @@ pub async fn mark_run_submitted(
     run_id: Uuid,
     submitted_by: Option<Uuid>,
 ) -> DbResult<PayrollRunRow> {
-    let affected = sqlx::query(
-        "UPDATE payroll_export_runs
+    let affected = sqlx::query!(
+        "UPDATE payroll_export_runs r
             SET status = 'submitted', submitted_by = $3, submitted_at = now(),
-                error_code = NULL, error_detail = NULL, updated_at = now()
-          WHERE org_id = $1 AND id = $2 AND status IN ('ready', 'submitted')",
+                error_code = CASE WHEN r.submission_uncertain OR EXISTS (
+                    SELECT 1 FROM payroll_export_submission_attempts a
+                     WHERE a.org_id = r.org_id AND a.run_id = r.id
+                       AND a.state = 'uncertain'
+                ) THEN r.error_code ELSE NULL END,
+                error_detail = CASE WHEN r.submission_uncertain OR EXISTS (
+                    SELECT 1 FROM payroll_export_submission_attempts a
+                     WHERE a.org_id = r.org_id AND a.run_id = r.id
+                       AND a.state = 'uncertain'
+                ) THEN r.error_detail ELSE NULL END,
+                updated_at = now()
+          WHERE r.org_id = $1 AND r.id = $2 AND r.status IN ('ready', 'submitted')",
+        org_id,
+        run_id,
+        submitted_by,
     )
-    .bind(org_id)
-    .bind(run_id)
-    .bind(submitted_by)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -998,15 +987,15 @@ pub async fn mark_run_succeeded(
     run_id: Uuid,
     provider_reference: &str,
 ) -> DbResult<PayrollRunRow> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "UPDATE payroll_export_runs
             SET status = 'succeeded', provider_reference = $3, error_code = NULL,
-                error_detail = NULL, updated_at = now()
+                error_detail = NULL, submission_uncertain = false, updated_at = now()
           WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'failed', 'ready')",
+        org_id,
+        run_id,
+        provider_reference,
     )
-    .bind(org_id)
-    .bind(run_id)
-    .bind(provider_reference)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -1028,15 +1017,16 @@ pub async fn mark_run_submission_uncertain(
     error_code: &str,
     error_detail: Option<&str>,
 ) -> DbResult<PayrollRunRow> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "UPDATE payroll_export_runs
-            SET status = 'submitted', error_code = $3, error_detail = $4, updated_at = now()
+            SET status = 'submitted', error_code = $3, error_detail = $4,
+                submission_uncertain = true, updated_at = now()
           WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready')",
+        org_id,
+        run_id,
+        error_code,
+        error_detail,
     )
-    .bind(org_id)
-    .bind(run_id)
-    .bind(error_code)
-    .bind(error_detail)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -1048,6 +1038,152 @@ pub async fn mark_run_submission_uncertain(
     get_run(conn, org_id, run_id).await
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SubmissionAttemptRow {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub request_key: Option<String>,
+    pub request_hash: String,
+    pub reserved_seq: Option<i64>,
+    pub state: String,
+}
+
+/// Claim the request key for a submit attempt, or load the existing attempt so
+/// the same key and body can resume after an uncertain outcome.
+pub async fn reserve_or_resume_submission_attempt(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    attempt_id: Uuid,
+    request_key: Option<&str>,
+    request_hash: &str,
+) -> DbResult<(SubmissionAttemptRow, bool)> {
+    let inserted = sqlx::query_as!(
+        SubmissionAttemptRow,
+        r#"INSERT INTO payroll_export_submission_attempts
+               (id, org_id, run_id, request_key, request_hash, state)
+           VALUES ($1, $2, $3, $4, $5, 'pending')
+           ON CONFLICT (org_id, request_key) DO NOTHING
+           RETURNING id, run_id, request_key, request_hash, reserved_seq, state"#,
+        attempt_id,
+        org_id,
+        run_id,
+        request_key,
+        request_hash,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(row) = inserted {
+        return Ok((row, true));
+    }
+    let existing = sqlx::query_as!(
+        SubmissionAttemptRow,
+        r#"SELECT id, run_id, request_key, request_hash, reserved_seq, state
+           FROM payroll_export_submission_attempts
+          WHERE org_id = $1 AND request_key = $2
+          FOR UPDATE"#,
+        org_id,
+        request_key,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((existing, false))
+}
+
+pub async fn set_submission_attempt_reserved_seq(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    attempt_id: Uuid,
+    reserved_seq: i64,
+) -> DbResult<()> {
+    let affected = sqlx::query!(
+        r#"UPDATE payroll_export_submission_attempts
+              SET reserved_seq = $3, updated_at = now()
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        attempt_id,
+        reserved_seq,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+pub async fn set_submission_attempt_state(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    attempt_id: Uuid,
+    state: &str,
+    error_code: Option<&str>,
+    error_detail: Option<&str>,
+) -> DbResult<()> {
+    let affected = sqlx::query!(
+        r#"UPDATE payroll_export_submission_attempts
+              SET state = $3, error_code = $4, error_detail = $5, updated_at = now()
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        attempt_id,
+        state,
+        error_code,
+        error_detail,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+/// Whether another attempt on the run is still pending or acceptance-unknown.
+pub async fn run_has_other_unresolved_submission_attempt(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    exclude_attempt_id: Uuid,
+) -> DbResult<bool> {
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM payroll_export_submission_attempts
+              WHERE org_id = $1 AND run_id = $2 AND id <> $3
+                AND state IN ('pending', 'uncertain')
+           )"#,
+        org_id,
+        run_id,
+        exclude_attempt_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    .unwrap_or(false);
+    Ok(exists)
+}
+
+/// Whether the run has any attempt still pending or acceptance-unknown.
+pub async fn run_has_unresolved_submission_attempt(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+) -> DbResult<bool> {
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM payroll_export_submission_attempts
+              WHERE org_id = $1 AND run_id = $2
+                AND state IN ('pending', 'uncertain')
+           )"#,
+        org_id,
+        run_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    .unwrap_or(false);
+    Ok(exists)
+}
+
 pub async fn mark_run_failed(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -1055,15 +1191,17 @@ pub async fn mark_run_failed(
     error_code: &str,
     error_detail: Option<&str>,
 ) -> DbResult<PayrollRunRow> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         "UPDATE payroll_export_runs
-            SET status = 'failed', error_code = $3, error_detail = $4, updated_at = now()
-          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready', 'failed')",
+            SET status = 'failed', error_code = $3, error_detail = $4,
+                submission_uncertain = false, updated_at = now()
+          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready', 'failed')
+            AND NOT submission_uncertain",
+        org_id,
+        run_id,
+        error_code,
+        error_detail,
     )
-    .bind(org_id)
-    .bind(run_id)
-    .bind(error_code)
-    .bind(error_detail)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -1077,7 +1215,7 @@ pub async fn mark_run_failed(
 
 // --- artifacts ----------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct PayrollArtifactRow {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -1098,19 +1236,19 @@ pub async fn insert_artifact(
     bytes: &[u8],
     sha256: &str,
 ) -> DbResult<()> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO payroll_export_artifacts
              (id, org_id, run_id, filename, content_type, bytes, sha256)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (run_id) DO NOTHING",
+        Uuid::now_v7(),
+        org_id,
+        run_id,
+        filename,
+        content_type,
+        bytes,
+        sha256,
     )
-    .bind(Uuid::now_v7())
-    .bind(org_id)
-    .bind(run_id)
-    .bind(filename)
-    .bind(content_type)
-    .bind(bytes)
-    .bind(sha256)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -1121,24 +1259,16 @@ pub async fn get_artifact(
     org_id: Uuid,
     run_id: Uuid,
 ) -> DbResult<PayrollArtifactRow> {
-    let row = sqlx::query(
+    let row = sqlx::query_as!(
+        PayrollArtifactRow,
         "SELECT id, org_id, run_id, filename, content_type, bytes, sha256, created_at
            FROM payroll_export_artifacts
           WHERE org_id = $1 AND run_id = $2",
+        org_id,
+        run_id,
     )
-    .bind(org_id)
-    .bind(run_id)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
-    Ok(PayrollArtifactRow {
-        id: row.try_get("id")?,
-        org_id: row.try_get("org_id")?,
-        run_id: row.try_get("run_id")?,
-        filename: row.try_get("filename")?,
-        content_type: row.try_get("content_type")?,
-        bytes: row.try_get("bytes")?,
-        sha256: row.try_get("sha256")?,
-        created_at: row.try_get("created_at")?,
-    })
+    Ok(row)
 }

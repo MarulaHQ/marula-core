@@ -2429,6 +2429,16 @@ pub async fn retry_run(
                 source.status
             )));
         }
+        if source.submission_uncertain
+            || core_db::payroll::run_has_unresolved_submission_attempt(&mut ctx.tx, org_id, id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(e.into()))?
+        {
+            return Err(ApiError::Conflict(
+                "this payroll export has an unresolved submission attempt; resubmit the same run instead of retrying"
+                    .into(),
+            ));
+        }
         instant::check_version(&mut ctx, ENTITY_RUN, source.id, version).await?;
         let built = build_run(
             state_ref,
@@ -2510,8 +2520,12 @@ pub async fn submit_run(
     let provenance = write_provenance(&authed);
     let key = req.instant.idempotency_key.clone();
     let version = req.instant.version;
-    let fingerprint =
-        json!({ "action": "submit", "run_id": id, "key": req.instant.idempotency_key });
+    let fingerprint = json!({
+        "action": "submit",
+        "run_id": id,
+        "key": req.instant.idempotency_key,
+        "version": req.instant.version,
+    });
 
     // A replay of the same key returns the stored response before any state
     // gate or provider call. A fresh claim here is rolled back by dropping
@@ -2655,46 +2669,114 @@ pub async fn submit_run(
         }
     }
 
-    // Phase 1: validate/reserve the mutation version, claim the attempt
-    // (submitted), and commit BEFORE the provider call, so a rejected version
-    // never starts an export and a crash leaves an honest state; the provider
-    // idempotency key (the run id) makes the replay safe.
-    let reserved_seq = {
+    // Phase 1: claim/resume the request-key reservation, validate or reuse its
+    // version seq, mark the attempt submitted, and commit BEFORE the provider
+    // call, so a rejected version never starts an export and a crash leaves an
+    // honest state; the provider idempotency key (the run id) makes replay safe.
+    let request_hash = instant::request_hash(ENTITY_RUN, &fingerprint);
+    let (reserved_seq, attempt_id) = {
         let mut ctx = org_tx::begin(&state, org_id, user_id).await?;
-        let seq = match instant::entity_seq(
-            &mut ctx,
-            instant::SeqSpec {
-                entity: ENTITY_RUN,
-                entity_id: id,
-                version,
-            },
+        let new_attempt_id = Uuid::now_v7();
+        let (attempt, inserted) = core_db::payroll::reserve_or_resume_submission_attempt(
+            &mut ctx.tx,
+            org_id,
+            id,
+            new_attempt_id,
+            key.as_deref(),
+            &request_hash,
         )
         .await
-        {
-            Ok(seq) => seq,
-            Err(error) => {
-                if matches!(error, ApiError::VersionConflict { .. }) {
-                    let current = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
-                        .await
-                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
-                    if current.status == "succeeded" {
-                        let _ = ctx.tx.rollback().await;
-                        let outcome = record_existing_run(
-                            &state,
-                            org_id,
-                            user_id,
-                            id,
-                            key.as_deref(),
-                            version,
-                            &fingerprint,
-                            provenance.clone(),
-                        )
-                        .await?;
-                        return Ok(Json(outcome));
+        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let (seq, attempt_id) = if inserted {
+            let seq = match instant::entity_seq(
+                &mut ctx,
+                instant::SeqSpec {
+                    entity: ENTITY_RUN,
+                    entity_id: id,
+                    version,
+                },
+            )
+            .await
+            {
+                Ok(seq) => seq,
+                Err(error) => {
+                    if matches!(error, ApiError::VersionConflict { .. }) {
+                        let current = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+                            .await
+                            .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                        if current.status == "succeeded" {
+                            let _ = ctx.tx.rollback().await;
+                            let outcome = record_existing_run(
+                                &state,
+                                org_id,
+                                user_id,
+                                id,
+                                key.as_deref(),
+                                version,
+                                &fingerprint,
+                                provenance.clone(),
+                            )
+                            .await?;
+                            return Ok(Json(outcome));
+                        }
                     }
+                    return Err(error);
                 }
-                return Err(error);
+            };
+            core_db::payroll::set_submission_attempt_reserved_seq(
+                &mut ctx.tx,
+                org_id,
+                attempt.id,
+                seq,
+            )
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
+            (seq, attempt.id)
+        } else {
+            if attempt.run_id != id || attempt.request_hash != request_hash {
+                return Err(ApiError::IdempotencyKeyReused);
             }
+            match attempt.state.as_str() {
+                "pending" | "uncertain" => {}
+                "failed" => {
+                    // A rejection that could not fail the run while another
+                    // attempt was unresolved leaves the request key resumable.
+                    core_db::payroll::set_submission_attempt_state(
+                        &mut ctx.tx,
+                        org_id,
+                        attempt.id,
+                        "pending",
+                        None,
+                        None,
+                    )
+                    .await
+                    .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                }
+                other => {
+                    return Err(ApiError::Conflict(format!(
+                        "idempotency key is already committing a {other} submission"
+                    )));
+                }
+            }
+            let reserved = attempt.reserved_seq.ok_or_else(|| {
+                ApiError::Conflict("submission reservation is incomplete; retry".into())
+            })?;
+            let current = instant::current_seq(&mut ctx, ENTITY_RUN, id).await?;
+            if current != reserved {
+                return Err(ApiError::VersionConflict {
+                    expected: current,
+                    provided: version.unwrap_or(reserved),
+                });
+            }
+            if let Some(provided) = version {
+                if provided != reserved - 1 {
+                    return Err(ApiError::VersionConflict {
+                        expected: reserved - 1,
+                        provided,
+                    });
+                }
+            }
+            (reserved, attempt.id)
         };
         let phase1_actor = actor.clone();
         let row =
@@ -2748,7 +2830,7 @@ pub async fn submit_run(
         )
         .await?;
         ctx.commit().await?;
-        seq
+        (seq, attempt_id)
     };
 
     let provider_result = match reconciled {
@@ -2801,6 +2883,16 @@ pub async fn submit_run(
                         .await
                         .map_err(|e| instant::mutation_scope_err(e.into()))?;
                     if before.status == "succeeded" {
+                        core_db::payroll::set_submission_attempt_state(
+                            &mut ctx.tx,
+                            org_id,
+                            attempt_id,
+                            "succeeded",
+                            None,
+                            None,
+                        )
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
                         return Ok((ctx, Some(before)));
                     }
                     let row = core_db::payroll::mark_run_submission_uncertain(
@@ -2808,6 +2900,16 @@ pub async fn submit_run(
                         org_id,
                         id,
                         error_code,
+                        uncertain_detail.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    core_db::payroll::set_submission_attempt_state(
+                        &mut ctx.tx,
+                        org_id,
+                        attempt_id,
+                        "uncertain",
+                        Some(error_code),
                         uncertain_detail.as_deref(),
                     )
                     .await
@@ -2859,7 +2961,10 @@ pub async fn submit_run(
         }
     }
 
-    // Phase 2: persist the terminal state under the idempotency envelope.
+    // Phase 2: persist the terminal state under the idempotency envelope. If
+    // a definitive rejection arrives while another attempt on this run is
+    // still unresolved, leave the run submitted (preserving the uncertain
+    // error) and release the request key so recovery can resend the run.
     let phase2_actor = actor;
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
@@ -2878,9 +2983,9 @@ pub async fn submit_run(
         let before = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let row = match provider_result {
+        let (row, store_key) = match provider_result {
             Ok(receipt) => {
-                if before.status == "succeeded" {
+                let row = if before.status == "succeeded" {
                     before
                 } else {
                     let row = core_db::payroll::mark_run_succeeded(
@@ -2915,47 +3020,84 @@ pub async fn submit_run(
                     )
                     .await?;
                     row
-                }
+                };
+                core_db::payroll::set_submission_attempt_state(
+                    &mut ctx.tx,
+                    org_id,
+                    attempt_id,
+                    "succeeded",
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                (row, key.as_deref())
             }
             Err(e) => {
+                let detail = e.detail();
+                core_db::payroll::set_submission_attempt_state(
+                    &mut ctx.tx,
+                    org_id,
+                    attempt_id,
+                    "failed",
+                    Some(e.code()),
+                    detail.as_deref(),
+                )
+                .await
+                .map_err(|e| instant::mutation_scope_err(e.into()))?;
                 if before.status == "succeeded" {
                     // A racing submit already landed the success; keep it.
-                    before
+                    (before, key.as_deref())
                 } else {
-                    let detail = e.detail();
-                    let row = core_db::payroll::mark_run_failed(
-                        &mut ctx.tx,
-                        org_id,
-                        id,
-                        e.code(),
-                        detail.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| instant::mutation_scope_err(e.into()))?;
-                    core_db::audit::insert(
-                        &mut *ctx.tx,
-                        &audit_event(
+                    let other_unresolved =
+                        core_db::payroll::run_has_other_unresolved_submission_attempt(
+                            &mut ctx.tx,
                             org_id,
-                            phase2_actor.clone(),
-                            "payroll.export_failed",
+                            id,
+                            attempt_id,
+                        )
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    if before.submission_uncertain || other_unresolved {
+                        if let Some(request_key) = key.as_deref() {
+                            instant::release_claim(&mut ctx, request_key).await?;
+                        }
+                        (before, None)
+                    } else {
+                        let row = core_db::payroll::mark_run_failed(
+                            &mut ctx.tx,
+                            org_id,
+                            id,
+                            e.code(),
+                            detail.as_deref(),
+                        )
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                        core_db::audit::insert(
+                            &mut *ctx.tx,
+                            &audit_event(
+                                org_id,
+                                phase2_actor.clone(),
+                                "payroll.export_failed",
+                                ENTITY_RUN,
+                                &id.to_string(),
+                                json!({
+                                    "run_id": id,
+                                    "connection_id": row.connection_id,
+                                    "error_code": e.code(),
+                                }),
+                            ),
+                        )
+                        .await?;
+                        ctx.emit(
+                            types::PAYROLL_EXPORT_STATE_CHANGED,
                             ENTITY_RUN,
-                            &id.to_string(),
-                            json!({
-                                "run_id": id,
-                                "connection_id": row.connection_id,
-                                "error_code": e.code(),
-                            }),
-                        ),
-                    )
-                    .await?;
-                    ctx.emit(
-                        types::PAYROLL_EXPORT_STATE_CHANGED,
-                        ENTITY_RUN,
-                        Some(id.to_string().as_str()),
-                        &export_event_payload(&row),
-                    )
-                    .await?;
-                    row
+                            Some(id.to_string().as_str()),
+                            &export_event_payload(&row),
+                        )
+                        .await?;
+                        (row, key.as_deref())
+                    }
                 }
             }
         };
@@ -2970,7 +3112,7 @@ pub async fn submit_run(
                 before: None,
                 after: run_payload_value(&view),
                 updated_at: row.updated_at,
-                key: key.as_deref(),
+                key: store_key,
                 payload: &view,
                 provenance,
             },

@@ -72,6 +72,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     "/settings/export",
     "/settings/self-host",
+    "/settings/payroll",
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],

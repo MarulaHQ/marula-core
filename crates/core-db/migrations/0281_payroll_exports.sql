@@ -132,6 +132,9 @@ CREATE TABLE payroll_export_runs (
   -- Typed error code (`auth_failed`, `rate_limited`, ...) plus vendor words verbatim.
   error_code text,
   error_detail text,
+  -- True after an attempt with unknown acceptance; blocks a later rejection
+  -- from making the run retryable under a new provider key until resolved.
+  submission_uncertain boolean NOT NULL DEFAULT false,
   submitted_by uuid REFERENCES users(id) ON DELETE SET NULL,
   submitted_at timestamptz,
   created_by uuid REFERENCES users(id) ON DELETE SET NULL,
@@ -147,6 +150,28 @@ CREATE INDEX idx_payroll_export_runs_org_recent
 CREATE INDEX idx_payroll_export_runs_attention
   ON payroll_export_runs (org_id, status)
   WHERE status IN ('held', 'failed');
+
+-- One row per explicit submit attempt. Tracks reservations by request key so a
+-- versioned resend after an uncertain outcome can resume, and keeps pending or
+-- acceptance-unknown attempts visible so a later rejection cannot make the run
+-- retryable under a new provider key.
+CREATE TABLE payroll_export_submission_attempts (
+  id uuid PRIMARY KEY,
+  org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  run_id uuid NOT NULL REFERENCES payroll_export_runs(id) ON DELETE CASCADE,
+  request_key text,
+  request_hash text NOT NULL,
+  reserved_seq bigint,
+  state text NOT NULL
+    CHECK (state IN ('pending', 'uncertain', 'failed', 'succeeded')),
+  error_code text,
+  error_detail text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, request_key)
+);
+CREATE INDEX idx_payroll_export_submission_attempts_run
+  ON payroll_export_submission_attempts (org_id, run_id);
 
 CREATE TABLE payroll_export_artifacts (
   id uuid PRIMARY KEY,
@@ -187,6 +212,11 @@ CREATE POLICY payroll_export_artifacts_org ON payroll_export_artifacts
   USING (org_id = current_setting('app.org_id', true)::uuid)
   WITH CHECK (org_id = current_setting('app.org_id', true)::uuid);
 
+ALTER TABLE payroll_export_submission_attempts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY payroll_export_submission_attempts_org ON payroll_export_submission_attempts
+  USING (org_id = current_setting('app.org_id', true)::uuid)
+  WITH CHECK (org_id = current_setting('app.org_id', true)::uuid);
+
 COMMENT ON TABLE payroll_provider_connections IS
   'One payroll provider connection per org: non-secret settings, sealed write-only credentials (AAD-bound to org/connection/provider), and the mapping version cursor.';
 COMMENT ON TABLE payroll_worker_mappings IS
@@ -197,6 +227,8 @@ COMMENT ON TABLE payroll_export_runs IS
   'Immutable approved-time export ledger: period (local dates + IANA timezone), dataset and mapping snapshots, status, itemised refusal, vendor detail verbatim, content hash/provider reference, retry/re-export links.';
 COMMENT ON TABLE payroll_export_artifacts IS
   'Deterministic file bytes + SHA-256 for one export run; downloadable only through the authenticated payroll permission and audited.';
+COMMENT ON TABLE payroll_export_submission_attempts IS
+  'Per submit attempt: idempotency key reservation, reserved version seq, and pending/uncertain/failed/succeeded outcome; guards recovery against duplicate exports.';
 
 -- Backfill the new payroll permission pair onto the shipped Owner and Admin
 -- preset rows so existing orgs' admins can reach the surface without a
