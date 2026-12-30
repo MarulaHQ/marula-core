@@ -425,6 +425,9 @@ pub async fn create(
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
 
+        // New quotes enforce the document-currency rule; existing drafts may
+        // keep a legacy stored code on PATCH.
+        core_domain::money::CurrencyCode::new_document(&req.currency).map_err(ApiError::from)?;
         let id = Uuid::now_v7();
         let lines = resolve_lines(&mut ctx.tx, ctx.org_id, id, &req.currency, &req.lines).await?;
         let roll = rollup(&lines, req.tax_rate_bps).map_err(ApiError::from)?;

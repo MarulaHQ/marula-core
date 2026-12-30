@@ -1402,9 +1402,21 @@ fn effective_billable(stated: Option<bool>, destination: CustodyClass) -> bool {
     stated.unwrap_or(destination == CustodyClass::ClientCustody)
 }
 
+/// A caller-supplied recharge rule must name a document-allowed currency.
+/// Stored rules keep the historical parser in `RechargeRule::validate`.
+fn validate_recharge_rule_currency(rule: &Option<RechargeRule>) -> ApiResult<()> {
+    if let Some(rule) = rule {
+        if let Some(currency) = rule.currency.as_deref() {
+            core_domain::money::CurrencyCode::new_document(currency).map_err(ApiError::from)?;
+        }
+    }
+    Ok(())
+}
+
 /// The header a create request asks for, validated on its own before any row is
 /// written.
 fn header_intent_from_create(req: &CreateOrderRequest) -> ApiResult<OrderIntent> {
+    validate_recharge_rule_currency(&req.recharge_rule)?;
     let intent = OrderIntent {
         acquired_for: req.acquired_for.unwrap_or(AcquiredFor::SaleStock),
         client_id: req.client_id,
@@ -2067,6 +2079,8 @@ pub async fn create_vendor(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_domain::money::CurrencyCode::new_document(&vendor.default_currency)
+            .map_err(ApiError::from)?;
         core_db::purchasing::insert_vendor(&mut *ctx.tx, &vendor)
             .await
             .map_err(unique_conflict("vendor code"))?;
@@ -2197,7 +2211,12 @@ pub async fn update_vendor(
             vendor.account_number = account.clone();
         }
         if let Some(currency) = &req.default_currency {
-            vendor.default_currency = currency.clone();
+            if !currency.eq_ignore_ascii_case(&before.default_currency) {
+                vendor.default_currency = core_domain::money::CurrencyCode::new_document(currency)
+                    .map_err(ApiError::from)?
+                    .as_str()
+                    .to_string();
+            }
         }
         if let Some(notes) = &req.notes {
             vendor.notes = notes.clone();
@@ -2907,6 +2926,7 @@ pub async fn create_order(
             created_at: now,
             updated_at: now,
         };
+        core_domain::money::CurrencyCode::new_document(&order.currency).map_err(ApiError::from)?;
         order.validate().map_err(ApiError::from)?;
         core_db::purchasing::insert_purchase_order(&mut *ctx.tx, &order)
             .await
@@ -3062,6 +3082,9 @@ pub async fn update_order(
             intent.delivery_mode = delivery_mode;
         }
         if let Some(recharge_rule) = &req.recharge_rule {
+            if *recharge_rule != intent.recharge_rule {
+                validate_recharge_rule_currency(recharge_rule)?;
+            }
             intent.recharge_rule = recharge_rule.clone();
         }
         if let Some(weight_unit) = &req.weight_unit {

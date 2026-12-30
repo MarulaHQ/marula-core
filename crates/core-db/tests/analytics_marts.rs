@@ -720,8 +720,9 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .expect("cost line");
 
     // Invoices: USD 20000 issued with one line, EUR 10000 with a 1.1 snapshot,
-    // EUR 5000 with no snapshot (unconverted). Credits: USD -3000 and EUR
-    // -2000 against the snapped EUR invoice (converted at the same rate).
+    // EUR 5000 with no snapshot (unconverted). Credits: USD -3000, EUR -2000
+    // against the snapped EUR invoice using its own stored snapshot, and a
+    // free-standing EUR -1000 credit with its own explicit snapshot.
     let usd_invoice = fixed_uuid(423_250);
     let eur_invoice = fixed_uuid(423_251);
     let unconverted_invoice = fixed_uuid(423_252);
@@ -786,9 +787,10 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     sqlx::query(
         "INSERT INTO credit_notes \
            (id, org_id, number, client_id, issued_against_invoice_id, currency, total_minor, \
-            status, created_at) \
-         VALUES ($1, $2, 'CN-US', $3, $4, 'USD', 3000, 'issued', $5), \
-                ($6, $2, 'CN-EU', $3, $7, 'EUR', 2000, 'issued', $5)",
+            status, created_at, fx_rate_used, fx_rate_date, fx_source, base_total_minor) \
+         VALUES ($1, $2, 'CN-US', $3, $4, 'USD', 3000, 'issued', $5, NULL, NULL, NULL, NULL), \
+                ($6, $2, 'CN-EU', $3, $7, 'EUR', 2000, 'issued', $5, 1.10, $8, 'test', 2200), \
+                ($9, $2, 'CN-SA', $3, NULL, 'EUR', 1000, 'issued', $5, 0.90, $8, 'manual', 900)",
     )
     .bind(fixed_uuid(423_270))
     .bind(org)
@@ -797,6 +799,8 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .bind(at(d(2026, 4, 6)))
     .bind(fixed_uuid(423_271))
     .bind(eur_invoice)
+    .bind(d(2026, 4, 6))
+    .bind(fixed_uuid(423_272))
     .execute(&db.admin)
     .await
     .expect("credit notes");
@@ -818,8 +822,8 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .expect("payment");
 
     let mut tx = org_tx(&db.app, org).await;
-    // Revenue: converted/base rows total 20000 - 3000 + 11000 - 2200; the
-    // unconverted invoice is surfaced as a row with NULL base, not guessed.
+    // Revenue: converted/base rows total 20000 - 3000 + 11000 - 2200 - 900;
+    // the unconverted invoice is surfaced as a row with NULL base, not guessed.
     let revenue = sqlx::query(
         "SELECT count(*) AS rows, \
                 sum(original_amount_minor)::bigint AS original_sum, \
@@ -832,10 +836,33 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .fetch_one(&mut *tx)
     .await
     .expect("revenue facts");
-    assert_eq!(revenue.get::<i64, _>("rows"), 5);
-    assert_eq!(revenue.get::<i64, _>("base_sum"), 25_800);
+    assert_eq!(revenue.get::<i64, _>("rows"), 6);
+    assert_eq!(revenue.get::<i64, _>("base_sum"), 24_900);
     assert_eq!(revenue.get::<i64, _>("unconverted"), 1);
-    assert_eq!(revenue.get::<i64, _>("credits"), 2);
+    assert_eq!(revenue.get::<i64, _>("credits"), 3);
+    let standalone = sqlx::query(
+        "SELECT base_amount_minor, fx_status, fx_source, fx_rate_used::text AS rate \
+         FROM ops.v1_profitability_revenue_facts \
+         WHERE org_id = $1 AND fact_id = $2",
+    )
+    .bind(org)
+    .bind(fixed_uuid(423_272))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("standalone credit fact");
+    assert_eq!(
+        standalone.get::<Option<i64>, _>("base_amount_minor"),
+        Some(-900)
+    );
+    assert_eq!(standalone.get::<String, _>("fx_status"), "converted");
+    assert_eq!(
+        standalone.get::<Option<String>, _>("fx_source").as_deref(),
+        Some("manual")
+    );
+    assert_eq!(
+        standalone.get::<Option<String>, _>("rate").as_deref(),
+        Some("0.900000000000")
+    );
     let unconverted_original: i64 = sqlx::query_scalar(
         "SELECT original_amount_minor FROM ops.v1_profitability_revenue_facts \
          WHERE org_id = $1 AND fx_status = 'unconverted'",
@@ -873,7 +900,7 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .fetch_one(&mut *tx)
     .await
     .expect("daily rollup");
-    assert_eq!(daily.get::<i64, _>("revenue"), 25_800);
+    assert_eq!(daily.get::<i64, _>("revenue"), 24_900);
     assert_eq!(daily.get::<i64, _>("cost"), 8_500);
     assert_eq!(daily.get::<i64, _>("unconverted_revenue"), 1);
     assert_eq!(daily.get::<i64, _>("unknown_cost"), 1);
@@ -933,6 +960,32 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .await
     .expect("payment facts");
     assert_eq!(payment_base, 5_000);
+    let standalone_payment_fact = sqlx::query(
+        "SELECT base_amount_minor, fx_status FROM ops.v1_invoice_payment_facts \
+         WHERE org_id = $1 AND fact_kind = 'credit_note' AND fact_id = $2",
+    )
+    .bind(org)
+    .bind(fixed_uuid(423_272))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("standalone credit payment fact");
+    assert_eq!(
+        standalone_payment_fact.get::<Option<i64>, _>("base_amount_minor"),
+        Some(-900)
+    );
+    assert_eq!(
+        standalone_payment_fact.get::<String, _>("fx_status"),
+        "converted"
+    );
+    let daily_revenue: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum(revenue_base_minor), 0)::bigint \
+         FROM ops.v1_profitability_daily WHERE org_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("daily revenue");
+    assert_eq!(daily_revenue, 24_900);
 }
 
 #[tokio::test]

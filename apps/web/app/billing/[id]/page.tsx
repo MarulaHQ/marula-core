@@ -51,7 +51,12 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, apiBaseUrl, loadTokens, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import {
   ageingBucket,
   ageingLabel,
@@ -163,12 +168,13 @@ export default function InvoiceDetailPage() {
 
   const outstanding = invoice === null ? 0 : invoice.total_minor - invoice.total_paid_minor;
 
+  const invoiceCurrency = invoice?.currency ?? "USD";
   /** The typed amount the dialog is describing, in minor units. */
   const payAmountMinor = useMemo(() => {
     const major = Number(payAmount.replace(/[^0-9.]/g, ""));
     if (!Number.isFinite(major)) return 0;
-    return Math.round(major * 100);
-  }, [payAmount]);
+    return parseMajorToMinor(major, invoiceCurrency);
+  }, [payAmount, invoiceCurrency]);
   /** The live note: closed or still open, with the new balance spelled out. */
   const payPreview =
     invoice === null
@@ -316,10 +322,18 @@ export default function InvoiceDetailPage() {
           body,
         }),
       versions: (response) => [[invoice.id, response.mutation.version]],
+      onApplied: (response) => {
+        const { lines, mutation: _mutation, ...document } = response;
+        setInvoice((current) =>
+          current === null
+            ? current
+            : { ...current, ...document, lines, payments: current.payments },
+        );
+      },
     });
     setIssueBusy(false);
     if (!result.ok) {
-      setActionNote(rejectionText(result, "Issue was rejected."));
+      setActionNote(result.friendly ?? rejectionText(result, "Issue was rejected."));
       return;
     }
     setActionNote("Invoice issued.");
@@ -348,7 +362,7 @@ export default function InvoiceDetailPage() {
     });
     setVoidBusy(false);
     if (!result.ok) {
-      setActionNote(rejectionText(result, "Void was rejected."));
+      setActionNote(result.friendly ?? rejectionText(result, "Void was rejected."));
       return;
     }
     setActionNote("Invoice voided.");
@@ -487,7 +501,7 @@ export default function InvoiceDetailPage() {
               // The common case is the whole balance arriving at once, so the
               // field opens holding it (pack 09); a partial payment is a trim
               // of a full number, not a typed one.
-              setPayAmount(o ? (outstanding / 100).toFixed(2) : "");
+              setPayAmount(o ? minorToMajorString(outstanding, invoice.currency) : "");
             }}
           >
             <DialogTrigger asChild>
@@ -505,8 +519,11 @@ export default function InvoiceDetailPage() {
                     <Label htmlFor="pay-amount">Amount</Label>
                     <Input
                       id="pay-amount"
+                      type="number"
                       inputMode="decimal"
-                      placeholder="0.00"
+                      min="0"
+                      step={currencyStep(invoice.currency)}
+                      placeholder={minorToMajorString(0, invoice.currency)}
                       value={payAmount}
                       onChange={(e) => setPayAmount(e.target.value)}
                       aria-invalid={payBlock !== null}
@@ -584,6 +601,7 @@ export default function InvoiceDetailPage() {
         }
       />
 
+      {loadError !== null ? <ErrorNote>{loadError}</ErrorNote> : null}
       {actionNote !== null ? (
         <p role="status" className="text-[13px]" style={{ color: "var(--m-text-secondary)" }}>
           {actionNote}

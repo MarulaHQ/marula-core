@@ -36,9 +36,37 @@ export function currencyExponent(currency: string): number {
   return CURRENCY_EXPONENTS[currency.toUpperCase()] ?? 2;
 }
 
+/** Minor-unit integer to the decimal text a money input edits (e.g. 1234 USD -> "12.34", 1234 KWD -> "1.234"). */
+export function minorToMajorString(minor: number, currency: string): string {
+  const exponent = currencyExponent(currency);
+  return (minor / 10 ** exponent).toFixed(exponent);
+}
+
+/** Decimal text a person typed to minor units for this currency (USD 12.34 -> 1234, JPY 1234 -> 1234). */
+export function parseMajorToMinor(major: string | number, currency: string): number {
+  const exponent = currencyExponent(currency);
+  return Math.round(Number(major) * 10 ** exponent);
+}
+
+/** Native `step` attribute for a money input in this currency. */
+export function currencyStep(currency: string): string {
+  const exponent = currencyExponent(currency);
+  return exponent === 0 ? "1" : `0.${"0".repeat(exponent - 1)}1`;
+}
+
 export function money(minor: number, currency: string): string {
-  const scale = 10 ** currencyExponent(currency);
-  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minor / scale);
+  const exponent = currencyExponent(currency);
+  const value = minor / 10 ** exponent;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
+  } catch {
+    return `${value.toFixed(exponent)} ${currency}`.trim();
+  }
 }
 
 /** Minutes to a compact hours string ("6h 30m" / "45m" / "0m"). */

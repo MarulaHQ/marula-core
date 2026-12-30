@@ -77,10 +77,20 @@ export function termSignal(
   return null;
 }
 
-const moneyFmt = (minor: number, currency: string): string =>
-  new Intl.NumberFormat(undefined, { style: "currency", currency }).format(
-    minor / 10 ** currencyExponent(currency),
-  );
+const moneyFmt = (minor: number, currency: string): string => {
+  const exponent = currencyExponent(currency);
+  const value = minor / 10 ** exponent;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
+  } catch {
+    return `${value.toFixed(exponent)} ${currency}`.trim();
+  }
+};
 
 export function moneyDisplay(minor: number, currency: string): string {
   return moneyFmt(minor, currency);

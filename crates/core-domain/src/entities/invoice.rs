@@ -265,9 +265,9 @@ impl Invoice {
                     "invoice line belongs to another invoice".into(),
                 ));
             }
-            if line.amount_minor <= 0 {
+            if line.amount_minor < 0 {
                 return Err(DomainError::Validation(
-                    "invoice line amounts must be positive".into(),
+                    "invoice line amounts must not be negative".into(),
                 ));
             }
             sum = sum.checked_add(line.amount_minor).ok_or_else(|| {

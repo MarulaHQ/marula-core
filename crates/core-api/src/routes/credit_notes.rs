@@ -147,13 +147,13 @@ pub struct IssueCreditNoteRequest {
     /// base major units per one credit major unit (max 12 decimals). Refused
     /// for base-currency credits and for invoice-linked credits, which inherit
     /// the issuing invoice's locked snapshot.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_rate: Option<String>,
     /// Rate date for the explicit source rate; defaults to today.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_rate_date: Option<NaiveDate>,
     /// Where the explicit source rate came from; defaults to "manual".
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_source: Option<String>,
     /// What this credit corrects, line by line. When present the lines must
     /// sum to `total_minor`, so the document and its detail cannot disagree.
@@ -431,12 +431,13 @@ async fn issue_inner(
             ));
         }
         // The base read, explicit rate conversion and INSERT must share one
-        // organization lock so change_base_currency cannot flip the base
-        // between the read and the commit.
-        core_db::orgs::lock_base_currency_shared(&mut ctx.tx, ctx.org_id).await?;
+        // exclusive organization lock: the credit also updates the org
+        // number sequence, and two concurrent issues must serialize before
+        // either holds a conflicting lock. change_base_currency waits on it.
+        core_db::orgs::lock_base_currency_scope(&mut ctx.tx, ctx.org_id).await?;
         let base_raw = core_db::fx::base_currency(&mut *ctx.tx, ctx.org_id).await?;
         let base = CurrencyCode::new_document(&base_raw)?.as_str().to_string();
-        let (currency, invoice_snapshot) = match req.invoice_id {
+        let (currency, invoice_snapshot, invoice_allocation) = match req.invoice_id {
             Some(invoice_id) => {
                 let invoice = core_db::invoices::get_invoice(&mut *ctx.tx, ctx.org_id, invoice_id)
                     .await
@@ -457,8 +458,8 @@ async fn issue_inner(
                         )));
                     }
                 }
-                let snapshot = if invoice_currency == base {
-                    None
+                let (snapshot, allocation) = if invoice_currency == base {
+                    (None, None)
                 } else {
                     match (
                         invoice.fx_rate_used.clone(),
@@ -466,7 +467,16 @@ async fn issue_inner(
                         invoice.fx_source.clone(),
                     ) {
                         (Some(rate), Some(date), Some(source)) => {
-                            Some((rate, date, source))
+                            let base_total = invoice.base_total_minor.ok_or_else(|| {
+                                ApiError::Validation(
+                                    "originating invoice has no locked base total; cannot inherit"
+                                        .into(),
+                                )
+                            })?;
+                            (
+                                Some((rate, date, source)),
+                                Some((invoice.total_minor, base_total)),
+                            )
                         }
                         _ => {
                             return Err(ApiError::Validation(
@@ -476,7 +486,7 @@ async fn issue_inner(
                         }
                     }
                 };
-                (invoice_currency, snapshot)
+                (invoice_currency, snapshot, allocation)
             }
             None => {
                 let asked = req.currency.clone().ok_or_else(|| {
@@ -491,7 +501,7 @@ async fn issue_inner(
                             "base-currency credit notes do not carry an FX snapshot".into(),
                         ));
                     }
-                    (normalized, None)
+                    (normalized, None, None)
                 } else {
                     let raw_rate = req.fx_rate.as_deref().ok_or_else(|| {
                         ApiError::Validation(
@@ -514,7 +524,7 @@ async fn issue_inner(
                         .filter(|source| !source.is_empty())
                         .unwrap_or("manual")
                         .to_string();
-                    (normalized, Some((rate.db_text(), date, source)))
+                    (normalized, Some((rate.db_text(), date, source)), None)
                 }
             }
         };
@@ -901,7 +911,28 @@ async fn issue_inner(
         let base_total_minor = match invoice_snapshot.as_ref() {
             Some(snapshot) => {
                 if lines.is_empty() {
-                    Some(convert_snapshot_minor(req.total_minor, snapshot)?)
+                    if let Some((invoice_total, invoice_base_total)) = invoice_allocation {
+                        if invoice_total <= 0 {
+                            return Err(ApiError::Validation(
+                                "originating invoice total must be positive to allocate a credit"
+                                    .into(),
+                            ));
+                        }
+                        // Allocate the document-total credit from the invoice's
+                        // locked base total, so a full credit reverses exactly
+                        // what the invoice booked (no re-rounding drift).
+                        let allocated = core_domain::fx::div_half_even(
+                            req.total_minor as i128 * invoice_base_total as i128,
+                            invoice_total as i128,
+                        );
+                        Some(i64::try_from(allocated).map_err(|_| {
+                            ApiError::Validation(
+                                "credit base total exceeds the money range".into(),
+                            )
+                        })?)
+                    } else {
+                        Some(convert_snapshot_minor(req.total_minor, snapshot)?)
+                    }
                 } else {
                     Some(
                         lines

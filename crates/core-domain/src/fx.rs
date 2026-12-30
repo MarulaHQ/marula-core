@@ -109,6 +109,14 @@ impl FxRate {
                 "invalid fx rate: {rate} (positive decimal, max 12 fractional digits)"
             ))
         })?;
+        // The persisted column is numeric(24,12): at most 12 integer digits.
+        // Reject before any write so an oversized rate is a typed 422, never
+        // a database overflow mapped to an internal error.
+        if scaled >= FX_RATE_SCALE * 1_000_000_000_000_i128 {
+            return Err(DomainError::Validation(format!(
+                "fx rate out of range: {rate} (max 12 integer digits)"
+            )));
+        }
         Ok(Self { from, to, scaled })
     }
 

@@ -33,6 +33,20 @@ impl CurrencyCode {
         Ok(parsed)
     }
 
+    /// Parses a code already stored on a historical document: any three ASCII
+    /// letters (normalized to uppercase), including legacy codes outside the
+    /// pinned ISO table or fund codes that predate the document restriction.
+    /// Authoring paths use [`Self::new_document`]; this exists only so stored
+    /// rows remain readable and editable without rewriting their currency.
+    pub fn parse_historical(code: &str) -> Result<Self, DomainError> {
+        let c = code.to_ascii_uppercase();
+        if c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()) {
+            Ok(Self(c))
+        } else {
+            Err(DomainError::InvalidCurrency(code.to_string()))
+        }
+    }
+
     /// Rejects a fund or special code carried by an already-validated
     /// `CurrencyCode`. Standard fiat codes pass.
     pub fn ensure_document_allowed(&self) -> Result<(), DomainError> {
@@ -48,12 +62,14 @@ impl CurrencyCode {
     }
 
     /// Number of minor units per major unit for the currency (2 for USD/EUR,
-    /// 0 for JPY, 3 for KWD/BHD, 4 for CLF/UYW). Reads the pinned ISO table;
-    /// never falls back to a default.
+    /// 0 for JPY, 3 for KWD/BHD, 4 for CLF/UYW). Reads the pinned ISO table.
+    /// A historical code outside the table keeps the pre-table two-decimal
+    /// display so stored documents render unchanged; new documents cannot
+    /// carry one because [`Self::new_document`] rejects it.
     pub fn exponent(&self) -> u32 {
         iso4217::lookup(&self.0)
             .map(|entry| u32::from(entry.minor_units))
-            .unwrap_or(0)
+            .unwrap_or(2)
     }
 }
 

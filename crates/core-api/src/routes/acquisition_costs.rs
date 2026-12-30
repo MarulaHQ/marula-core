@@ -193,7 +193,7 @@ fn require_max_len(value: &str, max: usize, field: &str) -> ApiResult<()> {
 
 fn require_currency(currency: &str) -> ApiResult<String> {
     let code = core_domain::money::CurrencyCode::new_document(currency)
-        .map_err(|_| ApiError::Validation("currency must be an ISO 4217 code".into()))?;
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
     if code.as_str() != currency {
         return Err(ApiError::Validation(
             "currency must be an uppercase ISO 4217 code".into(),

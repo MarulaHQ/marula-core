@@ -1271,7 +1271,6 @@ pub async fn create_item(
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };
-    item.validate().map_err(ApiError::from)?;
 
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
@@ -1290,6 +1289,10 @@ pub async fn create_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        // New stock items enforce the document-currency rule; existing rows
+        // only keep their stored currency compatible on update.
+        core_domain::money::CurrencyCode::new_document(&item.currency).map_err(ApiError::from)?;
+        item.validate().map_err(ApiError::from)?;
         let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         core_db::stock::insert_stock_item(&mut *ctx.tx, &item)
             .await

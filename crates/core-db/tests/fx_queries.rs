@@ -287,25 +287,27 @@ async fn credit_note_snapshots_are_immutable_and_block_base_change() {
     let db = test_db().await;
     let org = seed_org(&db.admin, 405).await;
     let client = Uuid::now_v7();
-    sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX client')")
-        .bind(client)
-        .bind(org)
-        .execute(&db.admin)
-        .await
-        .expect("client");
+    sqlx::query!(
+        r#"INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX client')"#,
+        client,
+        org,
+    )
+    .execute(&db.admin)
+    .await
+    .expect("client");
     let note_id = Uuid::now_v7();
     let other_id = Uuid::now_v7();
     for (id, number) in [(note_id, "CN-FX-1"), (other_id, "CN-FX-2")] {
-        sqlx::query(
-            "INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
-                                       fx_rate_used, fx_rate_date, fx_source, base_total_minor)
-             VALUES ($1, $2, $3, $4, 'EUR', 10000, 1.100000000000, $5, 'manual', 11000)",
+        sqlx::query!(
+            r#"INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
+                                         fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+               VALUES ($1, $2, $3, $4, 'EUR', 10000, 1.100000000000, $5, 'manual', 11000)"#,
+            id,
+            org,
+            number,
+            client,
+            DAY1,
         )
-        .bind(id)
-        .bind(org)
-        .bind(number)
-        .bind(client)
-        .bind(DAY1)
         .execute(&db.admin)
         .await
         .expect("credit note snapshot");
@@ -313,12 +315,13 @@ async fn credit_note_snapshots_are_immutable_and_block_base_change() {
 
     // A direct snapshot rewrite is refused by the immutability trigger.
     let mut tx = org_tx(&db.admin, org).await;
-    let rewrite =
-        sqlx::query("UPDATE credit_notes SET base_total_minor = 1 WHERE org_id = $1 AND id = $2")
-            .bind(org)
-            .bind(note_id)
-            .execute(&mut *tx)
-            .await;
+    let rewrite = sqlx::query!(
+        r#"UPDATE credit_notes SET base_total_minor = 1 WHERE org_id = $1 AND id = $2"#,
+        org,
+        note_id,
+    )
+    .execute(&mut *tx)
+    .await;
     assert!(
         rewrite.is_err(),
         "credit note snapshot rewrite must be refused"

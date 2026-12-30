@@ -469,6 +469,45 @@ where
     Ok(rows.into_iter().map(invoice_row).collect())
 }
 
+/// Open (issued, with balance remaining) invoices for one client in one
+/// currency. The statement path needs the currency predicate in SQL before
+/// the limit; filtering a general newest-first page afterwards can hide an
+/// older open invoice behind newer invoices in another currency.
+pub async fn list_open_invoices_by_currency<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    client_id: Uuid,
+    currency: &str,
+    limit: i64,
+) -> DbResult<Vec<Invoice>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query_as!(
+        InvoiceRow,
+        r#"SELECT id, org_id, run_id, client_id, contract_id, number, status, currency,
+                  period_from, period_to, issued_at, due_on, total_minor, total_paid_minor,
+                  dunning_state, dunning_updated_at, dunning_note, po_number, notes, created_by,
+                  fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_total_minor,
+                  created_at, updated_at
+           FROM invoices
+           WHERE org_id = $1
+             AND client_id = $2
+             AND status = 'issued'
+             AND currency = $3
+             AND total_minor > total_paid_minor
+           ORDER BY number DESC
+           LIMIT $4"#,
+        org_id,
+        client_id,
+        currency,
+        limit,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(invoice_row).collect())
+}
+
 /// Portal v2 client-scoped invoice reads. Doctrine mirrors portal v1
 /// tickets: client scoping happens IN the query on top of org RLS, so a
 /// correctly-org-scoped caller still cannot see another client's

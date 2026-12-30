@@ -259,7 +259,7 @@ pub struct PortalPayRequest {
     pub amount_minor: i64,
     /// Optional expected payment currency; when present it must match the
     /// invoice currency (typed 422 otherwise).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     pub notes: Option<String>,
     /// PSP payment-method surface (e.g. a confirmed Stripe `pm_*` id

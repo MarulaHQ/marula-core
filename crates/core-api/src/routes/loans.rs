@@ -356,6 +356,9 @@ pub async fn issue_loan(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        if let Some(currency) = core_req.lease_currency.as_deref() {
+            core_domain::money::CurrencyCode::new_document(currency).map_err(ApiError::from)?;
+        }
         let result = core_db::loans::issue_loan(&mut ctx.tx, org_id, user_id, &core_req)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;

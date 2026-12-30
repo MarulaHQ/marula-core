@@ -28,23 +28,25 @@ report builder refuses stored specs on this view.
 | 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL exactly when `cost_minor` is NULL |
 | 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no locked snapshot of their own |
 | 11 | `unconverted_invoice_minor` | bigint | no | invoices in a non-base currency with no locked snapshot |
+| 12 | `unconverted_currency` | text | yes | original currency of the unconverted amount on this row, NULL when neither bucket is non-zero |
 
 ## What counts
 
 - **Revenue**: invoices with status `issued` or `paid`, dated by `issued_at`.
   `draft` is not revenue yet and `void` never was. A base-currency document
-  contributes `total_minor`; a foreign document contributes its locked
+  contributes `total_minor`. A foreign document contributes its locked
   `base_total_minor`. A foreign document with no snapshot contributes 0 to
   revenue and its original amount lands in `unconverted_invoice_minor`.
 - **Credit notes**: status `issued`, dated by `created_at`, subtracted. A base
-  credit contributes `-total_minor`; a foreign credit contributes the negation
+  credit contributes `-total_minor`. A foreign credit contributes the negation
   of its own locked `base_total_minor`. A foreign credit with no snapshot
   contributes 0 to revenue and its original amount lands in
   `unconverted_credit_minor`. The view never borrows the issuing invoice's rate
   and never mixes original and base amounts in one sum. Each unconverted bucket
-  is the original-currency amount of one event; keep currencies separate when
+  is the original-currency amount of one event, and `unconverted_currency`
+  names its currency on the same row. Keep currencies separate when
   aggregating and never add those amounts across currencies or into a base
-  total.
+  total. `margin_minor` is NULL when either unconverted bucket is non-zero.
 - **Time**: every entry attributed to a client, billable or not. Cost is
   incurred by the work, not by its billing classification or by an approval
   having been recorded. Entries with no client (internal work, or project time
@@ -77,7 +79,11 @@ SELECT client_name,
        SUM(revenue_minor)   AS revenue_minor,
        SUM(cost_minor)      AS cost_minor,
        SUM(uncosted_minutes) AS uncosted_minutes,
+       SUM(unconverted_credit_minor) AS unconverted_credit_minor,
+       SUM(unconverted_invoice_minor) AS unconverted_invoice_minor,
        CASE WHEN SUM(uncosted_minutes) = 0
+              AND SUM(unconverted_credit_minor) = 0
+              AND SUM(unconverted_invoice_minor) = 0
             THEN SUM(revenue_minor) - SUM(cost_minor) END AS margin_minor
 FROM ops.v1_client_margin
 WHERE org_id = $1

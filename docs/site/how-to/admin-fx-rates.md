@@ -44,7 +44,7 @@ Each financial category (such as issued invoices, credit notes, purchase orders,
 - **Base currency locks once snapshots exist:** **Settings → General** refuses changes to your organization's base currency while FX conversion snapshots (including credit-note snapshots) or recurring-revenue versions exist, preventing historical reports from mixing two different base currencies.
 - **Historical snapshots never shift:** Recording a new exchange rate today affects new runs and current As-Of lookups without altering any issued invoice or credit note from last month.
 - **Credit notes:** a credit raised against a foreign invoice inherits that invoice's locked snapshot. A free-standing foreign credit needs an explicit rate, date and source; without a rate it is refused. Applying a credit to an invoice uses the credit's own locked rate, not today's rate.
-- **Payments:** a portal payment or Stripe webhook settlement must name the invoice's currency. A mismatch is refused, and a foreign payment with no recorded rate fails closed with no receipt written.
+- **Payments:** a portal payment or Stripe webhook settlement must name the invoice's currency. A mismatch is refused, and a foreign payment with no recorded rate fails closed: no receipt or ledger posting is written. The portal can call the payment provider before that rate lookup fails, so "fails closed" does not undo or prevent a card charge. Record the rate before collecting, and check the payment provider when reconciling a missing-rate error.
 
 ## What you learned
 

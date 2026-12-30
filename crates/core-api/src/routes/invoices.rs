@@ -209,6 +209,7 @@ pub struct RecordPaymentRequest {
     /// Optional currency assertion; when present it must match the
     /// invoice's currency (the default and only accepted value). Never
     /// accepts a mismatched currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
     pub notes: Option<String>,
     /// Instant-first autosave parameters (IF1): idempotency key +
@@ -1880,6 +1881,11 @@ pub async fn void_invoice(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        // Lock the invoice row before the version counter, the same order
+        // issue_invoice uses, so a concurrent issue and void cannot deadlock.
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
@@ -2343,26 +2349,18 @@ pub async fn send_statement(
                 invoice.status.as_str()
             )));
         }
-        // The statement covers the client's whole open account, not just
-        // the triggering invoice (PSA-standard statement semantics).
-        let open = core_db::invoices::list_invoices(
+        // The statement covers the client's open account in the triggering
+        // invoice's currency. Filtering in SQL keeps older open invoices in
+        // that currency eligible even when newer invoices in other currencies
+        // exceed the row limit.
+        let open = core_db::invoices::list_open_invoices_by_currency(
             &mut *ctx.tx,
             org_id,
-            &core_db::invoices::InvoiceFilters {
-                client_id: Some(invoice.client_id),
-                contract_id: None,
-                status: Some("issued".into()),
-                dunning_state: None,
-            },
+            invoice.client_id,
+            &invoice.currency,
             200,
         )
-        .await?
-        .into_iter()
-        // One statement is one currency: the total and row formatting use
-        // the triggering invoice's currency, so other-currency open invoices
-        // stay for their own statement rather than mixing in one sum.
-        .filter(|i| i.currency == invoice.currency && i.total_minor > i.total_paid_minor)
-        .collect::<Vec<_>>();
+        .await?;
         if open.is_empty() {
             return Err(ApiError::Conflict(
                 "the client has no open invoices; nothing to state".into(),

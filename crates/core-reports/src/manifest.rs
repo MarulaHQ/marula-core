@@ -150,6 +150,17 @@ fn col_description(name: &str) -> String {
             "Revenue minus cost in base-currency minor units; NULL when facts are incomplete."
                 .to_string()
         }
+        "unconverted_credit_minor" => {
+            "Original-currency credit-note amount that has no locked FX snapshot; keep currencies separate."
+                .to_string()
+        }
+        "unconverted_invoice_minor" => {
+            "Original-currency invoice amount that has no locked FX snapshot; keep currencies separate."
+                .to_string()
+        }
+        "unconverted_currency" => {
+            "Currency of the unconverted amount on this row (NULL when none).".to_string()
+        }
         "mrr_amount_minor" => {
             "Included monthly recurring revenue in the original currency; excluded rows are 0."
                 .to_string()
@@ -311,7 +322,15 @@ pub fn measure_catalogue(view: ViewId) -> Vec<DatasetMeasure> {
                 "Unconverted credits",
                 "sum",
                 Some("unconverted_credit_minor"),
-                "Base-currency value of credit notes that could not be converted; non-zero makes an aggregated margin unknown.",
+                "Original-currency amount of credit notes that could not be converted; non-zero makes an aggregated margin unknown.",
+                Some("minor units"),
+            ),
+            m(
+                "unconverted_invoices",
+                "Unconverted invoices",
+                "sum",
+                Some("unconverted_invoice_minor"),
+                "Original-currency amount of issued or paid invoices that could not be converted; non-zero makes an aggregated margin unknown.",
                 Some("minor units"),
             ),
         ],
@@ -599,7 +618,7 @@ pub fn metric_definitions() -> Vec<MetricDefinition> {
         metric("local_calendar_day", "Local calendar day", "A calendar date in the user's IANA timezone (UTC when blank/invalid). Availability intervals are resolved to absolute time before clipping, so DST transitions shorten or lengthen the day correctly.", "(occurred_at at time zone user_timezone)::date", None, Some("user-local calendar day"), &["ops.v1_utilisation_capacity_daily", "ops.v1_utilisation_activity_daily"]),
         metric("utc_day", "UTC day", "Money and profitability buckets use the UTC date of the source event (invoice issued_at, credit created_at, payment received_at, or time-entry UTC day).", "date at time zone 'UTC'", None, Some("UTC calendar day"), &["ops.v1_profitability_revenue_facts", "ops.v1_profitability_cost_facts", "ops.v1_profitability_daily", "ops.v1_invoice_payment_facts"]),
         metric("revenue_base", "Revenue (base currency)", "Issued or paid invoices (positive) minus issued credit notes (negative), converted only through a locked FX snapshot or expressed in the org base currency. Draft/void documents are excluded. Payments are separate cash events and are not revenue; on ops.v1_invoice_payment_facts restrict to fact_kind in ('invoice','credit_note').", "sum(base_amount_minor) where fx_status in ('base','converted') and fact_kind in ('invoice','credit_note')", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_revenue_facts", "ops.v1_profitability_daily"]),
-        metric("credit_notes", "Credit notes", "Issued credit notes are negative revenue dated by created_at UTC date. A foreign credit converts through the issuing invoice's locked snapshot only when currencies match; otherwise it is unconverted.", "-total_minor or -fx_half_even_div(total_minor * invoice.fx_rate_used, 1)", Some("document currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_revenue_facts", "ops.v1_invoice_payment_facts"]),
+        metric("credit_notes", "Credit notes", "Issued credit notes are negative revenue dated by created_at UTC date. A foreign credit converts through its own locked snapshot (base_total_minor, else fx_rate_used); a foreign credit with no snapshot is unconverted.", "-total_minor or -base_total_minor (or -fx_half_even_div(total_minor * fx_rate_used, 1) when only a rate is stored)", Some("document currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_revenue_facts", "ops.v1_invoice_payment_facts"]),
         metric("payments", "Payments received", "Positive payment amounts recorded against invoices, dated by received_at UTC date and converted via the payment's locked FX snapshot.", "amount_minor or base_amount_minor", Some("payment currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_invoice_payment_facts"]),
         metric("fx_snapshot", "FX snapshot rule", "Use the immutable snapshot stored at the lock moment (fx_rate_used, fx_rate_date, fx_source, base amount). Never re-convert a historical fact on read; base-currency rows need no snapshot.", "stored base amount or half-even snapshot conversion", Some("org base currency"), None, &["ops.v1_profitability_revenue_facts", "ops.v1_profitability_cost_facts", "ops.v1_invoice_payment_facts", "ops.v1_contract_revenue_versions"]),
         metric("fx_unconverted", "Unconverted foreign amount", "A foreign-currency fact with no locked snapshot keeps its original amount but has NULL base amount and fx_status = 'unconverted'. It is surfaced by count and never silently summed into a base total.", "base_amount_minor is null and fx_status = 'unconverted'", Some("original currency only; no base total"), None, &["ops.v1_profitability_revenue_facts", "ops.v1_profitability_cost_facts", "ops.v1_profitability_daily", "ops.v1_invoice_payment_facts", "ops.v1_contract_revenue_versions"]),
@@ -609,7 +628,7 @@ pub fn metric_definitions() -> Vec<MetricDefinition> {
         metric("expense_cost", "Expense cost", "Ticket expenses dated by incurred_at UTC date, with original amount and locked FX snapshot; foreign rows without a snapshot are unconverted.", "amount_minor or stored snapshot base", Some("expense currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_cost_facts"]),
         metric("cost_line_cost", "Cost-line cost", "Ticket cost lines dated by created_at UTC date; quantity times unit cost rounded half-even to integer minor units using the existing FX helper, then converted via the locked snapshot when foreign.", "half_even(quantity * 1000000 * unit_cost_minor / 1000000)", Some("cost-line currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_cost_facts"]),
         metric("cost_base", "Cost (base currency)", "Costed labour plus expenses plus cost lines in org base currency. Uncosted/unconverted facts are counted as unknown rather than rolled into zero.", "sum(base_amount_minor where cost_status = 'costed')", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily"]),
-        metric("margin_base", "Margin (base currency)", "Revenue minus cost in base currency. At the v1_profitability_daily row grain a row with unconverted revenue or unknown cost has NULL margin_base_minor; for any coarser group compute CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END, never a plain sum of row margins, because SQL sum skips NULLs. On ops.v1_client_margin the aggregate guard is sum(uncosted_minutes) = 0 AND sum(unconverted_credit_minor) = 0 with revenue_minor - COALESCE(cost_minor, 0).", "row: revenue_base_minor - cost_base_minor; aggregate: CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily", "ops.v1_client_margin"]),
+        metric("margin_base", "Margin (base currency)", "Revenue minus cost in base currency. At the v1_profitability_daily row grain a row with unconverted revenue or unknown cost has NULL margin_base_minor; for any coarser group compute CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END, never a plain sum of row margins, because SQL sum skips NULLs. On ops.v1_client_margin the aggregate guard is sum(uncosted_minutes) = 0 AND sum(unconverted_credit_minor) = 0 AND sum(unconverted_invoice_minor) = 0 with revenue_minor - COALESCE(cost_minor, 0).", "row: revenue_base_minor - cost_base_minor; aggregate: CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily", "ops.v1_client_margin"]),
         metric("unknown_cost", "Unknown cost", "Count of cost facts in a group whose cost_status is uncosted or unconverted; forces margin_base_minor NULL on a row and makes an aggregated margin unknown while non-zero.", "count where cost_status <> 'costed'", None, Some("UTC calendar day"), &["ops.v1_profitability_daily"]),
         metric("client_lifecycle_state", "Client lifecycle state", "Explicit active/churned state from the latest lifecycle event; ending a contract does not churn a client.", "latest event.state by effective_on, created_at, id", None, Some("effective date"), &["ops.v1_client_lifecycle", "ops.v1_client_lifecycle_events", "ops.v1_client_cohort_facts"]),
         metric("cohort_month", "Cohort month", "First day of the month containing the client's recorded lifecycle start date. Backfilled clients use their UTC creation date.", "date_trunc('month', lifecycle_started_on)::date", None, Some("calendar month"), &["ops.v1_client_cohort_facts"]),
@@ -648,7 +667,7 @@ fn example_sql(view: ViewId) -> String {
         ViewId::ContractRevenueVersions => "SELECT currency, fx_status,\n       sum(mrr_amount_minor) AS mrr_amount_minor,\n       sum(base_mrr_amount_minor) AS base_mrr_amount_minor\nFROM (\n  SELECT DISTINCT ON (contract_id) *\n  FROM ops.v1_contract_revenue_versions\n  WHERE version_effective_on <= $1\n  ORDER BY contract_id, version_effective_on DESC, version_no DESC\n) latest\nWHERE included\n  AND contract_effective_from <= $1\n  AND (contract_effective_until IS NULL OR contract_effective_until >= $1)\nGROUP BY currency, fx_status;".to_string(),
         ViewId::ContractRevenueMovements => "SELECT movement, count(*) AS versions,\n       sum(delta_base_mrr_amount_minor) AS base_delta\nFROM ops.v1_contract_revenue_movements\nWHERE NOT is_opening AND version_effective_on >= $1 AND version_effective_on < $2\nGROUP BY movement\nORDER BY movement;".to_string(),
         ViewId::ContractRevenueCoverage => "SELECT org_id, coverage_starts_on, origin\nFROM ops.v1_contract_revenue_coverage;".to_string(),
-        ViewId::ClientMargin => "SELECT client_id, sum(revenue_minor) AS revenue_minor,\n       sum(cost_minor) AS cost_minor,\n       CASE WHEN sum(uncosted_minutes) = 0\n              AND sum(unconverted_credit_minor) = 0\n            THEN (sum(revenue_minor) - COALESCE(sum(cost_minor), 0))::bigint\n       END AS margin_minor,\n       sum(uncosted_minutes) AS uncosted_minutes,\n       sum(unconverted_credit_minor) AS unconverted_credit_minor\nFROM ops.v1_client_margin\nWHERE period_day >= $1 AND period_day < $2\nGROUP BY client_id\nORDER BY margin_minor DESC NULLS LAST;".to_string(),
+        ViewId::ClientMargin => "SELECT client_id, sum(revenue_minor) AS revenue_minor,\n       sum(cost_minor) AS cost_minor,\n       CASE WHEN sum(uncosted_minutes) = 0\n              AND sum(unconverted_credit_minor) = 0\n              AND sum(unconverted_invoice_minor) = 0\n            THEN (sum(revenue_minor) - COALESCE(sum(cost_minor), 0))::bigint\n       END AS margin_minor,\n       sum(uncosted_minutes) AS uncosted_minutes,\n       sum(unconverted_credit_minor) AS unconverted_credit_minor,\n       sum(unconverted_invoice_minor) AS unconverted_invoice_minor\nFROM ops.v1_client_margin\nWHERE period_day >= $1 AND period_day < $2\nGROUP BY client_id\nORDER BY margin_minor DESC NULLS LAST;".to_string(),
         _ => format!(
             "SELECT *\nFROM {}\nLIMIT 100;",
             view.qualified_name()

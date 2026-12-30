@@ -131,7 +131,7 @@ impl StockItem {
                 ));
             }
         }
-        crate::money::CurrencyCode::new_document(&self.currency)?;
+        crate::money::CurrencyCode::parse_historical(&self.currency)?;
         Ok(())
     }
 }

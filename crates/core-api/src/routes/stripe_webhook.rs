@@ -179,7 +179,7 @@ pub async fn receive(
     let mut recorded = false;
     match event_type {
         "payment_intent.succeeded" => {
-            let (Some(org), Some(invoice), Some(amount)) = (org_id, invoice_id, amount_minor)
+            let (Some(org), Some(invoice), Some(amount_wire)) = (org_id, invoice_id, amount_minor)
             else {
                 // Not a Marula-tagged event (foreign webhook traffic) —
                 // accepted (200) but not acted on: webhooks MUST answer
@@ -189,6 +189,10 @@ pub async fn receive(
                     serde_json::json!({ "received": true, "acted": false }),
                 ));
             };
+            // Stripe sends ISK/UGX in hundredths even though ISO 4217 makes
+            // them zero-decimal; convert back before applying the balance.
+            let amount = core_billing::payments::stripe_minor_from_wire(amount_wire, &currency)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
             recorded = record_payment(&state, org, invoice, amount, &currency, &intent_id).await?;
             return Ok(Json(
                 serde_json::json!({ "received": true, "acted": recorded }),

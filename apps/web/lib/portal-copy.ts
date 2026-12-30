@@ -94,11 +94,18 @@ export function clientStatusFor(category: PortalTicketCategory): ClientStatus {
 /** Money, in the client's currency, at its ISO 4217 exponent. Tabular, so a
  *  column of totals lines up. */
 export function money(minor: number, currency: string): string {
-  const scale = 10 ** currencyExponent(currency);
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency,
-  }).format(minor / scale);
+  const exponent = currencyExponent(currency);
+  const value = minor / 10 ** exponent;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
+  } catch {
+    return `${value.toFixed(exponent)} ${currency}`.trim();
+  }
 }
 
 /** True for a `Format: date` value — a calendar day with no time of day. */

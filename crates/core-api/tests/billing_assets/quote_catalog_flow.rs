@@ -787,30 +787,38 @@ async fn draft_invoice_issue_locks_fx_snapshot_and_voids_draft() {
     assert_eq!(replay, first, "idempotent issue replay is byte-identical");
 
     // The issue writes one audit row and one outbox event; the replay added none.
-    let org_id: Uuid = sqlx::query_scalar("SELECT org_id FROM invoices WHERE id = $1")
-        .bind(Uuid::parse_str(&inv_id).unwrap())
-        .fetch_one(&state.pool)
-        .await
-        .expect("invoice org");
-    let audit_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_events \
-         WHERE org_id = $1 AND action = 'invoice.issued' AND entity_id = $2",
+    let org_id: Uuid = sqlx::query_scalar!(
+        r#"SELECT org_id FROM invoices WHERE id = $1"#,
+        Uuid::parse_str(&inv_id).unwrap(),
     )
-    .bind(org_id)
-    .bind(&inv_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("invoice org");
+    let audit_count: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_events
+           WHERE org_id = $1 AND action = 'invoice.issued' AND entity_id = $2"#,
+        org_id,
+        &inv_id,
+    )
     .fetch_one(&state.pool)
     .await
     .expect("issue audit count");
     assert_eq!(audit_count, 1, "issue audits once, replay adds none");
-    let event_payload: Value = sqlx::query_scalar(
-        "SELECT payload FROM outbox_events \
-         WHERE org_id = $1 AND event_type = 'invoice.issued' AND entity_id = $2",
+    let event_payloads: Vec<Value> = sqlx::query_scalar!(
+        r#"SELECT payload AS "payload!" FROM outbox_events
+           WHERE org_id = $1 AND event_type = 'invoice.issued' AND entity_id = $2"#,
+        org_id,
+        &inv_id,
     )
-    .bind(org_id)
-    .bind(&inv_id)
-    .fetch_one(&state.pool)
+    .fetch_all(&state.pool)
     .await
-    .expect("issue outbox event");
+    .expect("issue outbox events");
+    assert_eq!(
+        event_payloads.len(),
+        1,
+        "the replay added no second invoice.issued outbox event"
+    );
+    let event_payload = &event_payloads[0];
     assert_eq!(event_payload["currency"], json!("EUR"));
     assert_eq!(event_payload["base_total_minor"], json!(5_000));
     assert_eq!(event_payload["fx_rate_used"], json!("0.500000000000"));

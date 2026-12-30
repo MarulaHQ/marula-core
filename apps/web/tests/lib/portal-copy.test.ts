@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import {
   clockTime,
   longDate,
+  money,
   raisedAt,
   stamp,
   timeRange,
@@ -71,5 +72,13 @@ describe("raisedAt", () => {
     expect(raisedAt("2026-10-17T14:00:00Z", "Asia/Tokyo", now)).toBe("yesterday at 23:00");
     expect(raisedAt("2026-10-18T01:00:00Z", "Asia/Tokyo", now)).toBe("today at 10:00");
     expect(raisedAt("2026-10-20T02:00:00Z", "Asia/Tokyo", now)).toBe("Tue 20 Oct at 11:00");
+  });
+});
+
+describe("portal money", () => {
+  it("keeps the pinned currency exponent for display precision", () => {
+    expect(money(1_234, "IQD")).toContain("1.234");
+    expect(money(1_234, "JPY")).toContain("1,234");
+    expect(money(1_234, "KWD")).toContain("1.234");
   });
 });

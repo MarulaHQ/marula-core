@@ -45,39 +45,40 @@ async fn package_uses_a_credit_notes_own_locked_snapshot_and_counts_unconverted_
         boot_with(|config| config.secret_key = core_api::config::SecretKey::new([38; 32])).await;
     let slug = format!("acct-credit-fx-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Credit FX Co", &slug).await;
-    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
-        .bind(&slug)
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
         .fetch_one(&state.pool)
         .await
         .expect("org");
     let client_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX Client')")
-        .bind(client_id)
-        .bind(org_id)
-        .execute(&state.pool)
-        .await
-        .expect("client");
+    sqlx::query!(
+        r#"INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX Client')"#,
+        client_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("client");
     let with_snapshot = Uuid::now_v7();
     let without_snapshot = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
-                                   fx_rate_used, fx_rate_date, fx_source, base_total_minor)
-         VALUES ($1, $2, 'CN-FX-A', $3, 'EUR', 10000, 0.900000000000, CURRENT_DATE,
-                 'manual', 9000)",
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
+                                     fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+           VALUES ($1, $2, 'CN-FX-A', $3, 'EUR', 10000, 0.900000000000, CURRENT_DATE,
+                   'manual', 9000)"#,
+        with_snapshot,
+        org_id,
+        client_id,
     )
-    .bind(with_snapshot)
-    .bind(org_id)
-    .bind(client_id)
     .execute(&state.pool)
     .await
     .expect("credit with snapshot");
-    sqlx::query(
-        "INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor)
-         VALUES ($1, $2, 'CN-FX-B', $3, 'EUR', 2000)",
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor)
+           VALUES ($1, $2, 'CN-FX-B', $3, 'EUR', 2000)"#,
+        without_snapshot,
+        org_id,
+        client_id,
     )
-    .bind(without_snapshot)
-    .bind(org_id)
-    .bind(client_id)
     .execute(&state.pool)
     .await
     .expect("credit without snapshot");

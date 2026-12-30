@@ -89,12 +89,12 @@ declare_nodes! {
     TRIGGER_MONEY: NodeType::new(
         "trigger.money",
         "Quotes and invoices",
-        "Starts a run when a quote is accepted, converted or declined, an invoice is created, paid or voided, dunning posture changes, an invoice run completes, a credit note is issued, or a contract is created.",
+        "Starts a run when a quote is accepted, converted or declined, an invoice is created, issued, paid or voided, dunning posture changes, an invoice run completes, a credit note is issued, or a contract is created.",
         NodeFamily::Trigger,
         NodeTier::A,
         ExecutorPath::Trigger,
     )
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["quote.accepted","quote.converted","quote.declined","invoice.created","invoice.payment_recorded","invoice.voided","invoice.dunning_changed","invoice_run.completed","credit_note.issued","contract.created"]}},"required":["eventType"]}"#)
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["quote.accepted","quote.converted","quote.declined","invoice.created","invoice.issued","invoice.payment_recorded","invoice.voided","invoice.dunning_changed","invoice_run.completed","credit_note.issued","contract.created"]}},"required":["eventType"]}"#)
     .output(r#"{"type":"object","properties":{"eventType":{"type":"string"},"eventId":{"type":"string","format":"uuid"},"invoiceId":{"type":"string","format":"uuid"},"quoteId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"subject":{"type":"object"},"payload":{"type":"object"}}}"#),
 
     /// Scheduling: appointments, requests, dispatch and on-call.

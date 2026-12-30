@@ -600,7 +600,7 @@ pub async fn quote_render_context(
     ) = row.ok_or(DbError::NotFound)?;
     let quote_total = match total_minor.as_ref() {
         Some(minor) => {
-            let code = core_domain::money::CurrencyCode::new_document(&currency)
+            let code = core_domain::money::CurrencyCode::parse_historical(&currency)
                 .map_err(|e| DbError::Corrupt(e.to_string()))?;
             Some(core_domain::money::Money::new(*minor, code).to_string())
         }

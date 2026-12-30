@@ -214,22 +214,57 @@ impl PaymentDeclinedCode {
     }
 }
 
-/// Maps an amount in minor units to the integer Stripe accepts for the
-/// currency. `amount_minor` is already in the currency's smallest unit:
-/// zero-decimal currencies (JPY, KRW, ...) carry whole units, and decimal
-/// currencies (USD, KWD, CLF) carry their minor unit, which is what Stripe
-/// expects. The ISO 4217 exponent lookup validates the code and replaces the
-/// old hardcoded zero-decimal list instead of silently accepting unknown or
-/// fund codes.
+/// Stripe's two-decimal wire exceptions for ISO zero-decimal currencies:
+/// both ISK and UGX are zero-decimal in ISO 4217, but Stripe requires amounts
+/// in hundredths (5 ISK/UGX is sent as 500) for backward compatibility.
+fn stripe_wire_multiplier(code: &core_domain::money::CurrencyCode) -> i64 {
+    match code.as_str() {
+        "ISK" | "UGX" => 100,
+        _ => 1,
+    }
+}
+
+/// Maps an amount in ISO minor units to the integer Stripe accepts for the
+/// currency. Zero-decimal currencies carry whole units, decimal currencies
+/// carry their minor unit; ISK and UGX use Stripe's special two-decimal wire
+/// representation. The ISO 4217 lookup validates standard document codes.
 fn stripe_amount(amount_minor: i64, currency: &str) -> Result<i64, PaymentError> {
-    let code = core_domain::money::CurrencyCode::new_document(&currency.to_ascii_lowercase())
-        .map_err(|_| PaymentError::Declined {
+    let code = core_domain::money::CurrencyCode::new_document(currency.trim()).map_err(|_| {
+        PaymentError::Declined {
             reason: format!("currency {currency} is not a supported ISO 4217 code"),
             code: PaymentDeclinedCode::CurrencyNotSupported,
-        })?;
-    let exponent = code.exponent();
-    debug_assert!(exponent <= 4);
-    Ok(amount_minor)
+        }
+    })?;
+    amount_minor
+        .checked_mul(stripe_wire_multiplier(&code))
+        .ok_or_else(|| PaymentError::Declined {
+            reason: "amount is too large for the Stripe wire representation".into(),
+            code: PaymentDeclinedCode::Generic,
+        })
+}
+
+/// Converts a Stripe webhook amount back to ISO minor units. Only the
+/// special-case currencies scale; every other currency passes through.
+/// A special-case amount that is not divisible by 100 is refused rather than
+/// rounded into a different invoice balance.
+pub fn stripe_minor_from_wire(amount_wire: i64, currency: &str) -> Result<i64, PaymentError> {
+    let code = core_domain::money::CurrencyCode::new_document(currency.trim()).map_err(|_| {
+        PaymentError::Declined {
+            reason: format!("currency {currency} is not a supported ISO 4217 code"),
+            code: PaymentDeclinedCode::CurrencyNotSupported,
+        }
+    })?;
+    let multiplier = stripe_wire_multiplier(&code);
+    if amount_wire % multiplier != 0 {
+        return Err(PaymentError::Declined {
+            reason: format!(
+                "Stripe amount {amount_wire} for {} must be divisible by {multiplier}",
+                code.as_str()
+            ),
+            code: PaymentDeclinedCode::Generic,
+        });
+    }
+    Ok(amount_wire / multiplier)
 }
 
 /// Stripe PaymentIntents adapter. Async travel through
@@ -423,12 +458,26 @@ mod stripe_tests {
     }
 
     #[test]
-    fn zero_decimal_currencies_keep_minors() {
+    fn stripe_amounts_scale_special_zero_decimal_currencies() {
         assert_eq!(stripe_amount(1_990, "USD").unwrap(), 1_990);
         assert_eq!(stripe_amount(1_990, "jpy").unwrap(), 1_990);
         assert_eq!(stripe_amount(1_234, "KWD").unwrap(), 1_234);
+        assert_eq!(stripe_amount(500, "UGX").unwrap(), 50_000);
+        assert_eq!(stripe_amount(500, "ISK").unwrap(), 50_000);
         assert!(stripe_amount(1_990, "ZZZ").is_err());
         assert!(stripe_amount(1_990, "CLF").is_err());
+        assert!(stripe_amount(i64::MAX, "UGX").is_err());
+    }
+
+    #[test]
+    fn stripe_wire_amounts_return_to_iso_minors() {
+        assert_eq!(stripe_minor_from_wire(1_990, "usd").unwrap(), 1_990);
+        assert_eq!(stripe_minor_from_wire(1_990, "JPY").unwrap(), 1_990);
+        assert_eq!(stripe_minor_from_wire(50_000, "ugx").unwrap(), 500);
+        assert_eq!(stripe_minor_from_wire(50_000, "ISK").unwrap(), 500);
+        assert!(stripe_minor_from_wire(50_001, "UGX").is_err());
+        assert!(stripe_minor_from_wire(50_001, "ISK").is_err());
+        assert!(stripe_minor_from_wire(500, "CLF").is_err());
     }
 
     #[tokio::test]

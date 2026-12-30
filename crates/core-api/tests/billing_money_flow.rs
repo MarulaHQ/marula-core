@@ -309,16 +309,17 @@ async fn free_standing_foreign_credit_requires_and_locks_an_explicit_rate() {
     let slug = format!("money-credit-fx-{}", Uuid::now_v7().simple());
     let owner = register_org(&app, &slug).await;
     let contract_id = seed_contract(&state, &slug, "USD").await;
-    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
-        .bind(&slug)
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
         .fetch_one(&state.pool)
         .await
         .expect("org");
-    let client_id: Uuid = sqlx::query_scalar("SELECT client_id FROM contracts WHERE id = $1")
-        .bind(contract_id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("contract client");
+    let client_id: Uuid = sqlx::query_scalar!(
+        r#"SELECT client_id FROM contracts WHERE id = $1"#,
+        contract_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("contract client");
 
     let issue = |body: Value| {
         let app = app.clone();
@@ -353,11 +354,13 @@ async fn free_standing_foreign_credit_requires_and_locks_an_explicit_rate() {
         .as_str()
         .unwrap_or_default()
         .contains("fx_rate"));
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM credit_notes WHERE org_id = $1")
-        .bind(org_id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("count");
+    let stored: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM credit_notes WHERE org_id = $1"#,
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("count");
     assert_eq!(stored, 0, "the refused credit wrote nothing");
 
     // 100 minor at 1.005 is 100.5 base -> half-even rounds to 100.
@@ -416,16 +419,16 @@ async fn free_standing_foreign_credit_requires_and_locks_an_explicit_rate() {
     let with_line_body = body_json(with_line).await;
     assert_eq!(with_line_body["base_total_minor"], json!(100));
     let line_id: Uuid = with_line_body["id"].as_str().unwrap().parse().unwrap();
-    let (line_base, line_rate): (Option<i64>, Option<String>) = sqlx::query_as(
-        "SELECT base_amount_minor, fx_rate_used::text FROM credit_note_lines \
-         WHERE credit_note_id = $1",
+    let line_row = sqlx::query!(
+        r#"SELECT base_amount_minor, fx_rate_used::text AS "fx_rate_used"
+           FROM credit_note_lines WHERE credit_note_id = $1"#,
+        line_id,
     )
-    .bind(line_id)
     .fetch_one(&state.pool)
     .await
     .expect("line row");
-    assert_eq!(line_base, Some(100));
-    assert_eq!(line_rate.as_deref(), Some("1.005000000000"));
+    assert_eq!(line_row.base_amount_minor, Some(100));
+    assert_eq!(line_row.fx_rate_used.as_deref(), Some("1.005000000000"));
 
     // Base-currency credits carry no snapshot and refuse supplied rate fields.
     let base_with_rate = issue(json!({
@@ -456,8 +459,7 @@ async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it
     let (state, app) = test_state().await;
     let slug = format!("money-credit-inherit-{}", Uuid::now_v7().simple());
     let owner = register_org(&app, &slug).await;
-    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
-        .bind(&slug)
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
         .fetch_one(&state.pool)
         .await
         .expect("org");
@@ -512,18 +514,21 @@ async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it
     assert_eq!(issued["base_total_minor"], json!(500));
     let credit_id: Uuid = issued["id"].as_str().unwrap().parse().unwrap();
 
-    let (line_base, line_rate, line_source): (Option<i64>, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT base_amount_minor, fx_rate_used::text, fx_source \
-             FROM credit_note_lines WHERE credit_note_id = $1",
-        )
-        .bind(credit_id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("credit line snapshot");
-    assert_eq!(line_base, Some(500), "line base came from the locked rate");
-    assert_eq!(line_rate.as_deref(), Some("0.500000000000"));
-    assert_eq!(line_source.as_deref(), Some("manual"));
+    let line_row = sqlx::query!(
+        r#"SELECT base_amount_minor, fx_rate_used::text AS "fx_rate_used", fx_source
+           FROM credit_note_lines WHERE credit_note_id = $1"#,
+        credit_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("credit line snapshot");
+    assert_eq!(
+        line_row.base_amount_minor,
+        Some(500),
+        "line base came from the locked rate"
+    );
+    assert_eq!(line_row.fx_rate_used.as_deref(), Some("0.500000000000"));
+    assert_eq!(line_row.fx_source.as_deref(), Some("manual"));
 
     // Applying the credit copies the credit's snapshot. The org has no rate
     // row at all, so a fresh lock would fail closed here.
@@ -540,26 +545,30 @@ async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it
     )
     .await;
     assert_eq!(applied.status(), 200, "apply reuses the locked snapshot");
-    let (base, rate, source, date): (Option<i64>, Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT base_amount_minor, fx_rate_used::text, fx_source, fx_rate_date::text \
-             FROM invoice_payments WHERE invoice_id = $1 AND provider = 'credit_note' \
-             ORDER BY received_at DESC LIMIT 1",
-        )
-        .bind(invoice_id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("credit payment receipt");
-    assert_eq!(base, Some(500));
-    assert_eq!(rate.as_deref(), Some("0.500000000000"));
-    assert_eq!(source.as_deref(), Some("manual"));
-    let invoice_date: String =
-        sqlx::query_scalar("SELECT fx_rate_date::text FROM invoices WHERE id = $1")
-            .bind(invoice_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("invoice rate date");
-    assert_eq!(date.as_deref(), Some(invoice_date.as_str()));
+    let payment_row = sqlx::query!(
+        r#"SELECT base_amount_minor, fx_rate_used::text AS "fx_rate_used", fx_source,
+                  fx_rate_date::text AS "fx_rate_date"
+           FROM invoice_payments WHERE invoice_id = $1 AND provider = 'credit_note'
+           ORDER BY received_at DESC LIMIT 1"#,
+        invoice_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("credit payment receipt");
+    assert_eq!(payment_row.base_amount_minor, Some(500));
+    assert_eq!(payment_row.fx_rate_used.as_deref(), Some("0.500000000000"));
+    assert_eq!(payment_row.fx_source.as_deref(), Some("manual"));
+    let invoice_date: String = sqlx::query_scalar!(
+        r#"SELECT fx_rate_date::text AS "fx_rate_date!" FROM invoices WHERE id = $1"#,
+        invoice_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("invoice rate date");
+    assert_eq!(
+        payment_row.fx_rate_date.as_deref(),
+        Some(invoice_date.as_str())
+    );
 }
 
 #[tokio::test]
@@ -567,8 +576,7 @@ async fn staff_payment_currency_must_match_the_invoice() {
     let (state, app) = test_state().await;
     let slug = format!("wh-staff-currency-{}", Uuid::now_v7().simple());
     let owner = register_org(&app, &slug).await;
-    let org_id: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
-        .bind(&slug)
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
         .fetch_one(&state.pool)
         .await
         .expect("org");
@@ -721,45 +729,41 @@ async fn seed_issued_foreign_invoice_for_org(
     let client_id = Uuid::now_v7();
     let contract_id = Uuid::now_v7();
     let invoice_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'Credit FX Client')")
-        .bind(client_id)
-        .bind(org_id)
-        .execute(&state.pool)
-        .await
-        .expect("client row");
-    sqlx::query(
-        "INSERT INTO contracts (id, org_id, client_id, number, name, contract_type, status, \
-         currency, hourly_rate_minor, effective_from) \
-         VALUES ($1, $2, $3, $4, 'Credit FX T&M', 'time_and_materials', 'active', 'EUR', 15000, \
-                 CURRENT_DATE)",
+    sqlx::query!(
+        r#"INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'Credit FX Client')"#,
+        client_id,
+        org_id,
     )
-    .bind(contract_id)
-    .bind(org_id)
-    .bind(client_id)
-    .bind(format!(
-        "C-CFX-{}",
-        &contract_id.simple().to_string()[24..32]
-    ))
+    .execute(&state.pool)
+    .await
+    .expect("client row");
+    sqlx::query!(
+        r#"INSERT INTO contracts (id, org_id, client_id, number, name, contract_type, status,
+                                  currency, hourly_rate_minor, effective_from)
+           VALUES ($1, $2, $3, $4, 'Credit FX T&M', 'time_and_materials', 'active', 'EUR', 15000,
+                   CURRENT_DATE)"#,
+        contract_id,
+        org_id,
+        client_id,
+        format!("C-CFX-{}", &contract_id.simple().to_string()[24..32]),
+    )
     .execute(&state.pool)
     .await
     .expect("contract row");
-    sqlx::query(
-        "INSERT INTO invoices (id, org_id, client_id, contract_id, number, status, currency, \
-         issued_at, due_on, total_minor, total_paid_minor, fx_rate_used, fx_rate_date, \
-         fx_source, base_total_minor) \
-         VALUES ($1, $2, $3, $4, $5, 'issued', 'EUR', CURRENT_DATE, CURRENT_DATE + 30, \
-                 $6, 0, 0.5, CURRENT_DATE - 1, 'manual', $7)",
+    sqlx::query!(
+        r#"INSERT INTO invoices (id, org_id, client_id, contract_id, number, status, currency,
+                                 issued_at, due_on, total_minor, total_paid_minor, fx_rate_used,
+                                 fx_rate_date, fx_source, base_total_minor)
+           VALUES ($1, $2, $3, $4, $5, 'issued', 'EUR', CURRENT_DATE, CURRENT_DATE + 30,
+                   $6, 0, 0.5, CURRENT_DATE - 1, 'manual', $7)"#,
+        invoice_id,
+        org_id,
+        client_id,
+        contract_id,
+        format!("INV-CFX-{}", &invoice_id.simple().to_string()[24..32]),
+        total_minor,
+        base_total_minor,
     )
-    .bind(invoice_id)
-    .bind(org_id)
-    .bind(client_id)
-    .bind(contract_id)
-    .bind(format!(
-        "INV-CFX-{}",
-        &invoice_id.simple().to_string()[24..32]
-    ))
-    .bind(total_minor)
-    .bind(base_total_minor)
     .execute(&state.pool)
     .await
     .expect("foreign invoice row");

@@ -832,7 +832,7 @@ fn compile_client_margin(limit: i64, win: Window) -> Result<CompiledReport, Repo
     let lim = b.ph(Bind::Int(limit));
 
     let sql = format!(
-        "SELECT c.id AS client_id,\n       c.name AS client_name,\n       COALESCE(SUM(m.revenue_minor), 0)::bigint AS revenue_minor,\n       COALESCE(SUM(m.cost_minor), 0)::bigint AS cost_minor,\n       COALESCE(SUM(m.costed_minutes), 0)::bigint AS costed_minutes,\n       COALESCE(SUM(m.uncosted_minutes), 0)::bigint AS uncosted_minutes,\n       COALESCE(SUM(m.unconverted_credit_minor), 0)::bigint AS unconverted_credit_minor,\n       CASE WHEN COALESCE(SUM(m.uncosted_minutes), 0) = 0\n            THEN (COALESCE(SUM(m.revenue_minor), 0) - COALESCE(SUM(m.cost_minor), 0))::bigint\n       END AS margin_minor\nFROM {clients}\nc\nLEFT JOIN {margin}\nm\n  ON m.client_id = c.id\n AND m.period_day >= {lo}\n AND m.period_day < {hi}\nGROUP BY c.id, c.name\nORDER BY margin_minor DESC NULLS LAST, c.id ASC\nLIMIT {lim}",
+        "SELECT c.id AS client_id,\n       c.name AS client_name,\n       COALESCE(SUM(m.revenue_minor), 0)::bigint AS revenue_minor,\n       COALESCE(SUM(m.cost_minor), 0)::bigint AS cost_minor,\n       COALESCE(SUM(m.costed_minutes), 0)::bigint AS costed_minutes,\n       COALESCE(SUM(m.uncosted_minutes), 0)::bigint AS uncosted_minutes,\n       COALESCE(SUM(m.unconverted_credit_minor), 0)::bigint AS unconverted_credit_minor,\n       COALESCE(SUM(m.unconverted_invoice_minor), 0)::bigint AS unconverted_invoice_minor,\n       CASE WHEN COALESCE(SUM(m.uncosted_minutes), 0) = 0\n              AND COALESCE(SUM(m.unconverted_credit_minor), 0) = 0\n              AND COALESCE(SUM(m.unconverted_invoice_minor), 0) = 0\n            THEN (COALESCE(SUM(m.revenue_minor), 0) - COALESCE(SUM(m.cost_minor), 0))::bigint\n       END AS margin_minor\nFROM {clients}\nc\nLEFT JOIN {margin}\nm\n  ON m.client_id = c.id\n AND m.period_day >= {lo}\n AND m.period_day < {hi}\nGROUP BY c.id, c.name\nORDER BY margin_minor DESC NULLS LAST, c.id ASC\nLIMIT {lim}",
         clients = crate::catalog::CLIENTS_VIEW,
         margin = ViewId::ClientMargin.qualified_name(),
     );
@@ -841,7 +841,7 @@ fn compile_client_margin(limit: i64, win: Window) -> Result<CompiledReport, Repo
     let slo = sb.ph(Bind::Date(win.start.date_naive()));
     let shi = sb.ph(Bind::Date(win.end.date_naive()));
     let summary_sql = format!(
-        "SELECT COUNT(DISTINCT m.client_id)::bigint AS clients_with_activity,\n       COALESCE(SUM(m.revenue_minor), 0)::bigint AS total_revenue_minor,\n       COALESCE(SUM(m.cost_minor), 0)::bigint AS total_cost_minor,\n       COALESCE(SUM(m.costed_minutes), 0)::bigint AS total_costed_minutes,\n       COALESCE(SUM(m.uncosted_minutes), 0)::bigint AS total_uncosted_minutes,\n       COALESCE(SUM(m.unconverted_credit_minor), 0)::bigint AS total_unconverted_credit_minor,\n       CASE WHEN COALESCE(SUM(m.uncosted_minutes), 0) = 0\n            THEN (COALESCE(SUM(m.revenue_minor), 0) - COALESCE(SUM(m.cost_minor), 0))::bigint\n       END AS total_margin_minor\nFROM {margin}\nm\nWHERE m.period_day >= {slo}\n  AND m.period_day < {shi}",
+        "SELECT COUNT(DISTINCT m.client_id)::bigint AS clients_with_activity,\n       COALESCE(SUM(m.revenue_minor), 0)::bigint AS total_revenue_minor,\n       COALESCE(SUM(m.cost_minor), 0)::bigint AS total_cost_minor,\n       COALESCE(SUM(m.costed_minutes), 0)::bigint AS total_costed_minutes,\n       COALESCE(SUM(m.uncosted_minutes), 0)::bigint AS total_uncosted_minutes,\n       COALESCE(SUM(m.unconverted_credit_minor), 0)::bigint AS total_unconverted_credit_minor,\n       COALESCE(SUM(m.unconverted_invoice_minor), 0)::bigint AS total_unconverted_invoice_minor,\n       CASE WHEN COALESCE(SUM(m.uncosted_minutes), 0) = 0\n              AND COALESCE(SUM(m.unconverted_credit_minor), 0) = 0\n              AND COALESCE(SUM(m.unconverted_invoice_minor), 0) = 0\n            THEN (COALESCE(SUM(m.revenue_minor), 0) - COALESCE(SUM(m.cost_minor), 0))::bigint\n       END AS total_margin_minor\nFROM {margin}\nm\nWHERE m.period_day >= {slo}\n  AND m.period_day < {shi}",
         margin = ViewId::ClientMargin.qualified_name(),
     );
 
@@ -858,6 +858,7 @@ fn compile_client_margin(limit: i64, win: Window) -> Result<CompiledReport, Repo
             col("costed_minutes", OutType::BigInt),
             col("uncosted_minutes", OutType::BigInt),
             col("unconverted_credit_minor", OutType::BigInt),
+            col("unconverted_invoice_minor", OutType::BigInt),
             col("margin_minor", OutType::BigInt),
         ],
         cursor_shape: CursorShape::None,

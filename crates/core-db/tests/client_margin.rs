@@ -28,6 +28,7 @@ struct MarginRow {
     costed_minutes: i64,
     uncosted_minutes: i64,
     unconverted_credit_minor: i64,
+    unconverted_invoice_minor: i64,
     margin_minor: Option<i64>,
 }
 
@@ -280,23 +281,23 @@ async fn add_credit_snapshot(
     rate: f64,
     base_total_minor: i64,
 ) {
-    sqlx::query(
-        "INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,
-                                   currency, total_minor, created_at,
-                                   fx_rate_used, fx_rate_date, fx_source, base_total_minor)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'test', $11)",
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,
+                                    currency, total_minor, created_at,
+                                    fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::float8::numeric, $10, 'test', $11)"#,
+        uid(org, CREDIT, n),
+        org,
+        format!("CN-{n}"),
+        client,
+        against,
+        currency,
+        total_minor,
+        at(created),
+        rate,
+        created,
+        base_total_minor,
     )
-    .bind(uid(org, CREDIT, n))
-    .bind(org)
-    .bind(format!("CN-{n}"))
-    .bind(client)
-    .bind(against)
-    .bind(currency)
-    .bind(total_minor)
-    .bind(at(created))
-    .bind(rate)
-    .bind(created)
-    .bind(base_total_minor)
     .execute(admin)
     .await
     .expect("seed credit note with snapshot");
@@ -361,6 +362,9 @@ async fn run_margin(
             unconverted_credit_minor: r
                 .try_get("unconverted_credit_minor")
                 .expect("unconverted_credit_minor"),
+            unconverted_invoice_minor: r
+                .try_get("unconverted_invoice_minor")
+                .expect("unconverted_invoice_minor"),
             margin_minor: r.try_get("margin_minor").expect("margin_minor"),
         })
         .collect()
@@ -556,7 +560,10 @@ async fn credit_notes_reduce_revenue_and_unconvertible_ones_are_reported() {
     let r = row_for(&rows, client);
     assert_eq!(r.revenue_minor, 7_000, "10,000 invoiced - 3,000 credited");
     assert_eq!(r.unconverted_credit_minor, 2_000);
-    assert_eq!(r.margin_minor, Some(7_000));
+    assert_eq!(
+        r.margin_minor, None,
+        "an unconverted credit makes the client margin unknown"
+    );
 }
 
 /// Cross-currency revenue is read in base currency: a document issued in a
@@ -650,17 +657,42 @@ async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_expli
         "110.00 invoice - 90.00 credit at the credit's own snapshot; the unsnapshotted invoice is 0"
     );
     assert_eq!(r.unconverted_credit_minor, 2_000);
+    assert_eq!(
+        r.unconverted_invoice_minor, 5_000,
+        "the report row exposes the unconverted invoice bucket"
+    );
+    assert_eq!(
+        r.margin_minor, None,
+        "unconverted revenue in either bucket makes margin unknown"
+    );
 
-    let unconverted_invoice: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint \
-         FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2",
+    let unconverted = sqlx::query!(
+        r#"SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint
+                  AS "unconverted_invoice!",
+                  max(unconverted_currency) AS unconverted_currency
+           FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2"#,
+        org,
+        client,
     )
-    .bind(org)
-    .bind(client)
     .fetch_one(&mut *tx)
     .await
     .expect("unconverted invoice");
-    assert_eq!(unconverted_invoice, 5_000);
+    assert_eq!(unconverted.unconverted_invoice, 5_000);
+    assert_eq!(unconverted.unconverted_currency.as_deref(), Some("EUR"));
+
+    let summary = run_summary(&mut tx, day(1), day(30)).await;
+    let total_unconverted_invoice: i64 = summary
+        .try_get("total_unconverted_invoice_minor")
+        .expect("summary unconverted invoice");
+    let total_unconverted_credit: i64 = summary
+        .try_get("total_unconverted_credit_minor")
+        .expect("summary unconverted credit");
+    let total_margin: Option<i64> = summary
+        .try_get("total_margin_minor")
+        .expect("summary margin");
+    assert_eq!(total_unconverted_invoice, 5_000);
+    assert_eq!(total_unconverted_credit, 2_000);
+    assert_eq!(total_margin, None);
 }
 
 // --- cost fallbacks -----------------------------------------------------------

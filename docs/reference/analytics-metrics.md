@@ -4,7 +4,7 @@
 > **Audience:** report authors, BI users and engineers reading the analytics marts
 
 This page defines the shared metrics once. The marts implement them as
-versioned `ops.v1_*` views; the in-app reports and the dataset manifest
+versioned `ops.v1_*` views. The in-app reports and the dataset manifest
 reference these names rather than re-deriving the rules.
 
 ## Currency and rounding
@@ -45,13 +45,13 @@ reference these names rather than re-deriving the rules.
 
 | Metric | Definition |
 |---|---|
-| `expected_minutes` | Available working minutes for one user's local day: the union of availability windows effective on that weekday minus time-off exclusions. Overlapping windows merge; exclusions subtract. |
+| `expected_minutes` | Available working minutes for one user's local day: the union of availability windows effective on that weekday minus time-off exclusions. Overlapping windows merge, and exclusions subtract. |
 | `availability_status` | `available` (calendar exists and timezone is valid), `no_calendar` (no availability windows), or `timezone_missing` (blank/invalid timezone). The latter two carry `expected_minutes = 0` and are never treated as fully available. |
 | `logged_minutes` | Sum of minutes on time entries starting in the bucket, billable or not, approved or not. Approval filtering is not applied: work costs and effort are facts when logged. |
 | `billable_minutes` | Logged minutes whose entry has `billable = true`. |
 | `non_billable_minutes` | Logged minutes whose entry has `billable = false`. |
-| `service_type` | The organization's time-category slug when `time_entries.work_type` matches a category; otherwise the raw legacy work type; blank/null becomes the named `uncategorized` bucket. |
-| `team_membership` | Current scheduling-group membership from `scheduling_groups` / `scheduling_group_members`. A person in two groups appears once per group; aggregation across groups can double count. |
+| `service_type` | The organization's time-category slug when `time_entries.work_type` matches a category. Otherwise the raw legacy work type is used. Blank or null becomes the named `uncategorized` bucket. |
+| `team_membership` | Current scheduling-group membership from `scheduling_groups` / `scheduling_group_members`. A person in two groups appears once per group, so aggregation across groups can double count. |
 
 Utilisation percent is `100.0 * billable_minutes / expected_minutes` for rows
 with `availability_status = 'available'` and positive expected minutes (the
@@ -67,14 +67,13 @@ explainable.
   negative, dated by the UTC date of `created_at`, and included only when
   `status = 'issued'`.
 - Base amount: a base-currency document uses its document total. A foreign
-  invoice uses its locked `base_total_minor` snapshot (or `fx_rate_used` when
-  present). A credit note converts through the issuing invoice's locked
-  snapshot only when the invoice and credit currencies match; otherwise it is
-  `unconverted`.
+  invoice or credit note uses its own locked `base_total_minor` snapshot (or
+  `fx_rate_used` when present). A foreign credit note without its own snapshot
+  is `unconverted`. It never borrows the issuing invoice's rate.
 - Revenue facts also carry a `service_type` bucket for grouping: invoice-line
   `kind` when the invoice has one distinct line kind, `mixed` when it has
   several, `unclassified` when it has none, and `credit` for credit notes.
-- Payments are separate positive money events in `v1_invoice_payment_facts`;
+- Payments are separate positive money events in `v1_invoice_payment_facts`.
   they are not revenue and do not replace the invoice/credit revenue rule.
 
 ## Cost and margin
@@ -87,13 +86,13 @@ explainable.
   reported explicitly (`uncosted_minutes`, `cost_status = 'uncosted'`, NULL
   cost) and never priced at zero.
 - **Expenses** are ticket expenses dated by `incurred_at` UTC date. **Cost
-  lines** are ticket cost lines dated by `created_at` UTC date; their original
+  lines** are ticket cost lines dated by `created_at` UTC date. Their original
   amount is quantity × unit cost rounded half-even to integer minor units.
-  Both convert through their locked FX snapshot; a foreign row without one is
+  Both convert through their locked FX snapshot. A foreign row without one is
   `unconverted`.
 - **Cost** is costed labour + expenses + cost lines in base currency. A cost
   fact carries `contract_id` when its time entry or cost line is linked to an
-  invoice; otherwise it stays unattributed (NULL) and groups in the non-contract
+  invoice; otherwise it stays unattributed (NULL). It groups in the non-contract
   bucket. Inventory/cost layers that cannot be attributed to a
   client/contract/time entry are out of scope for this mart and documented as
   excluded rather than allocated.
@@ -106,13 +105,15 @@ explainable.
   and cost and show unknown when either summed count is positive:
   `CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END`.
   Do not sum `margin_base_minor` across rows that may carry unknowns, because
-  SQL `sum` skips NULLs; the report builder rejects `sum`/`avg` on
+  SQL `sum` skips NULLs, and the report builder rejects `sum`/`avg` on
   `margin_base_minor` and `margin_minor` as non-additive. The existing
   `v1_client_margin` view keeps its earlier contract: missing cost makes its
-  margin NULL and `unconverted_credit_minor` reports unconvertible credits;
-  an aggregated client margin is unknown when summed `uncosted_minutes` or
-  `unconverted_credit_minor` is non-zero.
-- Revenue is shown **net of credits** and without tax computation; this mart
+  margin NULL. `unconverted_credit_minor` and `unconverted_invoice_minor`
+  report unconvertible credit and invoice amounts, with
+  `unconverted_currency` naming the currency on that row. An aggregated client
+  margin is unknown when summed `uncosted_minutes`, `unconverted_credit_minor`
+  or `unconverted_invoice_minor` is non-zero.
+- Revenue is shown **net of credits** and without tax computation, and this mart
   makes no tax or revenue-recognition judgement.
 
 ## Recurring revenue (MRR)
@@ -121,19 +122,19 @@ The #527 facts remain the single definition:
 
 - Recurring, retainer and per-unit contract types count. Time-and-materials,
   fixed-fee and per-incident contracts are not MRR.
-- `active` status is included; `draft`, `ended` and `cancelled` are excluded
+- `active` status is included, while `draft`, `ended` and `cancelled` are excluded
   as facts that explain history.
 - Monthly normalisation is half-even integer math:
   `period_amount_minor × periods_per_year / 12` (52 weekly, 12 monthly, 4
   quarterly, 2 semiannual, 1 annual).
-- Original MRR is `mrr_amount_minor`; base MRR is `base_mrr_amount_minor`
+- Original MRR is `mrr_amount_minor`. Base MRR is `base_mrr_amount_minor`
   through the version's locked FX snapshot or NULL when unconverted.
 - Versions are append-only. Opening backfill versions are baselines with
-  `is_opening = true` and NULL deltas; movement deltas compare against the
+  `is_opening = true` and NULL deltas. Movement deltas compare against the
   previous version on the same contract. Base deltas are NULL when either side
   is unconverted or the org base currency changed.
 - History starts at `coverage_starts_on` in
-  `ops.v1_contract_revenue_coverage`; pre-cutover months are never fabricated.
+  `ops.v1_contract_revenue_coverage`. Pre-cutover months are never fabricated.
 - MRR as of a date selects the latest version per contract on or before that
   date, then applies the contract term (`contract_effective_from <= date` and
   `contract_effective_until IS NULL OR contract_effective_until >= date`)
@@ -142,7 +143,7 @@ The #527 facts remain the single definition:
   rows, because superseded versions remain in the append-only history.
   Version snapshot amounts (`mrr_amount_minor`, `base_mrr_amount_minor`, and
   the other per-version amount columns) are non-additive in the catalog, so
-  the report builder rejects `sum`/`avg` on them; only movement delta columns
+  the report builder rejects `sum`/`avg` on them, and only movement delta columns
   (`delta_mrr_amount_minor`, `delta_base_mrr_amount_minor`) stay additive.
   Movement deltas sum across the selected period's rows.
 
@@ -150,7 +151,7 @@ The #527 facts remain the single definition:
 
 - A client has an explicit `active` or `churned` lifecycle state from the
   latest append-only lifecycle event. Churn is a person's recorded event with
-  an effective date and reason; ending a contract or invoice silence does not
+  an effective date and reason. Ending a contract or invoice silence does not
   churn a client.
 - A client's **cohort month** is the calendar month of its recorded lifecycle
   start date. Backfilled clients use the UTC date of `created_at`. There is no
@@ -158,7 +159,7 @@ The #527 facts remain the single definition:
 - `v1_client_cohort_facts` emits one row per client per month from the cohort
   month through the current month (or the month of the latest lifecycle event
   when that is later).
-  `state_at_month_end` is the latest event effective by month end;
+  `state_at_month_end` is the latest event effective by month end.
   `churned_in_month` and `reactivated_in_month` preserve the event months so
   reactivation does not erase the historical churn.
 - Cohorts include clients with no recurring contract: they count in logo
@@ -180,7 +181,7 @@ report access adds:
   The `ops.v1_client_margin` view is not authorable, so the dataset gate does
   not apply to that route.
 - Client lifecycle/cohort marts require `clients:view`.
-- Utilisation/team marts self-scope non-managers on `user_id`; grouping by a
+- Utilisation/team marts self-scope non-managers on `user_id`. Grouping by a
   team bridge still applies the caller's row scope.
 - Scheduled delivery applies the same dataset gate to every recipient:
   creating or updating a schedule rejects a recipient who lacks the view's
@@ -190,10 +191,10 @@ report access adds:
 
 ## Run windows
 
-Report runs default to a trailing window on the view's time anchor, but
-current-state snapshots — `ops.v1_team_membership` (`added_at`),
+Report runs default to a trailing window on the view's time anchor.
+Current-state snapshots (`ops.v1_team_membership` (`added_at`),
 `ops.v1_client_lifecycle` (`started_on`) and
-`ops.v1_contract_revenue_coverage` (`coverage_starts_on`) — are not narrowed
+`ops.v1_contract_revenue_coverage` (`coverage_starts_on`)) are not narrowed
 by that implicit window: their anchor is a record date, not a period. Filter
 explicitly on the anchor if a date subset is wanted.
 
