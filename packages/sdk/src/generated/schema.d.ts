@@ -19743,6 +19743,8 @@ export interface components {
          *     what the builder UI keys operand typing on.
          */
         CatalogColumn: {
+            /** @description Whether `sum`/`avg` is valid on the column (false for row-grain margins). */
+            additive: boolean;
             name: string;
             value_type: string;
         };
@@ -23644,6 +23646,8 @@ export interface components {
             view: components["schemas"]["ViewId"];
         };
         DatasetColumn: {
+            /** @description Whether `sum`/`avg` is valid on the column (false for row-grain margins). */
+            additive: boolean;
             description: string;
             filterable: boolean;
             name: string;

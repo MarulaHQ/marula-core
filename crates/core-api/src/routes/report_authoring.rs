@@ -291,6 +291,7 @@ pub fn run_view_columns_tool(args: &Value) -> String {
         core_reports::lookup_column(view, name).map(|def| CatalogColumn {
             name: def.name.to_string(),
             value_type: value_type_slug(def.value_type).to_string(),
+            additive: def.additive,
         })
     };
     let columns: Vec<CatalogColumn> = view
@@ -299,6 +300,7 @@ pub fn run_view_columns_tool(args: &Value) -> String {
         .map(|c| CatalogColumn {
             name: c.name.to_string(),
             value_type: value_type_slug(c.value_type).to_string(),
+            additive: c.additive,
         })
         .collect();
     let filterable: Vec<CatalogColumn> = view

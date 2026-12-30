@@ -842,6 +842,8 @@ fn validate_description(raw: Option<&str>) -> ApiResult<()> {
 pub struct CatalogColumn {
     pub name: String,
     pub value_type: String,
+    /// Whether `sum`/`avg` is valid on the column (false for row-grain margins).
+    pub additive: bool,
 }
 
 /// The field catalog of ONE versioned view: every projected column plus the
@@ -963,6 +965,7 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
             .map(|c| CatalogColumn {
                 name: c.name.to_string(),
                 value_type: value_type_slug(c.value_type).to_string(),
+                additive: c.additive,
             })
             .collect();
         let filterable = view
@@ -975,12 +978,22 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
                     .map(|c| CatalogColumn {
                         name: c.name.to_string(),
                         value_type: value_type_slug(c.value_type).to_string(),
+                        additive: c.additive,
                     })
             })
             .collect();
-        let time_anchor = dataset.time_anchor.as_ref().map(|a| CatalogColumn {
-            name: a.column.clone(),
-            value_type: a.value_type.clone(),
+        let time_anchor = dataset.time_anchor.as_ref().map(|a| {
+            let additive = view
+                .columns()
+                .iter()
+                .find(|c| c.name == a.column)
+                .map(|c| c.additive)
+                .unwrap_or(true);
+            CatalogColumn {
+                name: a.column.clone(),
+                value_type: a.value_type.clone(),
+                additive,
+            }
         });
         views.push(CatalogView {
             view,

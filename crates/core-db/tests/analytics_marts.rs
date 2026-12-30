@@ -1,6 +1,12 @@
 //! Curated analytics marts (#423, migration 0281) — reconciliation, RLS,
 //! DST/local-day capacity, currency states, cohort lifecycle and catalog
 //! column alignment.
+//!
+//! Fixture setup and assertions stay on runtime `sqlx::query*` on purpose:
+//! these are test-only statements over migration-owned views and both the
+//! admin and RLS app pools, matching the other core-db integration suites.
+//! Moving them into checked macros would add no production coverage and only
+//! copy the fixture SQL into the `.sqlx` offline cache.
 
 mod common;
 
@@ -1070,6 +1076,204 @@ async fn client_cohorts_follow_lifecycle_events_and_revenue_coverage() {
             .await
             .expect("foreign cohort");
     assert_eq!(foreign, 0);
+}
+
+#[tokio::test]
+async fn utilisation_capacity_handles_extreme_timezone_offset_windows() {
+    let db = test_db().await;
+    let org = seed_org(&db.admin, 423_600).await;
+    let kiritimati_user = fixed_uuid(423_610);
+    let pago_user = fixed_uuid(423_611);
+    seed_user(
+        &db.admin,
+        org,
+        kiritimati_user,
+        "kiritimati@analytics.test",
+        "Pacific/Kiritimati",
+        None,
+    )
+    .await;
+    seed_user(
+        &db.admin,
+        org,
+        pago_user,
+        "pago@analytics.test",
+        "Pacific/Pago_Pago",
+        None,
+    )
+    .await;
+    for (id, user_id, weekday, start, end, tz) in [
+        // Monday 23:00-23:30 Pago Pago (UTC-11) is Wednesday 00:00-00:30
+        // in Kiritimati (UTC+14): the window date is two days behind the day.
+        (
+            fixed_uuid(423_620),
+            kiritimati_user,
+            0,
+            "23:00",
+            "23:30",
+            "Pacific/Pago_Pago",
+        ),
+        // Friday 00:00-00:30 Kiritimati (UTC+14) is Wednesday 23:00-23:30
+        // in Pago Pago (UTC-11): the window date is two days ahead of the day.
+        (
+            fixed_uuid(423_621),
+            pago_user,
+            4,
+            "00:00",
+            "00:30",
+            "Pacific/Kiritimati",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO availability_windows \
+               (id, org_id, user_id, weekday, start_local, end_local, timezone, \
+                effective_from, effective_until) \
+             VALUES ($1, $2, $3, $4, $5::time, $6::time, $7, $8, $9)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(user_id)
+        .bind(weekday)
+        .bind(start)
+        .bind(end)
+        .bind(tz)
+        .bind(d(2026, 7, 1))
+        .bind(d(2026, 7, 31))
+        .execute(&db.admin)
+        .await
+        .expect("seed extreme timezone window");
+    }
+
+    let mut tx = org_tx(&db.app, org).await;
+    for (user_id, label) in [
+        (kiritimati_user, "window date two days behind"),
+        (pago_user, "window date two days ahead"),
+    ] {
+        let expected: i32 = sqlx::query_scalar(
+            "SELECT expected_minutes FROM ops.v1_utilisation_capacity_daily \
+             WHERE org_id = $1 AND user_id = $2 AND day = $3",
+        )
+        .bind(org)
+        .bind(user_id)
+        .bind(d(2026, 7, 8))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or_else(|e| panic!("capacity row ({label}): {e}"));
+        assert_eq!(expected, 30, "{label} still contributes to the user day");
+    }
+}
+
+#[tokio::test]
+async fn project_time_attributes_to_the_project_client_in_new_marts() {
+    let db = test_db().await;
+    let org = seed_org(&db.admin, 423_700).await;
+    let user = fixed_uuid(423_710);
+    seed_user(
+        &db.admin,
+        org,
+        user,
+        "project@analytics.test",
+        "UTC",
+        Some(6_000),
+    )
+    .await;
+    let client = fixed_uuid(423_720);
+    seed_client(&db.admin, org, client, "Project Client").await;
+    let project = fixed_uuid(423_730);
+    let phase = fixed_uuid(423_731);
+    sqlx::query(
+        "INSERT INTO projects (id, org_id, client_id, name) VALUES ($1, $2, $3, 'Client project')",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(client)
+    .execute(&db.admin)
+    .await
+    .expect("seed project");
+    sqlx::query(
+        "INSERT INTO project_phases (id, org_id, project_id, name) VALUES ($1, $2, $3, 'Delivery')",
+    )
+    .bind(phase)
+    .bind(org)
+    .bind(project)
+    .execute(&db.admin)
+    .await
+    .expect("seed phase");
+    let entry = fixed_uuid(423_740);
+    let started = chrono::DateTime::parse_from_rfc3339("2026-04-02T09:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    sqlx::query(
+        "INSERT INTO time_entries \
+           (id, org_id, ticket_id, phase_id, user_id, started_at, ended_at, minutes, billable) \
+         VALUES ($1, $2, NULL, $3, $4, $5, $6, 60, true)",
+    )
+    .bind(entry)
+    .bind(org)
+    .bind(phase)
+    .bind(user)
+    .bind(started)
+    .bind(started + Duration::minutes(60))
+    .execute(&db.admin)
+    .await
+    .expect("seed project time entry");
+
+    let mut tx = org_tx(&db.app, org).await;
+    let activity = sqlx::query(
+        "SELECT client_id, client_name, logged_minutes FROM ops.v1_utilisation_activity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day = $3",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(d(2026, 4, 2))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("activity row");
+    assert_eq!(activity.get::<Option<Uuid>, _>("client_id"), Some(client));
+    assert_eq!(
+        activity.get::<Option<String>, _>("client_name").as_deref(),
+        Some("Project Client")
+    );
+    assert_eq!(activity.get::<i64, _>("logged_minutes"), 60);
+
+    let labour = sqlx::query(
+        "SELECT client_id, client_name, base_amount_minor, costed_minutes \
+         FROM ops.v1_profitability_cost_facts \
+         WHERE org_id = $1 AND fact_kind = 'labour' AND fact_id = $2",
+    )
+    .bind(org)
+    .bind(entry)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("labour cost fact");
+    assert_eq!(labour.get::<Option<Uuid>, _>("client_id"), Some(client));
+    assert_eq!(
+        labour.get::<Option<String>, _>("client_name").as_deref(),
+        Some("Project Client")
+    );
+    assert_eq!(
+        labour.get::<Option<i64>, _>("base_amount_minor"),
+        Some(6_000)
+    );
+    assert_eq!(labour.get::<i32, _>("costed_minutes"), 60);
+
+    let daily = sqlx::query(
+        "SELECT client_id, client_name, cost_base_minor \
+         FROM ops.v1_profitability_daily \
+         WHERE org_id = $1 AND day = $2 AND client_id = $3 AND service_type = 'uncategorized'",
+    )
+    .bind(org)
+    .bind(d(2026, 4, 2))
+    .bind(client)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("daily project cost row");
+    assert_eq!(daily.get::<Option<Uuid>, _>("client_id"), Some(client));
+    assert_eq!(
+        daily.get::<Option<String>, _>("client_name").as_deref(),
+        Some("Project Client")
+    );
+    assert_eq!(daily.get::<i64, _>("cost_base_minor"), 6_000);
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ One row per organization, user and **user-local calendar day**. `expected_minute
 
 `org_id, day, user_id` (one row per user per local day).
 
-Time anchor: `day` (date); days run from the earliest user/availability/time-entry boundary through the later of today and the latest known boundary, capped at 366 days ahead of the current UTC date.
+Time anchor: `day` (date); days run from the earliest user/availability/time-entry boundary through the later of today and the latest known boundary, capped at 366 days ahead of the current local date. Today and future availability boundaries extend the spine only for active users; an inactive user stops at their latest recorded user/time-entry boundary, so absent later rows are intentional.
 
 ## Columns (in contract order)
 
@@ -19,7 +19,7 @@ Time anchor: `day` (date); days run from the earliest user/availability/time-ent
 | 2 | `day` | date | User-local calendar day. |
 | 3 | `user_id` | uuid | User identifier. |
 | 4 | `user_display_name` | text | Denormalized display name. |
-| 5 | `user_timezone` | text | User IANA timezone, or NULL when blank/invalid. |
+| 5 | `user_timezone` | text | Trimmed stored timezone, or NULL only when blank; consult `timezone_valid` before using it as a timezone (a nonblank invalid value remains here). |
 | 6 | `availability_status` | text | `available`, `no_calendar` or `timezone_missing`. |
 | 7 | `has_calendar` | boolean | True when availability windows exist for the user. |
 | 8 | `timezone_valid` | boolean | True when `user_timezone` resolves to an IANA zone. |
@@ -28,7 +28,7 @@ Time anchor: `day` (date); days run from the earliest user/availability/time-ent
 ## Semantics
 
 - A user with no calendar is `no_calendar`, not implicitly available.
-- A blank/invalid timezone is `timezone_missing`, not UTC-assumed availability for this flag (activity buckets still fall back to UTC so logged time is never dropped).
+- A blank/invalid timezone is `timezone_missing`, not UTC-assumed availability for this flag (activity buckets still fall back to UTC so logged time is never dropped). `user_timezone IS NOT NULL` does not establish validity: only blank values become NULL, while a nonblank invalid value is kept and `timezone_valid` is false.
 - Overlapping availability windows merge before exclusions subtract; exclusions may stack.
 - Calendar and exclusion timestamps are absolute UTC; local day boundaries use the user timezone.
 

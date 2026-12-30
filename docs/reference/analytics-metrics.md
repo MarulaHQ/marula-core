@@ -135,9 +135,12 @@ The #527 facts remain the single definition:
 - History starts at `coverage_starts_on` in
   `ops.v1_contract_revenue_coverage`; pre-cutover months are never fabricated.
 - MRR as of a date selects the latest version per contract on or before that
-  date before summing; never sum all version rows, because superseded versions
-  remain in the append-only history. Movement deltas sum across the selected
-  period's rows.
+  date, then applies the contract term (`contract_effective_from <= date` and
+  `contract_effective_until IS NULL OR contract_effective_until >= date`)
+  before summing. Keep the term check outside the latest-version selection so
+  an older version cannot replace a superseded term. Never sum all version
+  rows, because superseded versions remain in the append-only history.
+  Movement deltas sum across the selected period's rows.
 
 ## Client lifecycle and cohorts
 
@@ -166,8 +169,12 @@ report access adds:
 
 - `reporting:view` on every report route.
 - Financial marts (`profitability_*`, `invoice_payment_facts`,
-  `contract_revenue_*`, `client_margin` on its prebuilt route) require
-  `invoicing:view` and `financial:read`.
+  `contract_revenue_*`) require `invoicing:view` and `financial:read` through
+  the dataset gate that covers both the stored-definition and dashboard paths.
+- The prebuilt `client_margin` report route is the historical exception: it
+  requires `reporting:view` and `invoicing:view`, but not `financial:read`.
+  The `ops.v1_client_margin` view is not authorable, so the dataset gate does
+  not apply to that route.
 - Client lifecycle/cohort marts require `clients:view`.
 - Utilisation/team marts self-scope non-managers on `user_id`; grouping by a
   team bridge still applies the caller's row scope.

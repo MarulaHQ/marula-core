@@ -29,16 +29,18 @@ this page is the site summary.
   NULL margin, and a coarser margin is computed from summed revenue and cost
   with the summed unknown counters (never a plain sum of row margins).
 - **Recurring revenue** uses the #527 effective-dated versions and movements,
-  monthly-normalised with half-even math; history starts at the coverage
-  date.
+  monthly-normalised with half-even math; an as-of MRR picks the latest
+  version per contract and then applies the contract term. History starts at
+  the coverage date.
 - **Cohorts** use explicit client lifecycle start/churn events; reactivation
   adds a new active period without erasing the historical churn.
-- **Windows:** MRR as of a date selects the latest version per contract before
-  summing; current-state snapshots (team membership, client lifecycle, revenue
-  coverage) are not narrowed by an implicit report window.
+- **Windows:** current-state snapshots (team membership, client lifecycle,
+  revenue coverage) are not narrowed by an implicit report window.
 
 Access is RLS-scoped by organization. In-app financial marts additionally
-require `reporting:view`, `invoicing:view` and `financial:read`; client
-lifecycle/cohort marts require `reporting:view` and `clients:view`. The
-machine-readable manifest at `GET /api/report-catalog/datasets` exposes the
-views, columns, measures, grain, coverage and metric definitions.
+require `reporting:view`, `invoicing:view` and `financial:read`; the prebuilt
+`client_margin` route is the legacy exception that requires only
+`reporting:view` and `invoicing:view`. Client lifecycle/cohort marts require
+`reporting:view` and `clients:view`. The machine-readable manifest at
+`GET /api/report-catalog/datasets` exposes the views, columns, measures,
+grain, coverage and metric definitions.

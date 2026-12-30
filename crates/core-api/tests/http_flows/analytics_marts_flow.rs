@@ -456,3 +456,110 @@ async fn authoring_verifier_refuses_financial_candidate_before_running_it() {
     );
     assert_eq!(body["draft"]["spec"]["view"], json!("tickets"));
 }
+
+#[tokio::test]
+async fn dashboard_definition_widget_omits_financial_definition_without_gate() {
+    let (state, app) = test_state().await;
+    let slug = format!("marts-dash-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Marts Dashboard", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let org_id = me_org_id(&app, &owner).await;
+
+    let created = send(
+        &app,
+        Method::POST,
+        "/api/v1/report-definitions",
+        Some(&owner),
+        Some(json!({
+            "name": "Financial by client",
+            "spec": financial_spec(),
+            "scope": "org",
+            "idempotency_key": Uuid::now_v7().to_string()
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status(),
+        200,
+        "owner saves the financial definition"
+    );
+    let def_id = body_json(created).await["id"]
+        .as_str()
+        .expect("definition id")
+        .to_string();
+
+    let viewer_role = json!([
+        {"matrix": {"module": "reporting", "action": "view"}}
+    ]);
+    let (_, viewer) = token_for_role(
+        &state,
+        &app,
+        org_id,
+        &format!("viewer-{}@marts.test", Uuid::now_v7().simple()),
+        "Dashboard Viewer",
+        Some(viewer_role),
+    )
+    .await;
+
+    let widget_id = format!("definition:{def_id}");
+    let arrangement = json!({
+        "version": 2,
+        "widgets": [
+            {"id": widget_id, "size": {"span": "full", "height": "tall"}}
+        ]
+    });
+    for token in [&viewer, &owner] {
+        let put = send(
+            &app,
+            Method::PUT,
+            "/api/settings/user",
+            Some(token),
+            Some(json!({
+                "key": "dashboards.widgets",
+                "value": arrangement.to_string()
+            })),
+        )
+        .await;
+        assert_eq!(put.status(), 200, "arrangement write");
+    }
+
+    let viewer_snapshot = send(
+        &app,
+        Method::GET,
+        "/api/dashboards/me/snapshot",
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(viewer_snapshot.status(), 200);
+    let viewer_body = body_json(viewer_snapshot).await;
+    assert!(
+        viewer_body["widgets"].get(&widget_id).is_none(),
+        "viewer without financial gates must not receive the widget: {viewer_body}"
+    );
+    assert!(
+        !viewer_body["order"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == widget_id.as_str()),
+        "forbidden widget is not ordered: {viewer_body}"
+    );
+
+    let owner_snapshot = send(
+        &app,
+        Method::GET,
+        "/api/dashboards/me/snapshot",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(owner_snapshot.status(), 200);
+    let owner_body = body_json(owner_snapshot).await;
+    assert!(
+        owner_body["widgets"][&widget_id]["rows"].is_array(),
+        "owner with the gate still sees the widget: {owner_body}"
+    );
+}

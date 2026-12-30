@@ -26,7 +26,7 @@ Time anchor: `month` (first day of the calendar month).
 | 9 | `state_at_month_end` | text | Latest lifecycle state effective by month end. |
 | 10 | `is_new_in_month` | boolean | True when month equals cohort_month. |
 | 11 | `churned_in_month` | boolean | A churn event is effective in this month. |
-| 12 | `reactivated_in_month` | boolean | A subsequent active event (event_seq > 1) is effective in this month. |
+| 12 | `reactivated_in_month` | boolean | An active event is effective in this month and an earlier event exists for the same organization and client ordered by `(effective_on, created_at, id)`. |
 | 13 | `is_active_in_month` | boolean | State at month end is active. |
 | 14 | `revenue_coverage_starts_on` | date | Org recurring-revenue coverage start, for partial-period warnings. |
 

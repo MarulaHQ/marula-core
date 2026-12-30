@@ -140,7 +140,7 @@ net AS (
            ) AS spans
     FROM availability_windows aw
     JOIN pg_timezone_names awtz ON awtz.name = aw.timezone
-    CROSS JOIN LATERAL (VALUES (b.day - 1), (b.day), (b.day + 1)) AS wd(window_day)
+    CROSS JOIN LATERAL (VALUES (b.day - 2), (b.day - 1), (b.day), (b.day + 1), (b.day + 2)) AS wd(window_day)
     CROSS JOIN LATERAL (
       SELECT GREATEST(
                b.day_start,
@@ -207,7 +207,7 @@ SELECT te.org_id,
        te.user_id,
        te.user_display_name,
        COALESCE(tz.name, 'UTC') AS user_timezone,
-       te.client_id,
+       COALESCE(te.client_id, p.client_id) AS client_id,
        te.client_name,
        te.work_type,
        COALESCE(tc.slug, NULLIF(btrim(te.work_type), ''), 'uncategorized') AS service_type,
@@ -217,6 +217,10 @@ SELECT te.org_id,
        COALESCE(SUM(te.minutes) FILTER (WHERE NOT te.billable), 0)::bigint AS non_billable_minutes,
        COUNT(*)::bigint AS entry_count
 FROM ops.v1_time_entries te
+LEFT JOIN project_phases pp
+  ON pp.id = te.phase_id AND pp.org_id = te.org_id
+LEFT JOIN projects p
+  ON p.id = pp.project_id AND p.org_id = te.org_id
 JOIN users u ON u.id = te.user_id
 LEFT JOIN pg_timezone_names tz ON tz.name = u.timezone
 LEFT JOIN time_categories tc
@@ -226,7 +230,7 @@ GROUP BY te.org_id,
          te.user_id,
          te.user_display_name,
          COALESCE(tz.name, 'UTC'),
-         te.client_id,
+         COALESCE(te.client_id, p.client_id),
          te.client_name,
          te.work_type,
          tc.slug,
@@ -350,7 +354,7 @@ SELECT te.org_id,
        te.id AS fact_id,
        'labour'::text AS fact_kind,
        te.day_utc AS occurred_on,
-       te.client_id,
+       COALESCE(te.client_id, p.client_id) AS client_id,
        te.client_name,
        inv.contract_id,
        te.user_id,
@@ -374,6 +378,10 @@ SELECT te.org_id,
        CASE WHEN r.rate_minor IS NOT NULL THEN te.minutes ELSE 0 END::integer AS costed_minutes,
        CASE WHEN r.rate_minor IS NULL THEN te.minutes ELSE 0 END::integer AS uncosted_minutes
 FROM ops.v1_time_entries te
+LEFT JOIN project_phases pp
+  ON pp.id = te.phase_id AND pp.org_id = te.org_id
+LEFT JOIN projects p
+  ON p.id = pp.project_id AND p.org_id = te.org_id
 JOIN users u ON u.id = te.user_id
 JOIN orgs o ON o.id = te.org_id
 LEFT JOIN time_categories tc
@@ -750,6 +758,8 @@ LEFT JOIN ops.v1_contract_revenue_coverage cov ON cov.org_id = s.org_id;
 
 -- Stored report definitions may now target the new authorable marts.
 -- Existing kinds stay listed unchanged; client_margin remains non-authorable.
+-- This is an additive CHECK widening (no row is removed or rewritten) and is
+-- recorded in scripts/check-migrations.sh's widening allowlist.
 ALTER TABLE report_definitions DROP CONSTRAINT report_definitions_kind_check;
 ALTER TABLE report_definitions ADD CONSTRAINT report_definitions_kind_check
   CHECK (kind IN (

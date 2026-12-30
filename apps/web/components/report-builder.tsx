@@ -240,12 +240,15 @@ export function ReportBuilder({
   // draft has committed, so the preview runs the linked spec verbatim.
   useEffect(() => {
     if (autoRun === null || editingDef !== null) return;
+    // Filter operand types come from the catalog; running before it loads
+    // would coerce a UUID/date operand to text and fail the first preview.
+    if (catalog === null) return;
     if (ranNonceRef.current === autoRun.nonce) return;
     ranNonceRef.current = autoRun.nonce;
     void runPreview();
     setAutoRun(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRun?.nonce, draft.from, draft.to, draft.view]);
+  }, [autoRun?.nonce, catalog, draft.from, draft.to, draft.view]);
 
   const problem = draftProblem(draft, viewCatalog);
 
@@ -651,15 +654,18 @@ function MeasureRow({
 }: {
   measure: MeasureDraft;
   index: number;
-  columns: { name: string; value_type: string }[];
+  columns: CatalogView["columns"];
   onChange: (m: MeasureDraft) => void;
   onRemove?: () => void;
 }) {
-  const eligible = (agg: Aggregate) => (agg === "count" ? true : columns.some((c) => aggAccepts(agg, c.value_type)));
-  const currentType =
-    measure.column !== null ? (columns.find((c) => c.name === measure.column)?.value_type ?? null) : null;
+  const eligible = (agg: Aggregate) =>
+    agg === "count" ? true : columns.some((c) => aggAccepts(agg, c.value_type, c.additive));
+  const current = measure.column !== null ? columns.find((c) => c.name === measure.column) : undefined;
+  const currentType = current?.value_type ?? null;
   const invalidColumn =
-    measure.agg !== "count" && currentType !== null && !aggAccepts(measure.agg, currentType);
+    measure.agg !== "count" &&
+    currentType !== null &&
+    !aggAccepts(measure.agg, currentType, current?.additive);
   return (
     <div className="grid gap-1">
       <div className="grid grid-cols-[130px_minmax(0,1fr)_auto] items-center gap-2">
@@ -695,7 +701,7 @@ function MeasureRow({
               <SelectItem value="">all rows</SelectItem>
             ) : null}
             {columns
-              .filter((c) => aggAccepts(measure.agg, c.value_type))
+              .filter((c) => aggAccepts(measure.agg, c.value_type, c.additive))
               .map((c) => (
                 <SelectItem key={c.name} value={c.name}>
                   {labelize(c.name)}
