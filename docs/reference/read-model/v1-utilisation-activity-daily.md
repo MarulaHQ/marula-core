@@ -32,7 +32,7 @@ Time anchor: `day` (date, user-local).
 
 ## Semantics
 
-- Utilisation percent is `billable_minutes / expected_minutes` only where an available day has positive expected minutes; show all four minute measures together.
+- Utilisation percent is `100.0 * billable_minutes / expected_minutes` only where an available day has positive expected minutes (the raw ratio is `billable_minutes / expected_minutes`); show all four minute measures together.
 - Approval status is not filtered; work is costed/logged when recorded.
 - Join `ops.v1_team_membership` on `user_id`/`org_id` to group by team; a member of multiple teams appears per team, so choose one team or de-duplicate deliberately.
 

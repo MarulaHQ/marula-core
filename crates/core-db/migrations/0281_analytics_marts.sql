@@ -76,16 +76,20 @@ WITH user_info AS (
                THEN (now() AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
                ELSE (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
              END,
-             COALESCE((
+             CASE WHEN u.is_active THEN COALESCE((
                SELECT max(aw.effective_from)
                FROM availability_windows aw
                WHERE aw.org_id = u.org_id AND aw.user_id = u.id
-             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date),
-             COALESCE((
+             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
+             ELSE (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+             END,
+             CASE WHEN u.is_active THEN COALESCE((
                SELECT max(aw.effective_until)
                FROM availability_windows aw
                WHERE aw.org_id = u.org_id AND aw.user_id = u.id
-             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date),
+             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
+             ELSE (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+             END,
              COALESCE((
                SELECT max((te.started_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
                FROM time_entries te
@@ -116,65 +120,6 @@ day_bounds AS NOT MATERIALIZED (
          END AS day_end
   FROM user_days ud
 ),
-window_spans AS (
-  SELECT b.org_id,
-         b.day,
-         b.user_id,
-         CASE WHEN bounds.lo < bounds.hi
-              THEN tstzrange(bounds.lo, bounds.hi, '[)')
-              ELSE 'empty'::tstzrange
-         END AS span
-  FROM day_bounds b
-  JOIN availability_windows aw
-    ON aw.org_id = b.org_id
-   AND aw.user_id = b.user_id
-   AND b.timezone_valid
-  JOIN pg_timezone_names awtz ON awtz.name = aw.timezone
-  CROSS JOIN LATERAL (VALUES (b.day - 1), (b.day), (b.day + 1)) AS wd(window_day)
-  CROSS JOIN LATERAL (
-    SELECT GREATEST(
-             b.day_start,
-             ((wd.window_day::timestamp + aw.start_local) AT TIME ZONE aw.timezone)
-           ) AS lo,
-           LEAST(
-             b.day_end,
-             CASE
-               WHEN aw.end_local >= time '23:59:59'
-                 THEN (((wd.window_day + 1)::timestamp) AT TIME ZONE aw.timezone)
-               ELSE ((wd.window_day::timestamp + aw.end_local) AT TIME ZONE aw.timezone)
-             END
-           ) AS hi
-  ) bounds
-  WHERE aw.weekday = (EXTRACT(ISODOW FROM wd.window_day)::integer - 1)
-    AND (aw.effective_from IS NULL OR wd.window_day >= aw.effective_from)
-    AND (aw.effective_until IS NULL OR wd.window_day <= aw.effective_until)
-),
-merged_avail AS (
-  SELECT org_id, day, user_id, range_agg(span) AS spans
-  FROM window_spans
-  WHERE NOT isempty(span)
-  GROUP BY org_id, day, user_id
-),
-day_exclusions AS (
-  SELECT b.org_id,
-         b.day,
-         b.user_id,
-         range_agg(
-           tstzrange(
-             GREATEST(ce.starts_at, b.day_start),
-             LEAST(ce.ends_at, b.day_end),
-             '[)'
-           )
-         ) AS spans
-  FROM day_bounds b
-  JOIN calendar_exclusions ce
-    ON ce.org_id = b.org_id
-   AND ce.user_id = b.user_id
-   AND ce.starts_at < b.day_end
-   AND ce.ends_at > b.day_start
-   AND b.timezone_valid
-  GROUP BY b.org_id, b.day, b.user_id
-),
 net AS (
   SELECT b.org_id,
          b.day,
@@ -183,13 +128,56 @@ net AS (
          b.user_timezone,
          b.timezone_valid,
          b.has_calendar,
-         COALESCE(m.spans, '{}'::tstzmultirange)
-           - COALESCE(e.spans, '{}'::tstzmultirange) AS spans
+         COALESCE(av.spans, '{}'::tstzmultirange)
+           - COALESCE(ex.spans, '{}'::tstzmultirange) AS spans
   FROM day_bounds b
-  LEFT JOIN merged_avail m
-    ON m.org_id = b.org_id AND m.day = b.day AND m.user_id = b.user_id
-  LEFT JOIN day_exclusions e
-    ON e.org_id = b.org_id AND e.day = b.day AND e.user_id = b.user_id
+  LEFT JOIN LATERAL (
+    SELECT range_agg(
+             CASE WHEN bounds.lo < bounds.hi
+                  THEN tstzrange(bounds.lo, bounds.hi, '[)')
+                  ELSE 'empty'::tstzrange
+             END
+           ) AS spans
+    FROM availability_windows aw
+    JOIN pg_timezone_names awtz ON awtz.name = aw.timezone
+    CROSS JOIN LATERAL (VALUES (b.day - 1), (b.day), (b.day + 1)) AS wd(window_day)
+    CROSS JOIN LATERAL (
+      SELECT GREATEST(
+               b.day_start,
+               ((wd.window_day::timestamp + aw.start_local) AT TIME ZONE aw.timezone)
+             ) AS lo,
+             LEAST(
+               b.day_end,
+               CASE
+                 WHEN aw.end_local >= time '23:59:59'
+                   THEN (((wd.window_day + 1)::timestamp) AT TIME ZONE aw.timezone)
+                 ELSE ((wd.window_day::timestamp + aw.end_local) AT TIME ZONE aw.timezone)
+               END
+             ) AS hi
+    ) bounds
+    WHERE aw.org_id = b.org_id
+      AND aw.user_id = b.user_id
+      AND b.timezone_valid
+      AND aw.weekday = (EXTRACT(ISODOW FROM wd.window_day)::integer - 1)
+      AND (aw.effective_from IS NULL OR wd.window_day >= aw.effective_from)
+      AND (aw.effective_until IS NULL OR wd.window_day <= aw.effective_until)
+      AND bounds.lo < bounds.hi
+  ) av ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT range_agg(
+             tstzrange(
+               GREATEST(ce.starts_at, b.day_start),
+               LEAST(ce.ends_at, b.day_end),
+               '[)'
+             )
+           ) AS spans
+    FROM calendar_exclusions ce
+    WHERE ce.org_id = b.org_id
+      AND ce.user_id = b.user_id
+      AND ce.starts_at < b.day_end
+      AND ce.ends_at > b.day_start
+      AND b.timezone_valid
+  ) ex ON TRUE
 )
 SELECT n.org_id,
        n.day,
@@ -390,6 +378,8 @@ JOIN users u ON u.id = te.user_id
 JOIN orgs o ON o.id = te.org_id
 LEFT JOIN time_categories tc
   ON tc.org_id = te.org_id AND tc.slug = te.work_type
+-- invoice_time_entries has UNIQUE (time_entry_id) in 0036, so each time
+-- entry links to at most one invoice and this join cannot duplicate labour.
 LEFT JOIN invoice_time_entries ite ON ite.time_entry_id = te.id
 LEFT JOIN invoices inv ON inv.id = ite.invoice_id
 CROSS JOIN LATERAL (

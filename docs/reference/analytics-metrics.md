@@ -53,10 +53,11 @@ reference these names rather than re-deriving the rules.
 | `service_type` | The organization's time-category slug when `time_entries.work_type` matches a category; otherwise the raw legacy work type; blank/null becomes the named `uncategorized` bucket. |
 | `team_membership` | Current scheduling-group membership from `scheduling_groups` / `scheduling_group_members`. A person in two groups appears once per group; aggregation across groups can double count. |
 
-Utilisation percent is a derived ratio: `billable_minutes / expected_minutes`
-for rows with `availability_status = 'available'` and positive expected
-minutes. Keep logged, billable, non-billable and expected minutes alongside it
-so a low percentage is explainable.
+Utilisation percent is `100.0 * billable_minutes / expected_minutes` for rows
+with `availability_status = 'available'` and positive expected minutes (the
+raw ratio is `billable_minutes / expected_minutes`). Keep logged, billable,
+non-billable and expected minutes alongside it so a low percentage is
+explainable.
 
 ## Revenue
 
@@ -105,9 +106,12 @@ so a low percentage is explainable.
   and cost and show unknown when either summed count is positive:
   `CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END`.
   Do not sum `margin_base_minor` across rows that may carry unknowns, because
-  SQL `sum` skips NULLs. The existing `v1_client_margin` view keeps its
-  earlier contract: missing cost makes its margin NULL and
-  `unconverted_credit_minor` reports unconvertible credits.
+  SQL `sum` skips NULLs; the report builder rejects `sum`/`avg` on
+  `margin_base_minor` and `margin_minor` as non-additive. The existing
+  `v1_client_margin` view keeps its earlier contract: missing cost makes its
+  margin NULL and `unconverted_credit_minor` reports unconvertible credits;
+  an aggregated client margin is unknown when summed `uncosted_minutes` or
+  `unconverted_credit_minor` is non-zero.
 - Revenue is shown **net of credits** and without tax computation; this mart
   makes no tax or revenue-recognition judgement.
 
@@ -130,6 +134,10 @@ The #527 facts remain the single definition:
   is unconverted or the org base currency changed.
 - History starts at `coverage_starts_on` in
   `ops.v1_contract_revenue_coverage`; pre-cutover months are never fabricated.
+- MRR as of a date selects the latest version per contract on or before that
+  date before summing; never sum all version rows, because superseded versions
+  remain in the append-only history. Movement deltas sum across the selected
+  period's rows.
 
 ## Client lifecycle and cohorts
 
@@ -164,6 +172,15 @@ report access adds:
 - Utilisation/team marts self-scope non-managers on `user_id`; grouping by a
   team bridge still applies the caller's row scope.
 
+## Run windows
+
+Report runs default to a trailing window on the view's time anchor, but
+current-state snapshots — `ops.v1_team_membership` (`added_at`),
+`ops.v1_client_lifecycle` (`started_on`) and
+`ops.v1_contract_revenue_coverage` (`coverage_starts_on`) — are not narrowed
+by that implicit window: their anchor is a record date, not a period. Filter
+explicitly on the anchor if a date subset is wanted.
+
 ## View map
 
 | View | Grain | Primary key / grain columns | Time anchor |
@@ -181,4 +198,4 @@ report access adds:
 | `ops.v1_contract_revenue_versions` | contract version | `id` | `version_effective_on` |
 | `ops.v1_contract_revenue_movements` | contract version with deltas | `version_id` | `version_effective_on` |
 | `ops.v1_contract_revenue_coverage` | org | `org_id` | `coverage_starts_on` |
-| `ops.v1_client_margin` | client per money event | `org_id, client_id, period_day` (grain) | `period_day` |
+| `ops.v1_client_margin` | client per money event | none exposed (event rows share `org_id, client_id, period_day`) | `period_day` |

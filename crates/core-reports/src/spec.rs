@@ -462,6 +462,16 @@ impl ReportSpec {
                             name: name.clone(),
                         }
                     })?;
+                    if !col.additive && matches!(m.agg, Aggregate::Sum | Aggregate::Avg) {
+                        return Err(invalid(
+                            "measures",
+                            format!(
+                                "aggregate {:?} is not valid on non-additive column '{name}'; \
+                                 aggregate revenue and cost with the completeness counters",
+                                m.agg
+                            ),
+                        ));
+                    }
                     if !m.agg.accepts(col.value_type) {
                         return Err(invalid(
                             "measures",
@@ -683,10 +693,10 @@ impl ReportSpec {
             conds.push(format!("{col_expr} {} {n}", f.op.fragment()));
         }
 
-        if let Some(w) = window {
-            // Every v1 view declares exactly one typed anchor; the window
-            // is `[start, end)` on it, bound (never literal) per the
-            // anchor's value class.
+        if let (Some(w), true) = (window, self.view.applies_run_window()) {
+            // Every windowed v1 view declares exactly one typed anchor; the
+            // window is `[start, end)` on it, bound (never literal) per the
+            // anchor's value class. Current-state snapshots opt out.
             let (anchor, ty) = self
                 .view
                 .time_anchor()
@@ -1139,6 +1149,16 @@ mod tests {
             let c = spec(view)
                 .compile_windowed(Scope::OrgWide, 100, window(at))
                 .unwrap_or_else(|e| panic!("{view:?}: {e}"));
+            if !view.applies_run_window() {
+                assert!(
+                    !c.sql.contains(&format!("r.{anchor_name} >=")),
+                    "{view:?}: current-state view must not be windowed: {}",
+                    c.sql
+                );
+                assert_eq!(c.binds.len(), 1, "{view:?}: only the limit bind");
+                assert!(c.summary_binds.is_empty(), "{view:?}: no summary binds");
+                continue;
+            }
             // Main: window predicates on the alias-qualified anchor.
             assert!(
                 c.sql.contains(&format!("r.{anchor_name} >= $")),
@@ -1191,6 +1211,26 @@ mod tests {
             c.binds[1],
             Bind::Date(NaiveDate::from_ymd_opt(2026, 12, 30).unwrap())
         );
+    }
+
+    #[test]
+    fn margin_column_rejects_sum_and_average() {
+        for agg in [Aggregate::Sum, Aggregate::Avg] {
+            let mut s = spec(ViewId::ProfitabilityDaily);
+            s.measures = vec![MeasureSpec {
+                agg,
+                column: Some("margin_base_minor".to_string()),
+            }];
+            match s.validate() {
+                Err(ReportsError::InvalidSpec { field, reason }) => {
+                    assert_eq!(field, "measures");
+                    assert!(reason.contains("non-additive"), "{reason}");
+                }
+                other => {
+                    panic!("profitability_daily {agg:?} margin_base_minor accepted: {other:?}")
+                }
+            }
+        }
     }
 
     #[test]

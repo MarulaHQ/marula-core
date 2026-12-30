@@ -239,6 +239,17 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
             d(2026, 3, 1),
             d(2026, 3, 31),
         ),
+        // A future window must not extend an inactive user's spine to today.
+        (
+            fixed_uuid(423_127),
+            inactive_user,
+            6,
+            "01:00",
+            "05:00",
+            "America/New_York",
+            d(2099, 1, 1),
+            d(2099, 12, 31),
+        ),
         (
             fixed_uuid(423_122),
             other_user,

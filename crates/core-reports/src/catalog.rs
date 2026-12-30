@@ -256,6 +256,17 @@ impl ViewId {
         }
     }
 
+    /// Whether the execution-lane window narrows this view on its time
+    /// anchor. Current-state snapshots (membership, lifecycle state, coverage)
+    /// carry a record date rather than a period; applying a trailing window to
+    /// them would silently drop records that still apply today.
+    pub const fn applies_run_window(self) -> bool {
+        !matches!(
+            self,
+            ViewId::TeamMembership | ViewId::ClientLifecycle | ViewId::ContractRevenueCoverage
+        )
+    }
+
     /// One line of authoring prose: what the view holds, in the words an
     /// author reads. Served by the catalog and the authoring prompt alike.
     pub const fn blurb(self) -> &'static str {
@@ -392,7 +403,10 @@ impl ViewId {
             ViewId::SlaOutcomes => &["ticket_id"],
             ViewId::GapDays => &["id"],
             ViewId::FirstResponse => &["ticket_id"],
-            ViewId::ClientMargin => &["org_id", "client_id", "period_day"],
+            // Event rows carry no exposed event id: two money events on one
+            // day legitimately share (org_id, client_id, period_day), so no
+            // column set is a unique key.
+            ViewId::ClientMargin => &[],
             ViewId::UtilisationCapacityDaily => &["org_id", "day", "user_id"],
             ViewId::UtilisationActivityDaily => {
                 &["org_id", "day", "user_id", "client_id", "work_type"]
@@ -481,6 +495,7 @@ impl ViewId {
                 "fx_snapshot",
                 "fx_unconverted",
                 "service_type",
+                "utc_day",
             ],
             ViewId::ProfitabilityCostFacts => &[
                 "labour_cost",
@@ -490,17 +505,19 @@ impl ViewId {
                 "cost_line_cost",
                 "fx_snapshot",
                 "fx_unconverted",
+                "utc_day",
             ],
             ViewId::ProfitabilityDaily => &[
                 "revenue_base",
                 "cost_base",
                 "margin_base",
                 "unknown_cost",
+                "costed_minutes",
+                "uncosted_minutes",
                 "fx_unconverted",
                 "utc_day",
             ],
             ViewId::InvoicePaymentFacts => &[
-                "revenue_base",
                 "payments",
                 "credit_notes",
                 "fx_snapshot",
@@ -649,7 +666,7 @@ impl ViewId {
             ColumnDef::new("cost_minor", ValueType::BigInt),
             ColumnDef::new("costed_minutes", ValueType::Int),
             ColumnDef::new("uncosted_minutes", ValueType::Int),
-            ColumnDef::new("margin_minor", ValueType::BigInt),
+            ColumnDef::non_additive("margin_minor", ValueType::BigInt),
             ColumnDef::new("unconverted_credit_minor", ValueType::BigInt),
         ];
         const UTILISATION_CAPACITY_DAILY: &[ColumnDef] = &[
@@ -744,7 +761,7 @@ impl ViewId {
             ColumnDef::new("service_type", ValueType::Text),
             ColumnDef::new("revenue_base_minor", ValueType::BigInt),
             ColumnDef::new("cost_base_minor", ValueType::BigInt),
-            ColumnDef::new("margin_base_minor", ValueType::BigInt),
+            ColumnDef::non_additive("margin_base_minor", ValueType::BigInt),
             ColumnDef::new("unconverted_revenue_count", ValueType::BigInt),
             ColumnDef::new("unknown_cost_count", ValueType::BigInt),
             ColumnDef::new("costed_minutes", ValueType::Int),
@@ -1031,11 +1048,26 @@ pub const CLIENTS_VIEW: &str = "ops.v1_clients";
 pub struct ColumnDef {
     pub name: &'static str,
     pub value_type: ValueType,
+    /// Whether `sum`/`avg` over this column is meaningful on its own.
+    /// `false` for row-grain margin columns whose NULLs mark incomplete facts.
+    pub additive: bool,
 }
 
 impl ColumnDef {
     pub const fn new(name: &'static str, value_type: ValueType) -> Self {
-        Self { name, value_type }
+        Self {
+            name,
+            value_type,
+            additive: true,
+        }
+    }
+
+    pub const fn non_additive(name: &'static str, value_type: ValueType) -> Self {
+        Self {
+            name,
+            value_type,
+            additive: false,
+        }
     }
 }
 
@@ -1246,7 +1278,14 @@ mod tests {
             assert!(!view.blurb().is_empty(), "{view:?}: blurb");
             assert!(!view.grain().is_empty(), "{view:?}: grain");
             assert!(!view.coverage().is_empty(), "{view:?}: coverage");
-            assert!(!view.primary_key().is_empty(), "{view:?}: primary key");
+            if view == ViewId::ClientMargin {
+                assert!(
+                    view.primary_key().is_empty(),
+                    "client_margin has no exposed unique key"
+                );
+            } else {
+                assert!(!view.primary_key().is_empty(), "{view:?}: primary key");
+            }
             assert!(!view.metric_refs().is_empty(), "{view:?}: metric refs");
             assert!(!view.gate().permissions().is_empty(), "{view:?}: gates");
             for key in view.primary_key() {

@@ -33,6 +33,9 @@ this page is the site summary.
   date.
 - **Cohorts** use explicit client lifecycle start/churn events; reactivation
   adds a new active period without erasing the historical churn.
+- **Windows:** MRR as of a date selects the latest version per contract before
+  summing; current-state snapshots (team membership, client lifecycle, revenue
+  coverage) are not narrowed by an implicit report window.
 
 Access is RLS-scoped by organization. In-app financial marts additionally
 require `reporting:view`, `invoicing:view` and `financial:read`; client
