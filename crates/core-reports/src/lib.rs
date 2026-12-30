@@ -33,6 +33,7 @@ pub mod catalog;
 pub mod csv;
 pub mod error;
 pub mod kinds;
+pub mod manifest;
 pub mod params;
 pub mod spec;
 
@@ -42,12 +43,15 @@ pub use card::{
     CardRun, CardShape, CardSize, CardSpan, CardSpec, Scalar, ShapeInfo, MAX_REFRESH_MINUTES,
     MIN_REFRESH_MINUTES,
 };
-pub use catalog::{lookup_column, resolve_filter_column, ViewId, CLIENTS_VIEW};
+pub use catalog::{
+    lookup_column, resolve_filter_column, AccessGate, ColumnDef, ValueType, ViewId, CLIENTS_VIEW,
+};
 pub use error::ReportsError;
 pub use kinds::{
     AgingParams, FirstResponseParams, KindParams, MarginParams, ReportKind, SlaOutcomesParams,
     ThroughputParams, TimeByUserParams, TimeReportParams, WindowParams,
 };
+pub use manifest::{dataset_manifest, manifest_is_consistent, DatasetManifest};
 pub use params::{
     clamp_limit, resolve_window, validate_limit_raw, Scope, Window, PAGE_LIMIT_DEFAULT,
     PAGE_LIMIT_MAX, WINDOW_MAX_DAYS,

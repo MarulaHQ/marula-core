@@ -26,6 +26,19 @@ export const VIEW_LABELS: Record<ViewId, string> = {
   sla_outcomes: "SLA outcomes",
   gap_days: "Coverage gaps",
   first_response: "First response",
+  utilisation_capacity_daily: "Utilisation capacity (daily)",
+  utilisation_activity_daily: "Utilisation activity (daily)",
+  team_membership: "Team membership",
+  profitability_revenue_facts: "Profitability revenue facts",
+  profitability_cost_facts: "Profitability cost facts",
+  profitability_daily: "Profitability (daily)",
+  invoice_payment_facts: "Invoice & payment facts",
+  client_cohort_facts: "Client cohort facts",
+  client_lifecycle: "Client lifecycle",
+  client_lifecycle_events: "Client lifecycle events",
+  contract_revenue_versions: "Contract revenue versions",
+  contract_revenue_movements: "Contract revenue movements",
+  contract_revenue_coverage: "Contract revenue coverage",
   // The margin view is report-only: the builder refuses it as an authoring
   // source, but the label map is keyed by every view the API can name.
   client_margin: "Client margin",
@@ -55,14 +68,16 @@ export const MAX_FILTERS = 8;
 export const MAX_GROUP_BY = 3;
 export const MAX_MEASURES = 4;
 
-/** Aggregate → value classes it accepts (mirror of Aggregate::accepts). */
-export function aggAccepts(agg: Aggregate, valueType: string): boolean {
+/** Aggregate → value classes it accepts (mirror of Aggregate::accepts).
+ * `additive` is the catalog's column property: non-additive row-grain columns
+ * (e.g. margin) reject sum/avg just as the server does. */
+export function aggAccepts(agg: Aggregate, valueType: string, additive = true): boolean {
   switch (agg) {
     case "count":
       return true;
     case "sum":
     case "avg":
-      return valueType === "int";
+      return additive && valueType === "int";
     // Min/max: order statistics over numerics and ordered temporal types;
     // text excluded on purpose (mirrors the compiler).
     case "min":
@@ -165,15 +180,15 @@ export function parseOperand(valueType: string, raw: string): FilterValue | null
  * null when the draft is sendable). Copy phrasing names the fix. */
 export function draftProblem(draft: BuilderDraft, view: CatalogView | undefined): string | null {
   if (view === undefined) return null;
-  const byName = new Map(view.columns.map((c) => [c.name, c.value_type]));
+  const byName = new Map(view.columns.map((c) => [c.name, c]));
   if (draft.measures.length === 0) return "Add at least one measure.";
   if (draft.measures.length > MAX_MEASURES) return `At most ${MAX_MEASURES} measures.`;
   for (const m of draft.measures) {
     if (m.agg === "count") continue;
     if (m.column === null || m.column === "") return `${AGG_LABELS[m.agg]} needs a column.`;
-    const vt = byName.get(m.column);
-    if (vt === undefined) return `Column ${m.column} is not on this view.`;
-    if (!aggAccepts(m.agg, vt)) return `${AGG_LABELS[m.agg]} does not apply to ${m.column}.`;
+    const col = byName.get(m.column);
+    if (col === undefined) return `Column ${m.column} is not on this view.`;
+    if (!aggAccepts(m.agg, col.value_type, col.additive)) return `${AGG_LABELS[m.agg]} does not apply to ${m.column}.`;
   }
   if (draft.groupBy.length > MAX_GROUP_BY) return `At most ${MAX_GROUP_BY} groupings.`;
   for (const g of draft.groupBy) {

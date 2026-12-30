@@ -150,6 +150,7 @@
         "reference/billing-schemas",
         "reference/payroll-exports",
         "reference/read-model",
+        "reference/analytics-metrics",
         "reference/routing",
         "reference/backup-restore",
         "reference/deployment-shapes",

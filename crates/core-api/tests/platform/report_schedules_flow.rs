@@ -590,6 +590,124 @@ async fn validation_fails_closed_typed() {
 }
 
 #[tokio::test]
+async fn financial_schedule_recipients_must_hold_the_view_gate() {
+    let state = test_state().await;
+    let app = core_api::routes::build_router(state.clone());
+    let slug = format!("rsched-gate-{}", Uuid::now_v7().simple());
+    let token = register_org(&app, &slug).await;
+    let bearer = [auth(&token)];
+    let owner_id = me_id(&app, &token).await;
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/report-definitions",
+        &bearer,
+        Some(json!({
+            "name": "Financial digest",
+            "spec": {
+                "view": "profitability_daily",
+                "filters": [],
+                "group_by": ["client_id"],
+                "measures": [{"agg": "count"}],
+                "viz": "bar"
+            },
+            "scope": "org"
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "owner creates financial definition");
+    let definition = body_json(response).await["id"]
+        .as_str()
+        .expect("definition id")
+        .to_string();
+
+    let org = org_id_of(&state, &slug).await;
+    let tech_email = format!("tech-{slug}.test");
+    let technician = provision_technician(&state, &app, org, &tech_email).await;
+    let tech_id = {
+        let response = send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/me",
+            &[auth(&technician)],
+            None,
+        )
+        .await;
+        body_json(response).await["user_id"]
+            .as_str()
+            .expect("technician id")
+            .to_string()
+    };
+
+    // A recipient without financial:read cannot be attached to the schedule.
+    let rejected = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/report-schedules",
+        &bearer,
+        Some(schedule_body(
+            "Blocked financial digest",
+            &definition,
+            std::slice::from_ref(&tech_id),
+            json!({}),
+        )),
+    )
+    .await;
+    assert_eq!(rejected.status(), 422, "recipient gate fails closed");
+    let rejected_body = body_json(rejected).await;
+    let message = rejected_body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("financial:read"),
+        "message names the missing gate: {rejected_body}"
+    );
+
+    // A permitted recipient (the owner) saves cleanly.
+    let created = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/report-schedules",
+        &bearer,
+        Some(schedule_body(
+            "Allowed financial digest",
+            &definition,
+            std::slice::from_ref(&owner_id),
+            json!({}),
+        )),
+    )
+    .await;
+    assert_eq!(created.status(), 200, "permitted recipient saves");
+    let created_body = body_json(created).await;
+    let schedule_id = created_body["id"]
+        .as_str()
+        .expect("schedule id")
+        .to_string();
+    let version = created_body["mutation"]["version"].as_i64().unwrap_or(1);
+
+    // Replacing the recipient on update re-checks the same gate.
+    let rejected_update = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/report-schedules/{schedule_id}"),
+        &bearer,
+        Some(schedule_body(
+            "Allowed financial digest",
+            &definition,
+            std::slice::from_ref(&tech_id),
+            json!({ "version": version }),
+        )),
+    )
+    .await;
+    assert_eq!(
+        rejected_update.status(),
+        422,
+        "update re-checks recipient gate"
+    );
+}
+
+#[tokio::test]
 async fn listing_is_cursor_paged_with_previews() {
     let state = test_state().await;
     let app = core_api::routes::build_router(state.clone());

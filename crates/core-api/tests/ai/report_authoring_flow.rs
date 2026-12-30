@@ -269,7 +269,10 @@ async fn describe_it_returns_a_validated_report_draft_and_writes_nothing() {
         .iter()
         .any(|d| d["op"] == json!("add") && d["path"] == json!("card/window_days")));
     // Catalogue provenance is what the prompt actually carried.
-    assert_eq!(body["catalogue"]["views"], json!(5));
+    assert_eq!(
+        body["catalogue"]["views"],
+        json!(report_authoring::measure_prompt_footprint().2)
+    );
     assert_eq!(body["catalogue"]["shapes"], json!(3));
     assert_eq!(body["catalogue"]["rules"], json!(3));
     assert!(body["catalogue"]["prompt_chars"].as_u64().unwrap() > 0);
@@ -904,7 +907,7 @@ async fn measurement_report_is_recorded() {
             "column_share_pct": ((column_chars as f64
                 / (prompt_chars + column_chars) as f64) * 100.0).round(),
             "note": "The prompt does not grow when a column is added; the inventory \
-                     column does. With five views the rules prose dominates, so \
+                     column does. With the compact catalogue the rules prose still dominates, so \
                      inlining today would cost the share printed, and that share \
                      rises with every column."
         },

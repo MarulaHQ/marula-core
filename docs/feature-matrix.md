@@ -212,6 +212,8 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Dashboards | A widget grid of pinned views | Web | Shipped | `apps/web/app/dashboards` |
 | Scorecards | Organisation, client, personal scorecards | Web, API | Shipped | `crates/core-api/src/routes/scorecards.rs` |
 | Read models | Documented `ops.v1_*` views behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
+| Analytics marts | Versioned utilisation, recurring-revenue, profitability, cohort and money-fact views with shared metric definitions | API, CLI, BI | Shipped | `docs/reference/analytics-metrics.md`, `crates/core-db/migrations/0281_analytics_marts.sql` |
+| Dataset manifest | Machine-readable mart columns, measures, grain, coverage, metrics and gates | API | Shipped | `GET /api/report-catalog/datasets`, `crates/core-reports/src/manifest.rs` |
 | Export | CSV from tables and organisation exports with signed links | Web, API | Shipped | `crates/core-api/src/routes/export.rs` |
 
 ## 12. Client portal
