@@ -245,7 +245,9 @@ async fn insert_template_workflow(
         .fetch_one(&mut *conn)
         .await?;
         if again {
-            name = format!("{base_name} ({})", &id.simple().to_string()[..8]);
+            // UUIDv7's leading hex digits are a timestamp prefix shared by
+            // rapid copies; suffix from the random tail instead.
+            name = format!("{base_name} ({})", &id.simple().to_string()[24..]);
         }
     }
     let enabled = !template.external_side_effects;
@@ -563,6 +565,29 @@ pub async fn workflow_name_taken(
     .fetch_one(&mut *conn)
     .await?;
     Ok(taken)
+}
+
+/// Returns `requested` when it is free, otherwise a deterministic suffixed
+/// variant derived from `id`'s random tail. UUIDv7 ids share their leading
+/// hex characters for long windows, so suffixing from the prefix collides on
+/// rapid repeated copies; the tail is the random part.
+pub async fn unique_workflow_name(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    requested: &str,
+    id: Uuid,
+) -> DbResult<String> {
+    if !workflow_name_taken(conn, org_id, requested).await? {
+        return Ok(requested.to_string());
+    }
+    let simple = id.simple().to_string();
+    for len in [8usize, 12] {
+        let candidate = format!("{} ({})", requested, &simple[simple.len() - len..]);
+        if !workflow_name_taken(conn, org_id, &candidate).await? {
+            return Ok(candidate);
+        }
+    }
+    Ok(format!("{} ({})", requested, id))
 }
 
 /// Ensures a workflow's subject/trigger fields stay valid for a template.

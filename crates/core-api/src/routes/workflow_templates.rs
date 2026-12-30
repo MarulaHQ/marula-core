@@ -519,13 +519,8 @@ pub async fn use_template(
     let id = Uuid::now_v7();
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
         let name =
-            if core_db::workflow_templates::workflow_name_taken(&mut ctx.tx, org_id, &requested)
-                .await?
-            {
-                format!("{} ({})", requested, &id.simple().to_string()[..8])
-            } else {
-                requested.clone()
-            };
+            core_db::workflow_templates::unique_workflow_name(&mut ctx.tx, org_id, &requested, id)
+                .await?;
         let rec = core_db::workflow_templates::insert_workflow_from_catalogue(
             &mut ctx.tx,
             id,
@@ -632,14 +627,13 @@ pub async fn fork(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{} (fork)", source.name));
-        let name =
-            if core_db::workflow_templates::workflow_name_taken(&mut ctx.tx, org_id, &requested)
-                .await?
-            {
-                format!("{} ({})", requested, &new_id.simple().to_string()[..8])
-            } else {
-                requested
-            };
+        let name = core_db::workflow_templates::unique_workflow_name(
+            &mut ctx.tx,
+            org_id,
+            &requested,
+            new_id,
+        )
+        .await?;
         let rec = core_db::workflow_templates::insert_fork(
             &mut ctx.tx,
             new_id,

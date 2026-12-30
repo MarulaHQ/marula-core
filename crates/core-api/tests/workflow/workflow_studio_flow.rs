@@ -339,6 +339,10 @@ async fn blocked_owner_state_and_transfer_resolution() {
     let used = create_from_template(&app, &owner, "starter-urgent-ticket").await;
     let workflow_id = used["id"].as_str().unwrap().to_string();
     assert_eq!(used["lifecycle_state"], json!("draft"));
+    // Rapid repeated copies get distinct names even though UUIDv7 values share
+    // a long leading timestamp prefix.
+    let second_copy = create_from_template(&app, &owner, "starter-urgent-ticket").await;
+    assert_ne!(used["name"], second_copy["name"]);
 
     // A second active admin joins the same org (same password hash as the
     // registering owner) so requests can still be made after the owner is
