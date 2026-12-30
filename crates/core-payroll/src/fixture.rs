@@ -25,6 +25,22 @@ pub enum FixtureMode {
     FailRejected,
     FailValidation,
     FailAuth,
+    FailNetwork,
+}
+
+/// Per-connection fixture mode from `settings.fixture_mode`, so an API test
+/// can drive each failure branch without mutating the shared provider. An
+/// unknown or absent setting falls back to the provider's global mode.
+fn mode_from_settings(settings: &serde_json::Value) -> Option<FixtureMode> {
+    match settings.get("fixture_mode").and_then(|v| v.as_str())? {
+        "succeed" => Some(FixtureMode::Succeed),
+        "fail_transient" => Some(FixtureMode::FailTransient),
+        "fail_rejected" => Some(FixtureMode::FailRejected),
+        "fail_validation" => Some(FixtureMode::FailValidation),
+        "fail_auth" => Some(FixtureMode::FailAuth),
+        "fail_network" => Some(FixtureMode::FailNetwork),
+        _ => None,
+    }
 }
 
 struct SubmissionRecord {
@@ -211,7 +227,7 @@ impl PayrollProvider for FixturePayrollProvider {
 
     async fn submit(
         &self,
-        _ctx: &ProviderContext,
+        ctx: &ProviderContext,
         req: &SubmissionRequest<'_>,
     ) -> Result<SubmissionReceipt, ProviderError> {
         if let Ok(mut calls) = self.calls.lock() {
@@ -226,7 +242,8 @@ impl PayrollProvider for FixturePayrollProvider {
         if let Some(existing) = idempotency_record(self, req.idempotency_key, &digest)? {
             return Ok(existing);
         }
-        let mode = self.mode.lock().map(|m| *m).unwrap_or(FixtureMode::Succeed);
+        let mode = mode_from_settings(&ctx.settings)
+            .unwrap_or_else(|| self.mode.lock().map(|m| *m).unwrap_or(FixtureMode::Succeed));
         match mode {
             FixtureMode::Succeed => {
                 let provider_reference = format!("stub-{}", &digest[..16.min(digest.len())]);
@@ -262,6 +279,9 @@ impl PayrollProvider for FixturePayrollProvider {
             }),
             FixtureMode::FailAuth => Err(ProviderError::Auth {
                 detail: Some("stub provider rejected the credential".into()),
+            }),
+            FixtureMode::FailNetwork => Err(ProviderError::Network {
+                detail: "stub provider timed out after sending the request".into(),
             }),
         }
     }
@@ -456,6 +476,27 @@ mod tests {
             .expect_err("rejected");
         assert_eq!(err.code(), "provider_rejected");
         assert!(!err.retryable());
+        assert!(!err.acceptance_unknown());
+
+        provider.set_mode(FixtureMode::FailNetwork);
+        let err = provider
+            .submit(&ctx(), &req(&dataset, &workers, &codes, &artifact))
+            .await
+            .expect_err("network timeout");
+        assert_eq!(err.code(), "network_failed");
+        assert!(err.acceptance_unknown());
+        assert_eq!(provider.submission_count(), 0);
+
+        // A connection's `fixture_mode` setting overrides the global mode.
+        provider.set_mode(FixtureMode::Succeed);
+        let mut failing_ctx = ctx();
+        failing_ctx.settings = serde_json::json!({ "fixture_mode": "fail_transient" });
+        let err = provider
+            .submit(&failing_ctx, &req(&dataset, &workers, &codes, &artifact))
+            .await
+            .expect_err("settings-driven transient failure");
+        assert_eq!(err.code(), "provider_unavailable");
+        assert!(err.acceptance_unknown());
     }
 
     #[tokio::test]

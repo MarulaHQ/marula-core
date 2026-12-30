@@ -304,6 +304,23 @@ mod tests {
         assert!(!ProviderError::Auth { detail: None }.retryable());
         assert!(!ProviderError::Rejected { detail: None }.retryable());
         assert!(ProviderError::Unavailable { detail: None }.retryable());
+        assert!(ProviderError::Unavailable { detail: None }.acceptance_unknown());
+        assert!(ProviderError::Network {
+            detail: "timeout".into()
+        }
+        .acceptance_unknown());
+        assert!(!ProviderError::RateLimited {
+            retry_after_secs: None,
+            detail: None
+        }
+        .acceptance_unknown());
+        assert!(!ProviderError::Rejected { detail: None }.acceptance_unknown());
+        assert!(!ProviderError::Validation { detail: None }.acceptance_unknown());
+        assert!(!ProviderError::Auth { detail: None }.acceptance_unknown());
+        assert!(!ProviderError::Configuration {
+            detail: "bad".into()
+        }
+        .acceptance_unknown());
         assert_eq!(
             ProviderError::Rejected {
                 detail: Some("vendor words".into())

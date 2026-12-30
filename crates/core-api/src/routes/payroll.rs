@@ -953,7 +953,7 @@ async fn optional_artifact(
 
 fn audit_event(
     org_id: Uuid,
-    actor_id: Uuid,
+    actor: Actor,
     action: &str,
     entity_type: &str,
     entity_id: &str,
@@ -962,13 +962,37 @@ fn audit_event(
     AuditEvent {
         id: Uuid::now_v7(),
         org_id,
-        actor: Actor::Human(actor_id),
+        actor,
         action: action.to_string(),
         entity_type: Some(entity_type.to_string()),
         entity_id: Some(entity_id.to_string()),
         detail,
         ip: None,
         occurred_at: Utc::now(),
+    }
+}
+
+/// Attribution for a payroll mutation: a human bearer is `Actor::Human` and
+/// its id backs `created_by`/`submitted_by`; a certified service account is
+/// `Actor::Agent("service-account:<id>")` and its id is NOT a `users` row, so
+/// user-only attribution columns stay `NULL` instead of failing the FK.
+fn acting_identity(authed: &crate::auth::AuthedUser) -> (Actor, Option<Uuid>) {
+    let id = authed.principal.user.id;
+    if authed.via_api_key {
+        (Actor::Agent(format!("service-account:{id}")), None)
+    } else {
+        (Actor::Human(id), Some(id))
+    }
+}
+
+fn write_provenance(authed: &crate::auth::AuthedUser) -> instant::ProvenanceContext {
+    if authed.via_api_key {
+        instant::ProvenanceContext {
+            actor_kind: Some("agent"),
+            ..Default::default()
+        }
+    } else {
+        instant::ProvenanceContext::default()
     }
 }
 
@@ -1058,6 +1082,7 @@ pub async fn create_connection(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
 
     let provider_key = req.provider_key.trim().to_lowercase();
     if resolve_provider(&state, &provider_key).is_none() {
@@ -1092,7 +1117,7 @@ pub async fn create_connection(
                 base_url: base_url.as_deref(),
                 settings: &settings,
                 sealed_secrets: sealed.as_deref(),
-                created_by: Some(user_id),
+                created_by: staff_id,
             },
         )
         .await
@@ -1102,7 +1127,7 @@ pub async fn create_connection(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                user_id,
+                actor,
                 "payroll.connection_created",
                 ENTITY_CONNECTION,
                 &id_str,
@@ -1153,6 +1178,7 @@ pub async fn update_connection(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
 
     if req.clear_secrets && req.secrets.is_some() {
         return Err(ApiError::Validation(
@@ -1214,7 +1240,7 @@ pub async fn update_connection(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                user_id,
+                actor,
                 "payroll.connection_updated",
                 ENTITY_CONNECTION,
                 &id_str,
@@ -1261,6 +1287,7 @@ pub async fn delete_connection(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
     let id_str = id.to_string();
     org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         let existing = core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
@@ -1273,7 +1300,7 @@ pub async fn delete_connection(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                user_id,
+                actor,
                 "payroll.connection_deleted",
                 ENTITY_CONNECTION,
                 &id_str,
@@ -1342,6 +1369,7 @@ pub async fn test_connection(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
 
     let row = {
         let mut tx = org_tx::begin(&state, org_id, user_id).await?;
@@ -1396,7 +1424,7 @@ pub async fn test_connection(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                user_id,
+                actor,
                 "payroll.connection_tested",
                 ENTITY_CONNECTION,
                 &id_str,
@@ -1468,7 +1496,8 @@ pub async fn put_worker_mapping(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
-    let actor_id = authed.principal.user.id;
+    let user_id_actor = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
 
     let provider_worker_id = req.provider_worker_id.trim().to_string();
     if provider_worker_id.is_empty() || provider_worker_id.chars().count() > MAX_PROVIDER_WORKER_ID
@@ -1485,14 +1514,15 @@ pub async fn put_worker_mapping(
     let provider_status = normalize_opt(req.provider_status.as_deref(), 60, "provider_status")?;
 
     let key_str = user_id.to_string();
-    let mutation = org_tx::with_org_tx(&state, org_id, actor_id, |mut ctx| async move {
+    let mutation = org_tx::with_org_tx(&state, org_id, user_id_actor, |mut ctx| async move {
         core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let users = core_db::payroll::list_active_staff(&mut ctx.tx, org_id).await?;
-        if !users.iter().any(|(uid, _, _)| *uid == user_id) {
+        // Membership, not active login: a deactivated worker with approved
+        // time in a final period still needs a mapping to export it.
+        if !core_db::payroll::user_in_org(&mut ctx.tx, org_id, user_id).await? {
             return Err(ApiError::Validation(format!(
-                "user {user_id} is not an active member of this workspace"
+                "user {user_id} is not a member of this workspace"
             )));
         }
         let mapping_version = core_db::payroll::bump_mapping_version(&mut ctx.tx, org_id, id)
@@ -1509,7 +1539,7 @@ pub async fn put_worker_mapping(
                 provider_display_name: provider_display_name.as_deref(),
                 provider_status: provider_status.as_deref(),
                 mapping_version,
-                created_by: Some(actor_id),
+                created_by: staff_id,
             },
         )
         .await
@@ -1518,7 +1548,7 @@ pub async fn put_worker_mapping(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                actor_id,
+                actor,
                 "payroll.mapping_updated",
                 ENTITY_MAPPING,
                 &key_str,
@@ -1569,6 +1599,7 @@ pub async fn delete_worker_mapping(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let actor_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
     let key_str = user_id.to_string();
     org_tx::with_org_tx(&state, org_id, actor_id, |mut ctx| async move {
         core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
@@ -1584,7 +1615,7 @@ pub async fn delete_worker_mapping(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                actor_id,
+                actor,
                 "payroll.mapping_removed",
                 ENTITY_MAPPING,
                 &key_str,
@@ -1667,6 +1698,7 @@ pub async fn put_pay_code_mapping(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let actor_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
 
     let source_key = normalize_source_key(&source_key)?;
     let provider_pay_code = req.provider_pay_code.trim().to_string();
@@ -1695,7 +1727,7 @@ pub async fn put_pay_code_mapping(
                 provider_pay_code: &provider_pay_code,
                 provider_label: provider_label.as_deref(),
                 mapping_version,
-                created_by: Some(actor_id),
+                created_by: staff_id,
             },
         )
         .await
@@ -1704,7 +1736,7 @@ pub async fn put_pay_code_mapping(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                actor_id,
+                actor,
                 "payroll.mapping_updated",
                 ENTITY_MAPPING,
                 &key_str,
@@ -1755,6 +1787,7 @@ pub async fn delete_pay_code_mapping(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let actor_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
     let source_key = normalize_source_key(&source_key)?;
     let key_str = format!("{id}:{source_key}");
     org_tx::with_org_tx(&state, org_id, actor_id, |mut ctx| async move {
@@ -1771,7 +1804,7 @@ pub async fn delete_pay_code_mapping(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                actor_id,
+                actor,
                 "payroll.mapping_removed",
                 ENTITY_MAPPING,
                 &key_str,
@@ -1819,7 +1852,7 @@ pub async fn mapping_health(
     let user_id = authed.principal.user.id;
     let mut tx = org_tx::begin(&state, org_id, user_id).await?;
     let conn = core_db::payroll::get_connection(&mut tx.tx, org_id, id).await?;
-    let staff = core_db::payroll::list_active_staff(&mut tx.tx, org_id).await?;
+    let staff = core_db::payroll::list_mappable_staff(&mut tx.tx, org_id).await?;
     let categories = core_db::payroll::list_time_category_keys(&mut tx.tx, org_id).await?;
     let worker_rows = core_db::payroll::list_worker_mappings(&mut tx.tx, org_id, id, None).await?;
     let code_rows = core_db::payroll::list_pay_code_mappings(&mut tx.tx, org_id, id).await?;
@@ -2021,7 +2054,8 @@ struct RunBuildInput<'a> {
 async fn build_run(
     state: &AppState,
     ctx: &mut OrgTx<'_>,
-    user_id: Uuid,
+    staff_id: Option<Uuid>,
+    actor: &Actor,
     input: RunBuildInput<'_>,
 ) -> ApiResult<BuiltRun> {
     let org_id = ctx.org_id;
@@ -2173,7 +2207,7 @@ async fn build_run(
             diff: diff_json.as_ref(),
             error_code: error_code.as_deref(),
             error_detail: error_detail.as_deref(),
-            created_by: Some(user_id),
+            created_by: staff_id,
         },
     )
     .await?;
@@ -2196,7 +2230,7 @@ async fn build_run(
         &mut *ctx.tx,
         &audit_event(
             org_id,
-            user_id,
+            actor.clone(),
             "payroll.export_created",
             ENTITY_RUN,
             &row.id.to_string(),
@@ -2256,6 +2290,8 @@ pub async fn create_run(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
+    let provenance = write_provenance(&authed);
 
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
@@ -2283,7 +2319,8 @@ pub async fn create_run(
         let built = build_run(
             state_ref,
             &mut ctx,
-            user_id,
+            staff_id,
+            &actor,
             RunBuildInput {
                 connection_id,
                 period_from,
@@ -2315,7 +2352,7 @@ pub async fn create_run(
                 updated_at: built.row.updated_at,
                 key: key.as_deref(),
                 payload: &view,
-                provenance: Default::default(),
+                provenance,
             },
         )
         .await?;
@@ -2353,6 +2390,8 @@ pub async fn retry_run(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
+    let provenance = write_provenance(&authed);
     let fingerprint =
         json!({ "action": "retry", "run_id": id, "key": req.instant.idempotency_key });
     let key = req.instant.idempotency_key.clone();
@@ -2385,7 +2424,8 @@ pub async fn retry_run(
         let built = build_run(
             state_ref,
             &mut ctx,
-            user_id,
+            staff_id,
+            &actor,
             RunBuildInput {
                 connection_id: source.connection_id,
                 period_from: source.period_from,
@@ -2417,7 +2457,7 @@ pub async fn retry_run(
                 updated_at: built.row.updated_at,
                 key: key.as_deref(),
                 payload: &view,
-                provenance: Default::default(),
+                provenance,
             },
         )
         .await?;
@@ -2457,6 +2497,8 @@ pub async fn submit_run(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
+    let provenance = write_provenance(&authed);
     let key = req.instant.idempotency_key.clone();
     let version = req.instant.version;
     let fingerprint =
@@ -2523,6 +2565,7 @@ pub async fn submit_run(
             key.as_deref(),
             version,
             &fingerprint,
+            provenance.clone(),
         )
         .await?;
         return Ok(Json(outcome));
@@ -2582,6 +2625,7 @@ pub async fn submit_run(
                         key.as_deref(),
                         version,
                         &fingerprint,
+                        provenance.clone(),
                     )
                     .await?;
                     return Ok(Json(outcome));
@@ -2606,15 +2650,16 @@ pub async fn submit_run(
     // call, so a crash leaves an honest state; provider idempotency key (the
     // run id) makes the replay safe.
     {
+        let phase1_actor = actor.clone();
         let submitted = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-            let row = core_db::payroll::mark_run_submitted(&mut ctx.tx, org_id, id, user_id)
+            let row = core_db::payroll::mark_run_submitted(&mut ctx.tx, org_id, id, staff_id)
                 .await
                 .map_err(|e| instant::mutation_scope_err(e.into()))?;
             core_db::audit::insert(
                 &mut *ctx.tx,
                 &audit_event(
                     org_id,
-                    user_id,
+                    phase1_actor,
                     "payroll.export_submitted",
                     ENTITY_RUN,
                     &id.to_string(),
@@ -2671,7 +2716,82 @@ pub async fn submit_run(
         }
     };
 
+    // A timeout, dropped connection or provider-unavailable response leaves
+    // acceptance unknown. Keep the run `submitted` with the error recorded and
+    // DO NOT store a response under the request key, so an explicit resend
+    // uses the same run id (the provider idempotency key) without a new key.
+    if let Err(error) = &provider_result {
+        if error.acceptance_unknown() {
+            let error_code = error.code();
+            let error_detail = error.detail();
+            let uncertain_actor = actor.clone();
+            let uncertain_detail = error_detail.clone();
+            let raced_success =
+                org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+                    let before = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+                        .await
+                        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    if before.status == "succeeded" {
+                        return Ok((ctx, Some(before)));
+                    }
+                    let row = core_db::payroll::mark_run_submission_uncertain(
+                        &mut ctx.tx,
+                        org_id,
+                        id,
+                        error_code,
+                        uncertain_detail.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| instant::mutation_scope_err(e.into()))?;
+                    core_db::audit::insert(
+                        &mut *ctx.tx,
+                        &audit_event(
+                            org_id,
+                            uncertain_actor,
+                            "payroll.export_submission_uncertain",
+                            ENTITY_RUN,
+                            &id.to_string(),
+                            json!({
+                                "run_id": id,
+                                "connection_id": row.connection_id,
+                                "error_code": error_code,
+                            }),
+                        ),
+                    )
+                    .await?;
+                    ctx.emit(
+                        types::PAYROLL_EXPORT_STATE_CHANGED,
+                        ENTITY_RUN,
+                        Some(id.to_string().as_str()),
+                        &export_event_payload(&row),
+                    )
+                    .await?;
+                    Ok((ctx, None))
+                })
+                .await?;
+            if raced_success.is_some() {
+                let outcome = record_existing_run(
+                    &state,
+                    org_id,
+                    user_id,
+                    id,
+                    key.as_deref(),
+                    version,
+                    &fingerprint,
+                    provenance.clone(),
+                )
+                .await?;
+                return Ok(Json(outcome));
+            }
+            return Err(ApiError::Unavailable(format!(
+                "payroll submission outcome is unknown ({error_code}): {}; the run stays submitted and can be submitted again",
+                error_detail.as_deref().unwrap_or("provider did not answer")
+            )));
+        }
+    }
+
     // Phase 2: persist the terminal state under the idempotency envelope.
+    let phase2_actor = actor;
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -2706,7 +2826,7 @@ pub async fn submit_run(
                         &mut *ctx.tx,
                         &audit_event(
                             org_id,
-                            user_id,
+                            phase2_actor.clone(),
                             "payroll.export_succeeded",
                             ENTITY_RUN,
                             &id.to_string(),
@@ -2747,7 +2867,7 @@ pub async fn submit_run(
                         &mut *ctx.tx,
                         &audit_event(
                             org_id,
-                            user_id,
+                            phase2_actor.clone(),
                             "payroll.export_failed",
                             ENTITY_RUN,
                             &id.to_string(),
@@ -2792,7 +2912,7 @@ pub async fn submit_run(
                 updated_at: row.updated_at,
                 key: key.as_deref(),
                 payload: &view,
-                provenance: Default::default(),
+                provenance,
             },
         )
         .await?;
@@ -2808,6 +2928,7 @@ pub async fn submit_run(
     Ok(Json(outcome.into_response()?))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn record_existing_run(
     state: &AppState,
     org_id: Uuid,
@@ -2816,6 +2937,7 @@ async fn record_existing_run(
     key: Option<&str>,
     version: Option<i64>,
     fingerprint: &Value,
+    provenance: instant::ProvenanceContext,
 ) -> ApiResult<RunMutationResponse> {
     let key_owned = key.map(str::to_string);
     let fingerprint = fingerprint.clone();
@@ -2861,7 +2983,7 @@ async fn record_existing_run(
                 updated_at: row.updated_at,
                 key: key_owned.as_deref(),
                 payload: &view,
-                provenance: Default::default(),
+                provenance,
             },
         )
         .await?;
@@ -2972,6 +3094,7 @@ pub async fn download_artifact(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, _staff_id) = acting_identity(&authed);
     let artifact = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         let run = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
             .await
@@ -2983,7 +3106,7 @@ pub async fn download_artifact(
             &mut *ctx.tx,
             &audit_event(
                 org_id,
-                user_id,
+                actor,
                 "payroll.export_downloaded",
                 ENTITY_RUN,
                 &id.to_string(),

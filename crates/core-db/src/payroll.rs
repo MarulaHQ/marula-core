@@ -547,15 +547,40 @@ pub async fn bump_mapping_version(
     version.ok_or(DbError::NotFound)
 }
 
-/// Active staff users in the org (for worker-mapping health and search).
-pub async fn list_active_staff(
+/// Whether the user is a member of the org, active or deactivated.
+pub async fn user_in_org(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> DbResult<bool> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM users WHERE org_id = $1 AND id = $2
+         )",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(exists)
+}
+
+/// Staff users eligible for the mapping surface: active members plus
+/// deactivated members who still have approved time to export, so a final
+/// period can be mapped without reactivating the account.
+pub async fn list_mappable_staff(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<(Uuid, String, String)>> {
     let rows = sqlx::query(
-        "SELECT id, display_name, email FROM users
-          WHERE org_id = $1 AND is_active
-          ORDER BY display_name, email, id",
+        "SELECT u.id, u.display_name, u.email FROM users u
+          WHERE u.org_id = $1
+            AND (u.is_active OR EXISTS (
+                  SELECT 1 FROM time_entries e
+                   WHERE e.org_id = u.org_id AND e.user_id = u.id
+                     AND e.approval_status = 'approved'
+                ))
+          ORDER BY u.display_name, u.email, u.id",
     )
     .bind(org_id)
     .fetch_all(&mut *conn)
@@ -922,7 +947,7 @@ pub async fn mark_run_submitted(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     run_id: Uuid,
-    submitted_by: Uuid,
+    submitted_by: Option<Uuid>,
 ) -> DbResult<PayrollRunRow> {
     let affected = sqlx::query(
         "UPDATE payroll_export_runs
@@ -965,6 +990,36 @@ pub async fn mark_run_succeeded(
     if affected == 0 {
         return Err(DbError::Conflict(
             "this payroll export is already in a state that cannot succeed".into(),
+        ));
+    }
+    get_run(conn, org_id, run_id).await
+}
+
+/// Record a submission whose acceptance is unknown (timeout, network drop or
+/// provider-unavailable response). The run stays `submitted` with the error
+/// recorded so an explicit resend reuses the same run id idempotency key.
+pub async fn mark_run_submission_uncertain(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    error_code: &str,
+    error_detail: Option<&str>,
+) -> DbResult<PayrollRunRow> {
+    let affected = sqlx::query(
+        "UPDATE payroll_export_runs
+            SET status = 'submitted', error_code = $3, error_detail = $4, updated_at = now()
+          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready')",
+    )
+    .bind(org_id)
+    .bind(run_id)
+    .bind(error_code)
+    .bind(error_detail)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(DbError::Conflict(
+            "this payroll export is already in a state that cannot be marked uncertain".into(),
         ));
     }
     get_run(conn, org_id, run_id).await

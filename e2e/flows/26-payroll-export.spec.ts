@@ -5,9 +5,10 @@
 // -> authenticated download, bytes + hash), and the stub API provider
 // (generate -> explicit submit -> succeeded with a provider reference).
 //
-// Order independence: stages its own approved time entry, creates connections
-// only when absent (one connection per provider per org), and uses unique
-// idempotency keys. Dates cover today in UTC so the entry falls inside.
+// Order independence: stages its own approved time entry in an isolated
+// historic period so other flows' approved time can never hold this export,
+// creates connections only when absent (one connection per provider per org),
+// and uses unique idempotency keys.
 import { expect, test } from "../helpers/harness";
 import {
   authedFetch,
@@ -44,10 +45,12 @@ async function ensureConnection(
   }
 }
 
-function isoDate(offsetDays: number): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
-  return d.toISOString().slice(0, 10);
-}
+// A fixed window no other flow uses; the entry sits at midday UTC so any
+// org timezone keeps it inside the local-date period.
+const PERIOD_FROM = "2001-02-02";
+const PERIOD_TO = "2001-02-04";
+const ENTRY_STARTED = "2001-02-03T12:00:00.000Z";
+const ENTRY_ENDED = "2001-02-03T13:00:00.000Z";
 
 test("payroll export: approved-time preview, file download, and stub API submit @surface:settings", async ({
   authedPage,
@@ -71,12 +74,10 @@ test("payroll export: approved-time preview, file download, and stub API submit 
     priority: "p3",
     idempotency_key: `payroll-e2e-ticket-${run}`,
   });
-  const started = new Date(Date.now() - 2 * 3_600_000).toISOString();
-  const ended = new Date(Date.now() - 3_600_000).toISOString();
   const entry = await post<{ id: string }>("/time-entries", {
     ticket_id: ticket.id,
-    started_at: started,
-    ended_at: ended,
+    started_at: ENTRY_STARTED,
+    ended_at: ENTRY_ENDED,
     billable: true,
     notes: `payroll e2e ${run}`,
     work_type: "remote",
@@ -107,8 +108,8 @@ test("payroll export: approved-time preview, file download, and stub API submit 
     }
   }
 
-  const from = isoDate(-1);
-  const to = isoDate(1);
+  const from = PERIOD_FROM;
+  const to = PERIOD_TO;
 
   await authedPage.goto("/settings/payroll");
   await expect(

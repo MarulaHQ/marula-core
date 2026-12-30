@@ -84,6 +84,19 @@ impl ProviderError {
         )
     }
 
+    /// Whether the provider may have accepted the submission before this
+    /// error surfaced. Timeouts, dropped connections and an unavailable
+    /// response are ambiguous: the ledger keeps the run `submitted` so an
+    /// explicit resend reuses the same run id as the provider idempotency
+    /// key. Definitive rejections are the only errors that mark a run
+    /// `failed`.
+    pub const fn acceptance_unknown(&self) -> bool {
+        matches!(
+            self,
+            ProviderError::Unavailable { .. } | ProviderError::Network { .. }
+        )
+    }
+
     /// The provider's own words verbatim, when there are any.
     pub fn detail(&self) -> Option<String> {
         match self {

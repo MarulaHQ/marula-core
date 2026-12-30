@@ -76,10 +76,10 @@ Rules:
 |---|---|---|
 | `draft` | Reserved for an unfinished run, not produced by the current surface. | None. |
 | `ready` | Dataset and deterministic artifact generated, mappings complete, nothing sent. | **File**: Download. **API**: Submit to provider. |
-| `submitted` | An API attempt is in flight or awaiting reconciliation. | Submit/reconcile (idempotent, never double-submits a succeeded run). |
+| `submitted` | An API attempt is in flight, awaiting reconciliation, or has unknown acceptance (timeout, dropped connection or provider unavailable) with the typed error recorded. | Submit again to resend the same run under the same provider key; reconcile (never double-submits a succeeded run). |
 | `succeeded` | The provider accepted the submission and returned a reference. | Download payload. Submitting again is a no-op. |
 | `held` | Nothing was sent and a person has a mapping or correction decision. Unmapped workers or pay codes carry the itemised refusal; provider-side mapping issues are in `error_detail`. | Review mappings, Re-check mappings (new run). |
-| `failed` | An attempt was made and failed. Carries a typed `error_code` and optional vendor words in `error_detail`. | Create a new run (retry). |
+| `failed` | The provider definitively rejected the attempt. Carries a typed `error_code` and optional vendor words in `error_detail`. | Create a new run (retry). |
 
 ## Error taxonomy
 
@@ -92,10 +92,10 @@ Adapters map every failure onto one shared vocabulary so the run stores a stable
 | `validation_rejected` | No | Provider refused the payload as invalid. |
 | `provider_rejected` | No | Provider understood and rejected the submission. |
 | `rate_limited` | Yes | Rate limited. Retry after the window. |
-| `provider_unavailable` | Yes | Provider reachable but unavailable. |
-| `network_failed` | Yes | DNS, connect, TLS or timeout failure. |
+| `provider_unavailable` | Yes | Provider reachable but unavailable; acceptance is unknown, so the run stays `submitted`. |
+| `network_failed` | Yes | DNS, connect, TLS or timeout failure; acceptance is unknown, so the run stays `submitted`. |
 
-The adapter contract defines constants for a 10 second connect timeout, a 30 second request timeout, up to 3 submit attempts and bounded exponential backoff. The foundation makes one submit attempt per explicit action; an operator retry creates a new run, and the provider idempotency key is the run id.
+The adapter contract defines constants for a 10 second connect timeout, a 30 second request timeout, up to 3 submit attempts and bounded exponential backoff. The foundation makes one submit attempt per explicit action. A run whose acceptance is unknown stays `submitted` and is resent under the same run id; a definitive failure is retried as a new run. The provider idempotency key is the run id.
 
 ## Provider connection contract
 
@@ -141,6 +141,7 @@ Each run stores organization, connection, provider key, period dates and timezon
 - **Permissions**: `payroll:read` (`ViewPayrollExports`) opens previews, connections, mappings and history. `payroll:manage` (`ManagePayrollExports`) is required for connection/mapping writes, generating or submitting runs, and downloading artifacts. Owner and Admin presets carry both by default. Custom roles can be granted either. No other shipped preset is widened.
 - **API keys**: the closed API-key scope catalogue contains no payroll scope, and the machine path gate does not allow payroll routes. Service accounts can be granted the pair only by an explicit admin delegation from a holder.
 - **Credentials**: sealed with the server master key using the existing MRSE1 envelope with AAD bound to `(org_id, connection_id, provider_key)`. Write-only across the API; presence is reported as `secrets_set` names only. They are never logged or returned. A sealed document that cannot be opened fails closed (`secrets_unreadable`, typed 409 on operations that need it).
+- **Attribution**: a human mutation records its user id in `created_by`/`submitted_by` and `Actor::Human` in audit. A certified service account records `Actor::Agent("service-account:<id>")` and leaves those user foreign keys `NULL`.
 - **RLS**: all five tables (`payroll_provider_connections`, `payroll_worker_mappings`, `payroll_pay_code_mappings`, `payroll_export_runs`, `payroll_export_artifacts`) carry `org_id` and row-level security. Cross-org ids and artifacts are absent to callers.
 - **Downloads**: authenticated with `payroll:manage`, audited (`payroll.export_downloaded`, event + audit row). No bare signed links.
 - **Audit and events**: connection create/update/delete, mapping changes, export creation, export state changes and downloads write both an audit entry and a domain event (`payroll.*`). Connection tests write an audit entry.

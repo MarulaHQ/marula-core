@@ -57,22 +57,23 @@ Press **Generate export run**. Marula snapshots the approved-time dataset, mappi
 A run never leaves the building without your explicit action.
 
 - **File providers** (for example **Generic CSV**): press **Download** on the ready run to fetch the CSV. The download is authenticated, gives the same bytes every time, and carries the recorded SHA-256 in the `x-content-sha256` response header.
-- **API providers**: press **Submit to provider**. Marula submits once with a provider idempotency key derived from the run, records the provider reference, and moves the run to **Succeeded**. Submitting a succeeded run again returns the same reference without sending a second time. Scheduled or automatic submission is not part of this surface.
+- **API providers**: press **Submit to provider**. Marula submits once with a provider idempotency key derived from the run, records the provider reference, and moves the run to **Succeeded**. Submitting a succeeded run again returns the same reference without sending a second time. If the provider times out, drops the connection or answers unavailable, acceptance is unknown: the run stays **Submitted** with the error recorded. Press **Submit to provider** again to resend the same run under the same provider key instead of creating a new run. Scheduled or automatic submission is not part of this surface.
 
 Re-exporting the same period after time changes creates a **new versioned run**; the earlier run keeps its dataset and mapping snapshot. When there is a previous run for the same connection and period, the new run shows delta counts for added, removed and changed entries plus the minutes delta.
 
 ## 6. Read held and failed runs
 
-**Held** and **Failed** are different states:
+Each run state means something different:
 
 - **Held** means nothing was sent and a person has a mapping or correction decision. An unmapped worker or pay code is named on the run with its entries and minutes; provider-side mapping issues appear in the run detail. Use **Review mappings**, fix the named workers or pay codes, then **Re-check mappings** to create a fresh run from the current data.
-- **Failed** means an attempt was made and went wrong. The run carries a typed error code (`auth_failed`, `configuration_error`, `validation_rejected`, `provider_rejected`, `rate_limited`, `provider_unavailable`, `network_failed`) and, when the provider said anything, its own words in the detail. Use **Create a new run (retry)**. The failed run stays in history.
+- **Submitted** means an API attempt is in flight or its acceptance is unknown. A timeout, dropped connection or unavailable response records the typed error (`network_failed` or `provider_unavailable`) and leaves the run here. Use **Submit to provider** to resend the same run under its own provider key.
+- **Failed** means the provider gave a definitive rejection. The run carries a typed error code (`auth_failed`, `configuration_error`, `validation_rejected`, `provider_rejected`, `rate_limited`) and, when the provider said anything, its own words in the detail. Use **Create a new run (retry)**. The failed run stays in history.
 
 Run history is paged and filterable by status. Opening a run shows its dataset, mapping snapshot, totals, hash and reference, plus the change summary.
 
 ## Security and permissions
 
-- Payroll carries people's hours and identifiers, so it has its own `payroll:read` and `payroll:manage` grants. No API-key scope in the closed scope catalogue grants either. Machine keys cannot reach this surface by default.
+- Payroll carries people's hours and identifiers, so it has its own `payroll:read` and `payroll:manage` grants. No API-key scope in the closed scope catalogue grants either, so API keys cannot reach this surface. A certified service account needs an explicit payroll grant, and its actions are audited as a machine actor.
 - Every table is organization-scoped with row-level security. Another organization's connections, mappings, runs and artifacts are absent to its callers.
 - Credentials are sealed with the server's master key, bound to the organization, connection and provider, and never appear in responses, logs, events or audit details.
 - Every connection create, update and delete, mapping change, export creation/state change and artifact download writes an audit entry and a domain event. Connection tests write an audit entry.

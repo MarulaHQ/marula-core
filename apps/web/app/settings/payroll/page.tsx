@@ -1,4 +1,4 @@
-// /settings/payroll — payroll export foundation (issue #526).
+// /settings/payroll — payroll export foundation (issue 526).
 //
 // Purpose: the operator surface for exporting APPROVED TIME to a payroll
 // provider: connections (sealed write-only credentials), worker and pay-code
@@ -1100,7 +1100,7 @@ export default function PayrollSettingsPage() {
                       data-testid="payroll-workers-empty"
                       style={{ color: "var(--m-text-secondary)" }}
                     >
-                      No active staff match this filter.
+                      No workers match this filter.
                     </p>
                   ) : (
                     <ul className="grid gap-2" data-testid="payroll-worker-list">

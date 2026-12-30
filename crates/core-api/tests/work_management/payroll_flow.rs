@@ -10,10 +10,13 @@
 //! credentials.
 
 use crate::common::{body_json, register_org, send, send_headers, test_state, test_state_with};
+use axum::extract::ConnectInfo;
 use axum::Router;
 use chrono::{Duration, Utc};
 use core_api::state::AppState;
 use serde_json::json;
+use std::net::SocketAddr;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn me_org_and_user(app: &Router, token: &str) -> (Uuid, Uuid) {
@@ -166,6 +169,82 @@ async fn invite_with_role(app: &Router, owner: &str, role: &str) -> String {
         .as_str()
         .expect("access token")
         .to_string()
+}
+
+async fn invite_with_role_and_id(app: &Router, owner: &str, role: &str) -> (String, Uuid) {
+    let token = invite_with_role(app, owner, role).await;
+    let (_, user_id) = me_org_and_user(app, &token).await;
+    (token, user_id)
+}
+
+/// Sends a request carrying a client-certificate fingerprint from the
+/// loopback peer the middleware trusts (oneshot requests need ConnectInfo
+/// inserted explicitly so the cert branch can see a trusted proxy).
+async fn send_cert(
+    app: &Router,
+    method: axum::http::Method,
+    uri: &str,
+    fingerprint: &str,
+    body: Option<serde_json::Value>,
+) -> axum::response::Response {
+    let builder = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-marula-client-cert", fingerprint);
+    let mut request = match body {
+        Some(value) => builder
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(value.to_string()))
+            .unwrap(),
+        None => builder.body(axum::body::Body::empty()).unwrap(),
+    };
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 41000))));
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn create_stub_connection(app: &Router, owner: &str, settings: serde_json::Value) -> String {
+    let response = send(
+        app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(owner),
+        Some(json!({
+            "provider_key": "stub_api",
+            "label": "Stub API",
+            "base_url": "http://stub.invalid",
+            "settings": settings,
+            "secrets": { "api_key": "sk-test-secret-value" },
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "create stub connection");
+    body_json(response).await["id"]
+        .as_str()
+        .expect("stub connection id")
+        .to_string()
+}
+
+async fn put_basic_stub_mappings(app: &Router, owner: &str, conn_id: &str, user_id: Uuid) {
+    let worker = send(
+        app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{user_id}"),
+        Some(owner),
+        Some(json!({ "provider_worker_id": "STUB-EMP-1" })),
+    )
+    .await;
+    assert_eq!(worker.status(), 200, "worker mapping");
+    let code = send(
+        app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+        Some(owner),
+        Some(json!({ "provider_pay_code": "STUB-REMOTE" })),
+    )
+    .await;
+    assert_eq!(code.status(), 200, "pay-code mapping");
 }
 
 #[tokio::test]
@@ -1052,4 +1131,515 @@ async fn payroll_api_key_scope_cannot_reach_payroll() {
         core_api::routes::service_accounts::permission_from_key("payroll:manage"),
         Some(core_domain::policy::Permission::ManagePayrollExports)
     );
+}
+
+#[tokio::test]
+async fn payroll_uncertain_submission_stays_submitted_and_resends_same_run() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    let slug = format!("payroll-uncertain-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll Uncertain Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        60,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    let conn_id =
+        create_stub_connection(&app, &owner, json!({ "fixture_mode": "fail_network" })).await;
+    put_basic_stub_mappings(&app, &owner, &conn_id, owner_user_id).await;
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    assert_eq!(run["status"], json!("ready"));
+
+    let submit_url = format!("/api/v1/org/payroll/runs/{run_id}/submit");
+    let request_key = Uuid::now_v7().to_string();
+
+    // Network timeout: acceptance unknown -> 503, run stays submitted with
+    // the error recorded, no provider reference, and the request key is not
+    // burned by a stored response.
+    let first = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key })),
+    )
+    .await;
+    assert_eq!(first.status(), 503, "unknown acceptance is 503");
+    let after_network = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{run_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(after_network["status"], json!("submitted"));
+    assert_eq!(after_network["error_code"], json!("network_failed"));
+    assert_eq!(after_network["provider_reference"], json!(null));
+    assert!(count_audit(&state, org_id, "payroll.export_submission_uncertain").await >= 1);
+
+    // The same key resends the same run under the same provider idempotency
+    // key (the run id) instead of conflicting on a stored response.
+    let second = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key })),
+    )
+    .await;
+    assert_eq!(second.status(), 503, "same key can be resent");
+
+    // Provider unavailable is also an unknown-acceptance outcome.
+    let patch = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "fixture_mode": "fail_transient" } })),
+    )
+    .await;
+    assert_eq!(patch.status(), 200, "switch fixture mode");
+    let third = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key })),
+    )
+    .await;
+    assert_eq!(third.status(), 503, "provider unavailable stays uncertain");
+    let after_unavailable = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{run_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(after_unavailable["status"], json!("submitted"));
+    assert_eq!(
+        after_unavailable["error_code"],
+        json!("provider_unavailable")
+    );
+
+    // Once the provider answers, the same run succeeds with the same key.
+    let patch = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "fixture_mode": "succeed" } })),
+    )
+    .await;
+    assert_eq!(patch.status(), 200, "switch fixture to succeed");
+    let fourth = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key })),
+    )
+    .await;
+    assert_eq!(fourth.status(), 200, "resend succeeds");
+    let succeeded = body_json(fourth).await;
+    assert_eq!(succeeded["status"], json!("succeeded"));
+    assert!(succeeded["provider_reference"]
+        .as_str()
+        .is_some_and(|r| r.starts_with("stub-")));
+
+    // Definitive rejection still fails and retries as a NEW run (new provider
+    // idempotency key), never as a resubmit of the failed run.
+    let patch = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "fixture_mode": "fail_rejected" } })),
+    )
+    .await;
+    assert_eq!(patch.status(), 200, "switch fixture to rejected");
+    let second_run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let failed_id = second_run["id"]
+        .as_str()
+        .expect("second run id")
+        .to_string();
+    let failed_submit = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{failed_id}/submit"),
+        Some(&owner),
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(
+        failed_submit.status(),
+        200,
+        "definitive rejection returns failed run"
+    );
+    let failed = body_json(failed_submit).await;
+    assert_eq!(failed["status"], json!("failed"));
+    assert_eq!(failed["error_code"], json!("provider_rejected"));
+    let retry = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{failed_id}/retry"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(retry["status"], json!("ready"));
+    assert_ne!(retry["id"], json!(failed_id));
+    assert_eq!(retry["retry_of_run_id"], json!(failed_id));
+}
+
+#[tokio::test]
+async fn payroll_inactive_worker_with_approved_time_can_be_mapped() {
+    let (state, app) = test_state().await;
+    let slug = format!("payroll-inactive-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll Inactive Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, _owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let (_tech_token, tech_id) = invite_with_role_and_id(&app, &owner, "technician").await;
+    sqlx::query("UPDATE users SET is_active = false WHERE org_id = $1 AND id = $2")
+        .bind(org_id)
+        .bind(tech_id)
+        .execute(&state.pool)
+        .await
+        .expect("deactivate technician");
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        tech_id,
+        started,
+        45,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    let conn = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/connections",
+            Some(&owner),
+            Some(json!({ "provider_key": "generic_csv", "label": "Generic CSV" })),
+        )
+        .await,
+    )
+    .await;
+    let conn_id = conn["id"].as_str().expect("connection id").to_string();
+
+    let health = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/connections/{conn_id}/mappings/health"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        health["unmapped_workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["user_id"] == json!(tech_id.to_string())),
+        "inactive worker with approved time appears as unmapped"
+    );
+
+    let mapping = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{tech_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "FORMER-EMP-1" })),
+    )
+    .await;
+    assert_eq!(
+        mapping.status(),
+        200,
+        "inactive org member with approved time can be mapped"
+    );
+    let code = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+        Some(&owner),
+        Some(json!({ "provider_pay_code": "CSV-REMOTE" })),
+    )
+    .await;
+    assert_eq!(code.status(), 200, "pay code mapping");
+
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(run["status"], json!("ready"));
+    assert_eq!(run["total_entries"], json!(1));
+    assert_eq!(run["total_minutes"], json!(45));
+}
+
+#[tokio::test]
+async fn payroll_service_account_attribution_uses_machine_actor() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    let slug = format!("payroll-bot-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll Bot Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        30,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    let fingerprint = format!("{:064x}", Uuid::now_v7().as_u128());
+    let account_resp = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/orgs/{org_id}/service-accounts"),
+        Some(&owner),
+        Some(json!({
+            "name": "payroll-bot",
+            "cert_fingerprint": fingerprint,
+            "scopes": ["payroll:manage"],
+        })),
+    )
+    .await;
+    assert_eq!(account_resp.status(), 201, "enroll payroll service account");
+    let account_id = body_json(account_resp).await["id"]
+        .as_str()
+        .expect("account id")
+        .to_string();
+
+    let conn_resp = send_cert(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        &fingerprint,
+        Some(json!({
+            "provider_key": "stub_api",
+            "label": "Stub API",
+            "base_url": "http://stub.invalid",
+            "secrets": { "api_key": "sk-bot-secret" },
+        })),
+    )
+    .await;
+    assert_eq!(
+        conn_resp.status(),
+        200,
+        "service account with payroll:manage creates a connection"
+    );
+    let conn_id = body_json(conn_resp).await["id"]
+        .as_str()
+        .expect("connection id")
+        .to_string();
+
+    let worker = send_cert(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        &fingerprint,
+        Some(json!({ "provider_worker_id": "BOT-EMP-1" })),
+    )
+    .await;
+    assert_eq!(worker.status(), 200, "service account maps a worker");
+    let code = send_cert(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+        &fingerprint,
+        Some(json!({ "provider_pay_code": "BOT-REMOTE" })),
+    )
+    .await;
+    assert_eq!(code.status(), 200, "service account maps a pay code");
+
+    let run_resp = send_cert(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/runs",
+        &fingerprint,
+        Some(json!({
+            "connection_id": conn_id,
+            "period_from": period_from,
+            "period_to": period_to,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(run_resp.status(), 200, "service account creates a run");
+    let run = body_json(run_resp).await;
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    assert_eq!(run["status"], json!("ready"));
+    let submit_resp = send_cert(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{run_id}/submit"),
+        &fingerprint,
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(submit_resp.status(), 200, "service account submits a run");
+    assert_eq!(body_json(submit_resp).await["status"], json!("succeeded"));
+
+    let conn_creator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT created_by FROM payroll_provider_connections WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&conn_id).unwrap())
+    .fetch_one(&state.pool)
+    .await
+    .expect("connection creator");
+    assert_eq!(conn_creator, None, "machine connection has no user creator");
+    let worker_creator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT created_by FROM payroll_worker_mappings WHERE org_id = $1 AND connection_id = $2",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&conn_id).unwrap())
+    .fetch_one(&state.pool)
+    .await
+    .expect("worker creator");
+    assert_eq!(worker_creator, None, "machine mapping has no user creator");
+    let code_creator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT created_by FROM payroll_pay_code_mappings WHERE org_id = $1 AND connection_id = $2",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&conn_id).unwrap())
+    .fetch_one(&state.pool)
+    .await
+    .expect("pay-code creator");
+    assert_eq!(
+        code_creator, None,
+        "machine pay-code mapping has no user creator"
+    );
+    let (run_creator, submitted_by): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT created_by, submitted_by FROM payroll_export_runs WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&run_id).unwrap())
+    .fetch_one(&state.pool)
+    .await
+    .expect("run attribution");
+    assert_eq!(run_creator, None, "machine run has no user creator");
+    assert_eq!(submitted_by, None, "machine submit has no user submitter");
+
+    let (actor_kind, actor_id): (String, Option<String>) = sqlx::query_as(
+        "SELECT actor_kind, actor_id FROM audit_events
+          WHERE org_id = $1 AND action = 'payroll.connection_created'
+          ORDER BY occurred_at DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("connection audit");
+    assert_eq!(actor_kind, "agent");
+    assert_eq!(
+        actor_id.as_deref(),
+        Some(format!("service-account:{account_id}").as_str())
+    );
+    let write_kind: String = sqlx::query_scalar(
+        "SELECT actor_kind FROM entity_writes
+          WHERE org_id = $1 AND entity = 'payroll_export_run' AND entity_id = $2
+          ORDER BY seq LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&run_id).unwrap())
+    .fetch_one(&state.pool)
+    .await
+    .expect("run write provenance");
+    assert_eq!(write_kind, "agent");
 }
