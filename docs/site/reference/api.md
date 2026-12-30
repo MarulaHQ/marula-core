@@ -1259,7 +1259,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `GET` | `/api/v1/report-catalog` <a id="report_catalog"></a> | GET /api/report-catalog — the fixed field catalog for the R6 builder (ADR 0001): per-view projected columns + filterable inventory with value classes. Static data served from the same Rust constants the compiler validates against, so the UI can never offer an identifier the backend would reject. | `200`, `401` | — |
-| `GET` | `/api/v1/report-catalog/datasets` <a id="report_dataset_manifest"></a> | GET /api/report-catalog/datasets — the versioned machine-readable dataset manifest (#423/#424): views, columns, measures, grain, coverage, metric definitions, gates and example SQL. Metadata only; row access stays behind the report run routes and their view gates. | `200`, `401` | — |
+| `GET` | `/api/v1/report-catalog/datasets` <a id="report_dataset_manifest"></a> | GET /api/report-catalog/datasets — the versioned machine-readable dataset manifest (issue 423): views, columns, measures, grain, coverage, metric definitions, gates and example SQL. Metadata only; row access stays behind the report run routes and their view gates. | `200`, `401` | — |
 
 ## report-definitions
 

@@ -1059,7 +1059,7 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
 }
 
 /// GET /api/report-catalog/datasets — the versioned machine-readable dataset
-/// manifest (#423/#424): views, columns, measures, grain, coverage, metric
+/// manifest (issue 423): views, columns, measures, grain, coverage, metric
 /// definitions, gates and example SQL. Metadata only; row access stays behind
 /// the report run routes and their view gates.
 #[utoipa::path(
