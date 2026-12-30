@@ -550,7 +550,7 @@ pub async fn update(
         let rec = core_db::automations::update_workflow(&mut *ctx.tx, org_id, id, patch).await?;
         if enabling {
             let mut readiness = document_view(rec.clone());
-            enrich_view(&mut *ctx.tx, org_id, &mut readiness).await?;
+            enrich_view(&mut ctx.tx, org_id, &mut readiness).await?;
             if !readiness.setup_missing.is_empty() {
                 return Err(ApiError::Validation(format!(
                     "workflow needs setup before it can be enabled: {}",

@@ -426,7 +426,7 @@ pub async fn capabilities(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
-    let capabilities = Value::Object(org_capability_map(&mut *tx, org_id).await?);
+    let capabilities = Value::Object(org_capability_map(&mut tx, org_id).await?);
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(CapabilitiesView { capabilities }))
 }
@@ -519,7 +519,7 @@ pub async fn use_template(
     let id = Uuid::now_v7();
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
         let name =
-            if core_db::workflow_templates::workflow_name_taken(&mut *ctx.tx, org_id, &requested)
+            if core_db::workflow_templates::workflow_name_taken(&mut ctx.tx, org_id, &requested)
                 .await?
             {
                 format!("{} ({})", requested, &id.simple().to_string()[..8])
@@ -527,7 +527,7 @@ pub async fn use_template(
                 requested.clone()
             };
         let rec = core_db::workflow_templates::insert_workflow_from_catalogue(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             id,
             org_id,
             user_id,
@@ -537,7 +537,7 @@ pub async fn use_template(
         )
         .await?;
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.template_used",
@@ -633,7 +633,7 @@ pub async fn fork(
             .map(str::to_string)
             .unwrap_or_else(|| format!("{} (fork)", source.name));
         let name =
-            if core_db::workflow_templates::workflow_name_taken(&mut *ctx.tx, org_id, &requested)
+            if core_db::workflow_templates::workflow_name_taken(&mut ctx.tx, org_id, &requested)
                 .await?
             {
                 format!("{} ({})", requested, &new_id.simple().to_string()[..8])
@@ -641,7 +641,7 @@ pub async fn fork(
                 requested
             };
         let rec = core_db::workflow_templates::insert_fork(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             new_id,
             org_id,
             user_id,
@@ -650,7 +650,7 @@ pub async fn fork(
         )
         .await?;
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.forked",
@@ -686,7 +686,7 @@ pub async fn archive(
     let user_id = authed.principal.user.id;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
         let rec = core_db::workflow_templates::set_lifecycle(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             id,
             Some(false),
@@ -695,7 +695,7 @@ pub async fn archive(
         )
         .await?;
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.archived",
@@ -731,7 +731,7 @@ pub async fn restore(
     let user_id = authed.principal.user.id;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
         let rec = core_db::workflow_templates::set_lifecycle(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             id,
             None,
@@ -740,7 +740,7 @@ pub async fn restore(
         )
         .await?;
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.restored",
@@ -791,13 +791,13 @@ pub async fn confirm_setup(
                 "archived workflows must be restored before setup can be confirmed".into(),
             ));
         }
-        let _install = core_db::workflow_templates::confirm_setup(&mut *ctx.tx, org_id, id).await?;
+        let _install = core_db::workflow_templates::confirm_setup(&mut ctx.tx, org_id, id).await?;
         let rec = if req.enable {
             WorkflowDocument::parse(&current.definition).map_err(|e| {
                 ApiError::Validation(format!("stored document does not validate: {e}"))
             })?;
             if let Some(reason) = owner_blocked_reason(
-                &mut *ctx.tx,
+                &mut ctx.tx,
                 org_id,
                 current.created_by,
                 &current.definition,
@@ -808,7 +808,7 @@ pub async fn confirm_setup(
                 return Err(ApiError::Forbidden(reason));
             }
             core_db::workflow_templates::set_lifecycle(
-                &mut *ctx.tx,
+                &mut ctx.tx,
                 org_id,
                 id,
                 Some(true),
@@ -820,7 +820,7 @@ pub async fn confirm_setup(
             current
         };
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.setup_confirmed",
@@ -972,7 +972,7 @@ pub async fn update_apply(
                     .into(),
             ));
         }
-        let install = core_db::workflow_templates::get_install(&mut *ctx.tx, org_id, id)
+        let install = core_db::workflow_templates::get_install(&mut ctx.tx, org_id, id)
             .await?
             .ok_or_else(|| ApiError::Validation("this workflow has no template install".into()))?;
         let template = workflow_templates::get(&install.template_key).ok_or_else(|| {
@@ -998,7 +998,7 @@ pub async fn update_apply(
             ApiError::Validation(format!("template document does not validate: {e}"))
         })?;
         if let Some(reason) = owner_blocked_reason(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             current.created_by,
             &merged_document,
@@ -1012,7 +1012,7 @@ pub async fn update_apply(
         // the workflow's trigger here, so only document-schedule input rules
         // need checking).
         let schedules =
-            core_db::workflow_schedules::list_for_workflow(&mut *ctx.tx, org_id, id).await?;
+            core_db::workflow_schedules::list_for_workflow(&mut ctx.tx, org_id, id).await?;
         if schedules.iter().any(|s| s.enabled) {
             crate::routes::workflow_schedules::validate_scheduled_document(&doc)?;
         }
@@ -1030,7 +1030,7 @@ pub async fn update_apply(
             },
         )
         .await?;
-        core_db::workflow_templates::mark_applied(&mut *ctx.tx, org_id, id, &template).await?;
+        core_db::workflow_templates::mark_applied(&mut ctx.tx, org_id, id, &template).await?;
         let action = if mode == "reset" {
             "workflow.template_reset"
         } else {
@@ -1044,7 +1044,7 @@ pub async fn update_apply(
             "customized": customized,
             "merge_conflicts": merge_conflicts,
         });
-        audit_action(&mut *ctx.tx, org_id, user_id, action, id, detail.clone()).await?;
+        audit_action(&mut ctx.tx, org_id, user_id, action, id, detail.clone()).await?;
         ctx.emit(action, "workflow", Some(id.to_string().as_str()), &detail)
             .await?;
         ctx.emit(
@@ -1087,7 +1087,7 @@ pub async fn update_dismiss(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let version = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
-        let install = core_db::workflow_templates::get_install(&mut *ctx.tx, org_id, id)
+        let install = core_db::workflow_templates::get_install(&mut ctx.tx, org_id, id)
             .await?
             .ok_or_else(|| ApiError::Validation("this workflow has no template install".into()))?;
         let template = workflow_templates::get(&install.template_key).ok_or_else(|| {
@@ -1107,9 +1107,9 @@ pub async fn update_dismiss(
             None => latest,
         };
         let _ =
-            core_db::workflow_templates::dismiss_version(&mut *ctx.tx, org_id, id, version).await?;
+            core_db::workflow_templates::dismiss_version(&mut ctx.tx, org_id, id, version).await?;
         audit_action(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             user_id,
             "workflow.template_update_dismissed",

@@ -52,11 +52,11 @@ fn run() -> Result<(), String> {
         generated.push_str(&format!("mod entry_{stem};\n"));
     }
     generated.push_str("pub fn all() -> Vec<crate::workflow_templates::WorkflowTemplate> {\n");
-    generated.push_str("    let mut items = Vec::new();\n");
+    generated.push_str("    vec![\n");
     for stem in &entries {
-        generated.push_str(&format!("    items.push(entry_{stem}::template());\n"));
+        generated.push_str(&format!("        entry_{stem}::template(),\n"));
     }
-    generated.push_str("    items\n}\n");
+    generated.push_str("    ]\n}\n");
     let out_dir = env::var("OUT_DIR").map_err(|error| format!("OUT_DIR: {error}"))?;
     let out_path = Path::new(&out_dir).join("workflow_templates_generated.rs");
     fs::write(&out_path, generated)
