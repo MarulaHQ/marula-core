@@ -560,7 +560,11 @@ impl ReportSpec {
 
         let mut select: Vec<String> = Vec::new();
         for dim in &self.group_by {
-            select.push(format!("{} AS \"{}\"", dim_expr(dim), dim));
+            let expr = match lookup_column(self.view, dim).map(|c| c.value_type) {
+                Some(ValueType::Numeric) => format!("{}::float8", dim_expr(dim)),
+                _ => dim_expr(dim),
+            };
+            select.push(format!("{expr} AS \"{dim}\""));
         }
         for m in &self.measures {
             select.push(format!("{} AS \"{}\"", measure_expr(m), m.output_name()));
@@ -744,6 +748,7 @@ fn out_type(ty: ValueType) -> OutType {
         ValueType::Int => OutType::Int,
         ValueType::BigInt => OutType::BigInt,
         ValueType::Bool => OutType::Bool,
+        ValueType::Numeric => OutType::Float,
     }
 }
 
@@ -756,6 +761,7 @@ fn type_name(ty: ValueType) -> &'static str {
         ValueType::Int => "int",
         ValueType::BigInt => "bigint",
         ValueType::Bool => "bool",
+        ValueType::Numeric => "numeric",
     }
 }
 
@@ -849,9 +855,12 @@ mod tests {
 
     #[test]
     fn self_scope_adds_the_personal_dimension_predicate() {
-        for view in ViewId::ALL.iter().filter(|v| v.authorable()) {
+        for view in ViewId::ALL
+            .iter()
+            .filter(|v| v.authorable() && v.personal_dim().is_some())
+        {
             let view = *view;
-            let dim = view.personal_dim().expect("authorable views are personal");
+            let dim = view.personal_dim().expect("filtered to personal views");
             let compiled = spec(view).compile(Scope::Self_(Uuid::nil()), 10).unwrap();
             assert!(
                 compiled.sql.contains(&format!("r.{dim} = $1")),
@@ -1328,7 +1337,7 @@ mod tests {
 
     #[test]
     fn the_authorable_catalog_is_the_prebuilt_kind_views_only() {
-        assert_eq!(authorable_views().len(), 5);
+        assert_eq!(authorable_views().len(), ViewId::ALL.len() - 1);
         assert!(!authorable_views().contains(&ViewId::ClientMargin));
     }
 
@@ -1338,7 +1347,7 @@ mod tests {
         /// the compiler cannot be driven off the allowlist by input shape.
         #[test]
         fn registry_specs_always_compile_safely(
-            view_idx in 0usize..5,
+            view_idx in 0usize..ViewId::ALL.len(),
             n_filters in 0usize..=3,
             n_dims in 0usize..=3,
             n_measures in 1usize..=3,
@@ -1362,6 +1371,7 @@ mod tests {
                     }
                     ValueType::Int | ValueType::BigInt => FilterValue::Int(1),
                     ValueType::Bool => FilterValue::Bool(true),
+                    ValueType::Numeric => FilterValue::Text("0".into()),
                 };
                 let op = match def.value_type {
                     ValueType::Bool => FilterOp::Eq,

@@ -45,8 +45,8 @@ use axum::{
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use core_domain::events::types;
-use core_domain::policy::{Action, Module, Permission};
-use core_reports::{CardSpec, ReportSpec, RunWindow, ViewId};
+use core_domain::policy::{check, Action, Module, Permission};
+use core_reports::{AccessGate, CardSpec, ReportSpec, RunWindow, ViewId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -184,7 +184,68 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
         )
         .route(&format!("{base}/report-definitions/{{id}}/run"), get(run))
         .route(&format!("{base}/report-catalog"), get(catalog))
+        .route(
+            &format!("{base}/report-catalog/datasets"),
+            get(dataset_manifest),
+        )
         .route(&format!("{base}/reports/run-spec"), post(run_spec))
+}
+
+// --- access gates ---------------------------------------------------------------
+
+/// Whether a principal holds the extra gate required by a dataset. Financial
+/// marts require both the existing invoicing view and `financial:read`;
+/// client-lifecycle/cohort marts require `clients:view`.
+pub(crate) fn gate_allowed(principal: &core_domain::entities::Principal, view: ViewId) -> bool {
+    match view.gate() {
+        AccessGate::None => true,
+        AccessGate::ClientsView => check(
+            &principal.permissions,
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        )
+        .is_allowed(),
+        AccessGate::Financial => {
+            check(
+                &principal.permissions,
+                Permission::Matrix {
+                    module: Module::Invoicing,
+                    action: Action::View,
+                },
+            )
+            .is_allowed()
+                && check(&principal.permissions, Permission::ViewFinancials).is_allowed()
+        }
+    }
+}
+
+/// Enforce a spec's view gate as a typed 403 before save/run/verification.
+pub(crate) fn require_view_gate(
+    principal: &core_domain::entities::Principal,
+    view: ViewId,
+) -> ApiResult<()> {
+    match view.gate() {
+        AccessGate::None => Ok(()),
+        AccessGate::ClientsView => require_permission(
+            principal,
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        ),
+        AccessGate::Financial => {
+            require_permission(
+                principal,
+                Permission::Matrix {
+                    module: Module::Invoicing,
+                    action: Action::View,
+                },
+            )?;
+            require_permission(principal, Permission::ViewFinancials)
+        }
+    }
 }
 
 // --- handlers -------------------------------------------------------------------
@@ -314,6 +375,7 @@ pub async fn create(
     req.spec
         .validate()
         .map_err(|e| ApiError::Validation(e.to_string()))?;
+    require_view_gate(&authed.principal, req.spec.view)?;
     if let Some(card) = req.card.as_ref() {
         card.validate().map_err(card_failure)?;
     }
@@ -450,6 +512,7 @@ pub async fn update(
     req.spec
         .validate()
         .map_err(|e| ApiError::Validation(e.to_string()))?;
+    require_view_gate(&authed.principal, req.spec.view)?;
     if let Some(card) = req.card.as_ref() {
         card.validate().map_err(card_failure)?;
     }
@@ -790,6 +853,27 @@ pub struct CatalogView {
     pub view: ViewId,
     pub columns: Vec<CatalogColumn>,
     pub filterable: Vec<CatalogColumn>,
+    /// Authoring blurb (the same sentence the prompt serves).
+    pub description: String,
+    pub grain: String,
+    pub primary_key: Vec<String>,
+    pub time_anchor: Option<CatalogColumn>,
+    pub measures: Vec<CatalogMeasure>,
+    pub metric_refs: Vec<String>,
+    pub coverage: String,
+    pub gate: AccessGate,
+    pub permissions: Vec<String>,
+}
+
+/// One named measure advertised by a catalog view / dataset manifest.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CatalogMeasure {
+    pub name: String,
+    pub label: String,
+    pub aggregate: String,
+    pub column: Option<String>,
+    pub description: String,
+    pub unit: Option<String>,
 }
 
 /// One card shape, described for the authoring agent. The
@@ -834,6 +918,7 @@ fn value_type_slug(ty: core_reports::catalog::ValueType) -> &'static str {
         Timestamp => "timestamp",
         Date => "date",
         Int | BigInt => "int",
+        Numeric => "numeric",
         Bool => "bool",
     }
 }
@@ -862,8 +947,16 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
             action: Action::View,
         },
     )?;
-    let mut views = Vec::with_capacity(ViewId::ALL.len());
-    for view in ViewId::ALL.into_iter().filter(|v| v.authorable()) {
+    // Every builder-facing surface is derived from the same manifest/catalog.
+    let manifest = core_reports::dataset_manifest();
+    let datasets: Vec<&core_reports::manifest::Dataset> = manifest
+        .datasets
+        .iter()
+        .filter(|d| d.authorable && gate_allowed(&_authed.principal, d.view))
+        .collect();
+    let mut views = Vec::with_capacity(datasets.len());
+    for dataset in datasets {
+        let view = dataset.view;
         let columns = view
             .columns()
             .iter()
@@ -885,10 +978,34 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
                     })
             })
             .collect();
+        let time_anchor = dataset.time_anchor.as_ref().map(|a| CatalogColumn {
+            name: a.column.clone(),
+            value_type: a.value_type.clone(),
+        });
         views.push(CatalogView {
             view,
             columns,
             filterable,
+            description: dataset.description.clone(),
+            grain: dataset.grain.clone(),
+            primary_key: dataset.primary_key.clone(),
+            time_anchor,
+            measures: dataset
+                .measures
+                .iter()
+                .map(|m| CatalogMeasure {
+                    name: m.name.clone(),
+                    label: m.label.clone(),
+                    aggregate: m.aggregate.clone(),
+                    column: m.column.clone(),
+                    description: m.description.clone(),
+                    unit: m.unit.clone(),
+                })
+                .collect(),
+            metric_refs: dataset.metric_refs.clone(),
+            coverage: dataset.coverage.clone(),
+            gate: dataset.gate,
+            permissions: dataset.permissions.clone(),
         });
     }
     // The card vocabulary travels with the field catalog: one description
@@ -926,6 +1043,34 @@ pub async fn catalog(extensions: Extensions) -> ApiResult<Json<ReportCatalog>> {
         spans,
         heights,
     }))
+}
+
+/// GET /api/report-catalog/datasets — the versioned machine-readable dataset
+/// manifest (#423/#424): views, columns, measures, grain, coverage, metric
+/// definitions, gates and example SQL. Metadata only; row access stays behind
+/// the report run routes and their view gates.
+#[utoipa::path(
+    operation_id = "report_dataset_manifest",
+    get,
+    path = "/api/report-catalog/datasets",
+    tag = "reports",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, body = core_reports::DatasetManifest)
+    )
+)]
+pub async fn dataset_manifest(
+    extensions: Extensions,
+) -> ApiResult<Json<core_reports::DatasetManifest>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(
+        &authed.principal,
+        Permission::Matrix {
+            module: Module::Reporting,
+            action: Action::View,
+        },
+    )?;
+    Ok(Json(core_reports::dataset_manifest()))
 }
 
 /// Query surface for running a stored definition (mirrors the prebuilt
@@ -999,6 +1144,7 @@ pub async fn run(
     let spec = ReportSpec::from_parts(&row.kind, &row.spec, &row.viz).map_err(|e| {
         ApiError::Internal(anyhow::anyhow!("stored definition failed registry: {e}"))
     })?;
+    require_view_gate(&authed.principal, spec.view)?;
     let card = card_of(&row)?;
 
     core_reports::validate_limit_raw(q.limit.unwrap_or(core_reports::PAGE_LIMIT_DEFAULT))
@@ -1132,6 +1278,7 @@ pub async fn run_spec(
         },
     )?;
     let org_id = authed.principal.user.org_id;
+    require_view_gate(&authed.principal, req.spec.view)?;
     core_reports::validate_limit_raw(req.limit.unwrap_or(core_reports::PAGE_LIMIT_DEFAULT))
         .map_err(|e| ApiError::Validation(e.to_string()))?;
     let limit = core_reports::clamp_limit(req.limit);

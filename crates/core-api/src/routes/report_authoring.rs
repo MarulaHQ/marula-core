@@ -103,36 +103,7 @@ pub const MAX_TRANSCRIPT_CHARS: usize = 8_000;
 /// (that crate is the card contract's, not this lane's), so the blurbs live
 /// here, and `every_view_has_a_blurb` fails if a view is added without one.
 pub fn view_blurb(view: ViewId) -> &'static str {
-    match view {
-        ViewId::Tickets => {
-            "one row per ticket, with its board, client, site, priority, \
-                            category, assignee, status and the timestamps a service desk \
-                            reports on"
-        }
-        ViewId::TimeEntries => {
-            "one row per time entry, with the user, ticket, billable flag \
-                               and minutes — the view behind utilisation and effort reports"
-        }
-        ViewId::SlaOutcomes => {
-            "one row per SLA outcome, with the policy that applied and \
-                               whether the target was met — the view behind breach counts and \
-                               compliance rates"
-        }
-        ViewId::GapDays => {
-            "one row per user per day that has a coverage gap, so a report over \
-                            it counts where cover was missing rather than how much work happened"
-        }
-        ViewId::FirstResponse => {
-            "one row per first response, with the ticket, the assignee and \
-                                  the minutes it took — the view behind response-time medians and \
-                                  slowest-first lists"
-        }
-        ViewId::ClientMargin => {
-            "one row per client per money event, with invoiced revenue, costed \
-                                  labour and the margin between them — read-only here: it backs the \
-                                  built-in client_margin report, and authoring a spec on it is refused"
-        }
-    }
+    view.blurb()
 }
 
 /// The human word for a view slug. Derived, never a second name table: a new
@@ -292,6 +263,7 @@ fn value_type_slug(ty: ValueType) -> &'static str {
         ValueType::Timestamp => "timestamp",
         ValueType::Date => "date",
         ValueType::Int | ValueType::BigInt => "int",
+        ValueType::Numeric => "numeric",
         ValueType::Bool => "bool",
     }
 }
@@ -1988,6 +1960,9 @@ pub async fn author(
         }
         (None, None) => None,
     };
+    if let Some(base) = base.as_ref() {
+        crate::routes::report_defs::require_view_gate(&authed.principal, base.spec.view)?;
+    }
 
     // --- admission, on the existing path -----------------------------------
     let mut tx = org_bound_tx(&state, org_id, user_id).await?;
@@ -2037,6 +2012,10 @@ pub async fn author(
 
     // Usage ledger (caps bind across calls, exactly as the chat runner's do).
     record_authoring_usage(&state, &call, org_id, user_id, &outcome).await;
+
+    if let Some(draft) = outcome.draft.as_ref() {
+        crate::routes::report_defs::require_view_gate(&authed.principal, draft.spec.view)?;
+    }
 
     let diff = match &outcome.draft {
         Some(draft) => diff_drafts(base.as_ref(), draft),
