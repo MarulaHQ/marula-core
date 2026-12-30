@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO payroll_export_submission_attempts\n               (id, org_id, run_id, request_key, request_hash, state)\n           VALUES ($1, $2, $3, $4, $5, 'pending')\n           ON CONFLICT (org_id, request_key) DO NOTHING\n           RETURNING id, run_id, request_key, request_hash, reserved_seq, state",
+  "query": "SELECT id, run_id, request_key, request_hash, reserved_seq, state,\n                  (lease_expires_at IS NOT NULL AND lease_expires_at > now())\n                    AS \"lease_active!\"\n           FROM payroll_export_submission_attempts\n          WHERE org_id = $1 AND request_key = $2\n          FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -32,14 +32,16 @@
         "ordinal": 5,
         "name": "state",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "lease_active!",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid",
-        "Uuid",
-        "Text",
         "Text"
       ]
     },
@@ -49,8 +51,9 @@
       true,
       false,
       true,
-      false
+      false,
+      null
     ]
   },
-  "hash": "625733f366f8a475fadcd9efc750661f4d9a5580026faf192ec6b1b35abfa7a8"
+  "hash": "17a60dc79194a019207ff02c34f77af11876a1ef2cc0219a2a4b07ded1a1d646"
 }

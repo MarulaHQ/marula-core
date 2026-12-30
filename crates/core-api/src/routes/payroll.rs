@@ -2736,11 +2736,17 @@ pub async fn submit_run(
             if attempt.run_id != id || attempt.request_hash != request_hash {
                 return Err(ApiError::IdempotencyKeyReused);
             }
+            if attempt.state == "pending" && attempt.lease_active {
+                return Err(ApiError::Conflict(
+                    "a payroll submission with this request key is already in flight; wait for it to finish"
+                        .into(),
+                ));
+            }
             match attempt.state.as_str() {
-                "pending" | "uncertain" => {}
-                "failed" => {
-                    // A rejection that could not fail the run while another
-                    // attempt was unresolved leaves the request key resumable.
+                "pending" | "uncertain" | "failed" => {
+                    // Renew the in-flight lease before calling the provider. A
+                    // rejection that could not fail the run while another
+                    // attempt was unresolved also leaves the key resumable.
                     core_db::payroll::set_submission_attempt_state(
                         &mut ctx.tx,
                         org_id,

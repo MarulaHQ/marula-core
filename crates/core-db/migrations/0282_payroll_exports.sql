@@ -164,6 +164,9 @@ CREATE TABLE payroll_export_submission_attempts (
   reserved_seq bigint,
   state text NOT NULL
     CHECK (state IN ('pending', 'uncertain', 'failed', 'succeeded')),
+  -- Lease held while one request is calling the provider, so a concurrent
+  -- request with the same key is refused instead of sharing the attempt.
+  lease_expires_at timestamptz,
   error_code text,
   error_detail text,
   created_at timestamptz NOT NULL DEFAULT now(),

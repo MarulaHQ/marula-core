@@ -241,6 +241,15 @@ impl PayrollProvider for FixturePayrollProvider {
         if let Some(existing) = idempotency_record(self, req.idempotency_key)? {
             return Ok(existing);
         }
+        // Test-only knob so a flow test can hold one provider call in flight
+        // while another request tries to submit the same request key.
+        if let Some(delay_ms) = ctx
+            .settings
+            .get("fixture_delay_ms")
+            .and_then(|v| v.as_u64())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
         let mode = mode_from_settings(&ctx.settings)
             .unwrap_or_else(|| self.mode.lock().map(|m| *m).unwrap_or(FixtureMode::Succeed));
         match mode {

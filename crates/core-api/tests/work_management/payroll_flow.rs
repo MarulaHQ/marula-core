@@ -1400,6 +1400,172 @@ async fn payroll_uncertain_submission_stays_submitted_and_resends_same_run() {
 }
 
 #[tokio::test]
+async fn payroll_overlapping_same_key_submit_is_rejected_while_in_flight() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    let slug = format!("payroll-overlap-same-key-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll Same Key Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        60,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    let conn_id = create_stub_connection(
+        &app,
+        &owner,
+        json!({ "fixture_mode": "fail_rejected", "fixture_delay_ms": 1200 }),
+    )
+    .await;
+    put_basic_stub_mappings(&app, &owner, &conn_id, owner_user_id).await;
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    let version = run["mutation"]["version"]
+        .as_i64()
+        .expect("run mutation version");
+    let submit_url = format!("/api/v1/org/payroll/runs/{run_id}/submit");
+    let request_key = Uuid::now_v7().to_string();
+
+    let first_app = app.clone();
+    let first_owner = owner.clone();
+    let first_url = submit_url.clone();
+    let first_key = request_key.clone();
+    let first = tokio::spawn(async move {
+        send(
+            &first_app,
+            axum::http::Method::POST,
+            &first_url,
+            Some(&first_owner),
+            Some(json!({ "idempotency_key": first_key, "version": version })),
+        )
+        .await
+    });
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let pending: i64 = sqlx::query_scalar!(
+            "SELECT count(*) FROM payroll_export_submission_attempts
+              WHERE org_id = $1 AND request_key = $2 AND state = 'pending'",
+            org_id,
+            request_key,
+        )
+        .fetch_one(&state.pool)
+        .await
+        .expect("attempt count")
+        .unwrap_or(0);
+        if pending > 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first submit never reached the provider call"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Make the next request fast so an overlapping call would reject first;
+    // the in-flight lease must refuse it before any provider call instead.
+    let patch = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "fixture_mode": "fail_rejected" } })),
+    )
+    .await;
+    assert_eq!(
+        patch.status(),
+        200,
+        "drop fixture delay for the next request"
+    );
+
+    let overlapping = send(
+        &app,
+        axum::http::Method::POST,
+        &submit_url,
+        Some(&owner),
+        Some(json!({ "idempotency_key": request_key, "version": version })),
+    )
+    .await;
+    assert_eq!(
+        overlapping.status(),
+        409,
+        "a second submit with the same key is refused while the first is in flight"
+    );
+    let while_in_flight = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{run_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        while_in_flight["status"],
+        json!("submitted"),
+        "the overlap cannot fail the run while the first call is in flight"
+    );
+    assert_eq!(while_in_flight["error_code"], json!(null));
+
+    let first_response = first.await.expect("join first submit");
+    assert_eq!(
+        first_response.status(),
+        200,
+        "the first submission finishes with its definitive rejection"
+    );
+    let failed = body_json(first_response).await;
+    assert_eq!(failed["status"], json!("failed"));
+    assert_eq!(failed["error_code"], json!("provider_rejected"));
+
+    let retry = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{run_id}/retry"),
+        Some(&owner),
+        Some(json!({
+            "idempotency_key": Uuid::now_v7().to_string(),
+            "version": failed["mutation"]["version"],
+        })),
+    )
+    .await;
+    assert_eq!(retry.status(), 200, "a settled rejection remains retryable");
+    assert_eq!(body_json(retry).await["status"], json!("ready"));
+}
+
+#[tokio::test]
 async fn payroll_inactive_worker_with_approved_time_can_be_mapped() {
     let (state, app) = test_state().await;
     let slug = format!("payroll-inactive-{}", Uuid::now_v7().simple());

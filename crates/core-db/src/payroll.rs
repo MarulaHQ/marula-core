@@ -1046,6 +1046,7 @@ pub struct SubmissionAttemptRow {
     pub request_hash: String,
     pub reserved_seq: Option<i64>,
     pub state: String,
+    pub lease_active: bool,
 }
 
 /// Claim the request key for a submit attempt, or load the existing attempt so
@@ -1061,10 +1062,12 @@ pub async fn reserve_or_resume_submission_attempt(
     let inserted = sqlx::query_as!(
         SubmissionAttemptRow,
         r#"INSERT INTO payroll_export_submission_attempts
-               (id, org_id, run_id, request_key, request_hash, state)
-           VALUES ($1, $2, $3, $4, $5, 'pending')
+               (id, org_id, run_id, request_key, request_hash, state, lease_expires_at)
+           VALUES ($1, $2, $3, $4, $5, 'pending', now() + interval '5 minutes')
            ON CONFLICT (org_id, request_key) DO NOTHING
-           RETURNING id, run_id, request_key, request_hash, reserved_seq, state"#,
+           RETURNING id, run_id, request_key, request_hash, reserved_seq, state,
+                     (lease_expires_at IS NOT NULL AND lease_expires_at > now())
+                       AS "lease_active!""#,
         attempt_id,
         org_id,
         run_id,
@@ -1078,7 +1081,9 @@ pub async fn reserve_or_resume_submission_attempt(
     }
     let existing = sqlx::query_as!(
         SubmissionAttemptRow,
-        r#"SELECT id, run_id, request_key, request_hash, reserved_seq, state
+        r#"SELECT id, run_id, request_key, request_hash, reserved_seq, state,
+                  (lease_expires_at IS NOT NULL AND lease_expires_at > now())
+                    AS "lease_active!"
            FROM payroll_export_submission_attempts
           WHERE org_id = $1 AND request_key = $2
           FOR UPDATE"#,
@@ -1123,7 +1128,10 @@ pub async fn set_submission_attempt_state(
 ) -> DbResult<()> {
     let affected = sqlx::query!(
         r#"UPDATE payroll_export_submission_attempts
-              SET state = $3, error_code = $4, error_detail = $5, updated_at = now()
+              SET state = $3, error_code = $4, error_detail = $5,
+                  lease_expires_at = CASE WHEN $3 = 'pending'
+                    THEN now() + interval '5 minutes' ELSE NULL END,
+                  updated_at = now()
             WHERE org_id = $1 AND id = $2"#,
         org_id,
         attempt_id,
