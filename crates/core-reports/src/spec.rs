@@ -26,7 +26,7 @@
 //! cursor pagination — grouped spec output is a single bounded page (the
 //! R1 keyset layouts are kind-specific and do not generalize).
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -693,10 +693,17 @@ impl ReportSpec {
                 .expect("every v1 view declares a time anchor");
             let col = dim_expr(anchor);
             let (start_bind, end_bind) = match ty {
-                ValueType::Date => (
-                    Bind::Date(w.start.date_naive()),
-                    Bind::Date(w.end.date_naive()),
-                ),
+                ValueType::Date => {
+                    let start = w.start.date_naive();
+                    // Monthly cohort rows carry the first day of their month;
+                    // a window starting mid-month still includes that month.
+                    let start = if matches!(self.view, ViewId::ClientCohortFacts) {
+                        start.with_day(1).unwrap_or(start)
+                    } else {
+                        start
+                    };
+                    (Bind::Date(start), Bind::Date(w.end.date_naive()))
+                }
                 _ => (Bind::Timestamp(w.start), Bind::Timestamp(w.end)),
             };
             let lo = b.ph(start_bind);
@@ -1159,6 +1166,31 @@ mod tests {
             assert_eq!(got(&c.binds[0]), expect, "{view:?} start bind typing");
             assert_eq!(got(&c.binds[1]), expect, "{view:?} end bind typing");
         }
+    }
+
+    #[test]
+    fn cohort_window_starts_at_the_first_day_of_its_month() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 5)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 30)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let c = spec(ViewId::ClientCohortFacts)
+            .compile_windowed(Scope::OrgWide, 100, crate::spec::RunWindow { start, end })
+            .unwrap();
+        assert_eq!(
+            c.binds[0],
+            Bind::Date(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap())
+        );
+        assert_eq!(
+            c.binds[1],
+            Bind::Date(NaiveDate::from_ymd_opt(2026, 12, 30).unwrap())
+        );
     }
 
     #[test]

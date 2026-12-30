@@ -9,34 +9,41 @@
 -- `docs/reference/analytics-metrics.md` and `docs/adr/0040-analytics-marts.md`.
 -- These views are additive: a later breaking change ships `ops.v2_*`.
 
--- Supporting source indexes for the mart predicates.
+-- Supporting source indexes for the mart predicates. Plain CREATE INDEX
+-- holds a SHARE lock on the source table until this migration commits (the
+-- runner wraps one file in a transaction, where CONCURRENTLY is illegal).
+-- These tables are small on a fresh install; on a large retained history
+-- pre-build the same index definitions out of band with CREATE INDEX
+-- CONCURRENTLY first, after which IF NOT EXISTS makes these statements no-ops.
+-- Only indexes that serve a mart date/filter predicate are kept; the date
+-- indexes match the UTC-date expressions the marts expose.
 CREATE INDEX IF NOT EXISTS idx_analytics_invoices_issued
   ON invoices (org_id, issued_at) WHERE status IN ('issued', 'paid');
-CREATE INDEX IF NOT EXISTS idx_analytics_credit_notes_created
-  ON credit_notes (org_id, created_at) WHERE status = 'issued';
-CREATE INDEX IF NOT EXISTS idx_analytics_invoice_payments_received
-  ON invoice_payments (org_id, received_at);
-CREATE INDEX IF NOT EXISTS idx_analytics_availability_user_weekday
-  ON availability_windows (org_id, user_id, weekday);
-CREATE INDEX IF NOT EXISTS idx_analytics_time_entries_user_started
-  ON time_entries (org_id, user_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_analytics_credit_notes_issued_day
+  ON credit_notes (org_id, ((created_at AT TIME ZONE 'UTC')::date))
+  WHERE status = 'issued';
+CREATE INDEX IF NOT EXISTS idx_analytics_invoice_payments_received_day
+  ON invoice_payments (org_id, ((received_at AT TIME ZONE 'UTC')::date));
 
 -- ---------------------------------------------------------------------------
 -- Utilisation marts
 -- ---------------------------------------------------------------------------
 
 -- One row per org x user x LOCAL calendar day. `day` is the user's IANA
--- timezone date (UTC when the stored timezone is blank/invalid). A user with
--- no availability windows is `no_calendar`; an invalid/blank timezone is
--- `timezone_missing`; both carry expected_minutes = 0 rather than being
--- treated as fully available. Available minutes are the union of matching
--- availability windows minus calendar_exclusions, computed in absolute time
--- so DST transitions shrink or grow the day honestly.
+-- timezone date (UTC when the stored timezone is blank/invalid), and the
+-- day spine uses that same local timezone for its start, end and current
+-- day. A user with no availability windows is `no_calendar`; an
+-- invalid/blank timezone is `timezone_missing`; both carry
+-- expected_minutes = 0 rather than being treated as fully available.
+-- Available minutes are the union of matching availability windows minus
+-- calendar_exclusions, computed in absolute time so DST transitions shrink
+-- or grow the day honestly. Inactive users do not extend the spine to today
+-- or the future: their history stops at the latest recorded boundary.
 --
--- The day spine runs from the earliest user/availability/time-entry date
--- through the later of today and the latest known boundary, capped at 366
--- days ahead of the current UTC date. Reports bound a narrower window on
--- `day`.
+-- The day spine runs from the earliest user/availability/time-entry LOCAL
+-- date through the later of today (active users only) and the latest known
+-- boundary, capped at 366 days ahead of the current local date. Reports
+-- bound a narrower window on `day`.
 CREATE VIEW ops.v1_utilisation_capacity_daily WITH (security_invoker = true) AS
 WITH user_info AS (
   SELECT u.org_id,
@@ -44,43 +51,51 @@ WITH user_info AS (
          u.display_name AS user_display_name,
          NULLIF(btrim(u.timezone), '') AS user_timezone,
          (tz.name IS NOT NULL) AS timezone_valid,
+         COALESCE(tz.name, 'UTC') AS effective_timezone,
+         u.is_active,
          EXISTS (
            SELECT 1 FROM availability_windows aw
            WHERE aw.org_id = u.org_id AND aw.user_id = u.id
          ) AS has_calendar,
          LEAST(
-           (u.created_at AT TIME ZONE 'UTC')::date,
+           (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date,
            COALESCE((
              SELECT min(aw.effective_from)
              FROM availability_windows aw
              WHERE aw.org_id = u.org_id AND aw.user_id = u.id
-           ), (u.created_at AT TIME ZONE 'UTC')::date),
+           ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date),
            COALESCE((
-             SELECT min((te.started_at AT TIME ZONE 'UTC')::date)
+             SELECT min((te.started_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
              FROM time_entries te
              WHERE te.org_id = u.org_id AND te.user_id = u.id
-           ), (u.created_at AT TIME ZONE 'UTC')::date)
+           ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
          ) AS start_day,
          LEAST(
            GREATEST(
-             (now() AT TIME ZONE 'UTC')::date,
+             CASE WHEN u.is_active
+               THEN (now() AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+               ELSE (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+             END,
              COALESCE((
                SELECT max(aw.effective_from)
                FROM availability_windows aw
                WHERE aw.org_id = u.org_id AND aw.user_id = u.id
-             ), (now() AT TIME ZONE 'UTC')::date),
+             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date),
              COALESCE((
                SELECT max(aw.effective_until)
                FROM availability_windows aw
                WHERE aw.org_id = u.org_id AND aw.user_id = u.id
-             ), (now() AT TIME ZONE 'UTC')::date),
+             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date),
              COALESCE((
-               SELECT max((te.started_at AT TIME ZONE 'UTC')::date)
+               SELECT max((te.started_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
                FROM time_entries te
                WHERE te.org_id = u.org_id AND te.user_id = u.id
-             ), (now() AT TIME ZONE 'UTC')::date)
+             ), (u.created_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date)
            ),
-           ((now() AT TIME ZONE 'UTC')::date + 366)
+           CASE WHEN u.is_active
+             THEN ((now() AT TIME ZONE COALESCE(tz.name, 'UTC'))::date + 366)
+             ELSE (now() AT TIME ZONE COALESCE(tz.name, 'UTC'))::date
+           END
          ) AS end_day
   FROM users u
   LEFT JOIN pg_timezone_names tz ON tz.name = u.timezone
@@ -91,13 +106,13 @@ user_days AS (
   FROM user_info ui
   CROSS JOIN LATERAL generate_series(ui.start_day::timestamp, ui.end_day::timestamp, interval '1 day') AS d
 ),
-day_bounds AS (
+day_bounds AS NOT MATERIALIZED (
   SELECT ud.*,
          CASE WHEN ud.timezone_valid
-              THEN (ud.day::timestamp AT TIME ZONE ud.user_timezone)
+              THEN (ud.day::timestamp AT TIME ZONE ud.effective_timezone)
          END AS day_start,
          CASE WHEN ud.timezone_valid
-              THEN ((ud.day + 1)::timestamp AT TIME ZONE ud.user_timezone)
+              THEN ((ud.day + 1)::timestamp AT TIME ZONE ud.effective_timezone)
          END AS day_end
   FROM user_days ud
 ),
@@ -105,30 +120,34 @@ window_spans AS (
   SELECT b.org_id,
          b.day,
          b.user_id,
-         tstzrange(
-           GREATEST(
-             b.day_start,
-             ((b.day::timestamp + aw.start_local) AT TIME ZONE aw.timezone)
-           ),
-           LEAST(
-             b.day_end,
-             CASE
-               WHEN aw.end_local >= time '23:59:59'
-                 THEN (((b.day + 1)::timestamp) AT TIME ZONE aw.timezone)
-               ELSE ((b.day::timestamp + aw.end_local) AT TIME ZONE aw.timezone)
-             END
-           ),
-           '[)'
-         ) AS span
+         CASE WHEN bounds.lo < bounds.hi
+              THEN tstzrange(bounds.lo, bounds.hi, '[)')
+              ELSE 'empty'::tstzrange
+         END AS span
   FROM day_bounds b
   JOIN availability_windows aw
     ON aw.org_id = b.org_id
    AND aw.user_id = b.user_id
    AND b.timezone_valid
-   AND aw.weekday = (EXTRACT(ISODOW FROM b.day)::integer - 1)
-   AND (aw.effective_from IS NULL OR b.day >= aw.effective_from)
-   AND (aw.effective_until IS NULL OR b.day <= aw.effective_until)
   JOIN pg_timezone_names awtz ON awtz.name = aw.timezone
+  CROSS JOIN LATERAL (VALUES (b.day - 1), (b.day), (b.day + 1)) AS wd(window_day)
+  CROSS JOIN LATERAL (
+    SELECT GREATEST(
+             b.day_start,
+             ((wd.window_day::timestamp + aw.start_local) AT TIME ZONE aw.timezone)
+           ) AS lo,
+           LEAST(
+             b.day_end,
+             CASE
+               WHEN aw.end_local >= time '23:59:59'
+                 THEN (((wd.window_day + 1)::timestamp) AT TIME ZONE aw.timezone)
+               ELSE ((wd.window_day::timestamp + aw.end_local) AT TIME ZONE aw.timezone)
+             END
+           ) AS hi
+  ) bounds
+  WHERE aw.weekday = (EXTRACT(ISODOW FROM wd.window_day)::integer - 1)
+    AND (aw.effective_from IS NULL OR wd.window_day >= aw.effective_from)
+    AND (aw.effective_until IS NULL OR wd.window_day <= aw.effective_until)
 ),
 merged_avail AS (
   SELECT org_id, day, user_id, range_agg(span) AS spans
@@ -644,25 +663,14 @@ JOIN clients cl ON cl.id = i.client_id;
 -- ---------------------------------------------------------------------------
 
 -- One row per org x client x calendar month, from the client's lifecycle
--- start month through the month after its latest lifecycle event (at least
--- the current UTC month). `state_at_month_end` is the latest lifecycle event
--- effective by month end; `churned_in_month` / `reactivated_in_month` carry
--- the event dates; coverage start is joined for revenue-cohort warnings.
+-- start month through the current UTC month (or the month of the latest
+-- lifecycle event when that is later). `state_at_month_end` is the latest
+-- lifecycle event effective by month end; `churned_in_month` /
+-- `reactivated_in_month` carry the event dates; coverage start is joined for
+-- revenue-cohort warnings. Event lookups read the indexed lifecycle table
+-- directly instead of materialising every client's event history.
 CREATE VIEW ops.v1_client_cohort_facts WITH (security_invoker = true) AS
-WITH client_events AS (
-  SELECT e.org_id,
-         e.client_id,
-         e.state,
-         e.effective_on,
-         e.created_at,
-         e.id,
-         ROW_NUMBER() OVER (
-           PARTITION BY e.org_id, e.client_id
-           ORDER BY e.effective_on, e.created_at, e.id
-         ) AS event_seq
-  FROM client_lifecycle_events e
-),
-bounds AS (
+WITH bounds AS (
   SELECT c.org_id,
          c.id AS client_id,
          c.name AS client_name,
@@ -680,14 +688,11 @@ months AS (
     LEAST(b.cohort_month, b.current_month)::timestamp,
     GREATEST(
       b.current_month,
-      date_trunc(
-        'month',
-        COALESCE((
-          SELECT max(e.effective_on)
-          FROM client_lifecycle_events e
-          WHERE e.org_id = b.org_id AND e.client_id = b.client_id
-        ), b.started_on)
-      )::date
+      COALESCE((
+        SELECT date_trunc('month', max(e.effective_on))::date
+        FROM client_lifecycle_events e
+        WHERE e.org_id = b.org_id AND e.client_id = b.client_id
+      ), b.cohort_month)
     )::timestamp,
     interval '1 month'
   ) AS m
@@ -701,17 +706,9 @@ state_at AS (
          m.cohort_month,
          m.month,
          (m.month + interval '1 month' - interval '1 day')::date AS month_end,
-         COALESCE((
-           SELECT e.state
-           FROM client_events e
-           WHERE e.org_id = m.org_id
-             AND e.client_id = m.client_id
-             AND e.effective_on <= (m.month + interval '1 month' - interval '1 day')::date
-           ORDER BY e.effective_on DESC, e.created_at DESC, e.id DESC
-           LIMIT 1
-         ), 'active') AS state_at_month_end,
+         COALESCE(st.state_at_month_end, 'active') AS state_at_month_end,
          EXISTS (
-           SELECT 1 FROM client_events e
+           SELECT 1 FROM client_lifecycle_events e
            WHERE e.org_id = m.org_id
              AND e.client_id = m.client_id
              AND e.state = 'churned'
@@ -719,15 +716,30 @@ state_at AS (
              AND e.effective_on <= (m.month + interval '1 month' - interval '1 day')::date
          ) AS churned_in_month,
          EXISTS (
-           SELECT 1 FROM client_events e
+           SELECT 1 FROM client_lifecycle_events e
            WHERE e.org_id = m.org_id
              AND e.client_id = m.client_id
              AND e.state = 'active'
-             AND e.event_seq > 1
              AND e.effective_on >= m.month
              AND e.effective_on <= (m.month + interval '1 month' - interval '1 day')::date
+             AND EXISTS (
+               SELECT 1 FROM client_lifecycle_events prior
+               WHERE prior.org_id = e.org_id
+                 AND prior.client_id = e.client_id
+                 AND (prior.effective_on, prior.created_at, prior.id)
+                     < (e.effective_on, e.created_at, e.id)
+             )
          ) AS reactivated_in_month
   FROM months m
+  LEFT JOIN LATERAL (
+    SELECT e.state AS state_at_month_end
+    FROM client_lifecycle_events e
+    WHERE e.org_id = m.org_id
+      AND e.client_id = m.client_id
+      AND e.effective_on <= (m.month + interval '1 month' - interval '1 day')::date
+    ORDER BY e.effective_on DESC, e.created_at DESC, e.id DESC
+    LIMIT 1
+  ) st ON TRUE
 )
 SELECT s.org_id,
        s.client_id,

@@ -34,7 +34,7 @@ Time anchor: `day` (date); days run from the earliest user/availability/time-ent
 
 ## Access and coverage
 
-Requires `reporting:view`. Non-managers are self-scoped on `user_id`. No extra gate. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
+In-app report access requires `reporting:view`; non-managers are self-scoped on `user_id` and there is no extra gate. These RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
 
 ## Example
 

@@ -3,7 +3,7 @@
 > Contract level **v1** · introduced 0281 (issue #423, ADR 0040)
 > Binding rules and metric definitions live in the [read-model index](../read-model.md) and [analytics metrics](../analytics-metrics.md).
 
-One row per organization, client and calendar month from the client's lifecycle start month through the current month (or the month after its latest lifecycle event). Carries cohort month, state at month end, churn/reactivation flags and revenue coverage start.
+One row per organization, client and calendar month from the client's lifecycle start month through the current month (or the month of its latest lifecycle event when that is later). Carries cohort month, state at month end, churn/reactivation flags and revenue coverage start.
 
 ## Grain and time anchor
 
@@ -38,7 +38,7 @@ Time anchor: `month` (first day of the calendar month).
 
 ## Access and coverage
 
-Requires `reporting:view` and `clients:view`. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
+In-app report access requires `reporting:view` and `clients:view`; these RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
 
 ## Example
 

@@ -25,8 +25,9 @@ this page is the site summary.
   states.
 - **Profitability** includes issued/paid invoices minus issued credits for
   revenue, and costed labour plus expenses and cost lines for cost. Uncosted
-  minutes and unconverted facts are surfaced; a group with unknown facts has a
-  NULL margin.
+  minutes and unconverted facts are surfaced; a row with unknown facts has a
+  NULL margin, and a coarser margin is computed from summed revenue and cost
+  with the summed unknown counters (never a plain sum of row margins).
 - **Recurring revenue** uses the #527 effective-dated versions and movements,
   monthly-normalised with half-even math; history starts at the coverage
   date.

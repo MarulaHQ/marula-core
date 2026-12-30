@@ -150,33 +150,26 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
     let bad_tz_user = fixed_uuid(423_111);
     let no_cal_user = fixed_uuid(423_112);
     let other_user = fixed_uuid(423_113);
-    seed_user(
-        &db.admin,
-        org,
-        ny_user,
-        "ny@analytics.test",
-        "America/New_York",
-        None,
-    )
-    .await;
-    seed_user(
-        &db.admin,
-        org,
-        bad_tz_user,
-        "bad@analytics.test",
-        "Not/AZone",
-        None,
-    )
-    .await;
-    seed_user(
-        &db.admin,
-        org,
-        no_cal_user,
-        "nocal@analytics.test",
-        "UTC",
-        None,
-    )
-    .await;
+    let tokyo_split_user = fixed_uuid(423_114);
+    let tokyo_gap_user = fixed_uuid(423_115);
+    let dst_gap_user = fixed_uuid(423_116);
+    let inactive_user = fixed_uuid(423_117);
+    for (id, email, tz) in [
+        (ny_user, "ny@analytics.test", "America/New_York"),
+        (bad_tz_user, "bad@analytics.test", "Not/AZone"),
+        (no_cal_user, "nocal@analytics.test", "UTC"),
+        (tokyo_split_user, "tokyo-split@analytics.test", "Asia/Tokyo"),
+        (tokyo_gap_user, "tokyo-gap@analytics.test", "Asia/Tokyo"),
+        (dst_gap_user, "dst-gap@analytics.test", "America/New_York"),
+        (inactive_user, "inactive@analytics.test", "America/New_York"),
+    ] {
+        seed_user(&db.admin, org, id, email, tz, None).await;
+    }
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(inactive_user)
+        .execute(&db.admin)
+        .await
+        .expect("deactivate user");
     seed_user(
         &db.admin,
         other,
@@ -189,20 +182,97 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
 
     // Sundays 01:00–05:00 local during March 2026; 2026-03-08 is the US
     // spring-forward day (180 real minutes), 2026-03-15 is 240 before exclusion.
-    sqlx::query(
-        "INSERT INTO availability_windows \
-           (id, org_id, user_id, weekday, start_local, end_local, timezone, \
-            effective_from, effective_until) \
-         VALUES ($1, $2, $3, 6, '01:00', '05:00', 'America/New_York', $4, $5)",
-    )
-    .bind(fixed_uuid(423_120))
-    .bind(org)
-    .bind(ny_user)
-    .bind(d(2026, 3, 1))
-    .bind(d(2026, 3, 31))
-    .execute(&db.admin)
-    .await
-    .expect("seed availability");
+    for (id, user_id, weekday, start, end, tz, from, until) in [
+        (
+            fixed_uuid(423_120),
+            ny_user,
+            6,
+            "01:00",
+            "05:00",
+            "America/New_York",
+            d(2026, 3, 1),
+            d(2026, 3, 31),
+        ),
+        (
+            fixed_uuid(423_123),
+            inactive_user,
+            6,
+            "01:00",
+            "05:00",
+            "America/New_York",
+            d(2026, 3, 1),
+            d(2026, 3, 31),
+        ),
+        // Monday 09:00-17:00 New York in July: overlaps Tokyo Monday 2h
+        // (22:00-24:00) and Tokyo Tuesday 6h (00:00-06:00).
+        (
+            fixed_uuid(423_124),
+            tokyo_split_user,
+            0,
+            "09:00",
+            "17:00",
+            "America/New_York",
+            d(2026, 7, 1),
+            d(2026, 7, 31),
+        ),
+        // Monday 13:00-17:00 New York in July is 17:00-21:00 UTC: after
+        // Tokyo Monday has ended, but still inside Tokyo Tuesday.
+        (
+            fixed_uuid(423_125),
+            tokyo_gap_user,
+            0,
+            "13:00",
+            "17:00",
+            "America/New_York",
+            d(2026, 7, 1),
+            d(2026, 7, 31),
+        ),
+        // A 02:30-03:00 window in New York on spring-forward Sunday is a
+        // nonexistent local interval: it must contribute zero, never error.
+        (
+            fixed_uuid(423_126),
+            dst_gap_user,
+            6,
+            "02:30",
+            "03:00",
+            "America/New_York",
+            d(2026, 3, 1),
+            d(2026, 3, 31),
+        ),
+        (
+            fixed_uuid(423_122),
+            other_user,
+            6,
+            "01:00",
+            "05:00",
+            "UTC",
+            d(2026, 3, 1),
+            d(2026, 3, 31),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO availability_windows \
+               (id, org_id, user_id, weekday, start_local, end_local, timezone, \
+                effective_from, effective_until) \
+             VALUES ($1, $2, $3, $4, $5::time, $6::time, $7, $8, $9)",
+        )
+        .bind(id)
+        .bind(if id == fixed_uuid(423_122) {
+            other
+        } else {
+            org
+        })
+        .bind(user_id)
+        .bind(weekday)
+        .bind(start)
+        .bind(end)
+        .bind(tz)
+        .bind(from)
+        .bind(until)
+        .execute(&db.admin)
+        .await
+        .expect("seed availability");
+    }
     sqlx::query(
         "INSERT INTO calendar_exclusions (id, org_id, user_id, starts_at, ends_at, reason) \
          VALUES ($1, $2, $3, '2026-03-15T05:00:00Z', '2026-03-15T06:00:00Z', 'time off')",
@@ -213,25 +283,25 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
     .execute(&db.admin)
     .await
     .expect("seed exclusion");
-    // Another org's window must never appear in org A.
-    sqlx::query(
-        "INSERT INTO availability_windows \
-           (id, org_id, user_id, weekday, start_local, end_local, timezone, \
-            effective_from, effective_until) \
-         VALUES ($1, $2, $3, 6, '01:00', '05:00', 'UTC', '2026-03-01', '2026-03-31')",
-    )
-    .bind(fixed_uuid(423_122))
-    .bind(other)
-    .bind(other_user)
-    .execute(&db.admin)
-    .await
-    .expect("seed other availability");
 
-    // Activity: 60 billable minutes at 01:30 local on the DST day, plus one
-    // non-billable entry and one internal (null-client) entry.
+    // Activity: 60 billable minutes at 01:30 local on the DST day, 30
+    // non-billable at 04:30, 15 billable at 22:00 local (02:00 UTC next day),
+    // plus a 20-minute internal (null-client) entry.
     let client = fixed_uuid(423_130);
     seed_client(&db.admin, org, client, "Analytics Client").await;
     let (ticket, _) = seed_ticket_context(&db.admin, org, client, 423).await;
+    let internal_ticket = fixed_uuid(920_424);
+    sqlx::query(
+        "INSERT INTO tickets (id, org_id, number, board_id, status_id, title, category, client_id) \
+         VALUES ($1, $2, 'AN-424', $3, $4, 'Internal ticket', 'open', NULL)",
+    )
+    .bind(internal_ticket)
+    .bind(org)
+    .bind(fixed_uuid(900_423))
+    .bind(fixed_uuid(910_423))
+    .execute(&db.admin)
+    .await
+    .expect("internal ticket");
     let dst_instant = chrono::DateTime::parse_from_rfc3339("2026-03-08T06:30:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -257,6 +327,92 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
         false,
     )
     .await;
+    let late_utc = chrono::DateTime::parse_from_rfc3339("2026-03-09T02:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    add_time(
+        &db.admin,
+        org,
+        ticket,
+        ny_user,
+        fixed_uuid(423_133),
+        late_utc,
+        15,
+        true,
+    )
+    .await;
+    let internal_instant = chrono::DateTime::parse_from_rfc3339("2026-03-08T15:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    add_time(
+        &db.admin,
+        org,
+        internal_ticket,
+        ny_user,
+        fixed_uuid(423_134),
+        internal_instant,
+        20,
+        false,
+    )
+    .await;
+    // Inactive user's last local activity is 2026-03-31 (22:00 New York).
+    let inactive_last = chrono::DateTime::parse_from_rfc3339("2026-04-01T02:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    add_time(
+        &db.admin,
+        org,
+        ticket,
+        inactive_user,
+        fixed_uuid(423_135),
+        inactive_last,
+        15,
+        true,
+    )
+    .await;
+
+    // Foreign org activity, seeded so the RLS assertions below can fail if
+    // isolation breaks (both admin visibility and app denial are asserted).
+    let other_client = fixed_uuid(423_150);
+    seed_client(&db.admin, other, other_client, "Other Client").await;
+    let (other_ticket, _) = seed_ticket_context(&db.admin, other, other_client, 425).await;
+    let other_instant = chrono::DateTime::parse_from_rfc3339("2026-03-08T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    add_time(
+        &db.admin,
+        other,
+        other_ticket,
+        other_user,
+        fixed_uuid(423_151),
+        other_instant,
+        30,
+        true,
+    )
+    .await;
+
+    let admin_foreign_activity: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.v1_utilisation_activity_daily WHERE org_id = $1",
+    )
+    .bind(other)
+    .fetch_one(&db.admin)
+    .await
+    .expect("admin foreign activity");
+    assert!(
+        admin_foreign_activity > 0,
+        "foreign activity fixture exists"
+    );
+    let admin_foreign_capacity: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.v1_utilisation_capacity_daily WHERE org_id = $1",
+    )
+    .bind(other)
+    .fetch_one(&db.admin)
+    .await
+    .expect("admin foreign capacity");
+    assert!(
+        admin_foreign_capacity > 0,
+        "foreign capacity fixture exists"
+    );
 
     let mut tx = org_tx(&db.app, org).await;
     let cap = sqlx::query(
@@ -278,6 +434,20 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
         180,
         "spring-forward shortens the 01:00-05:00 local window to 3 hours"
     );
+
+    // The spine starts on the user's LOCAL creation date (Mar 1 00:00 UTC is
+    // Feb 28 19:00 in New York), not the UTC date.
+    let local_start: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ops.v1_utilisation_capacity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day = $3",
+    )
+    .bind(org)
+    .bind(ny_user)
+    .bind(d(2026, 2, 28))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("local start row");
+    assert_eq!(local_start, 1, "spine starts on the local date");
 
     let with_exclusion = sqlx::query_scalar::<_, i32>(
         "SELECT expected_minutes FROM ops.v1_utilisation_capacity_daily \
@@ -323,7 +493,68 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
     );
     assert_eq!(no_cal.get::<i32, _>("expected_minutes"), 0);
 
-    // The sparkline on the DST day buckets by the local date (not UTC next day).
+    // A non-existent spring-forward interval contributes zero and never errors.
+    let dst_gap: i32 = sqlx::query_scalar(
+        "SELECT expected_minutes FROM ops.v1_utilisation_capacity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day = $3",
+    )
+    .bind(org)
+    .bind(dst_gap_user)
+    .bind(d(2026, 3, 8))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("dst gap row");
+    assert_eq!(dst_gap, 0);
+
+    // Cross-timezone windows match by the window's local date and clip into
+    // both adjacent user days (Monday 22:00-24:00 = 120, Tuesday 00:00-06:00
+    // = 360). The 13:00-17:00 window misses Monday entirely (reversed clip)
+    // and lands only on Tuesday (240).
+    let split_minutes: Vec<(NaiveDate, i32)> = sqlx::query_as(
+        "SELECT day, expected_minutes FROM ops.v1_utilisation_capacity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day IN ($3, $4) ORDER BY day",
+    )
+    .bind(org)
+    .bind(tokyo_split_user)
+    .bind(d(2026, 7, 6))
+    .bind(d(2026, 7, 7))
+    .fetch_all(&mut *tx)
+    .await
+    .expect("tokyo split rows");
+    assert_eq!(
+        split_minutes,
+        vec![(d(2026, 7, 6), 120), (d(2026, 7, 7), 360)]
+    );
+
+    let gap_minutes: Vec<(NaiveDate, i32)> = sqlx::query_as(
+        "SELECT day, expected_minutes FROM ops.v1_utilisation_capacity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day IN ($3, $4) ORDER BY day",
+    )
+    .bind(org)
+    .bind(tokyo_gap_user)
+    .bind(d(2026, 7, 6))
+    .bind(d(2026, 7, 7))
+    .fetch_all(&mut *tx)
+    .await
+    .expect("tokyo gap rows");
+    assert_eq!(gap_minutes, vec![(d(2026, 7, 6), 0), (d(2026, 7, 7), 240)]);
+
+    // Inactive users stop at their latest recorded local boundary (the
+    // 2026-04-01T02:00Z entry is 2026-03-31 in New York); they never extend
+    // the spine to today.
+    let inactive_max: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT max(day) FROM ops.v1_utilisation_capacity_daily \
+         WHERE org_id = $1 AND user_id = $2",
+    )
+    .bind(org)
+    .bind(inactive_user)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("inactive max day");
+    assert_eq!(inactive_max, Some(d(2026, 3, 31)));
+
+    // The sparkline on the DST day buckets by the local date (not UTC next day):
+    // the 2026-03-09T02:00Z entry belongs to local 2026-03-08, so no 03-09 row.
     let days: Vec<NaiveDate> = sqlx::query_scalar(
         "SELECT DISTINCT day FROM ops.v1_utilisation_activity_daily \
          WHERE org_id = $1 AND user_id = $2 AND day IN ($3, $4)",
@@ -341,20 +572,37 @@ async fn utilisation_capacity_handles_dst_missing_calendar_timezone_and_activity
         "SELECT client_id, service_type, logged_minutes, billable_minutes, \
                 non_billable_minutes, entry_count \
          FROM ops.v1_utilisation_activity_daily \
-         WHERE org_id = $1 AND user_id = $2 AND day = $3",
+         WHERE org_id = $1 AND user_id = $2 AND day = $3 AND client_id = $4",
+    )
+    .bind(org)
+    .bind(ny_user)
+    .bind(d(2026, 3, 8))
+    .bind(client)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("activity bucket");
+    assert_eq!(act.get::<Option<Uuid>, _>("client_id"), Some(client));
+    assert_eq!(act.get::<String, _>("service_type"), "uncategorized");
+    assert_eq!(act.get::<i64, _>("logged_minutes"), 105);
+    assert_eq!(act.get::<i64, _>("billable_minutes"), 75);
+    assert_eq!(act.get::<i64, _>("non_billable_minutes"), 30);
+    assert_eq!(act.get::<i64, _>("entry_count"), 3);
+
+    let internal = sqlx::query(
+        "SELECT logged_minutes, billable_minutes, non_billable_minutes, entry_count \
+         FROM ops.v1_utilisation_activity_daily \
+         WHERE org_id = $1 AND user_id = $2 AND day = $3 AND client_id IS NULL",
     )
     .bind(org)
     .bind(ny_user)
     .bind(d(2026, 3, 8))
     .fetch_one(&mut *tx)
     .await
-    .expect("activity bucket");
-    assert_eq!(act.get::<Option<Uuid>, _>("client_id"), Some(client));
-    assert_eq!(act.get::<String, _>("service_type"), "uncategorized");
-    assert_eq!(act.get::<i64, _>("logged_minutes"), 90);
-    assert_eq!(act.get::<i64, _>("billable_minutes"), 60);
-    assert_eq!(act.get::<i64, _>("non_billable_minutes"), 30);
-    assert_eq!(act.get::<i64, _>("entry_count"), 2);
+    .expect("internal bucket");
+    assert_eq!(internal.get::<i64, _>("logged_minutes"), 20);
+    assert_eq!(internal.get::<i64, _>("billable_minutes"), 0);
+    assert_eq!(internal.get::<i64, _>("non_billable_minutes"), 20);
+    assert_eq!(internal.get::<i64, _>("entry_count"), 1);
 
     // RLS: org A cannot see the other org's capacity/activity rows.
     let foreign_capacity: i64 = sqlx::query_scalar(
@@ -624,6 +872,41 @@ async fn profitability_reconciles_revenue_cost_credits_and_unconverted_currency(
     .expect("unknown-cost group");
     assert_eq!(unknown_margin, None);
 
+    // Summing row margins would silently drop the NULL-incomplete groups and
+    // report a confident, wrong client margin. The aggregate expression uses
+    // the summed unknown counters and returns NULL when any fact is missing.
+    let client_margin = sqlx::query(
+        "SELECT CASE WHEN sum(unconverted_revenue_count) = 0 \
+                       AND sum(unknown_cost_count) = 0 \
+                     THEN (sum(revenue_base_minor) - sum(cost_base_minor))::bigint \
+                END AS margin, \
+                sum(unconverted_revenue_count)::bigint AS unconverted, \
+                sum(unknown_cost_count)::bigint AS unknown \
+         FROM ops.v1_profitability_daily WHERE org_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("client margin aggregate");
+    assert_eq!(client_margin.get::<Option<i64>, _>("margin"), None);
+    assert_eq!(client_margin.get::<i64, _>("unconverted"), 1);
+    assert_eq!(client_margin.get::<i64, _>("unknown"), 1);
+
+    // A complete service-type group still yields a known margin.
+    let known_margin: Option<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN sum(unconverted_revenue_count) = 0 \
+                       AND sum(unknown_cost_count) = 0 \
+                     THEN (sum(revenue_base_minor) - sum(cost_base_minor))::bigint \
+                END \
+         FROM ops.v1_profitability_daily \
+         WHERE org_id = $1 AND service_type = 'time_materials'",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("known group margin");
+    assert_eq!(known_margin, Some(20_000));
+
     let payment_base: i64 = sqlx::query_scalar(
         "SELECT sum(base_amount_minor)::bigint FROM ops.v1_invoice_payment_facts \
          WHERE org_id = $1 AND fact_kind = 'payment'",
@@ -744,10 +1027,34 @@ async fn client_cohorts_follow_lifecycle_events_and_revenue_coverage() {
         "B has Feb..Jun rows"
     );
 
-    // RLS isolation on cohort and lifecycle views.
+    // RLS isolation on cohort and lifecycle views: seed a row in another org
+    // so the admin-visible count is non-zero and the app count can actually fail.
+    let other = seed_org(&db.admin, 423_301).await;
+    let foreign_client = fixed_uuid(423_312);
+    seed_client(&db.admin, other, foreign_client, "Foreign Cohort").await;
+    sqlx::query(
+        "INSERT INTO client_lifecycle_events \
+           (id, org_id, client_id, state, effective_on, reason, actor_user_id, origin) \
+         VALUES ($1, $2, $3, 'active', $4, NULL, $5, 'live')",
+    )
+    .bind(fixed_uuid(423_499))
+    .bind(other)
+    .bind(foreign_client)
+    .bind(d(2026, 5, 1))
+    .bind(fixed_uuid(423_500))
+    .execute(&db.admin)
+    .await
+    .expect("foreign lifecycle event");
+    let admin_foreign: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.v1_client_cohort_facts WHERE org_id = $1")
+            .bind(other)
+            .fetch_one(&db.admin)
+            .await
+            .expect("admin foreign cohort");
+    assert!(admin_foreign > 0, "foreign cohort fixture exists");
     let foreign: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ops.v1_client_cohort_facts WHERE org_id <> $1")
-            .bind(org)
+        sqlx::query_scalar("SELECT count(*) FROM ops.v1_client_cohort_facts WHERE org_id = $1")
+            .bind(other)
             .fetch_one(&mut *tx)
             .await
             .expect("foreign cohort");

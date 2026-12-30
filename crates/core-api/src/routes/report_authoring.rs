@@ -1995,6 +1995,7 @@ pub async fn author(
     let verifier = crate::routes::report_defs::ReportExecutionVerifier {
         pool: state.reporting.clone(),
         org_id,
+        principal: authed.principal.clone(),
     };
     let outcome = run_authoring_loop(
         transport.as_ref(),

@@ -47,7 +47,7 @@ Time anchor: `occurred_on` (UTC date of the time entry, expense incurred_at or c
 
 ## Access and coverage
 
-Requires `reporting:view`, `invoicing:view` and `financial:read`. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
+In-app report access requires `reporting:view`, `invoicing:view` and `financial:read`; these RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
 
 ## Example
 

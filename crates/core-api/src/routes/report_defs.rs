@@ -1410,6 +1410,7 @@ fn inline_failure(err: InlineSpecError) -> ApiError {
 pub(crate) struct ReportExecutionVerifier {
     pub pool: sqlx::PgPool,
     pub org_id: Uuid,
+    pub principal: core_domain::entities::Principal,
 }
 
 impl crate::routes::report_authoring::DraftVerifier for ReportExecutionVerifier {
@@ -1429,6 +1430,16 @@ impl crate::routes::report_authoring::DraftVerifier for ReportExecutionVerifier 
     > {
         Box::pin(async move {
             use crate::routes::report_authoring::DraftFinding;
+            // Gate the candidate BEFORE it reaches the query path, so a
+            // verification tool call cannot probe a view the caller's role
+            // cannot run (even if the final answer names a permitted view).
+            if require_view_gate(&self.principal, spec.view).is_err() {
+                return vec![DraftFinding::new(
+                    "view_forbidden",
+                    card_index,
+                    "This report view requires a permission you do not hold.".to_string(),
+                )];
+            }
             match run_inline_spec(
                 &self.pool,
                 self.org_id,
@@ -1622,5 +1633,78 @@ mod tests {
         assert!(validate_name(&"é".repeat(200)).is_ok());
         assert!(validate_name(&format!("  {}  ", "é".repeat(200))).is_ok());
         assert!(validate_name(&"é".repeat(201)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod verifier_gate_tests {
+    use super::*;
+    use crate::routes::report_authoring::DraftVerifier;
+    use chrono::Utc;
+    use core_domain::entities::{Principal, User};
+    use core_domain::policy::{Action, Module, Permission};
+    use core_reports::{Aggregate, CardSpec, MeasureSpec, ReportSpec, RunWindow, VizHint};
+    use serde_json::json;
+
+    fn principal(permissions: Vec<Permission>) -> Principal {
+        let org_id = Uuid::now_v7();
+        Principal {
+            user: User {
+                id: Uuid::now_v7(),
+                org_id,
+                email: "reporter@example.test".into(),
+                display_name: "Reporter".into(),
+                timezone: "UTC".into(),
+                is_active: true,
+                mfa_totp_secret: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+            roles: Vec::new(),
+            permissions,
+        }
+    }
+
+    #[tokio::test]
+    async fn verifier_refuses_a_financial_candidate_without_touching_the_pool() {
+        // A lazy pool that never reaches Postgres: if the gate failed to run
+        // before run_inline_spec, the call would become a `run_failed` finding
+        // instead of `view_forbidden`.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .expect("lazy pool");
+        let verifier = ReportExecutionVerifier {
+            pool,
+            org_id: Uuid::now_v7(),
+            principal: principal(vec![Permission::Matrix {
+                module: Module::Reporting,
+                action: Action::View,
+            }]),
+        };
+        let spec = ReportSpec {
+            view: ViewId::ProfitabilityDaily,
+            filters: vec![],
+            group_by: vec!["client_id".into()],
+            measures: vec![MeasureSpec {
+                agg: Aggregate::Sum,
+                column: Some("revenue_base_minor".into()),
+            }],
+            viz: VizHint::Bar,
+        };
+        let card: CardSpec = serde_json::from_value(json!({"window_days": 30})).unwrap();
+        let findings = verifier
+            .verify(
+                &spec,
+                &card,
+                core_reports::Scope::OrgWide,
+                RunWindow {
+                    start: Utc::now() - chrono::Duration::days(30),
+                    end: Utc::now(),
+                },
+                None,
+            )
+            .await;
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0].kind, "view_forbidden");
     }
 }

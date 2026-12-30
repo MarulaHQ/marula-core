@@ -3,8 +3,10 @@
 
 use crate::common::{body_json, register_org, send, test_state};
 use axum::http::Method;
+use core_api::routes::{chat_runner as ChatRunner, report_authoring};
 use core_api::state::AppState;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 async fn me_org_id(app: &axum::Router, token: &str) -> Uuid {
@@ -25,30 +27,19 @@ async fn token_for_role(
     email: &str,
     role_name: &str,
     permissions: Option<Value>,
-) -> String {
+) -> (Uuid, String) {
     let password = "analytics-password-1234";
     let hash = core_api::auth::password::hash(password).expect("hash");
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
     let role_id: Uuid = if let Some(permissions) = permissions {
         let id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO roles (id, org_id, name, builtin, permissions, is_system) \
-             VALUES ($1, $2, $3, NULL, $4, false)",
-        )
-        .bind(id)
-        .bind(org_id)
-        .bind(role_name)
-        .bind(permissions)
-        .execute(&mut *tx)
-        .await
-        .expect("custom role");
+        core_db::roles::insert_forked_role(&mut tx, id, org_id, role_name, None, &permissions)
+            .await
+            .expect("custom role");
         id
     } else {
-        sqlx::query_scalar("SELECT id FROM roles WHERE org_id = $1 AND builtin = $2")
-            .bind(org_id)
-            .bind(role_name)
-            .fetch_one(&mut *tx)
+        core_db::org_users::find_builtin_role_id(&mut *tx, org_id, role_name)
             .await
             .expect("builtin role")
     };
@@ -77,10 +68,11 @@ async fn token_for_role(
     )
     .await;
     assert_eq!(response.status(), 200, "login");
-    body_json(response).await["access_token"]
+    let token = body_json(response).await["access_token"]
         .as_str()
         .expect("token")
-        .to_string()
+        .to_string();
+    (user_id, token)
 }
 
 fn financial_spec() -> Value {
@@ -170,7 +162,7 @@ async fn manifest_lists_marts_with_measures_gates_and_metric_definitions() {
     // The builder catalog hides financial marts from a role without the
     // financial gates, while still serving the utilisation mart.
     let org_id = me_org_id(&app, &owner).await;
-    let readonly = token_for_role(
+    let (_, readonly) = token_for_role(
         &_state,
         &app,
         org_id,
@@ -225,7 +217,7 @@ async fn financial_mart_save_and_run_require_financial_gates() {
         {"matrix": {"module": "reporting", "action": "edit"}},
         {"matrix": {"module": "reporting", "action": "delete"}}
     ]);
-    let author = token_for_role(
+    let (_, author) = token_for_role(
         &state,
         &app,
         org_id,
@@ -306,4 +298,161 @@ async fn financial_mart_save_and_run_require_financial_gates() {
     )
     .await;
     assert_eq!(owner_fin.status(), 200);
+}
+
+async fn seed_ai_admission(app: &axum::Router, owner: &str, user_id: Uuid, hex: &str) {
+    let response = send(
+        app,
+        Method::PUT,
+        "/api/settings/org",
+        Some(owner),
+        Some(json!({ "key": "ai.features_enabled", "value": true })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "master switch on");
+    let response = send(
+        app,
+        Method::PUT,
+        "/api/settings/ai/catalog",
+        Some(owner),
+        Some(json!({
+            "provider": "openai",
+            "model": "marula-test-chat",
+            "label": "Marts Authoring Test",
+            "capabilities": ["chat", "completion", "tools"],
+            "cost_weight": 1,
+            "idempotency_key": format!("marts-cat-{hex}"),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "catalog seed");
+    let response = send(
+        app,
+        Method::PUT,
+        "/api/settings/ai/credentials",
+        Some(owner),
+        Some(json!({
+            "provider": "openai",
+            "kind": "api_key",
+            "secret": "sk-marts-authoring-test",
+            "label": "org openai",
+            "idempotency_key": format!("marts-cred-{hex}"),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "credential seed");
+    let response = send(
+        app,
+        Method::PUT,
+        "/api/settings/ai/grants",
+        Some(owner),
+        Some(json!({
+            "surface_key": "general_chat",
+            "grantee_kind": "user",
+            "user_id": user_id.to_string(),
+            "idempotency_key": format!("marts-grant-{hex}"),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "surface grant");
+}
+
+fn final_turn(content: &str) -> ChatRunner::ModelTurn {
+    ChatRunner::ModelTurn {
+        content: content.to_string(),
+        tool_calls: Vec::new(),
+        prompt_tokens: 100,
+        completion_tokens: 40,
+    }
+}
+
+#[tokio::test]
+async fn authoring_verifier_refuses_financial_candidate_before_running_it() {
+    let (state, app) = test_state().await;
+    let slug = format!("marts-author-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Marts Authoring", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let org_id = me_org_id(&app, &owner).await;
+    let author_role = json!([
+        {"matrix": {"module": "reporting", "action": "view"}},
+        {"matrix": {"module": "reporting", "action": "create"}}
+    ]);
+    let (user_id, reporter) = token_for_role(
+        &state,
+        &app,
+        org_id,
+        &format!("reporter-{}@marts.test", Uuid::now_v7().simple()),
+        "Analytics Reporter",
+        Some(author_role),
+    )
+    .await;
+    seed_ai_admission(&app, &owner, user_id, "reporter").await;
+
+    let financial_spec = json!({
+        "view": "profitability_daily",
+        "filters": [],
+        "group_by": [],
+        "measures": [{"agg": "count"}],
+        "viz": "stat"
+    });
+    let permitted_spec = json!({
+        "view": "tickets",
+        "filters": [],
+        "group_by": [],
+        "measures": [{"agg": "count"}],
+        "viz": "stat"
+    });
+    ChatRunner::seed_transport_for_org(
+        org_id,
+        Arc::new(ChatRunner::ScriptedTransport::new(vec![
+            ChatRunner::ModelTurn {
+                content: String::new(),
+                tool_calls: vec![ChatRunner::ToolCallReq {
+                    id: "v1".to_string(),
+                    name: report_authoring::VERIFY_DRAFT_TOOL.to_string(),
+                    arguments: json!({
+                        "spec": financial_spec,
+                        "card": { "window_days": 30 }
+                    }),
+                }],
+                prompt_tokens: 40,
+                completion_tokens: 10,
+            },
+            final_turn(
+                &json!({
+                    "name": "Permitted tickets total",
+                    "spec": permitted_spec,
+                    "card": { "window_days": 30 }
+                })
+                .to_string(),
+            ),
+        ])),
+    );
+
+    let response = send(
+        &app,
+        Method::POST,
+        "/api/reports/author",
+        Some(&reporter),
+        Some(json!({
+            "surface_key": "general_chat",
+            "transcript": "Count tickets, and try a profitability total first."
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "permitted draft is returned");
+    let body = body_json(response).await;
+    assert_eq!(
+        body["valid"],
+        json!(true),
+        "permitted draft validates: {body}"
+    );
+    assert_eq!(
+        body["tool_calls"][0]["outcome"],
+        json!("findings"),
+        "the financial candidate is refused by the verifier, not reported clean: {body}"
+    );
+    assert_eq!(body["draft"]["spec"]["view"], json!("tickets"));
 }

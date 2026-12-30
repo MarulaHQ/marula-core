@@ -96,12 +96,18 @@ so a low percentage is explainable.
   bucket. Inventory/cost layers that cannot be attributed to a
   client/contract/time entry are out of scope for this mart and documented as
   excluded rather than allocated.
-- **Margin** is `revenue_base_minor - cost_base_minor`. In
-  `v1_profitability_daily`, a group containing unconverted revenue or unknown
-  cost has `margin_base_minor = NULL` and non-zero
-  `unconverted_revenue_count` / `unknown_cost_count`. The existing
-  `v1_client_margin` view keeps its earlier contract: missing cost makes its
-  margin NULL and `unconverted_credit_minor` reports unconvertible credits.
+- **Margin** is `revenue_base_minor - cost_base_minor` at the row grain of
+  `v1_profitability_daily`. A row containing unconverted revenue or unknown
+  cost has `margin_base_minor = NULL` with non-zero
+  `unconverted_revenue_count` / `unknown_cost_count`. Revenue service types
+  come from billing line kinds and cost service types from time categories or
+  cost kinds, so a coarser group must compute margin from the summed revenue
+  and cost and show unknown when either summed count is positive:
+  `CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END`.
+  Do not sum `margin_base_minor` across rows that may carry unknowns, because
+  SQL `sum` skips NULLs. The existing `v1_client_margin` view keeps its
+  earlier contract: missing cost makes its margin NULL and
+  `unconverted_credit_minor` reports unconvertible credits.
 - Revenue is shown **net of credits** and without tax computation; this mart
   makes no tax or revenue-recognition judgement.
 
@@ -135,7 +141,8 @@ The #527 facts remain the single definition:
   start date. Backfilled clients use the UTC date of `created_at`. There is no
   invented start history.
 - `v1_client_cohort_facts` emits one row per client per month from the cohort
-  month through the current month (or the month after the latest event).
+  month through the current month (or the month of the latest lifecycle event
+  when that is later).
   `state_at_month_end` is the latest event effective by month end;
   `churned_in_month` and `reactivated_in_month` preserve the event months so
   reactivation does not erase the historical churn.
