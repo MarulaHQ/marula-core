@@ -22,31 +22,56 @@
   background: var(--m-canvas);
 }
 
-/* header — the mockup's .wfh, at the pack's 72px */
+/* header — the mockup's .wfh, at the pack's 72px minimum, wrapping on narrow
+   canvases so title, trigger/owner selects and actions never escape it. */
 .wf-h {
-  height: 72px;
+  min-height: 72px;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 0 20px;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--m-border);
   background: var(--m-surface);
+}
+.wf-head {
+  min-width: 0;
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wf-actions {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .wf-crumb {
   color: var(--m-text-secondary);
   font-size: 13px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  column-gap: 6px;
+  row-gap: 2px;
+  min-width: 0;
+}
+.wf-crumb a {
   white-space: nowrap;
 }
 .wf-h h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: clamp(19px, 2vw, 26px);
   font-weight: 600;
   letter-spacing: -0.01em;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .wf-saved {
   color: var(--m-text-secondary);
@@ -60,9 +85,13 @@
   font-size: 13px;
   color: var(--m-text-secondary);
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .wf-subject select {
   height: 34px;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--m-input);
   border-radius: var(--m-radius-control);
   background: var(--m-surface);
@@ -479,8 +508,10 @@
 }
 .wf-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
+  min-width: 0;
 }
 .wf-viewswitch {
   display: flex;
@@ -508,16 +539,28 @@
 }
 .wf-skip {
   position: absolute;
-  left: -9999px;
+  left: 0;
   top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
   background: var(--m-primary);
   color: var(--m-primary-fg, var(--m-on-primary));
-  padding: 8px 12px;
   border-radius: 0 0 10px 0;
   z-index: 20;
 }
 .wf-skip:focus {
-  left: 0;
+  width: auto;
+  height: auto;
+  padding: 8px 12px;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
 }
 
 /* steps view (W09) — the same document, read as an ordered list */
@@ -574,6 +617,26 @@
   color: var(--m-text-secondary);
   font-size: 13px;
   margin-top: 2px;
+}
+
+@media (max-width: 900px) {
+  .wf-body {
+    flex-direction: column;
+    overflow: auto;
+  }
+  .wf-body > .react-flow {
+    flex: 0 0 340px;
+    width: 100%;
+    height: 340px;
+    min-height: 340px;
+  }
+  .wf-insp {
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 300px;
+    border-left: 0;
+    border-top: 1px solid var(--m-border);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -28,6 +28,7 @@ import {
   ReactFlowProvider,
   addEdge,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   type Connection,
@@ -248,6 +249,20 @@ interface Snapshot {
   edges: Edge[];
 }
 
+/** Fits the graph after React Flow has measured every node, so async layouts
+ * on narrow canvases do not leave nodes past the right edge. */
+function FitViewOnReady() {
+  const { fitView } = useReactFlow();
+  const initialized = useNodesInitialized();
+  const done = useRef(false);
+  useEffect(() => {
+    if (!initialized || done.current) return;
+    done.current = true;
+    void fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+  }, [initialized, fitView]);
+  return null;
+}
+
 // --- the surface -------------------------------------------------------------
 
 interface WorkflowCanvasProps {
@@ -275,6 +290,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     owner_user_id?: string | null;
   } | null>(null);
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<StepNodeType, Edge> | null>(null);
+  const [fitNonce, setFitNonce] = useState(0);
   const [aiOpen, setAiOpen] = useState(Boolean(openAi));
   const [showUpdate, setShowUpdate] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
@@ -361,6 +377,37 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     forceTick((t) => t + 1);
   }, [restore, snapshot]);
 
+  // Keep the graph fitted when the canvas changes width (responsive stacking,
+  // sidebar collapse or a resized window) instead of leaving nodes past the
+  // right edge at an old zoom/pan.
+  useEffect(() => {
+    const el = wrapper.current;
+    if (!el || !flowInstance) return;
+    let frame = 0;
+    const run = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        void flowInstance.fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+      });
+    };
+    const observer = new ResizeObserver(run);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(frame);
+    };
+  }, [flowInstance]);
+
+  // Fit once per applied document, after the browser has painted the nodes so
+  // their measured sizes are available to React Flow's fitView.
+  useEffect(() => {
+    if (!flowInstance || fitNonce === 0) return;
+    const timer = window.setTimeout(() => {
+      void flowInstance.fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [fitNonce, flowInstance]);
+
   // --- load ------------------------------------------------------------------
 
   // One load per (status, ruleId). The catalogue is fetched once and the
@@ -398,6 +445,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
       const flow = docToFlow(doc, localById, positionsLookup(positions), issuesByNode);
       setNodes(flow.nodes);
       setEdges(flow.edges);
+      setFitNonce((n) => n + 1);
       past.current = [];
       future.current = [];
       setMeta(nextMeta);
@@ -1079,7 +1127,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         Skip to the step settings
       </a>
       <header className="wf-h">
-        <div>
+        <div className="wf-head">
           <div className="wf-crumb">
             <Link href="/automations">Workflows</Link> ›{" "}
             <Link href="/automations/templates">Templates</Link> ›{" "}
@@ -1093,7 +1141,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
             {meta?.template_key ? <Badge tone="neutral">{meta.template_key}</Badge> : null}
           </div>
         </div>
-        <span className="wf-sp" />
+        <div className="wf-actions">
         <label className="wf-subject">
           <span>When</span>
           <select
@@ -1257,6 +1305,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         <Button variant="primary" size="sm" data-testid="workflow-save" onClick={save} disabled={saveState === "saving"}>
           {meta?.id ? "Save" : "Create workflow"}
         </Button>
+        </div>
       </header>
 
       {lifecycleError ? (
@@ -1364,6 +1413,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
           tabIndex={-1}
         >
           <ReactFlowProvider>
+            <FitViewOnReady key={fitNonce} />
             <ReactFlow
               nodes={nodes}
               edges={edges}
@@ -1379,6 +1429,8 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
               edgesFocusable
               elementsSelectable
               fitView
+              minZoom={0.2}
+              fitViewOptions={{ padding: 0.16, minZoom: 0.2, maxZoom: 1 }}
               proOptions={{ hideAttribution: true }}
               ariaLabelConfig={{
                 "node.a11yDescription.default":
