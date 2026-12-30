@@ -1,6 +1,7 @@
 //! Centralized authorization policy — the ONE module every permission check
 //! flows through (§6). Unit-tested, auditable, exhaustive.
 
+use crate::entities::Role;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -729,6 +730,49 @@ impl PolicyDecision {
             Self::Denied { reason } => Err(reason),
         }
     }
+}
+
+/// Resolves a user's effective permission set: the union of every role's
+/// grants, expanded from builtin defaults where applicable.
+///
+/// Shared by the API request middleware, workflow runs and scheduled report
+/// delivery so a recipient's permissions are evaluated by the same union
+/// rules as an interactive caller's.
+pub fn resolve_permissions(roles: &[Role]) -> Vec<Permission> {
+    let mut out: Vec<Permission> = Vec::new();
+    for role in roles {
+        // A builtin role always carries its full default set (defends
+        // against drifted seeds); custom grants layer on top.
+        let grants = role
+            .builtin
+            .map(|b| b.permissions())
+            .unwrap_or_else(|| role.permissions.clone());
+        for p in grants {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    // Owner/Admin are superusers by definition.
+    if roles.iter().any(|r| {
+        matches!(
+            r.builtin,
+            Some(BuiltinRole::Owner) | Some(BuiltinRole::Admin)
+        )
+    }) {
+        for m in Module::ALL {
+            for a in Action::ALL {
+                let p = Permission::Matrix {
+                    module: m,
+                    action: a,
+                };
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The single authorization entry point. `granted` is the caller's resolved

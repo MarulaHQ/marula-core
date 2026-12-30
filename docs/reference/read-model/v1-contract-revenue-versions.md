@@ -54,8 +54,10 @@ leaves MRR gets a closing version carrying its new non-MRR type.
   effective on the migration's UTC cutover date. Non-base-currency backfill
   rows are stored unconverted rather than inventing historical rates.
 - Rows are append-only, and base amounts are never re-converted on read. Never sum
-  `mrr_amount_minor` across mixed original currencies, and surface
-  `fx_status = 'unconverted'` rows instead of dropping them silently.
+  `mrr_amount_minor` across mixed original currencies or across all version rows
+  (superseded versions stay in history); select the latest version per contract
+  as of the date first, and surface `fx_status = 'unconverted'` rows instead of
+  dropping them silently.
 - Coverage start per org is in
   [`ops.v1_contract_revenue_coverage`](v1-contract-revenue-coverage.md).
 

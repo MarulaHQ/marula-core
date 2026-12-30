@@ -28,10 +28,11 @@
 //! `report_deliveries` ledger is the run record), no preference writes
 //! (recipients govern their own email leg via the notification center).
 
-use crate::auth::middleware::{authed, require_permission};
+use crate::auth::middleware::{authed, require_permission, resolve_permissions};
 use crate::error::{ApiError, ApiResult};
 use crate::instant::{self, InstantClaim, MutationOutcome, MutationParams};
 use crate::org_tx;
+use crate::routes::report_defs::gate_allowed_permissions;
 use crate::routes::ApiGeneration;
 use crate::state::AppState;
 use axum::{
@@ -46,6 +47,7 @@ use chrono::{DateTime, NaiveTime, Timelike, Utc};
 use core_domain::cadence::{next_run_after, shape_of, ScheduleShape};
 use core_domain::events::types;
 use core_domain::policy::{Action, Module, Permission};
+use core_reports::{AccessGate, ReportSpec, ViewId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -243,7 +245,7 @@ pub struct ReportDeliveryView {
     /// `delivered` | `partial` | `failed` | `skipped`.
     pub status: String,
     /// Per-recipient outcome counters
-    /// (`{"delivered": n, "disabled": n, "quiet_deferred": n, "failed": [..]}`).
+    /// (`{"delivered": n, "disabled": n, "quiet_deferred": n, "permission_denied": n, "failed": [..]}`).
     pub detail: Value,
     #[schema(value_type = String)]
     pub recorded_at: DateTime<Utc>,
@@ -436,8 +438,8 @@ pub async fn create(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
-        validate_definition(&mut ctx.tx, ctx.org_id, definition_id).await?;
-        validate_recipients(&mut ctx.tx, ctx.org_id, &recipients).await?;
+        let view = validate_definition(&mut ctx.tx, ctx.org_id, definition_id).await?;
+        validate_recipients(&mut ctx.tx, ctx.org_id, &recipients, view).await?;
         let id = Uuid::now_v7();
         let fields = core_db::report_schedules::ScheduleFields {
             report_definition_id: definition_id,
@@ -571,8 +573,8 @@ pub async fn update(
         let current = core_db::report_schedules::get(&mut *ctx.tx, ctx.org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
-        validate_definition(&mut ctx.tx, ctx.org_id, definition_id).await?;
-        validate_recipients(&mut ctx.tx, ctx.org_id, &recipients).await?;
+        let view = validate_definition(&mut ctx.tx, ctx.org_id, definition_id).await?;
+        validate_recipients(&mut ctx.tx, ctx.org_id, &recipients, view).await?;
         let write_seq = instant::entity_seq(
             &mut ctx,
             instant::SeqSpec {
@@ -907,11 +909,14 @@ fn validate_name(raw: &str) -> ApiResult<String> {
 }
 
 /// Recipients must be resolvable staff users of THIS org (the
-/// preference chain the worker evaluates is keyed on them).
+/// preference chain the worker evaluates is keyed on them), and each must
+/// hold the dataset's view gate — the worker re-checks the recipient's
+/// current permissions before every send.
 async fn validate_recipients(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     recipients: &[Uuid],
+    view: ViewId,
 ) -> ApiResult<()> {
     if recipients.is_empty() {
         return Err(ApiError::Validation(
@@ -932,27 +937,46 @@ async fn validate_recipients(
                 "recipient {user_id} is not a user of this org"
             )));
         }
+        if view.gate() == AccessGate::None {
+            continue;
+        }
+        let roles = core_db::users::effective_roles_for_user(&mut *conn, *user_id, org_id)
+            .await
+            .map_err(ApiError::from)?;
+        let permissions = resolve_permissions(&roles);
+        if !gate_allowed_permissions(&permissions, view) {
+            return Err(ApiError::Validation(format!(
+                "recipient {user_id} lacks permission to receive {} reports (requires {})",
+                view.slug(),
+                view.gate().extra_permissions().join(", ")
+            )));
+        }
     }
     Ok(())
 }
 
-/// The referenced definition must exist in the org — the worker re-loads
-/// and revalidates the spec at delivery time; a missing ref would be a
-/// guaranteed run failure.
+/// The referenced definition must exist in the org and reassemble through
+/// the registry — the worker re-loads and revalidates the spec at delivery
+/// time; a missing ref would be a guaranteed run failure. Returns the view
+/// whose access gate schedule recipients must satisfy.
 async fn validate_definition(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     definition_id: Uuid,
-) -> ApiResult<()> {
-    if core_db::report_defs::get(&mut *conn, org_id, definition_id)
+) -> ApiResult<ViewId> {
+    let row = core_db::report_defs::get(&mut *conn, org_id, definition_id)
         .await
-        .is_err()
-    {
-        return Err(ApiError::Validation(
-            "report_definition_id does not name a definition of this org".into(),
-        ));
-    }
-    Ok(())
+        .map_err(|_| {
+            ApiError::Validation(
+                "report_definition_id does not name a definition of this org".into(),
+            )
+        })?;
+    let spec = ReportSpec::from_parts(&row.kind, &row.spec, &row.viz).map_err(|e| {
+        ApiError::Validation(format!(
+            "report_definition_id carries an invalid stored spec: {e}"
+        ))
+    })?;
+    Ok(spec.view)
 }
 
 fn decode_cursor(raw: &str) -> Option<(Option<String>, Option<Uuid>)> {

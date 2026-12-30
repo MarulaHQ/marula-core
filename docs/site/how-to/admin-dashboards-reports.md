@@ -44,7 +44,7 @@ The builder compiles and previews your query on demand without cluttering your s
 
 ## 4. Schedule recurring email digests
 
-Open **Reports → Schedules** to send saved reports automatically on a recurring cadence (for example, the preloaded *"Weekly ticket digest"*). Scheduled report emails use your workspace email transport and respect each recipient's notification quiet hours.
+Open **Reports → Schedules** to send saved reports automatically on a recurring cadence (for example, the preloaded *"Weekly ticket digest"*). Scheduled report emails use your workspace email transport and respect each recipient's notification quiet hours. Each recipient must hold the dataset's view gate — financial reports require `invoicing:view` and `financial:read`, and client lifecycle/cohort reports require `clients:view` — checked when the schedule is saved and again before every send; a recipient who loses access is recorded as `permission_denied` instead of being emailed.
 
 ## 5. Review technician scorecards and CSAT
 

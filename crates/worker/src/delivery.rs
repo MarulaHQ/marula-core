@@ -35,8 +35,9 @@ use crate::config::DeliveryLoopConfig;
 use chrono::{DateTime, Duration, Utc};
 use core_domain::entities::{NotificationKind, User};
 use core_domain::notifications::{decide_channel, Decision, DeliveryChannel, QuietHours};
+use core_domain::policy::{check, Action, Module, Permission};
 use core_mail::{OutboundEmail, TransportKind};
-use core_reports::{csv, Bind, ReportSpec, Scope};
+use core_reports::{csv, AccessGate, Bind, ReportSpec, Scope, ViewId};
 use sqlx::{Column, PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -69,6 +70,53 @@ pub fn windowed_statement(
         core_reports::RunWindow { start, end },
     )?;
     Ok((compiled.sql, compiled.binds))
+}
+
+/// Whether a resolved permission set holds the extra gate a report dataset
+/// requires. Mirrors `core_api::routes::report_defs::gate_allowed_permissions`
+/// (the interactive view gate) so scheduled delivery cannot hand a financial
+/// CSV to a recipient the interactive route would refuse.
+fn gate_allowed_permissions(permissions: &[Permission], view: ViewId) -> bool {
+    match view.gate() {
+        AccessGate::None => true,
+        AccessGate::ClientsView => check(
+            permissions,
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        )
+        .is_allowed(),
+        AccessGate::Financial => {
+            check(
+                permissions,
+                Permission::Matrix {
+                    module: Module::Invoicing,
+                    action: Action::View,
+                },
+            )
+            .is_allowed()
+                && check(permissions, Permission::ViewFinancials).is_allowed()
+        }
+    }
+}
+
+/// Re-evaluates one recipient's current roles against the report's dataset
+/// gate. Runs inside every send fan-out, so a recipient who lost a financial
+/// or client grant after the schedule was saved is skipped rather than mailed.
+async fn recipient_gate_allowed(
+    pool: &PgPool,
+    org_id: Uuid,
+    user_id: Uuid,
+    view: ViewId,
+) -> Result<bool, anyhow::Error> {
+    if view.gate() == AccessGate::None {
+        return Ok(true);
+    }
+    let mut conn = pool.acquire().await?;
+    let roles = core_db::users::effective_roles_for_user(&mut *conn, user_id, org_id).await?;
+    let permissions = core_domain::policy::resolve_permissions(&roles);
+    Ok(gate_allowed_permissions(&permissions, view))
 }
 
 /// Executes a windowed statement on the reporting pool inside an
@@ -421,9 +469,8 @@ async fn run_one(
     }
 
     // Render once per slot.
-    let csv = render_slot(pool, reporting, &claimed.row, claimed.due_at).await;
-    let csv = match csv {
-        Ok(csv) => csv,
+    let (csv, view) = match render_slot(pool, reporting, &claimed.row, claimed.due_at).await {
+        Ok(rendered) => rendered,
         Err(error) => {
             tracing::error!(schedule = %row.name, %error, "report render failed");
             record(
@@ -456,8 +503,23 @@ async fn run_one(
     let mut delivered = 0_u32;
     let mut disabled = 0_u32;
     let mut quiet_deferred = 0_u32;
+    let mut permission_denied = 0_u32;
     let mut failures: Vec<serde_json::Value> = Vec::new();
     for user_id in &row.recipients {
+        match recipient_gate_allowed(pool, org_id, *user_id, view).await {
+            Ok(true) => {}
+            Ok(false) => {
+                permission_denied += 1;
+                continue;
+            }
+            Err(error) => {
+                failures.push(serde_json::json!({
+                    "user_id": user_id,
+                    "error": format!("permission check failed: {error}")
+                }));
+                continue;
+            }
+        }
         let Some(plan) = plan_recipient(
             pool,
             org_id,
@@ -527,6 +589,7 @@ async fn run_one(
         "delivered": delivered,
         "disabled": disabled,
         "quiet_deferred": quiet_deferred,
+        "permission_denied": permission_denied,
         "failed": failures,
     });
     let last_error = (!failures.is_empty()).then(|| {
@@ -757,8 +820,8 @@ async fn retry_one(
         return RetryOutcome::Skipped;
     }
 
-    let csv = match render_slot(pool, reporting, &row, slot.slot_at).await {
-        Ok(csv) => csv,
+    let (csv, view) = match render_slot(pool, reporting, &row, slot.slot_at).await {
+        Ok(rendered) => rendered,
         Err(error) => {
             tracing::error!(schedule = %row.name, %error, "retry: render failed");
             record(
@@ -787,8 +850,23 @@ async fn retry_one(
     let mut delivered = 0_u32;
     let mut disabled = 0_u32;
     let mut quiet_deferred = 0_u32;
+    let mut permission_denied = 0_u32;
     let mut failures: Vec<serde_json::Value> = Vec::new();
     for user_id in &recipients {
+        match recipient_gate_allowed(pool, slot.org_id, *user_id, view).await {
+            Ok(true) => {}
+            Ok(false) => {
+                permission_denied += 1;
+                continue;
+            }
+            Err(error) => {
+                failures.push(serde_json::json!({
+                    "user_id": user_id,
+                    "error": format!("permission check failed: {error}")
+                }));
+                continue;
+            }
+        }
         let Some(plan) = plan_recipient(
             pool,
             slot.org_id,
@@ -862,6 +940,7 @@ async fn retry_one(
                 "delivered": delivered,
                 "disabled": disabled,
                 "quiet_deferred": quiet_deferred,
+                "permission_denied": permission_denied,
                 "failed": failures,
             }),
         },
@@ -916,13 +995,14 @@ fn failed_recipients(detail: &serde_json::Value) -> Vec<Uuid> {
 
 /// Renders one slot's CSV: load the referenced definition, revalidate the
 /// stored spec through the registry (fail closed on drift), apply the
-/// window, execute on the reporting pool.
+/// window, execute on the reporting pool. Returns the view too so the
+/// recipient fan-out can re-check that view's access gate per person.
 async fn render_slot(
     pool: &PgPool,
     reporting: &PgPool,
     row: &core_db::report_schedules::ReportScheduleRow,
     slot: DateTime<Utc>,
-) -> Result<String, anyhow::Error> {
+) -> Result<(String, ViewId), anyhow::Error> {
     let def = core_db::report_defs::get(
         &mut *pool.acquire().await?,
         row.org_id,
@@ -933,7 +1013,8 @@ async fn render_slot(
     let spec = ReportSpec::from_parts(&def.kind, &def.spec, &def.viz)
         .map_err(|e| anyhow::anyhow!("stored definition failed registry: {e}"))?;
     let (sql, binds) = windowed_statement(&spec, row.window_days, slot)?;
-    render_csv(reporting, &sql, &binds, row.org_id).await
+    let csv = render_csv(reporting, &sql, &binds, row.org_id).await?;
+    Ok((csv, spec.view))
 }
 
 /// Ledger append; failure is logged, never propagated (the schedule has

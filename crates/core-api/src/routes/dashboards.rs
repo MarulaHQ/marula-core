@@ -28,7 +28,7 @@
 
 use crate::auth::middleware::{authed, require_permission};
 use crate::error::{ApiError, ApiResult};
-use crate::routes::report_defs::{card_of, run_window_bounds, visible};
+use crate::routes::report_defs::{card_of, gate_allowed, run_window_bounds, visible};
 use crate::routes::reports::{kind_params, rows_and_summary_on_tx, ReportPage, ReportQuery};
 use crate::routes::ApiGeneration;
 use crate::state::AppState;
@@ -298,6 +298,9 @@ async fn run_definition_widget(
     let spec = ReportSpec::from_parts(&row.kind, &row.spec, &row.viz).map_err(|e| {
         ApiError::Internal(anyhow::anyhow!("stored definition failed registry: {e}"))
     })?;
+    if !gate_allowed(principal, spec.view) {
+        return Ok(None);
+    }
     let card: Option<CardSpec> = card_of(&row)?;
     let (from, to) = run_window_bounds(from, to, card.as_ref(), now);
     let win = core_reports::resolve_window(from, to, now)

@@ -32,6 +32,22 @@ describe("report-spec codec", () => {
     expect(back?.to).toBe("2026-09-19");
   });
 
+  it("accepts authorable analytics marts and rejects report-only margin links", () => {
+    const mart: ReportSpec = {
+      view: "profitability_daily",
+      filters: [],
+      group_by: ["client_id"],
+      measures: [{ agg: "sum", column: "revenue_base_minor" }],
+      viz: "bar",
+    };
+    expect(decodeSpecFromQuery(encodeSpecToQuery(mart))?.spec).toEqual(mart);
+    expect(
+      decodeSpecFromQuery(
+        encodeSpecToQuery({ ...SPEC, view: "client_margin" } as unknown as ReportSpec),
+      ),
+    ).toBeNull();
+  });
+
   it("decodes garbage and wrong payloads to null", () => {
     expect(decodeSpecFromQuery(undefined)).toBeNull();
     expect(decodeSpecFromQuery("!!!!not-base64")).toBeNull();

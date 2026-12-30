@@ -73,12 +73,27 @@ function isReportSpec(x: unknown): boolean {
   );
 }
 
+// Every authorable view, mirroring ViewId::authorable in core-reports.
+// client_margin stays out: it is report-only and the builder refuses it.
 const VIEW_SET: Record<string, true> = {
   tickets: true,
   time_entries: true,
   sla_outcomes: true,
   gap_days: true,
   first_response: true,
+  utilisation_capacity_daily: true,
+  utilisation_activity_daily: true,
+  team_membership: true,
+  profitability_revenue_facts: true,
+  profitability_cost_facts: true,
+  profitability_daily: true,
+  invoice_payment_facts: true,
+  client_cohort_facts: true,
+  client_lifecycle: true,
+  client_lifecycle_events: true,
+  contract_revenue_versions: true,
+  contract_revenue_movements: true,
+  contract_revenue_coverage: true,
 };
 const VIZ_SET: Record<string, true> = { bar: true, line: true, table: true, stat: true };
 

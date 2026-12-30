@@ -12,51 +12,13 @@ use axum::{
     response::Response,
 };
 use core_domain::entities::{Actor, AuditEvent};
-use core_domain::policy::{BuiltinRole, Permission};
 use std::net::SocketAddr;
 
 /// Header carrying the SHA-256 fingerprint of the client certificate the
 /// edge proxy verified on the (m)TLS connection and forwarded.
 const CLIENT_CERT_FP_HEADER: &str = "x-marula-client-cert";
 
-/// Resolves a user's effective permission set: the union of every role's
-/// grants, expanded from builtin defaults where applicable.
-pub fn resolve_permissions(roles: &[core_domain::entities::Role]) -> Vec<Permission> {
-    let mut out: Vec<Permission> = Vec::new();
-    for role in roles {
-        // A builtin role always carries its full default set (defends
-        // against drifted seeds); custom grants layer on top.
-        let grants = role
-            .builtin
-            .map(|b| b.permissions())
-            .unwrap_or_else(|| role.permissions.clone());
-        for p in grants {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-    }
-    // Owner/Admin are superusers by definition.
-    if roles.iter().any(|r| {
-        matches!(
-            r.builtin,
-            Some(BuiltinRole::Owner) | Some(BuiltinRole::Admin)
-        )
-    }) {
-        for m in core_domain::policy::Module::ALL {
-            for a in core_domain::policy::Action::ALL {
-                let p = Permission::Matrix {
-                    module: m,
-                    action: a,
-                };
-                if !out.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-    }
-    out
-}
+pub use core_domain::policy::resolve_permissions;
 
 /// The one place a session principal is assembled, and therefore the one place
 /// that answers "what may this principal do": the user row, the effective roles

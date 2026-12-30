@@ -35,11 +35,13 @@ Reporting engine types, field catalog, and query compiler for the versioned
 | `first_response` | `ops.v1_first_response` | tabular (portal comments structurally excluded) |
 | `client_margin` | `ops.v1_client_margin` | per-client rollup: invoiced revenue minus costed time over the window; starts from the client list, not the invoice list |
 
-`client_margin` is the only kind whose view has no personal dimension, so
-self-scoping cannot narrow it. Its route requires `invoicing:view` on top of
-`reporting:view`, and the spec builder refuses stored specs on that view: a
-report on it is financial, and reading one is a permission decision rather than
-a row filter.
+`client_margin` is the only prebuilt kind whose view has no personal dimension
+and is refused to stored-spec authoring. Its route requires `invoicing:view`
+on top of `reporting:view`. New analytics marts are authorable but carry an
+explicit `AccessGate`: financial marts require `invoicing:view` and
+`financial:read`; client lifecycle/cohort marts require `clients:view`. The
+same gate is enforced on save, run, inline preview, catalog filtering and
+described-report authoring.
 
 ## The card contract (Wave 46 lane 1)
 
@@ -66,9 +68,11 @@ serves it.
 
 No execution (core-api owns it), no report-spec storage (R3), no dashboard
 surface or card placement (R2 and the dashboard surface lane — this crate owns
-the card vocabulary, not where a card sits), no scheduling (R4), no local-day
-time grouping yet (v1 groups UTC days — documented in the view header), no
-OLAP/marts (ADR 0001 scale note).
+the card vocabulary, not where a card sits), no scheduling (R4), no OLAP
+engine or vendor semantic layer. Curated analytics marts are plain versioned
+`ops.v1_*` views (migration 0281, ADR 0040) registered beside the operational
+views in `catalog.rs`; the dataset manifest (`manifest.rs`,
+`GET /api/report-catalog/datasets`) is generated from the same constants.
 
 ## None-mode operator recipe: external BI over the views
 

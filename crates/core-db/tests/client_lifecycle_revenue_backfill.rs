@@ -23,6 +23,7 @@ fn cid(n: u128) -> Uuid {
 async fn reset_to_old_shape(tx: &mut Transaction<'_, Postgres>) {
     sqlx::raw_sql(
         r#"
+        DROP VIEW IF EXISTS ops.v1_client_cohort_facts;
         DROP VIEW IF EXISTS ops.v1_client_lifecycle;
         DROP VIEW IF EXISTS ops.v1_client_lifecycle_events;
         DROP VIEW IF EXISTS ops.v1_contract_revenue_versions;

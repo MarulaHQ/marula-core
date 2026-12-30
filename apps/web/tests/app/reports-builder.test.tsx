@@ -33,30 +33,31 @@ const CATALOG = {
     {
       view: "tickets" as const,
       columns: [
-        { name: "org_id", value_type: "uuid" },
-        { name: "number", value_type: "text" },
-        { name: "client_name", value_type: "text" },
-        { name: "priority", value_type: "text" },
-        { name: "created_at", value_type: "timestamp" },
-        { name: "breached", value_type: "bool" },
+        { name: "org_id", value_type: "uuid", additive: true },
+        { name: "number", value_type: "text", additive: true },
+        { name: "client_id", value_type: "uuid", additive: true },
+        { name: "client_name", value_type: "text", additive: true },
+        { name: "priority", value_type: "text", additive: true },
+        { name: "created_at", value_type: "timestamp", additive: true },
+        { name: "breached", value_type: "bool", additive: true },
       ],
       filterable: [
-        { name: "priority", value_type: "text" },
-        { name: "client_id", value_type: "uuid" },
-        { name: "breached", value_type: "bool" },
+        { name: "priority", value_type: "text", additive: true },
+        { name: "client_id", value_type: "uuid", additive: true },
+        { name: "breached", value_type: "bool", additive: true },
       ],
     },
     {
       view: "time_entries" as const,
       columns: [
-        { name: "org_id", value_type: "uuid" },
-        { name: "user_display_name", value_type: "text" },
-        { name: "minutes", value_type: "int" },
-        { name: "billable", value_type: "bool" },
+        { name: "org_id", value_type: "uuid", additive: true },
+        { name: "user_display_name", value_type: "text", additive: true },
+        { name: "minutes", value_type: "int", additive: true },
+        { name: "billable", value_type: "bool", additive: true },
       ],
       filterable: [
-        { name: "billable", value_type: "bool" },
-        { name: "user_id", value_type: "uuid" },
+        { name: "billable", value_type: "bool", additive: true },
+        { name: "user_id", value_type: "uuid", additive: true },
       ],
     },
   ],
@@ -306,6 +307,57 @@ describe("/reports deep link (Wave 23 lane 1, items 2+3)", () => {
     // A second navigation without the param does NOT re-run anything new.
     window.history.replaceState(null, "", "/reports");
     expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1);
+    cleanup();
+  });
+
+  it("waits for the catalog before auto-running a link with a UUID filter", async () => {
+    let releaseCatalog: (() => void) | null = null;
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/report-catalog", async () => {
+      await catalogGate;
+      return { json: CATALOG };
+    });
+    mock.on("GET", "/api/v1/report-definitions", () => ({ json: DEFINITIONS }));
+    mock.on("GET", "/api/v1/report-schedules", () => ({ json: SCHEDULES }));
+    mock.on("POST", "/api/v1/reports/run-spec", () => ({ json: RUN_PAGE }));
+    mock.install();
+
+    const clientId = "00000000-0000-4000-8000-00000000c001";
+    const specQuery = encodeSpecToQuery({
+      view: "tickets",
+      filters: [{ column: "client_id", op: "eq", value: { uuid: clientId } }],
+      group_by: ["priority"],
+      measures: [{ agg: "count" }],
+      viz: "bar",
+    } as never);
+    window.history.replaceState(null, "", `/reports?spec=${specQuery}`);
+
+    render(
+      <AuthProvider>
+        <ReportsPage />
+      </AuthProvider>,
+    );
+
+    await waitFor(
+      () => expect(mock.callsTo("GET", "/api/v1/report-catalog").length).toBe(1),
+      { timeout: 5000 },
+    );
+    expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(0);
+
+    releaseCatalog!();
+    await waitFor(
+      () => expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1),
+      { timeout: 5000 },
+    );
+    const body = mock.lastBody<{
+      spec: { filters: { column: string; value: { uuid?: string; text?: string } }[] };
+    }>("POST", "/api/v1/reports/run-spec");
+    expect(body.spec.filters[0]).toMatchObject({ column: "client_id", value: { uuid: clientId } });
+    window.history.replaceState(null, "", "/reports");
     cleanup();
   });
 });

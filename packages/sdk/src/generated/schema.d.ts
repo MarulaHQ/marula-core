@@ -12527,6 +12527,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/report-catalog/datasets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/report-catalog/datasets — the versioned machine-readable dataset
+         *     manifest (issue 423): views, columns, measures, grain, coverage, metric
+         *     definitions, gates and example SQL. Metadata only; row access stays behind
+         *     the report run routes and their view gates.
+         */
+        get: operations["report_dataset_manifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/report-definitions": {
         parameters: {
             query?: never;
@@ -17053,6 +17075,17 @@ export interface components {
         AcceptObservedRequest: components["schemas"]["MutationParams"] & {
             field_key: string;
         };
+        /**
+         * @description Extra permission gate a mart requires on top of `reporting:view`.
+         *
+         *     Financial marts carry the two existing money gates (`invoicing:view` and
+         *     `financial:read`); client lifecycle/cohort marts carry `clients:view`
+         *     because they expose client-level records without a staff personal
+         *     dimension. Utilisation/team marts have no extra gate: their personal
+         *     dimension (`user_id`) still self-scopes non-managers.
+         * @enum {string}
+         */
+        AccessGate: "none" | "clients_view" | "financial";
         /** @description A total per account, in the org base currency where a row has one. */
         AccountTotalView: {
             account_code: string;
@@ -19710,6 +19743,8 @@ export interface components {
          *     what the builder UI keys operand typing on.
          */
         CatalogColumn: {
+            /** @description Whether `sum`/`avg` is valid on the column (false for row-grain margins). */
+            additive: boolean;
             name: string;
             value_type: string;
         };
@@ -19774,6 +19809,15 @@ export interface components {
             /** @description Substring search over name/sku/category/group. */
             search?: string | null;
         };
+        /** @description One named measure advertised by a catalog view / dataset manifest. */
+        CatalogMeasure: {
+            aggregate: string;
+            column?: string | null;
+            description: string;
+            label: string;
+            name: string;
+            unit?: string | null;
+        };
         /**
          * @description One card shape, described for the authoring agent. The
          *     prose is served, not duplicated in a prompt: a model that reads this
@@ -19801,7 +19845,17 @@ export interface components {
          */
         CatalogView: {
             columns: components["schemas"]["CatalogColumn"][];
+            coverage: string;
+            /** @description Authoring blurb (the same sentence the prompt serves). */
+            description: string;
             filterable: components["schemas"]["CatalogColumn"][];
+            gate: components["schemas"]["AccessGate"];
+            grain: string;
+            measures: components["schemas"]["CatalogMeasure"][];
+            metric_refs: string[];
+            permissions: string[];
+            primary_key: string[];
+            time_anchor?: components["schemas"]["CatalogColumn"] | null;
             view: components["schemas"]["ViewId"];
         };
         /**
@@ -23572,6 +23626,49 @@ export interface components {
              * @description Inclusive window end (UTC day). Max span with `from`: 366 days.
              */
             to?: string | null;
+        };
+        Dataset: {
+            authorable: boolean;
+            columns: components["schemas"]["DatasetColumn"][];
+            coverage: string;
+            description: string;
+            example_sql: string;
+            filterable: string[];
+            gate: components["schemas"]["AccessGate"];
+            grain: string;
+            measures: components["schemas"]["DatasetMeasure"][];
+            metric_refs: string[];
+            permissions: string[];
+            primary_key: string[];
+            qualified_name: string;
+            slug: string;
+            time_anchor?: components["schemas"]["DatasetTimeAnchor"] | null;
+            view: components["schemas"]["ViewId"];
+        };
+        DatasetColumn: {
+            /** @description Whether `sum`/`avg` is valid on the column (false for row-grain margins). */
+            additive: boolean;
+            description: string;
+            filterable: boolean;
+            name: string;
+            value_type: string;
+        };
+        DatasetManifest: {
+            datasets: components["schemas"]["Dataset"][];
+            manifest_version: string;
+            metric_definitions: components["schemas"]["MetricDefinition"][];
+        };
+        DatasetMeasure: {
+            aggregate: string;
+            column?: string | null;
+            description: string;
+            label: string;
+            name: string;
+            unit?: string | null;
+        };
+        DatasetTimeAnchor: {
+            column: string;
+            value_type: string;
         };
         /** @description One technician's capacity for one day of the horizon. */
         DayCapacity: {
@@ -29376,6 +29473,15 @@ export interface components {
              */
             related_pending: components["schemas"]["CandidateView"][];
         };
+        MetricDefinition: {
+            currency?: string | null;
+            definition: string;
+            formula: string;
+            key: string;
+            source_views: string[];
+            time_bucket?: string | null;
+            title: string;
+        };
         MfaResetResponse: {
             /** Format: int64 */
             passkeys_removed: number;
@@ -34973,7 +35079,7 @@ export interface components {
         ReportDeliveryView: {
             /**
              * @description Per-recipient outcome counters
-             *     (`{"delivered": n, "disabled": n, "quiet_deferred": n, "failed": [..]}`).
+             *     (`{"delivered": n, "disabled": n, "quiet_deferred": n, "permission_denied": n, "failed": [..]}`).
              */
             detail: unknown;
             /** Format: uuid */
@@ -40928,7 +41034,7 @@ export interface components {
          *     round-trips through JSON without a parallel name table.
          * @enum {string}
          */
-        ViewId: "tickets" | "time_entries" | "sla_outcomes" | "gap_days" | "first_response" | "client_margin";
+        ViewId: "tickets" | "time_entries" | "sla_outcomes" | "gap_days" | "first_response" | "client_margin" | "utilisation_capacity_daily" | "utilisation_activity_daily" | "team_membership" | "profitability_revenue_facts" | "profitability_cost_facts" | "profitability_daily" | "invoice_payment_facts" | "client_cohort_facts" | "client_lifecycle" | "client_lifecycle_events" | "contract_revenue_versions" | "contract_revenue_movements" | "contract_revenue_coverage";
         ViewListQuery: {
             /**
              * Format: uuid
@@ -68832,6 +68938,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReportCatalog"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    report_dataset_manifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetManifest"];
                 };
             };
             401: components["responses"]["Unauthorized"];
