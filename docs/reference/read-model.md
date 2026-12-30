@@ -77,6 +77,11 @@ the conscious act. Review per scope before sharing credentials.
 | [`ops.v1_invoice_lines`](read-model/v1-invoice-lines.md) | invoice line | 0059 |
 | [`ops.v1_fx_reconciliation`](read-model/v1-fx-reconciliation.md) | cross-currency fact with its immutable conversion snapshot (ADR 0002, five lock moments, NOT additive across `kind`) | 0067 |
 | [`ops.v1_client_margin`](read-model/v1-client-margin.md) | per client per money event: invoiced revenue, costed labour, margin; no personal dimension (financial, permission-gated) | 0188 |
+| [`ops.v1_client_lifecycle`](read-model/v1-client-lifecycle.md) | client company with current lifecycle state and dates | 0278 |
+| [`ops.v1_client_lifecycle_events`](read-model/v1-client-lifecycle-events.md) | append-only client lifecycle event | 0278 |
+| [`ops.v1_contract_revenue_versions`](read-model/v1-contract-revenue-versions.md) | append-only recurring-revenue contract version | 0279 |
+| [`ops.v1_contract_revenue_movements`](read-model/v1-contract-revenue-movements.md) | revenue version with previous version and base/original deltas | 0279 |
+| [`ops.v1_contract_revenue_coverage`](read-model/v1-contract-revenue-coverage.md) | organization revenue-history coverage start | 0279 |
 
 ## Related
 

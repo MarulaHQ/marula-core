@@ -168,6 +168,7 @@
       "items": [
         "explanation/index",
         "explanation/why-marula",
+        "explanation/client-lifecycle-and-mrr",
         "explanation/instant-first",
         "explanation/ai-deny-by-default",
         "explanation/customizations-are-data",

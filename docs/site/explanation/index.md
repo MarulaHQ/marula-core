@@ -9,6 +9,7 @@ These pages explain **why** Marula works the way it does: why renaming a board c
 If you want a step-by-step lesson, start in [Tutorials](../tutorials/index.md). If you want a quick checklist for a daily job, go to [How-to guides](../how-to/index.md). For schemas and endpoints, see [Reference](../reference/index.md). When something is broken rather than unexplained, [Troubleshooting](../troubleshooting.md) starts from the symptom.
 
 - [Why we're building Marula](why-marula.md) — Our product manifesto, quoted word for word from `MANIFESTO.md`. Audience: both.
+- [Client lifecycle and recurring revenue](client-lifecycle-and-mrr.md) — How Marula records explicit churn and reactivation, defines MRR, normalises contract amounts with half-even integer math, handles FX snapshots, and marks the upgrade cutover. Audience: both.
 - [Instant-first interaction](instant-first.md) — Why there is no Save button to chase, how optimistic updates and `Ctrl/Cmd+Z` undo work, and why assistant suggestions wait for human approval. Audience: both.
 - [Customizations are data](customizations-are-data.md) — Why custom fields, board workflows, and automation rules are stored as structured data rows so software updates never break your setup. Audience: both.
 - [Contract relationship types](contract-relationship-types.md) — How Marula models the six MSP agreement types (recurring, retainer, time & materials, fixed fee, per unit, and per incident), plus prepaid blocks, caps, minimums, escalators, change orders, and SLA credits. Audience: both.

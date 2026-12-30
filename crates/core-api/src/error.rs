@@ -528,7 +528,7 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "asset_already_on_loan",
             "that unit is already on an open client agreement",
         )),
-        // Migration 0278: one schedule per workflow+scope, one ledger row per
+        // Migration 0280: one schedule per workflow+scope, one ledger row per
         // schedule slot, one human task per run/node/iteration. The sweep and
         // the task creation path check first; these arms cover a racing pair.
         "uq_workflow_schedules_workflow_scope" => Some((
@@ -742,6 +742,12 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
         "uq_ai_usage_ledger_edge_request" => Some((
             "ai_request_duplicate",
             "this request was already recorded on this surface",
+        )),
+        // Migration 0279: revenue versions are numbered per contract; a
+        // collision means two writers raced the same next version.
+        "contract_revenue_versions_version_key" => Some((
+            "revenue_version_conflict",
+            "this contract's revenue history was just updated; reload and retry",
         )),
         _ => None,
     }

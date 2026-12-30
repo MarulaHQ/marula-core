@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT period_amount_minor, monthly_amount_minor, unit_price_minor, unit_quantity FROM contract_revenue_versions WHERE contract_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "period_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "monthly_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "unit_price_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "unit_quantity",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "bdb05e1138433fa0b6be94c0ba4151a43b6a442568779be20a2ea88596000018"
+}

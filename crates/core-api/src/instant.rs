@@ -287,20 +287,25 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
 
     // The key row exists: wait on its row lock so an in-flight first
     // request finishes committing, then judge by its stored fingerprint.
-    let existing: Option<(String, String, Option<Value>)> = sqlx::query_as(
-        "SELECT entity, request_hash, response FROM idempotency_keys \
+    let existing = sqlx::query!(
+        "SELECT entity, entity_id, request_hash, response FROM idempotency_keys \
          WHERE org_id = $1 AND key = $2 FOR UPDATE",
+        ctx.org_id,
+        key,
     )
-    .bind(ctx.org_id)
-    .bind(key)
     .fetch_optional(&mut *ctx.tx)
     .await?;
     match existing {
-        Some((entity, request_hash, response)) => {
-            if entity != spec.entity || request_hash != hash {
+        Some(row) => {
+            // A create claims with no known id (record fills entity_id later);
+            // a targeted write must still match the entity it originally wrote.
+            let target_mismatch = spec
+                .entity_id
+                .is_some_and(|expected| row.entity_id != Some(expected));
+            if row.entity != spec.entity || target_mismatch || row.request_hash != hash {
                 return Err(ApiError::IdempotencyKeyReused);
             }
-            match response {
+            match row.response {
                 Some(stored) => Ok(InstantClaim::Replay(stored)),
                 // Unreachable through the API (claim + stored response
                 // commit atomically), but fail closed rather than writing.

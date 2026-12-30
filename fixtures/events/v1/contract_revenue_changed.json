@@ -1,0 +1,37 @@
+{
+  "event_type": "contract.revenue_changed",
+  "entity": "contract",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "version": {
+      "base_currency": "USD",
+      "base_monthly_amount_minor": 150000,
+      "billing_frequency": "monthly",
+      "client_id": "00000000-0000-0000-0000-000000000003",
+      "contract_effective_from": "2024-01-01",
+      "contract_effective_until": null,
+      "contract_id": "00000000-0000-0000-0000-000000000017",
+      "contract_status": "active",
+      "contract_type": "recurring",
+      "currency": "USD",
+      "fx_rate_date": null,
+      "fx_rate_used": null,
+      "fx_source": null,
+      "id": "00000000-0000-0000-0000-000000000018",
+      "included": true,
+      "monthly_amount_minor": 150000,
+      "movement": "new",
+      "org_id": "00000000-0000-0000-0000-000000000002",
+      "origin": "live",
+      "period_amount_minor": 150000,
+      "recorded_at": "2023-11-14T22:13:21Z",
+      "recorded_by": "00000000-0000-0000-0000-000000000004",
+      "unit_price_minor": null,
+      "unit_quantity": null,
+      "version_effective_on": "2024-01-01",
+      "version_no": 1
+    }
+  }
+}

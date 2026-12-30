@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**820 paths · 1084 operations · 1739 schemas.**
+**821 paths · 1086 operations · 1745 schemas.**
 
 ## accounting
 
@@ -347,6 +347,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/clients/{id}/contacts` <a id="clients_list_contacts"></a> | GET /api/clients/{id}/contacts | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/clients/{id}/contacts` <a id="clients_create_contact"></a> | POST /api/clients/{id}/contacts | `200`, `400`, `401`, `404`, `415`, `422` | [CreateContactRequest](#schema-createcontactrequest) |
 | `GET` | `/api/v1/clients/{id}/contacts/activity` <a id="clients_contact_activity"></a> | GET /api/clients/{id}/contacts/activity | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/clients/{id}/lifecycle` <a id="clients_lifecycle_get"></a> | GET /api/clients/{id}/lifecycle — current lifecycle fields and the full append-only history, newest last. | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/clients/{id}/lifecycle` <a id="clients_lifecycle_change"></a> | POST /api/clients/{id}/lifecycle — explicitly churn or reactivate a client. Writes the append-only lifecycle event (the trigger syncs the client row), an audit row and the domain event in the same transaction. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ClientLifecycleRequest](#schema-clientlifecyclerequest) |
 | `GET` | `/api/v1/clients/{id}/portal-users` <a id="portal_users_list"></a> | GET /api/clients/{id}/portal-users — directory for one client. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/clients/{id}/portal-users` <a id="portal_users_create"></a> | POST /api/clients/{id}/portal-users — provision (invite) one identity. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [CreatePortalUserRequest](#schema-createportaluserrequest) |
 | `GET` | `/api/v1/clients/{id}/sites` <a id="clients_list_sites"></a> | clients_list_sites | `200`, `400`, `401`, `404`, `422` | — |
@@ -2018,6 +2020,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-clientcompletenessview"></a>`ClientCompletenessView` | object | The backend documentation-completeness read model — the weights live here; the web card renders the facts. |
 | <a id="schema-clientcsatrollup"></a>`ClientCsatRollup` | object | One client's CSAT rollup over the window (responses scored 1-5; "low" = score ≤ 2). |
 | <a id="schema-clientcsatrollupresponse"></a>`ClientCsatRollupResponse` | object |  |
+| <a id="schema-clientlifecycleevent"></a>`ClientLifecycleEvent` | object | One append-only lifecycle event for a client. `effective_on` is the date the state applies; `created_at` is when the row was recorded. |
+| <a id="schema-clientlifecyclehistory"></a>`ClientLifecycleHistory` | object | GET /api/v1/clients/{id}/lifecycle — current lifecycle fields plus the append-only event history. |
+| <a id="schema-clientlifecyclerequest"></a>`ClientLifecycleRequest` | composite | POST /api/v1/clients/{id}/lifecycle — record an explicit churn or reactivation. The actor is always the authenticated user. |
+| <a id="schema-clientlifecyclestate"></a>`ClientLifecycleState` | string | Lifecycle states a client can rest in. `active` is the default for every client; `churned` is an explicit, dated human decision and never inferred from contract activity. |
 | <a id="schema-clientloandetailresponse"></a>`ClientLoanDetailResponse` | object |  |
 | <a id="schema-clientloanlineview"></a>`ClientLoanLineView` | object |  |
 | <a id="schema-clientloanmutationresponse"></a>`ClientLoanMutationResponse` | object |  |
@@ -2085,6 +2091,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-contractpriceline"></a>`ContractPriceLine` | object | One line of a contract's pricing, from quantities and rates. |
 | <a id="schema-contractrate"></a>`ContractRate` | object | T&M rate card row: the hourly rate for time entries whose `work_type` matches `work_type`. Entries with no matching row bill at the contract's default `hourly_rate_minor`. |
 | <a id="schema-contractremovedack"></a>`ContractRemovedAck` | object | Acknowledgement for `DELETE /api/contracts/{id}`. Deliberately carries no rate, fee, cap, escalator or commitment: the delete is a commercial action, not a rate read (RB2), so the caller never receives money it did not ask to see. `deleted` mirrors the vault/asset delete shape. |
+| <a id="schema-contractrevenueversion"></a>`ContractRevenueVersion` | object | One immutable, effective-dated recurring-revenue version of a contract. |
 | <a id="schema-contractslacredit"></a>`ContractSlaCredit` | object | An SLA service credit the admin or verification flow applies for a missed SLA (E): becomes a NEGATIVE `sla_credit` line at the next run window covering `applies_on`. Never silent — the record names the ticket, the policy, and the missed target. |
 | <a id="schema-contractstatus"></a>`ContractStatus` | string | Lifecycle. `draft` contracts evaluate in previews (plan before activation) but invoice runs will refuse them; `cancelled` contracts never evaluate. `ended` keeps evaluating candidates whose dates fall inside the (closed) effective window. |
 | <a id="schema-contracttype"></a>`ContractType` | string | The supported commercial agreement shapes. Adds the MSP relationship types beyond the original four: per-unit recurring (per-seat / per-device) and per-incident (per closed ticket) pricing. Prepaid blocks, NTE caps, minimums, and escalators ride the existing types as attached configuration rather than new shapes. |
@@ -2605,6 +2612,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-moneyauthorusage"></a>`MoneyAuthorUsage` | object |  |
 | <a id="schema-moveappointmentrequest"></a>`MoveAppointmentRequest` | object |  |
 | <a id="schema-moveboardrequest"></a>`MoveBoardRequest` | composite |  |
+| <a id="schema-movementkind"></a>`MovementKind` | string | How a revenue version changes MRR relative to the previous effective version. Stored on each appended version; `other` covers baseline/opening versions, MRR-neutral fact changes (frequency/window) and any transition that is not one of the named movements. |
 | <a id="schema-movementlistquery"></a>`MovementListQuery` | object |  |
 | <a id="schema-movementmutationresponse"></a>`MovementMutationResponse` | object | Instant-first mutation response for ledger legs. |
 | <a id="schema-movespec"></a>`MoveSpec` | object | One move in a batch: the booking's new user and slot. |
@@ -3492,4 +3500,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1739 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1745 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

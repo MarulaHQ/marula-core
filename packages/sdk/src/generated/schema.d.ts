@@ -3302,6 +3302,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}/lifecycle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/clients/{id}/lifecycle — current lifecycle fields and the full
+         *     append-only history, newest last.
+         */
+        get: operations["clients_lifecycle_get"];
+        put?: never;
+        /**
+         * POST /api/clients/{id}/lifecycle — explicitly churn or reactivate a
+         *     client. Writes the append-only lifecycle event (the trigger syncs the
+         *     client row), an audit row and the domain event in the same transaction.
+         */
+        post: operations["clients_lifecycle_change"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/portal-users": {
         parameters: {
             query?: never;
@@ -20416,6 +20441,29 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             id: string;
+            /**
+             * @description Churn reason when `lifecycle_state = churned`; cleared on reactivation
+             *     (the history keeps it).
+             */
+            lifecycle_end_reason?: string | null;
+            /**
+             * Format: date
+             * @description Effective churn date when `lifecycle_state = churned`; cleared on
+             *     reactivation (the history keeps it).
+             */
+            lifecycle_ended_on?: string | null;
+            /**
+             * Format: date
+             * @description Effective start date, recorded in UTC. Backfilled clients use the UTC
+             *     date of `created_at`.
+             */
+            lifecycle_started_on: string;
+            /**
+             * @description Current lifecycle state. The append-only `client_lifecycle_events`
+             *     history is the authority; these row fields are updated in the same
+             *     transaction as every event.
+             */
+            lifecycle_state: components["schemas"]["ClientLifecycleState"];
             name: string;
             notes?: string | null;
             /** Format: uuid */
@@ -20463,6 +20511,73 @@ export interface components {
             rollups: components["schemas"]["ClientCsatRollup"][];
             window: components["schemas"]["ScorecardWindow"];
         };
+        /**
+         * @description One append-only lifecycle event for a client. `effective_on` is the date
+         *     the state applies; `created_at` is when the row was recorded.
+         */
+        ClientLifecycleEvent: {
+            /**
+             * Format: uuid
+             * @description The user who recorded the event; `None` only for the backfilled
+             *     opening event, where no actor existed in the old schema.
+             */
+            actor_user_id?: string | null;
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date */
+            effective_on: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            org_id: string;
+            /**
+             * @description `live` for API writes, `backfill` for rows created by the upgrade
+             *     migration.
+             */
+            origin: string;
+            reason?: string | null;
+            state: components["schemas"]["ClientLifecycleState"];
+        };
+        /**
+         * @description GET /api/v1/clients/{id}/lifecycle — current lifecycle fields plus the
+         *     append-only event history.
+         */
+        ClientLifecycleHistory: {
+            /** Format: uuid */
+            client_id: string;
+            end_reason?: string | null;
+            /** Format: date */
+            ended_on?: string | null;
+            events: components["schemas"]["ClientLifecycleEvent"][];
+            /** Format: date */
+            started_on: string;
+            state: components["schemas"]["ClientLifecycleState"];
+        };
+        /**
+         * @description POST /api/v1/clients/{id}/lifecycle — record an explicit churn or
+         *     reactivation. The actor is always the authenticated user.
+         */
+        ClientLifecycleRequest: components["schemas"]["MutationParams"] & {
+            /**
+             * Format: date
+             * @description UTC date the state takes effect. Cannot precede the client start date
+             *     or the latest recorded lifecycle change, and cannot be in the future
+             *     (UTC today is the latest date).
+             */
+            effective_on: string;
+            /** @description Required when churning; optional when reactivating. */
+            reason?: string | null;
+            state: components["schemas"]["ClientLifecycleState"];
+        };
+        /**
+         * @description Lifecycle states a client can rest in. `active` is the default for every
+         *     client; `churned` is an explicit, dated human decision and never inferred
+         *     from contract activity.
+         * @enum {string}
+         */
+        ClientLifecycleState: "active" | "churned";
         ClientLoanDetailResponse: {
             lines: components["schemas"]["ClientLoanLineView"][];
             loan: components["schemas"]["ClientLoanView"];
@@ -21530,6 +21645,58 @@ export interface components {
             deleted: boolean;
             number: string;
         };
+        /** @description One immutable, effective-dated recurring-revenue version of a contract. */
+        ContractRevenueVersion: {
+            base_currency: string;
+            /**
+             * Format: int64
+             * @description NULL when the version is foreign-currency and no locked rate was
+             *     available; never silently converted on read.
+             */
+            base_monthly_amount_minor?: number | null;
+            billing_frequency?: components["schemas"]["BillingFrequency"] | null;
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date */
+            contract_effective_from: string;
+            /** Format: date */
+            contract_effective_until?: string | null;
+            /** Format: uuid */
+            contract_id: string;
+            contract_status: components["schemas"]["ContractStatus"];
+            contract_type: components["schemas"]["ContractType"];
+            currency: string;
+            /** Format: date */
+            fx_rate_date?: string | null;
+            /** @description Stored at 12 decimal places when a locked snapshot exists. */
+            fx_rate_used?: string | null;
+            fx_source?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description True when the version is active recurring revenue. */
+            included: boolean;
+            /** Format: int64 */
+            monthly_amount_minor: number;
+            movement: components["schemas"]["MovementKind"];
+            /** Format: uuid */
+            org_id: string;
+            /** @description `live` for API writes, `backfill` for the migration's opening version. */
+            origin: string;
+            /** Format: int64 */
+            period_amount_minor: number;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: uuid */
+            recorded_by?: string | null;
+            /** Format: int64 */
+            unit_price_minor?: number | null;
+            /** Format: int64 */
+            unit_quantity?: number | null;
+            /** Format: date */
+            version_effective_on: string;
+            /** Format: int32 */
+            version_no: number;
+        };
         /**
          * @description An SLA service credit the admin or verification flow applies for a
          *     missed SLA (E): becomes a NEGATIVE `sla_credit` line at the next
@@ -21942,6 +22109,11 @@ export interface components {
             tag: string;
         };
         CreateClientRequest: components["schemas"]["MutationParams"] & {
+            /**
+             * @description Optional lifecycle start date (UTC, not in the future). Defaults to the
+             *     UTC creation date; the initial `active` history event records it.
+             */
+            lifecycle_started_on?: string | null;
             /** @description Trimmed and required. */
             name: string;
             notes?: string | null;
@@ -29325,6 +29497,14 @@ export interface components {
             /** Format: uuid */
             to_stage_id: string;
         };
+        /**
+         * @description How a revenue version changes MRR relative to the previous effective
+         *     version. Stored on each appended version; `other` covers baseline/opening
+         *     versions, MRR-neutral fact changes (frequency/window) and any transition
+         *     that is not one of the named movements.
+         * @enum {string}
+         */
+        MovementKind: "new" | "expansion" | "contraction" | "paused" | "resumed" | "churned" | "other";
         MovementListQuery: {
             /** Format: int64 */
             limit?: number | null;
@@ -47998,6 +48178,86 @@ export interface operations {
                 content?: never;
             };
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    clients_lifecycle_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientLifecycleHistory"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description the client does not exist or is not visible in this scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    clients_lifecycle_change: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientLifecycleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description the client does not exist or is not visible in this scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency key reused or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid lifecycle transition or effective date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     portal_users_list: {

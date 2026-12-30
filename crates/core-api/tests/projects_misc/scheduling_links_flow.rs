@@ -149,28 +149,47 @@ async fn groups_meeting_types_and_link_lifecycle() {
         "membership lands in the pool"
     );
 
-    // Meeting-type template: group scope + editable parameters.
+    // Meeting-type template: group scope + editable parameters. A retry with
+    // the same key and body must replay the first template, not reject a
+    // newly generated id.
+    let template_body = json!({
+        "name": "Service Desk — 30 minutes",
+        "duration_minutes": 30,
+        "buffer_minutes": 5,
+        "booking_window_days": 14,
+        "parameters": {"location": "phone", "agenda": "Quick triage"},
+        "assignee_scope": "group",
+        "assignee_group_id": group_id,
+        "idempotency_key": Uuid::now_v7().to_string(),
+    });
     let template: Value = body_json(
         send(
             &app,
             axum::http::Method::POST,
             "/api/meeting-types",
             Some(&bearer),
-            Some(json!({
-                "name": "Service Desk — 30 minutes",
-                "duration_minutes": 30,
-                "buffer_minutes": 5,
-                "booking_window_days": 14,
-                "parameters": {"location": "phone", "agenda": "Quick triage"},
-                "assignee_scope": "group",
-                "assignee_group_id": group_id,
-            })),
+            Some(template_body.clone()),
         )
         .await,
     )
     .await;
     assert_eq!(template["meeting_type"]["duration_minutes"], 30);
     assert_eq!(template["meeting_type"]["parameters"]["location"], "phone");
+    let template_replay: Value = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/meeting-types",
+            Some(&bearer),
+            Some(template_body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        template_replay["meeting_type"]["id"], template["meeting_type"]["id"],
+        "retry replays the template created by the first request"
+    );
     let template_id = template["meeting_type"]["id"].as_str().unwrap().to_string();
 
     // Scope/target mismatch is a typed 422.
@@ -192,14 +211,20 @@ async fn groups_meeting_types_and_link_lifecycle() {
     // Publish Monday availability so the public slot preview has gaps.
     publish_availability(&app, &bearer, 0).await;
 
-    // Link minting: raw token returned ONCE.
+    // Link minting: raw token returned ONCE. An identical retry replays the
+    // same token and link instead of minting a second link.
+    let link_body = json!({
+        "meeting_type_id": template_id,
+        "label": "Triaging",
+        "idempotency_key": Uuid::now_v7().to_string(),
+    });
     let created: Value = body_json(
         send(
             &app,
             axum::http::Method::POST,
             "/api/scheduling-links",
             Some(&bearer),
-            Some(json!({"meeting_type_id": template_id, "label": "Triaging"})),
+            Some(link_body.clone()),
         )
         .await,
     )
@@ -212,6 +237,21 @@ async fn groups_meeting_types_and_link_lifecycle() {
     let token = created["token"].as_str().unwrap().to_string();
     assert!(token.len() >= 40, "unguessable token (32 bytes URL-safe)");
     let link_id = created["link"]["id"].as_str().unwrap().to_string();
+    let replay = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/scheduling-links",
+        Some(&bearer),
+        Some(link_body),
+    )
+    .await;
+    assert_eq!(replay.status(), 201, "identical create replays");
+    let replayed: Value = body_json(replay).await;
+    assert_eq!(replayed["link"]["id"], created["link"]["id"]);
+    assert_eq!(
+        replayed["token"], created["token"],
+        "same raw token replayed"
+    );
 
     // Unauthenticated view works and stamps the lifecycle.
     let view: Value = body_json(

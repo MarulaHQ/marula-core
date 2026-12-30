@@ -2469,6 +2469,64 @@ async fn seed_inner(pool: &PgPool, opts: &DemoSeedOptions) -> DemoResult<DemoSee
     )
     .await?;
 
+    // Opening analytics facts for the demo directory: every seeded client is
+    // active from its UTC creation date, and every seeded MRR contract has
+    // one backfill baseline version at the cutover date (issue #527).
+    sqlx::query!(
+        r#"INSERT INTO client_lifecycle_events
+             (id, org_id, client_id, state, effective_on, reason, actor_user_id, origin)
+           SELECT gen_random_uuid(), c.org_id, c.id, 'active', c.lifecycle_started_on,
+                  NULL, NULL, 'backfill'
+           FROM clients c
+           WHERE c.org_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM client_lifecycle_events e
+             WHERE e.org_id = c.org_id AND e.client_id = c.id
+           )"#,
+        DEMO_ORG_ID,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"WITH cutover AS (
+             SELECT (now() AT TIME ZONE 'UTC')::date AS day
+           )
+           INSERT INTO contract_revenue_versions
+             (id, org_id, contract_id, client_id, version_no, origin, movement,
+              contract_type, contract_status, included, currency, billing_frequency,
+              period_amount_minor, monthly_amount_minor, unit_price_minor, unit_quantity,
+              contract_effective_from, contract_effective_until, version_effective_on,
+              base_currency, base_monthly_amount_minor, fx_rate_used, fx_rate_date,
+              fx_source, recorded_at, recorded_by)
+           SELECT gen_random_uuid(), c.org_id, c.id, c.client_id, 1, 'backfill', 'other',
+                  c.contract_type, c.status, (c.status = 'active'), c.currency,
+                  c.billing_frequency, COALESCE(c.amount_minor, 0),
+                  COALESCE(c.amount_minor, 0), NULL, NULL,
+                  c.effective_from, c.effective_until, (SELECT day FROM cutover),
+                  o.base_currency,
+                  CASE WHEN c.currency = o.base_currency
+                       THEN COALESCE(c.amount_minor, 0) ELSE NULL END,
+                  NULL, NULL, NULL, now(), NULL
+           FROM contracts c
+           JOIN orgs o ON o.id = c.org_id
+           WHERE c.org_id = $1
+             AND c.contract_type IN ('recurring', 'retainer', 'per_unit')
+             AND NOT EXISTS (
+               SELECT 1 FROM contract_revenue_versions v
+               WHERE v.org_id = c.org_id AND v.contract_id = c.id
+             )"#,
+        DEMO_ORG_ID,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin)
+           VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 'backfill')
+           ON CONFLICT (org_id) DO NOTHING"#,
+        DEMO_ORG_ID,
+    )
+    .execute(&mut *tx)
+    .await?;
+
     // --- invoice run over the past period → 2 invoices -------------------
     let run_number = crate::invoices::next_number(&mut *tx, DEMO_ORG_ID, "RUN-").await?;
     let run_id = demo_uuid(190);

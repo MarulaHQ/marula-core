@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin) VALUES ($1, '2024-01-01', 'live')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "311521504f07105cfe303925a9a3b98bc61c3820f21e50e441d16048a7846e06"
+}

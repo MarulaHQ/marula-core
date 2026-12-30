@@ -361,7 +361,7 @@ where
 }
 
 /// The full insert: same as [`insert_workflow`] plus the closed trigger
-/// filter (migration 0278).
+/// filter (migration 0280).
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_workflow_with_filter<'e, E>(
     executor: E,

@@ -1765,6 +1765,22 @@ async fn commit_insert(
                 client.notes.as_deref(),
             )
             .await?;
+            // Imports create real clients, so they also open the lifecycle
+            // history in the same transaction: the client row and the
+            // append-only event ledger stay in step for every create path.
+            core_db::client_lifecycle::insert_event(
+                &mut *ctx.tx,
+                org_id,
+                row.id,
+                Uuid::now_v7(),
+                core_domain::entities::ClientLifecycleState::Active,
+                row.lifecycle_started_on,
+                None,
+                Some(ctx.user_id),
+                "live",
+                row.created_at,
+            )
+            .await?;
             core_db::imports::upsert_mapping(
                 &mut *ctx.tx,
                 key_row_id,

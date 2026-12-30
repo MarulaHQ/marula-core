@@ -70,7 +70,7 @@ pub struct RunRow {
     /// starts this is the rule's author; for a manual start it is the rule's
     /// author while `trigger_user_id` records the starter.
     pub owner_user_id: Option<Uuid>,
-    /// True for runs created after migration 0278 recorded an explicit owner:
+    /// True for runs created after migration 0280 recorded an explicit owner:
     /// a NULL owner on such a row means the owner user was deleted and must
     /// not silently fall back to the manual starter at execution time.
     pub owner_recorded: bool,

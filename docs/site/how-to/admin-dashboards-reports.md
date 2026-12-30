@@ -29,10 +29,12 @@ Click **Add widget** to place additional chart or counter cards onto the grid.
 
 Every dashboard widget is backed by a report query over Marula's versioned operational read model (`ops.v1_*` views). When you configure a widget or a custom report, you pick from the same building blocks:
 
-- **Data source** (one of the `v1_*` views such as tickets, time entries, SLA outcomes, or invoices)
+- **Data source** (one of the Report Builder's `v1_*` views such as tickets, time entries, SLA outcomes, or invoices)
 - **Group-by fields** and **measures**
 - **Filters** and **date window**
 - **Chart type**
+
+Before reading churn or recurring-revenue numbers, read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md): it defines which contracts count as MRR, how amounts are normalised and rounded, how FX snapshots are handled, and what the pre-upgrade coverage start means for the analytics views (`ops.v1_client_lifecycle`, `ops.v1_contract_revenue_movements`, `ops.v1_contract_revenue_coverage`). Those lifecycle and recurring-revenue views are published for SQL and BI clients; they are not yet in the Report Builder picker.
 
 ## 3. Build and save custom reports
 

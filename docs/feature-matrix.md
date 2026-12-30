@@ -13,7 +13,7 @@ is planned. Every row is checked against the code, not against a plan.
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
 Last checked against `main` on 2026-12-30. The API column counts the documented
-surface: 820 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
+surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
 
@@ -277,7 +277,7 @@ surface: 820 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Plugin credentials | Secrets handed to a plugin without exposing them | API | Shipped | `crates/core-api/src/routes/plugin_credentials.rs` |
 | Install health | Pins, lifecycle state, last-good digest and quarantine | Web, API | Shipped | `crates/plugin-host/src/lifecycle.rs` |
 | Themes | Three presets, per-person override and theme packs | Web, API | Shipped | `packages/ui/src/theme.ts` |
-| API contract | 820 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
+| API contract | 821 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
 | SDK | A typed client generated from the OpenAPI pin | CLI | Shipped | `packages/sdk` |
 | API reference | An interactive reference served by the API | API | Shipped | `crates/core-api/src/routes/openapi.rs` |
 | Entitlement artifact | A signed file is verified and its revision reported | API | Shipped | `crates/core-api/src/routes/entitlements.rs` |

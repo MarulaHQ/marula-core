@@ -1,4 +1,4 @@
-//! Human workflow tasks (`workflow_tasks`, migration 0278).
+//! Human workflow tasks (`workflow_tasks`, migration 0280).
 //!
 //! Persistence for first-class human work: create on a parked run, list the
 //! assignee's inbox, atomically complete/waive/expire, and query overdue

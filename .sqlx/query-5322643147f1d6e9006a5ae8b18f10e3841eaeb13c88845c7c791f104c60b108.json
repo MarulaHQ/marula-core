@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO client_lifecycle_events\n             (id, org_id, client_id, state, effective_on, reason, actor_user_id, origin)\n           SELECT gen_random_uuid(), c.org_id, c.id, 'active', c.lifecycle_started_on,\n                  NULL, NULL, 'backfill'\n           FROM clients c\n           WHERE c.org_id = $1 AND NOT EXISTS (\n             SELECT 1 FROM client_lifecycle_events e\n             WHERE e.org_id = c.org_id AND e.client_id = c.id\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5322643147f1d6e9006a5ae8b18f10e3841eaeb13c88845c7c791f104c60b108"
+}

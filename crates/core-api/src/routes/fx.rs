@@ -51,6 +51,64 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
         .route(&format!("{base}/fx/reconciliation"), get(reconciliation))
 }
 
+/// Resolves the effective rate and locks a snapshot like [`lock_snapshot`],
+/// but treats a missing rate as an explicit `unconverted` fact instead of
+/// failing the write (issue #527 recurring-revenue facts: a contract's
+/// recurring amount is still valid when the org has not recorded a rate yet;
+/// reports see the row as unconverted and never sum it silently). Returns the
+/// org base currency plus `None` for a base-currency fact or a missing rate.
+pub(crate) async fn lock_snapshot_allow_unconverted(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: Uuid,
+    amount_minor: i64,
+    currency: &str,
+    as_of: NaiveDate,
+) -> ApiResult<(String, Option<LockedSnapshot>)> {
+    core_db::set_org(tx, org_id).await.map_err(ApiError::from)?;
+    // Serialize with change_base_currency before reading the org base so a
+    // first revenue version cannot freeze the old base during a currency flip.
+    core_db::orgs::lock_base_currency_scope(tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
+    let base = core_db::fx::base_currency(&mut **tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
+    if currency == base {
+        return Ok((base, None));
+    }
+    let provider = ManualFxRateProvider;
+    let req = FxRateRequest {
+        org_id,
+        from: CurrencyCode::new(currency)
+            .map_err(|_| ApiError::Validation(format!("invalid currency code: {currency}")))?,
+        to: CurrencyCode::new(&base)
+            .map_err(|_| ApiError::Validation(format!("invalid base currency code: {base}")))?,
+        as_of,
+    };
+    let rate = match provider.resolve_in_tx(&mut *tx, &req).await {
+        Ok(rate) => rate,
+        Err(FxError::NoRate { .. }) => return Ok((base, None)),
+        Err(other) => {
+            return Err(ApiError::Internal(anyhow::anyhow!(
+                "fx provider error: {other}"
+            )))
+        }
+    };
+    let original = Money::new(amount_minor, req.from.clone());
+    let snapshot = FxSnapshot::lock(&original, &req.to, rate, as_of, provider.name())
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
+    let (rate_used, rate_date, source, base_amount_minor) = snapshot.columns();
+    Ok((
+        base,
+        Some(LockedSnapshot {
+            rate_used,
+            rate_date,
+            source: source.to_string(),
+            base_amount_minor,
+        }),
+    ))
+}
+
 // --- the built-in provider (FX6) ---------------------------------------------
 
 /// The manual-entry built-in provider: resolves the effective rate from

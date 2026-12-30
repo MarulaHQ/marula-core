@@ -192,6 +192,50 @@ fn sample_contract() -> Contract {
     }
 }
 
+/// Deterministic payload for client lifecycle events.
+fn sample_client_lifecycle_changed(state: ClientLifecycleState) -> ClientLifecycleChanged {
+    ClientLifecycleChanged {
+        client_id: su(3),
+        lifecycle_event_id: su(31),
+        state,
+        effective_on: sd(15),
+        reason: Some("Moved in-house".into()),
+        actor_user_id: Some(su(4)),
+    }
+}
+
+/// Deterministic recurring-revenue version fact.
+fn sample_revenue_version() -> ContractRevenueVersion {
+    ContractRevenueVersion {
+        id: su(24),
+        org_id: su(2),
+        contract_id: su(23),
+        client_id: su(3),
+        version_no: 1,
+        origin: "live".into(),
+        movement: MovementKind::New,
+        contract_type: ContractType::Recurring,
+        contract_status: ContractStatus::Active,
+        included: true,
+        currency: "USD".into(),
+        billing_frequency: Some(BillingFrequency::Monthly),
+        period_amount_minor: 150_000,
+        monthly_amount_minor: 150_000,
+        unit_price_minor: None,
+        unit_quantity: None,
+        contract_effective_from: sd(1),
+        contract_effective_until: None,
+        version_effective_on: sd(1),
+        base_currency: "USD".into(),
+        base_monthly_amount_minor: Some(150_000),
+        fx_rate_used: None,
+        fx_rate_date: None,
+        fx_source: None,
+        recorded_at: st(1),
+        recorded_by: Some(su(4)),
+    }
+}
+
 /// Representative invoice-run roll-up for invoicing samples.
 fn sample_invoice_run() -> InvoiceRun {
     InvoiceRun {
@@ -480,11 +524,12 @@ macro_rules! untyped_shape {
 
 use core_domain::entities::{
     Appointment, AppointmentKind, AppointmentStatus, BillingFrequency, BillingMethod, BoardGroup,
-    BoardStatus, CatalogItem, ChecklistItem, Contract, ContractStatus, ContractType, CostLineKind,
-    DealStatus, DunningState, Invoice, InvoicePayment, InvoiceRun, InvoiceStatus, NotificationKind,
-    NotificationPreference, PhaseStatus, PipelineDeal, PipelineStage, PmSchedule, Project,
-    ProjectPhase, ProjectStatus, ProjectTask, Quote, QuoteStatus, StageType, Tag, TaskStatus,
-    TicketComment, TicketCostLine, TicketExpense, TicketLinkType, TimeEntry,
+    BoardStatus, CatalogItem, ChecklistItem, ClientLifecycleState, Contract,
+    ContractRevenueVersion, ContractStatus, ContractType, CostLineKind, DealStatus, DunningState,
+    Invoice, InvoicePayment, InvoiceRun, InvoiceStatus, NotificationKind, NotificationPreference,
+    PhaseStatus, PipelineDeal, PipelineStage, PmSchedule, Project, ProjectPhase, ProjectStatus,
+    ProjectTask, Quote, QuoteStatus, StageType, Tag, TaskStatus, TicketComment, TicketCostLine,
+    TicketExpense, TicketLinkType, TimeEntry,
 };
 use core_domain::events::{
     types, AgentSkillEnabledPayload, AlertAcknowledged, AlertIngested, AlertResolved,
@@ -495,10 +540,11 @@ use core_domain::events::{
     BoardGroupRemoved, BoardGroupUpdated, BoardMembershipRemoved, BoardMembershipUpdated,
     BoardStatusAdded, BoardStatusRemoved, BoardStatusUpdated, BoardTransitionsUpdated,
     CalendarExclusionChanged, CalendarSyncCompleted, CalendarSyncConnectionUpdated,
-    CatalogItemArchived, CatalogItemCreated, CatalogItemUpdated, ClientCreated, ClientUpdated,
-    ClientWorkflowOverrideCleared, ClientWorkflowOverrideSet, ConfigItemCreated,
-    ConfigItemMergeUndone, ConfigItemMerged, ConfigItemUpdated, ContactCreated, ContactUpdated,
-    ContractCreated, ContractRemoved, ContractUpdated, CreditNoteApplied, CreditNoteIssued,
+    CatalogItemArchived, CatalogItemCreated, CatalogItemUpdated, ClientCreated,
+    ClientLifecycleChanged, ClientUpdated, ClientWorkflowOverrideCleared,
+    ClientWorkflowOverrideSet, ConfigItemCreated, ConfigItemMergeUndone, ConfigItemMerged,
+    ConfigItemUpdated, ContactCreated, ContactUpdated, ContractCreated, ContractRemoved,
+    ContractRevenueChanged, ContractUpdated, CreditNoteApplied, CreditNoteIssued,
     CreditNoteRefunded, DirectoryGroupCreated, DirectoryGroupDeleted, DirectoryGroupMemberAdded,
     DirectoryGroupMemberRemoved, DirectoryGroupRoleMapped, DirectoryGroupRoleUnmapped,
     DirectoryGroupUpdated, DispatchQueueUpdated, DispatchStatusUpdated, DocumentAttachmentAdded,
@@ -538,6 +584,7 @@ use core_domain::events::{
 };
 use core_domain::money::{CurrencyCode, Money};
 use core_domain::policy::BoardRole;
+use core_domain::revenue::MovementKind;
 use core_domain::status::{NoteKind, Priority, TicketStatusCategory};
 use core_domain::workflow::TransitionEdge;
 
@@ -946,6 +993,24 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
                 client_id: su(3),
                 name: "Acme Manufacturing Co.".into(),
             }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::CLIENT_CHURNED,
+        entity: "client",
+        variant: "default",
+        shape: typed_shape!(
+            ClientLifecycleChanged,
+            sample_client_lifecycle_changed(ClientLifecycleState::Churned)
+        ),
+    },
+    PublishedEvent {
+        event_type: types::CLIENT_REACTIVATED,
+        entity: "client",
+        variant: "default",
+        shape: typed_shape!(
+            ClientLifecycleChanged,
+            sample_client_lifecycle_changed(ClientLifecycleState::Active)
         ),
     },
     PublishedEvent {
@@ -3290,6 +3355,17 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
             ContractRemoved {
                 contract_id: su(23),
                 number: "C-2026-001".into(),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::CONTRACT_REVENUE_CHANGED,
+        entity: "contract",
+        variant: "default",
+        shape: typed_shape!(
+            ContractRevenueChanged,
+            ContractRevenueChanged {
+                version: sample_revenue_version(),
             }
         ),
     },

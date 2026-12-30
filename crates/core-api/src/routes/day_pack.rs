@@ -1231,7 +1231,8 @@ pub async fn create_pick(
             &mut ctx,
             instant::ClaimSpec {
                 entity: PICK_ENTITY,
-                entity_id: Some(pick_id),
+                // A retry builds a fresh id; record fills the committed id.
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -1780,7 +1781,8 @@ pub async fn create_rule(
             &mut ctx,
             instant::ClaimSpec {
                 entity: RULE_ENTITY,
-                entity_id: Some(rule_id),
+                // A retry builds a fresh id; record fills the committed id.
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },

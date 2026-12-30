@@ -1,0 +1,15 @@
+{
+  "event_type": "client.reactivated",
+  "entity": "client",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "actor_user_id": "00000000-0000-0000-0000-000000000004",
+    "client_id": "00000000-0000-0000-0000-000000000003",
+    "effective_on": "2024-01-15",
+    "lifecycle_event_id": "00000000-0000-0000-0000-00000000001f",
+    "reason": "Moved in-house",
+    "state": "active"
+  }
+}

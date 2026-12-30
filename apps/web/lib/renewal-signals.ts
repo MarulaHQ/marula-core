@@ -121,7 +121,7 @@ export function formatPackMonth(iso: string | null | undefined): string | null {
   ];
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  return `${MONTHS[d.getUTCMonth()]} ${d.getFullYear()}`;
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
 /** A plain-language project posture: at risk is BLUSH, overdue is RED only

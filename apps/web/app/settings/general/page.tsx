@@ -243,6 +243,7 @@ export default function GeneralSettingsPage() {
   const save = async () => {
     setSaving(true);
     setError(null);
+    let failure: string | null = null;
     try {
       if (profileDirty && profileDraft) {
         const res = await api.api.PATCH("/api/v1/org", {
@@ -256,10 +257,10 @@ export default function GeneralSettingsPage() {
           const detail =
             (res.error as { error?: { message?: string }; response?: Response }).error?.message;
           // A base-currency change is governed (ADR 0002): a 409/typed
-          // conflict means conversion snapshots exist — surface the reason.
-          throw new Error(detail ?? "org profile was rejected");
-        }
-        if (res.data) {
+          // conflict means conversion snapshots or revenue history exist —
+          // surface the server's reason rather than a generic retry message.
+          failure = detail ?? "Organization profile was rejected.";
+        } else if (res.data) {
           setProfile(res.data);
           setProfileDraft({
             name: res.data.name,
@@ -268,16 +269,23 @@ export default function GeneralSettingsPage() {
           });
         }
       }
-      for (const key of dirtyKeys) {
-        const res = await api.api.PUT("/api/v1/settings/org", {
-          body: { key, value: values[key] },
-        });
-        if (res.error) {
-          const detail =
-            (res.error as { error?: { message?: string } }).error?.message ??
-            "invalid value";
-          throw new Error(`${key}: ${detail}`);
+      if (failure === null) {
+        for (const key of dirtyKeys) {
+          const res = await api.api.PUT("/api/v1/settings/org", {
+            body: { key, value: values[key] },
+          });
+          if (res.error) {
+            const detail =
+              (res.error as { error?: { message?: string } }).error?.message ??
+              "invalid value";
+            failure = `${key}: ${detail}`;
+            break;
+          }
         }
+      }
+      if (failure !== null) {
+        setError(failure);
+        return;
       }
       setDirtyKeys([]);
       setSaved(true);

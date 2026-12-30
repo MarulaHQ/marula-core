@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lifecycle_state, lifecycle_started_on, lifecycle_ended_on, lifecycle_end_reason FROM clients WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lifecycle_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "lifecycle_started_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 2,
+        "name": "lifecycle_ended_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 3,
+        "name": "lifecycle_end_reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "1587e070137c2cf2a0675e556bbccc835885a552fb5f0fb647beceef8bdf614d"
+}

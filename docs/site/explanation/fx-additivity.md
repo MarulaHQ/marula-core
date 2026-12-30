@@ -43,9 +43,11 @@ The reason the contract binds rate recording to history:
   issued, the invoice's lines fix. That means the rate itself is part of
   the financial record — a corrected rate with a changed as-of, recorded
   as a row, forever available to reconcile against the snapshot.
-- Change base currency while snapshots exist? **Refused.** The surface
-  says "record rates first" for the inverse case — record rates first,
-  only then change the base reporting currency.
+- Change base currency while snapshots exist? **Refused.** The same lock
+  applies once recurring-revenue versions exist, because their base amounts
+  are frozen at write time. The surface says "record rates first" for the
+  inverse case — record rates first, only then change the base reporting
+  currency.
 
 ## Contract 2's corollary: additivity is per kind, never across kinds
 

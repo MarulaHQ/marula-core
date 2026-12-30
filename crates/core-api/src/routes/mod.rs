@@ -139,6 +139,7 @@ pub mod report_authoring;
 pub mod report_defs;
 pub mod report_schedules;
 pub mod reports;
+pub mod revenue_history;
 pub mod roles;
 pub mod routing;
 pub mod scan;
@@ -839,6 +840,10 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // clients
         .route(&rp("/clients"), get(clients::list).post(clients::create))
         .route(&rp("/clients/{id}"), get(clients::get_one))
+        .route(
+            &rp("/clients/{id}/lifecycle"),
+            get(clients::get_lifecycle).post(clients::change_lifecycle),
+        )
         // backend documentation-completeness scoring (Wave 17 lane 13,
         // migration 0089): the weights live server-side; the client card
         // renders the facts.

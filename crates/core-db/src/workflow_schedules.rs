@@ -1,4 +1,4 @@
-//! Workflow schedule persistence and the claim sweep (migration 0278).
+//! Workflow schedule persistence and the claim sweep (migration 0280).
 //!
 //! All statements are checked `sqlx::query!`/`query_as!` macros backed by the
 //! offline `.sqlx` cache; no runtime SQL.

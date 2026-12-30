@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT base_monthly_amount_minor, fx_status AS \"fx_status!\"\n           FROM ops.v1_contract_revenue_versions\n           WHERE org_id = $1 AND contract_id = $2 AND version_no = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "base_monthly_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "fx_status!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "a0ef6058e30a9661df54737daa2b972c76cf8811585797684d35ddb4ba90d89d"
+}
