@@ -99,6 +99,10 @@ for f in "$migrations_dir"/*.sql; do
     '0280_workflow_engine_expansion.sql:ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check;'
     '0280_workflow_engine_expansion.sql:ALTER TABLE notification_preferences DROP CONSTRAINT notification_preferences_kind_check;'
     '0280_workflow_engine_expansion.sql:ALTER TABLE notification_org_defaults DROP CONSTRAINT notification_org_defaults_kind_check;'
+
+    # 0281: widen report_definitions.kind for the new curated analytics marts.
+    # Every existing kind stays admitted and no rows change.
+    '0281_analytics_marts.sql:ALTER TABLE report_definitions DROP CONSTRAINT report_definitions_kind_check;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do

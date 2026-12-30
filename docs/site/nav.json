@@ -154,6 +154,7 @@
         "reference/glossary",
         "reference/billing-schemas",
         "reference/read-model",
+        "reference/analytics-metrics",
         "reference/routing",
         "reference/backup-restore",
         "reference/deployment-shapes",

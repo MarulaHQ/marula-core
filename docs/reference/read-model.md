@@ -82,10 +82,20 @@ the conscious act. Review per scope before sharing credentials.
 | [`ops.v1_contract_revenue_versions`](read-model/v1-contract-revenue-versions.md) | append-only recurring-revenue contract version | 0279 |
 | [`ops.v1_contract_revenue_movements`](read-model/v1-contract-revenue-movements.md) | revenue version with previous version and base/original deltas | 0279 |
 | [`ops.v1_contract_revenue_coverage`](read-model/v1-contract-revenue-coverage.md) | organization revenue-history coverage start | 0279 |
+| [`ops.v1_utilisation_capacity_daily`](read-model/v1-utilisation-capacity-daily.md) | org × user × local day: available expected minutes and availability status | 0281 |
+| [`ops.v1_utilisation_activity_daily`](read-model/v1-utilisation-activity-daily.md) | org × local day × user × client × work type: logged/billable minutes | 0281 |
+| [`ops.v1_team_membership`](read-model/v1-team-membership.md) | scheduling group × member bridge | 0281 |
+| [`ops.v1_profitability_revenue_facts`](read-model/v1-profitability-revenue-facts.md) | issued/paid invoice or issued credit-note revenue fact | 0281 |
+| [`ops.v1_profitability_cost_facts`](read-model/v1-profitability-cost-facts.md) | labour, expense or cost-line cost fact | 0281 |
+| [`ops.v1_profitability_daily`](read-model/v1-profitability-daily.md) | org × UTC day × client × contract × service type revenue/cost/margin | 0281 |
+| [`ops.v1_invoice_payment_facts`](read-model/v1-invoice-payment-facts.md) | invoice, credit-note or payment money event for BI | 0281 |
+| [`ops.v1_client_cohort_facts`](read-model/v1-client-cohort-facts.md) | client × month lifecycle cohort fact | 0281 |
 
 ## Related
 
 - Policy: [upgrade-compatibility-policy.md §2](../upgrade-compatibility-policy.md) (read model), §4.4 (compat views), §9 (honest limits)
 - ADR 0001 — reporting stack (thin builder over the field catalog + external BI)
+- ADR 0040 — curated analytics marts (`docs/adr/0040-analytics-marts.md`) and the shared [analytics metric definitions](analytics-metrics.md)
+- Dataset manifest: `GET /api/report-catalog/datasets` (version 1) exposes the same catalog metadata for BI export (#424)
 - Report definitions (0034) store `kind` = view slug, so saved specs ride this contract
 - Smoke tests: `crates/core-db/tests/ops_read_model.rs` (existence, security_invoker, queryability, RLS scoping, column contracts, taxonomy resolution)

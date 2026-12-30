@@ -1940,6 +1940,12 @@
           "path": "/api/report-catalog",
           "capability": "report-catalog:read",
           "summary": "GET /api/report-catalog — the fixed field catalog for the R6 builder\n(ADR 0001): per-view projected columns + filterable inventory with value\nclasses. Static da"
+        },
+        {
+          "name": "report_dataset_manifest",
+          "path": "/api/report-catalog/datasets",
+          "capability": "report-catalog:read",
+          "summary": "GET /api/report-catalog/datasets — the versioned machine-readable dataset\nmanifest (issue 423): views, columns, measures, grain, coverage, metric\ndefinitions, g"
         }
       ]
     },

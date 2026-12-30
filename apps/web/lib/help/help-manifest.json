@@ -350,6 +350,12 @@
     "dashboards": {
       "docs": [
         {
+          "path": "reference/analytics-metrics",
+          "audience": "both",
+          "updated": "2026-12-30",
+          "title": "Analytics metric definitions"
+        },
+        {
           "path": "how-to/admin-dashboards-reports",
           "audience": "admin",
           "updated": "2026-09-22",
@@ -360,6 +366,12 @@
     "reports": {
       "docs": [
         {
+          "path": "reference/analytics-metrics",
+          "audience": "both",
+          "updated": "2026-12-30",
+          "title": "Analytics metric definitions"
+        },
+        {
           "path": "how-to/admin-dashboards-reports",
           "audience": "admin",
           "updated": "2026-09-22",
@@ -369,6 +381,12 @@
     },
     "scorecards": {
       "docs": [
+        {
+          "path": "reference/analytics-metrics",
+          "audience": "both",
+          "updated": "2026-12-30",
+          "title": "Analytics metric definitions"
+        },
         {
           "path": "how-to/admin-dashboards-reports",
           "audience": "admin",
