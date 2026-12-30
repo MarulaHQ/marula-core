@@ -35079,7 +35079,7 @@ export interface components {
         ReportDeliveryView: {
             /**
              * @description Per-recipient outcome counters
-             *     (`{"delivered": n, "disabled": n, "quiet_deferred": n, "failed": [..]}`).
+             *     (`{"delivered": n, "disabled": n, "quiet_deferred": n, "permission_denied": n, "failed": [..]}`).
              */
             detail: unknown;
             /** Format: uuid */

@@ -1234,6 +1234,47 @@ mod tests {
     }
 
     #[test]
+    fn revenue_snapshot_columns_reject_sum_and_average_while_deltas_allow_them() {
+        for view in [
+            ViewId::ContractRevenueVersions,
+            ViewId::ContractRevenueMovements,
+        ] {
+            for col in [
+                "mrr_amount_minor",
+                "base_mrr_amount_minor",
+                "monthly_amount_minor",
+                "base_monthly_amount_minor",
+                "period_amount_minor",
+                "unit_price_minor",
+                "unit_quantity",
+            ] {
+                for agg in [Aggregate::Sum, Aggregate::Avg] {
+                    let mut s = spec(view);
+                    s.measures = vec![MeasureSpec {
+                        agg,
+                        column: Some(col.to_string()),
+                    }];
+                    match s.validate() {
+                        Err(ReportsError::InvalidSpec { field, reason }) => {
+                            assert_eq!(field, "measures");
+                            assert!(reason.contains("non-additive"), "{view:?} {col}: {reason}");
+                        }
+                        other => panic!("{view:?} {agg:?} {col} accepted: {other:?}"),
+                    }
+                }
+            }
+        }
+        for col in ["delta_mrr_amount_minor", "delta_base_mrr_amount_minor"] {
+            let mut s = spec(ViewId::ContractRevenueMovements);
+            s.measures = vec![MeasureSpec {
+                agg: Aggregate::Sum,
+                column: Some(col.to_string()),
+            }];
+            assert!(s.validate().is_ok(), "movement delta {col} stays additive");
+        }
+    }
+
+    #[test]
     fn windowed_binds_append_after_scope_and_filters() {
         let at = chrono::DateTime::from_timestamp(1_780_000_000, 0).unwrap();
         let mut s = spec(ViewId::TimeEntries);

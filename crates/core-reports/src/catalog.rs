@@ -86,6 +86,17 @@ impl AccessGate {
             AccessGate::Financial => &["reporting:view", "invoicing:view", "financial:read"],
         }
     }
+
+    /// Extra permission keys beyond the report route's `reporting:view`:
+    /// the dataset gate. Scheduled delivery checks these for every recipient
+    /// at save time and again before each send.
+    pub const fn extra_permissions(self) -> &'static [&'static str] {
+        match self {
+            AccessGate::None => &[],
+            AccessGate::ClientsView => &["clients:view"],
+            AccessGate::Financial => &["invoicing:view", "financial:read"],
+        }
+    }
 }
 
 impl ViewId {
@@ -826,6 +837,9 @@ impl ViewId {
             ColumnDef::new("origin", ValueType::Text),
             ColumnDef::new("created_at", ValueType::Timestamp),
         ];
+        // Per-version snapshot amounts are not additive: summing across the
+        // append-only version history double-counts superseded rows. Only
+        // the movement delta columns below are additive.
         const CONTRACT_REVENUE_VERSIONS: &[ColumnDef] = &[
             ColumnDef::new("id", ValueType::Uuid),
             ColumnDef::new("org_id", ValueType::Uuid),
@@ -840,22 +854,22 @@ impl ViewId {
             ColumnDef::new("included", ValueType::Bool),
             ColumnDef::new("currency", ValueType::Text),
             ColumnDef::new("billing_frequency", ValueType::Text),
-            ColumnDef::new("period_amount_minor", ValueType::BigInt),
-            ColumnDef::new("monthly_amount_minor", ValueType::BigInt),
-            ColumnDef::new("unit_price_minor", ValueType::BigInt),
-            ColumnDef::new("unit_quantity", ValueType::BigInt),
+            ColumnDef::non_additive("period_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("monthly_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unit_price_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unit_quantity", ValueType::BigInt),
             ColumnDef::new("contract_effective_from", ValueType::Date),
             ColumnDef::new("contract_effective_until", ValueType::Date),
             ColumnDef::new("version_effective_on", ValueType::Date),
             ColumnDef::new("base_currency", ValueType::Text),
-            ColumnDef::new("base_monthly_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("base_monthly_amount_minor", ValueType::BigInt),
             ColumnDef::new("fx_rate_used", ValueType::Numeric),
             ColumnDef::new("fx_rate_date", ValueType::Date),
             ColumnDef::new("fx_source", ValueType::Text),
             ColumnDef::new("recorded_at", ValueType::Timestamp),
             ColumnDef::new("recorded_by", ValueType::Uuid),
-            ColumnDef::new("mrr_amount_minor", ValueType::BigInt),
-            ColumnDef::new("base_mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("base_mrr_amount_minor", ValueType::BigInt),
             ColumnDef::new("fx_status", ValueType::Text),
         ];
         const CONTRACT_REVENUE_MOVEMENTS: &[ColumnDef] = &[
@@ -873,21 +887,21 @@ impl ViewId {
             ColumnDef::new("included", ValueType::Bool),
             ColumnDef::new("currency", ValueType::Text),
             ColumnDef::new("billing_frequency", ValueType::Text),
-            ColumnDef::new("period_amount_minor", ValueType::BigInt),
-            ColumnDef::new("monthly_amount_minor", ValueType::BigInt),
-            ColumnDef::new("unit_price_minor", ValueType::BigInt),
-            ColumnDef::new("unit_quantity", ValueType::BigInt),
-            ColumnDef::new("mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("period_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("monthly_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unit_price_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unit_quantity", ValueType::BigInt),
+            ColumnDef::non_additive("mrr_amount_minor", ValueType::BigInt),
             ColumnDef::new("base_currency", ValueType::Text),
-            ColumnDef::new("base_monthly_amount_minor", ValueType::BigInt),
-            ColumnDef::new("base_mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("base_monthly_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("base_mrr_amount_minor", ValueType::BigInt),
             ColumnDef::new("fx_status", ValueType::Text),
             ColumnDef::new("previous_version_id", ValueType::Uuid),
             ColumnDef::new("previous_included", ValueType::Bool),
             ColumnDef::new("previous_currency", ValueType::Text),
             ColumnDef::new("previous_base_currency", ValueType::Text),
-            ColumnDef::new("previous_mrr_amount_minor", ValueType::BigInt),
-            ColumnDef::new("previous_base_mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("previous_mrr_amount_minor", ValueType::BigInt),
+            ColumnDef::non_additive("previous_base_mrr_amount_minor", ValueType::BigInt),
             ColumnDef::new("delta_mrr_amount_minor", ValueType::BigInt),
             ColumnDef::new("delta_base_mrr_amount_minor", ValueType::BigInt),
         ];

@@ -833,4 +833,49 @@ mod tests {
             assert!(!dataset.authorable == (dataset.view == ViewId::ClientMargin));
         }
     }
+
+    #[test]
+    fn contract_revenue_snapshots_are_non_additive_and_deltas_are_additive() {
+        let manifest = dataset_manifest();
+        let additive = |view: ViewId, name: &str| {
+            manifest
+                .datasets
+                .iter()
+                .find(|d| d.view == view)
+                .and_then(|d| d.columns.iter().find(|c| c.name == name))
+                .unwrap_or_else(|| panic!("{view:?} misses column {name}"))
+                .additive
+        };
+        for view in [
+            ViewId::ContractRevenueVersions,
+            ViewId::ContractRevenueMovements,
+        ] {
+            for col in [
+                "mrr_amount_minor",
+                "base_mrr_amount_minor",
+                "monthly_amount_minor",
+                "base_monthly_amount_minor",
+                "period_amount_minor",
+                "unit_price_minor",
+                "unit_quantity",
+            ] {
+                assert!(!additive(view, col), "{view:?} {col} must be non-additive");
+            }
+        }
+        for col in [
+            "previous_mrr_amount_minor",
+            "previous_base_mrr_amount_minor",
+        ] {
+            assert!(
+                !additive(ViewId::ContractRevenueMovements, col),
+                "previous snapshot {col} must be non-additive"
+            );
+        }
+        for col in ["delta_mrr_amount_minor", "delta_base_mrr_amount_minor"] {
+            assert!(
+                additive(ViewId::ContractRevenueMovements, col),
+                "movement delta {col} must stay additive"
+            );
+        }
+    }
 }

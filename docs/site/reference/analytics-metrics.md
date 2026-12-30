@@ -41,6 +41,7 @@ Access is RLS-scoped by organization. In-app financial marts additionally
 require `reporting:view`, `invoicing:view` and `financial:read`; the prebuilt
 `client_margin` route is the legacy exception that requires only
 `reporting:view` and `invoicing:view`. Client lifecycle/cohort marts require
-`reporting:view` and `clients:view`. The machine-readable manifest at
-`GET /api/report-catalog/datasets` exposes the views, columns, measures,
-grain, coverage and metric definitions.
+`reporting:view` and `clients:view`. Scheduled deliveries enforce the same
+recipient gate at schedule save/update and again before every send. The
+machine-readable manifest at `GET /api/report-catalog/datasets` exposes the
+views, columns, measures, grain, coverage and metric definitions.

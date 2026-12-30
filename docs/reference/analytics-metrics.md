@@ -140,6 +140,10 @@ The #527 facts remain the single definition:
   before summing. Keep the term check outside the latest-version selection so
   an older version cannot replace a superseded term. Never sum all version
   rows, because superseded versions remain in the append-only history.
+  Version snapshot amounts (`mrr_amount_minor`, `base_mrr_amount_minor`, and
+  the other per-version amount columns) are non-additive in the catalog, so
+  the report builder rejects `sum`/`avg` on them; only movement delta columns
+  (`delta_mrr_amount_minor`, `delta_base_mrr_amount_minor`) stay additive.
   Movement deltas sum across the selected period's rows.
 
 ## Client lifecycle and cohorts
@@ -178,6 +182,11 @@ report access adds:
 - Client lifecycle/cohort marts require `clients:view`.
 - Utilisation/team marts self-scope non-managers on `user_id`; grouping by a
   team bridge still applies the caller's row scope.
+- Scheduled delivery applies the same dataset gate to every recipient:
+  creating or updating a schedule rejects a recipient who lacks the view's
+  gate, and the worker re-checks each recipient's current roles before every
+  send. A recipient who lost access is counted as `permission_denied` in the
+  delivery ledger instead of being emailed.
 
 ## Run windows
 

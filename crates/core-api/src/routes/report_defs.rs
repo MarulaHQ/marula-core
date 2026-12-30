@@ -193,14 +193,14 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
 
 // --- access gates ---------------------------------------------------------------
 
-/// Whether a principal holds the extra gate required by a dataset. Financial
-/// marts require both the existing invoicing view and `financial:read`;
-/// client-lifecycle/cohort marts require `clients:view`.
-pub(crate) fn gate_allowed(principal: &core_domain::entities::Principal, view: ViewId) -> bool {
+/// Whether a permission set holds the extra gate required by a dataset.
+/// Financial marts require both the existing invoicing view and
+/// `financial:read`; client-lifecycle/cohort marts require `clients:view`.
+pub(crate) fn gate_allowed_permissions(permissions: &[Permission], view: ViewId) -> bool {
     match view.gate() {
         AccessGate::None => true,
         AccessGate::ClientsView => check(
-            &principal.permissions,
+            permissions,
             Permission::Matrix {
                 module: Module::Clients,
                 action: Action::View,
@@ -209,16 +209,21 @@ pub(crate) fn gate_allowed(principal: &core_domain::entities::Principal, view: V
         .is_allowed(),
         AccessGate::Financial => {
             check(
-                &principal.permissions,
+                permissions,
                 Permission::Matrix {
                     module: Module::Invoicing,
                     action: Action::View,
                 },
             )
             .is_allowed()
-                && check(&principal.permissions, Permission::ViewFinancials).is_allowed()
+                && check(permissions, Permission::ViewFinancials).is_allowed()
         }
     }
+}
+
+/// Whether a principal holds the extra gate required by a dataset.
+pub(crate) fn gate_allowed(principal: &core_domain::entities::Principal, view: ViewId) -> bool {
+    gate_allowed_permissions(&principal.permissions, view)
 }
 
 /// Enforce a spec's view gate as a typed 403 before save/run/verification.
