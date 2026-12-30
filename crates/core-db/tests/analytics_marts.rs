@@ -111,6 +111,7 @@ async fn seed_ticket_context(admin: &PgPool, org: Uuid, client: Uuid, n: u64) ->
     (ticket, contract)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn add_time(
     admin: &PgPool,
     org: Uuid,
@@ -688,7 +689,7 @@ async fn client_cohorts_follow_lifecycle_events_and_revenue_coverage() {
     .expect("coverage");
 
     let mut tx = org_tx(&db.app, org).await;
-    let rows: Vec<(
+    type CohortFactRow = (
         Uuid,
         NaiveDate,
         NaiveDate,
@@ -698,7 +699,8 @@ async fn client_cohorts_follow_lifecycle_events_and_revenue_coverage() {
         bool,
         bool,
         Option<NaiveDate>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<CohortFactRow> = sqlx::query_as(
         "SELECT client_id, month, cohort_month, state_at_month_end, \
                     is_new_in_month, churned_in_month, reactivated_in_month, \
                     is_active_in_month, revenue_coverage_starts_on \

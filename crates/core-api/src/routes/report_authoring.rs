@@ -1749,8 +1749,8 @@ pub fn measure_verification(outcomes: &[ReportAuthoringOutcome]) -> Verification
 ///   filterable columns would ADD to that prompt. That number grows with the
 ///   registry; the prompt does not. The honest comparison is
 ///   `prompt_chars + column_inventory_chars` against `prompt_chars`, not
-///   "the catalogue is smaller than the columns", which at five views it is not
-///   (the rules prose dominates).
+///   "the catalogue is smaller than the columns", which at a small catalogue
+///   it is not (the rules prose dominates).
 pub fn measure_prompt_footprint() -> (usize, usize, usize) {
     let compact = report_authoring_system_prompt().len();
     let mut inline = String::new();
