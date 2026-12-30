@@ -176,7 +176,7 @@ machine-key routes.
 | `label` | Trimmed, 1–120 characters, unique per organization. Duplicate is `409` |
 | `target_kind` | `metabase`, `superset`, `power_bi`, `generic_http`, `generic_csv` |
 | `config` | Optional JSON object. Allowed keys `base_url`, `workspace`, `project`, `sync_mode`, `notes`. Values must be strings up to 500 characters. `base_url` must start with `http://` or `https://` |
-| `enabled` | Boolean, default `true`. Recorded state, does not revoke the key |
+| `enabled` | Boolean, default `true`. When false the dataset feed refuses the linked key while the key row stays unrevoked |
 | `include_financial` | Boolean, default `false`. When true the key gets `analytics:read` and `analytics:financial:read`, else only `analytics:read` |
 
 The minted key is a normal API key linked to the connection (`credential_key_id`),

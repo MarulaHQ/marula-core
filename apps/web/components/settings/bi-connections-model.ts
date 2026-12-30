@@ -215,14 +215,19 @@ export function buildConfig(draft: ConfigDraft): Record<string, string> {
   return config;
 }
 
+/** Counts Unicode scalar values (code points), matching Rust's `chars().count()`. */
+export function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
 /** Mirrors the server's label and config validation before a round trip. */
 export function validateConfigDraft(draft: ConfigDraft): string | null {
   const label = draft.label.trim();
-  if (label.length === 0 || label.length > 120) {
+  if (codePointLength(label) === 0 || codePointLength(label) > 120) {
     return "Label must be 1–120 characters.";
   }
   for (const key of CONFIG_FIELD_KEYS) {
-    if (draft[key].trim().length > 500) {
+    if (codePointLength(draft[key].trim()) > 500) {
       return `${CONFIG_FIELD_LABELS[key]} must be 500 characters or fewer.`;
     }
   }

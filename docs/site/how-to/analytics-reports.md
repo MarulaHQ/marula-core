@@ -173,7 +173,7 @@ restricted-client exclusion.
 
 The analytics page is read-only and does not create a separate report format.
 The header links to **All reports** (`/reports`) and **Dashboards**
-(`/reports/dashboards`); saving or pinning goes through those existing paths.
+(`/dashboards`); saving or pinning goes through those existing paths.
 To keep a view, build the equivalent saved report definition over the same
 mart view (`utilisation_activity_daily`, `utilisation_capacity_daily`,
 `contract_revenue_versions`, `profitability_daily` or `client_cohort_facts`),

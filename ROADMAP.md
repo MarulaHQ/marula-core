@@ -31,7 +31,7 @@ Last updated 2026-12-30.
   past quotes, budget and terms, shows what it understood, and hands the draft
   to the ordinary builder. Nothing is saved until a person saves it.
 - **Business analytics.** Four reports over one shared mart layer: utilisation
-  trends by user, team or client; forecast-vs-actual MRR with expected,
+  trends by user or team (and logged/billable minutes by client); forecast-vs-actual MRR with expected,
   invoiced and collected amounts plus movement classes; profitability by
   client, contract or service type with uncosted and unconverted facts surfaced
   and fact-level drill-down; and churn cohorts with lifecycle retention and

@@ -30,7 +30,7 @@ import {
   Tr,
 } from "@marula-core/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiBaseUrl, authHeaders, useRequireAuth } from "../../lib/api";
+import { apiBaseUrl, authHeaders, refreshAccessTokens, useRequireAuth } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
 import { LocalTime } from "../local-time";
 import {
@@ -73,14 +73,27 @@ class ApiRequestError extends Error {
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(authHeaders());
-  headers.set("accept", "application/json");
-  if (init.body !== undefined) headers.set("content-type", "application/json");
-  const response = await fetch(`${apiBaseUrl()}${path}`, {
-    ...init,
-    headers,
-    cache: "no-store",
-  });
+  const send = () => {
+    const headers = new Headers(authHeaders());
+    headers.set("accept", "application/json");
+    if (init.body !== undefined) headers.set("content-type", "application/json");
+    return fetch(`${apiBaseUrl()}${path}`, {
+      ...init,
+      headers,
+      cache: "no-store",
+    });
+  };
+  let response = await send();
+  if (response.status === 401) {
+    let refreshed = false;
+    try {
+      await refreshAccessTokens();
+      refreshed = true;
+    } catch {
+      // Leave `refreshed` false: the caller reports the original 401.
+    }
+    if (refreshed) response = await send();
+  }
   if (response.status === 204) return undefined as T;
   const body = (await response.json().catch(() => null)) as unknown;
   if (!response.ok) {
@@ -124,7 +137,7 @@ function ConfigFields({
                 id={id}
                 value={draft[field.key]}
                 rows={2}
-                maxLength={500}
+                maxLength={1000}
                 placeholder={field.placeholder}
                 aria-describedby={describedBy}
                 onChange={(event) => onChange(field.key, event.target.value)}
@@ -133,7 +146,7 @@ function ConfigFields({
               <Input
                 id={id}
                 value={draft[field.key]}
-                maxLength={500}
+                maxLength={1000}
                 placeholder={field.placeholder}
                 aria-describedby={describedBy}
                 onChange={(event) => onChange(field.key, event.target.value)}
@@ -426,7 +439,7 @@ function ConnectionCard({
                 <Input
                   id={`bi-edit-label-${connection.id}`}
                   value={editDraft.label}
-                  maxLength={120}
+                  maxLength={240}
                   onChange={(event) => onEditDraftChange("label", event.target.value)}
                 />
               </div>
@@ -1047,7 +1060,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
               <Input
                 id="bi-create-label"
                 value={draft.label}
-                maxLength={120}
+                maxLength={240}
                 placeholder="e.g. Finance dashboard"
                 onChange={(event) => updateDraft("label", event.target.value)}
                 required

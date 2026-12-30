@@ -5,7 +5,9 @@
 //! forecast-vs-actual MRR (#420), profitability by client/contract/service
 //! type (#421), and churn cohorts (#422).
 //!
-//! Every query reads only versioned `ops.v1_*` views. Identifiers are static
+//! Every row source is a versioned `ops.v1_*` view; the active-entries
+//! drill-down also joins `users`/`pg_timezone_names` to resolve the same
+//! effective timezone the activity mart uses. Identifiers are static
 //! catalog/constant strings; caller values bind through SQL parameters.
 //! Financial surfaces enforce the same financial gate as report definitions,
 //! cohort/client surfaces enforce the clients view gate, and restricted
@@ -1910,11 +1912,14 @@ pub async fn utilization_entries(
                   te.client_id, te.client_name, te.ticket_id, te.ticket_number,
                   te.minutes, te.billable, te.work_type
            FROM ops.v1_time_entries te
+           JOIN users u ON u.id = te.user_id AND u.org_id = te.org_id
+           LEFT JOIN pg_timezone_names tz ON tz.name = u.timezone
            LEFT JOIN ops.v1_profitability_cost_facts cf
              ON cf.org_id = te.org_id
             AND cf.fact_kind = 'labour'
             AND cf.fact_id = te.id
-           WHERE te.day_utc >= $1 AND te.day_utc <= $2
+           WHERE (te.started_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date >= $1
+             AND (te.started_at AT TIME ZONE COALESCE(tz.name, 'UTC'))::date <= $2
              AND ($3::uuid IS NULL OR te.user_id = $3)
              AND ($4::uuid IS NULL OR COALESCE(cf.client_id, te.client_id) = $4)
              AND ($5::bool IS NULL OR te.billable = $5)

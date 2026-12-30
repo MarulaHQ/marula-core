@@ -72,12 +72,14 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     "/settings/export",
     "/settings/self-host",
+    "/settings/reporting",
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],
   technician: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -85,6 +87,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
   senior_tech: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -94,14 +97,27 @@ export const DENIED_ROUTES: Record<string, string[]> = {
   bookkeeper: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
     ...AUTOMATION_RUNS,
     "/kb",
     "/kb/domains",
     "/kb/expirations",
     ...REPORTS_AUTHOR,
   ],
-  auditor: ["/settings/export", "/settings/team", "/settings/self-host", ...REPORTS_AUTHOR],
-  read_only: ["/settings/export", "/settings/team", "/settings/self-host", ...REPORTS_AUTHOR],
+  auditor: [
+    "/settings/export",
+    "/settings/team",
+    "/settings/self-host",
+    "/settings/reporting",
+    ...REPORTS_AUTHOR,
+  ],
+  read_only: [
+    "/settings/export",
+    "/settings/team",
+    "/settings/self-host",
+    "/settings/reporting",
+    ...REPORTS_AUTHOR,
+  ],
 };
 
 /** A typed refusal, in the copy the app actually renders. The last two

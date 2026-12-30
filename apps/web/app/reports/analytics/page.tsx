@@ -39,6 +39,32 @@ const TABS = [
   { id: "churn", label: "Churn cohorts" },
 ] as const;
 
+async function loadAllOrgUsers(): Promise<AnalyticsUserOption[]> {
+  const limit = 200;
+  let offset = 0;
+  let total = Number.POSITIVE_INFINITY;
+  const users: AnalyticsUserOption[] = [];
+  while (offset < total) {
+    const result = await getOrgUsers({ limit, offset });
+    if (result.data === undefined) {
+      throw result.error ?? new Error("The staff directory could not be loaded.");
+    }
+    const page = result.data;
+    for (const user of page.users) {
+      if (!user.is_active) continue;
+      users.push({
+        id: user.id,
+        display_name: user.display_name,
+        email: user.email,
+      });
+    }
+    offset += page.users.length;
+    total = page.total;
+    if (page.users.length === 0) break;
+  }
+  return users;
+}
+
 export default function AnalyticsReportsPage() {
   const auth = useRequireAuth();
   const { categories } = useTimeCategories();
@@ -69,7 +95,7 @@ export default function AnalyticsReportsPage() {
     void (async () => {
       const [orgRes, usersRes, clientsRes, teamsRes, contractsRes] = await Promise.allSettled([
         api.api.GET("/api/v1/org"),
-        getOrgUsers({ limit: 200 }),
+        loadAllOrgUsers(),
         getClients(),
         api.api.GET("/api/v1/scheduling-groups"),
         api.api.GET("/api/v1/contracts"),
@@ -78,16 +104,8 @@ export default function AnalyticsReportsPage() {
       if (orgRes.status === "fulfilled" && orgRes.value.data !== undefined) {
         setBaseCurrency(orgRes.value.data.base_currency ?? null);
       }
-      if (usersRes.status === "fulfilled" && usersRes.value.data !== undefined) {
-        setUsers(
-          usersRes.value.data.users
-            .filter((user) => user.is_active)
-            .map((user) => ({
-              id: user.id,
-              display_name: user.display_name,
-              email: user.email,
-            })),
-        );
+      if (usersRes.status === "fulfilled") {
+        setUsers(usersRes.value);
       }
       if (clientsRes.status === "fulfilled" && clientsRes.value.data !== undefined) {
         setClients(

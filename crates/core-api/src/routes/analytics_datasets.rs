@@ -461,8 +461,11 @@ fn client_exclusion_predicate(view: ViewId, bind_index: usize) -> Option<String>
     security(("bearer" = [])),
     params(("view" = String, Path), DatasetDataQuery),
     responses(
-        (status = 200, body = DatasetDataResponse, content_type = "application/json"),
-        (status = 200, description = "CSV or NDJSON stream with page metadata headers", content_type = "text/csv"),
+        (status = 200, description = "JSON page, or CSV/NDJSON stream with page metadata headers", content(
+            (DatasetDataResponse = "application/json"),
+            (String = "text/csv"),
+            (String = "application/x-ndjson"),
+        )),
         (status = 403, description = "dataset gate not held"),
         (status = 404, description = "unknown dataset"),
         (status = 422, description = "unknown column/filter, invalid cursor or format")
@@ -504,7 +507,13 @@ pub async fn data(
 
     let all_columns: Vec<&'static str> = view.columns().iter().map(|c| c.name).collect();
     let requested: Vec<String> = match q.columns.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => {
+        None => all_columns.iter().map(|c| (*c).to_string()).collect(),
+        Some(raw) => {
+            if raw.trim().is_empty() {
+                return Err(ApiError::Validation(
+                    "columns must name at least one column".into(),
+                ));
+            }
             let mut out = Vec::new();
             for name in raw.split(',') {
                 let name = name.trim();
@@ -528,7 +537,6 @@ pub async fn data(
             }
             out
         }
-        _ => all_columns.iter().map(|c| (*c).to_string()).collect(),
     };
 
     let mut where_parts: Vec<String> = Vec::new();

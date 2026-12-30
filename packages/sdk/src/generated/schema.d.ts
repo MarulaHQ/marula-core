@@ -44219,13 +44219,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description CSV or NDJSON stream with page metadata headers */
+            /** @description JSON page, or CSV/NDJSON stream with page metadata headers */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/csv": unknown;
+                    "application/json": components["schemas"]["DatasetDataResponse"];
+                    "application/x-ndjson": string;
+                    "text/csv": string;
                 };
             };
             400: components["responses"]["MalformedRequest"];

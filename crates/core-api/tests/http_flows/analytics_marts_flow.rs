@@ -1118,6 +1118,18 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
     )
     .await;
     assert_eq!(unknown_column.status(), 422, "unknown column refuses");
+    let empty_columns = send_x_api_key(
+        &app,
+        Method::GET,
+        "/api/v1/analytics/datasets/utilisation_capacity_daily/data?columns=",
+        &raw_key,
+    )
+    .await;
+    assert_eq!(
+        empty_columns.status(),
+        422,
+        "explicit empty columns refuses"
+    );
     let unknown_filter = send_x_api_key(
         &app,
         Method::GET,

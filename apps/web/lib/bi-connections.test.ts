@@ -3,6 +3,7 @@ import {
   EMPTY_CONFIG_DRAFT,
   buildConfig,
   buildDatasetRecipes,
+  codePointLength,
   datasetDataUrl,
   draftFromConfig,
   draftsEqual,
@@ -85,6 +86,11 @@ describe("BI connection config model", () => {
       validateConfigDraft({ ...EMPTY_CONFIG_DRAFT, label: "x".repeat(121) }),
     ).not.toBeNull();
     expect(validateConfigDraft({ ...EMPTY_CONFIG_DRAFT, label: "Board" })).toBeNull();
+    expect(codePointLength("😀".repeat(120))).toBe(120);
+    expect(validateConfigDraft({ ...EMPTY_CONFIG_DRAFT, label: "😀".repeat(120) })).toBeNull();
+    expect(
+      validateConfigDraft({ ...EMPTY_CONFIG_DRAFT, label: "😀".repeat(121) }),
+    ).not.toBeNull();
   });
 
   it("round-trips a stored config into a comparable draft", () => {

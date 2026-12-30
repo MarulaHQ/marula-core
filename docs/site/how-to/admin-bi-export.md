@@ -104,8 +104,10 @@ to what the key's gates allow. Page
 through results with `next_cursor` (JSON) or `x-next-cursor` (CSV/NDJSON)
 until it is absent. Keep the same filters and format across pages. `total_rows`
 or `x-total-rows` tells you how many rows match before paging, and
-`page_sha256` or `x-page-sha256` checks a page's bytes. For the JSON format the
-rows are under `rows` with the checksum in `page_sha256`.
+`page_sha256` or `x-page-sha256` is the SHA-256 digest of the canonical JSON
+array of the page's `rows` (not the downloaded response bytes); CSV and NDJSON
+reuse that digest. For the JSON format the rows are under `rows` with the
+checksum in `page_sha256`.
 
 ### Metabase
 
@@ -134,7 +136,7 @@ Configure `target_kind: "power_bi"`. In Power Query, send the key as an
 next page:
 
 ```powerquery
-(Base as text, Key as text) as record =>
+(Base as text, Key as text) as list =>
   let
     Page = (cursor as nullable text) as record =>
       Json.Document(
@@ -146,9 +148,16 @@ next page:
             Headers = [#"x-api-key" = Key]
           ]
         )
-      )
+      ),
+    Walk = (cursor as nullable text, acc as list) as list =>
+      let
+        page = Page(cursor),
+        rows = page[rows],
+        next = page[next_cursor]
+      in
+        if next = null then acc & rows else @Walk(next, acc & rows)
   in
-    Page(null)
+    Walk(null, {})
 ```
 
 Store the key in a Power Query parameter or gateway secret, not in the
@@ -170,10 +179,10 @@ by these scopes.
   keeps the current scope. Copy the new `raw_key` once and update the BI tool.
 - **Edit the record:** the card's **Edit** action or
   `PATCH /api/v1/bi-connections/{id}` changes the label, `config` or `enabled`.
-  `enabled` is a recorded state on the connection. It does not revoke the
-  linked API key. To stop a tool reading data, rotate the key, delete the
-  connection, or revoke the linked key in
-  [Settings → API keys](admin-api-keys.md).
+  Setting `enabled` false makes the dataset feed refuse the linked API key
+  while leaving the key row unrevoked; rotating the key, deleting the
+  connection, or revoking the linked key also stops access. Revoke the linked
+  key in [Settings → API keys](admin-api-keys.md).
 - **Delete:** **Delete** on the card or `DELETE /api/v1/bi-connections/{id}`
   deletes the connection and revokes its linked key. The target's next
   request returns `401`.

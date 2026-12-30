@@ -11,7 +11,7 @@
 // Non-purpose: no React, no rendering, no HTML escaping.
 
 import { formatNumber } from "@marula-core/ui";
-import { apiBaseUrl, authHeaders } from "./api";
+import { apiBaseUrl, authHeaders, refreshAccessTokens } from "./api";
 import { friendlyMutationText } from "./error-copy";
 import { fmtMins } from "./format";
 
@@ -588,17 +588,31 @@ export function analyticsErrorMessage(
   return friendlyMutationText(error, fallback);
 }
 
+async function analyticsFetch(url: string, signal?: AbortSignal): Promise<Response> {
+  const send = () =>
+    fetch(url, {
+      headers: { accept: "application/json", ...authHeaders() },
+      cache: "no-store",
+      ...(signal === undefined ? {} : { signal }),
+    });
+  let response = await send();
+  if (response.status !== 401) return response;
+  try {
+    await refreshAccessTokens();
+  } catch {
+    return response;
+  }
+  response = await send();
+  return response;
+}
+
 async function analyticsGet<T>(
   path: string,
   query: Record<string, QueryValue>,
   signal?: AbortSignal,
 ): Promise<T> {
   const url = `${apiBaseUrl()}${ANALYTICS_PATH}${path}${toQueryString(query)}`;
-  const response = await fetch(url, {
-    headers: { accept: "application/json", ...authHeaders() },
-    cache: "no-store",
-    ...(signal === undefined ? {} : { signal }),
-  });
+  const response = await analyticsFetch(url, signal);
   if (!response.ok) {
     let body: unknown = null;
     try {

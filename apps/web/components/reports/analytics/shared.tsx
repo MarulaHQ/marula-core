@@ -161,33 +161,29 @@ export function ServiceTypeField({
   serviceTypes: readonly { slug: string; label: string }[];
   hint?: string;
 }): React.JSX.Element {
-  if (serviceTypes.length === 0) {
-    return (
-      <TextField
-        id={id}
-        label={label}
-        value={value}
-        onChange={onChange}
-        placeholder="All service types"
-        hint={hint}
-      />
-    );
-  }
+  // Free text with category suggestions: reports also carry non-category
+  // buckets (`uncategorized`, legacy work types, expense/cost_line/credit).
+  const listId = `${id}-service-types`;
   return (
-    <SelectField
-      id={id}
-      label={label}
-      value={value}
-      onChange={onChange}
-      options={[
-        { value: "", label: "All service types" },
-        ...serviceTypes.map((serviceType) => ({
-          value: serviceType.slug,
-          label: serviceType.label,
-        })),
-      ]}
-      hint={hint}
-    />
+    <div className="grid gap-1">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="text"
+        list={listId}
+        value={value}
+        placeholder="All service types"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <datalist id={listId}>
+        {serviceTypes.map((serviceType) => (
+          <option key={serviceType.slug} value={serviceType.slug}>
+            {serviceType.label}
+          </option>
+        ))}
+      </datalist>
+      {hint !== undefined ? <FieldHint>{hint}</FieldHint> : null}
+    </div>
   );
 }
 
