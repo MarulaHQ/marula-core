@@ -490,7 +490,8 @@ function DatasetCard({
 }): React.JSX.Element {
   const [copiedRecipe, setCopiedRecipe] = useState<string | null>(null);
   const gate = gateDisplay(dataset.gate);
-  const recipes = buildDatasetRecipes(dataset, apiOrigin);
+  const exportAvailable = dataset.primary_key.length > 0;
+  const recipes = exportAvailable ? buildDatasetRecipes(dataset, apiOrigin) : [];
   const copyRecipe = async (id: string, text: string): Promise<void> => {
     try {
       if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
@@ -614,61 +615,70 @@ function DatasetCard({
             Connection recipes (Metabase, Superset, Power BI)
           </summary>
           <div className="mt-2 grid gap-2">
-            {dataset.gate === "financial" ? (
-              <p
-                className="m-0 rounded-[var(--m-radius-control)] px-2.5 py-1.5 text-[12px]"
-                role="note"
-                style={{
-                  background: "var(--m-status-warning-bg)",
-                  color: "var(--m-status-warning-fg)",
-                }}
-              >
-                Financial dataset: its credential must include{" "}
-                <code>analytics:financial:read</code>. A credential holding only{" "}
-                <code>analytics:read</code> receives a 403.
+            {!exportAvailable ? (
+              <p className="m-0 text-[12px]" style={{ color: "var(--m-text-secondary)" }}>
+                Export is unavailable for this dataset because it has no stable primary key for
+                pagination. Query it through the reports instead.
               </p>
-            ) : null}
-            {recipes.map((recipe) => (
-              <div key={recipe.id} className="grid gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[12px] font-medium">{recipe.title}</span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void copyRecipe(recipe.id, recipe.body)}
+            ) : (
+              <>
+                {dataset.gate === "financial" ? (
+                  <p
+                    className="m-0 rounded-[var(--m-radius-control)] px-2.5 py-1.5 text-[12px]"
+                    role="note"
+                    style={{
+                      background: "var(--m-status-warning-bg)",
+                      color: "var(--m-status-warning-fg)",
+                    }}
                   >
-                    {copiedRecipe === recipe.id ? "Copied" : "Copy"}
-                  </Button>
-                  {copiedRecipe === recipe.id ? (
-                    <span
-                      role="status"
-                      className="text-[11px]"
-                      style={{ color: "var(--m-status-success-fg)" }}
+                    Financial dataset: its credential must include{" "}
+                    <code>analytics:financial:read</code>. A credential holding only{" "}
+                    <code>analytics:read</code> receives a 403.
+                  </p>
+                ) : null}
+                {recipes.map((recipe) => (
+                  <div key={recipe.id} className="grid gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] font-medium">{recipe.title}</span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void copyRecipe(recipe.id, recipe.body)}
+                      >
+                        {copiedRecipe === recipe.id ? "Copied" : "Copy"}
+                      </Button>
+                      {copiedRecipe === recipe.id ? (
+                        <span
+                          role="status"
+                          className="text-[11px]"
+                          style={{ color: "var(--m-status-success-fg)" }}
+                        >
+                          Copied to clipboard.
+                        </span>
+                      ) : null}
+                    </div>
+                    <pre
+                      className="m-0 overflow-x-auto rounded-[var(--m-radius-control)] px-2.5 py-1.5 text-[11px]"
+                      style={{
+                        background: "var(--m-surface)",
+                        border: "1px solid var(--m-border)",
+                        color: "var(--m-text)",
+                        fontFamily: "var(--m-font-mono)",
+                      }}
                     >
-                      Copied to clipboard.
-                    </span>
-                  ) : null}
-                </div>
-                <pre
-                  className="m-0 overflow-x-auto rounded-[var(--m-radius-control)] px-2.5 py-1.5 text-[11px]"
-                  style={{
-                    background: "var(--m-surface)",
-                    border: "1px solid var(--m-border)",
-                    color: "var(--m-text)",
-                    fontFamily: "var(--m-font-mono)",
-                  }}
-                >
-                  <code>{recipe.body}</code>
-                </pre>
-              </div>
-            ))}
-            <p className="m-0 text-[11px]" style={{ color: "var(--m-text-muted)" }}>
-              Replace <code>&lt;BI_CONNECTION_KEY&gt;</code> with the raw key shown when you
-              created or rotated the connection. Page with <code>limit</code> (1–500) and the
-              response&apos;s <code>next_cursor</code> as <code>cursor</code>; switch
-              <code> format=json</code> to <code>format=csv</code> or <code>format=ndjson</code>{" "}
-              for other export shapes.
-            </p>
+                      <code>{recipe.body}</code>
+                    </pre>
+                  </div>
+                ))}
+                <p className="m-0 text-[11px]" style={{ color: "var(--m-text-muted)" }}>
+                  Replace <code>&lt;BI_CONNECTION_KEY&gt;</code> with the raw key shown when you
+                  created or rotated the connection. Page with <code>limit</code> (1–500) and the
+                  response&apos;s <code>next_cursor</code> as <code>cursor</code>; switch
+                  <code> format=json</code> to <code>format=csv</code> or{" "}
+                  <code>format=ndjson</code> for other export shapes.
+                </p>
+              </>
+            )}
           </div>
         </details>
       </div>

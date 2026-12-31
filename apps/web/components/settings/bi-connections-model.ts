@@ -333,6 +333,8 @@ export function buildDatasetRecipes(
   dataset: DatasetDefinition,
   baseUrl = "",
 ): DatasetRecipe[] {
+  // Paged exports need a stable primary key; `client_margin` has none.
+  if (dataset.primary_key.length === 0) return [];
   const jsonUrl = datasetDataUrl(dataset, "json", baseUrl);
   const csvUrl = datasetDataUrl(dataset, "csv", baseUrl);
   const base = baseUrl.trim().replace(/\/+$/, "");

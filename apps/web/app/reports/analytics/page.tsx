@@ -65,6 +65,16 @@ async function loadAllOrgUsers(): Promise<AnalyticsUserOption[]> {
   return users;
 }
 
+function referenceLoadFailed(
+  result: PromiseSettledResult<{ data?: unknown; response?: Response } | null>,
+): boolean {
+  if (result.status === "rejected") return true;
+  const value = result.value;
+  if (value === null || value.data !== undefined) return false;
+  // A 403 is a permission-based exclusion, not a recoverable load failure.
+  return value.response?.status !== 403;
+}
+
 export default function AnalyticsReportsPage() {
   const auth = useRequireAuth();
   const { categories } = useTimeCategories();
@@ -73,6 +83,11 @@ export default function AnalyticsReportsPage() {
   const [baseCurrency, setBaseCurrency] = useState<string | null>(null);
   const [users, setUsers] = useState<AnalyticsUserOption[]>([]);
   const [usersError, setUsersError] = useState<string | null>(null);
+  const [referenceErrors, setReferenceErrors] = useState({
+    clients: false,
+    teams: false,
+    contracts: false,
+  });
   const [referenceReload, setReferenceReload] = useState(0);
   const [clients, setClients] = useState<AnalyticsClientOption[]>([]);
   const [teams, setTeams] = useState<AnalyticsTeamOption[]>([]);
@@ -81,6 +96,13 @@ export default function AnalyticsReportsPage() {
   const isOwnerOrAdmin =
     auth.status === "authed" &&
     (auth.me?.roles ?? []).some((role) => role === "owner" || role === "admin");
+  const permissions = auth.status === "authed" ? (auth.me?.permissions ?? []) : [];
+  // These lists are permission-gated on the API; skip requests the caller
+  // cannot make so they are not offered a retry for an inaccessible list.
+  const canListClients = permissions.includes("clients:view");
+  const canListTeams = permissions.includes("scheduling:view");
+  const canListContracts =
+    permissions.includes("commercial:view") && permissions.includes("financial:read");
 
   const serviceTypes = useMemo<AnalyticsServiceTypeOption[]>(
     () =>
@@ -95,6 +117,7 @@ export default function AnalyticsReportsPage() {
     if (auth.status !== "authed") return;
     let cancelled = false;
     setUsersError(null);
+    setReferenceErrors({ clients: false, teams: false, contracts: false });
     // `/api/v1/org/users` needs manage_users or manage_boards, which only
     // owners/admins have; read-only members skip the directory request.
     if (!isOwnerOrAdmin) setUsers([]);
@@ -102,9 +125,9 @@ export default function AnalyticsReportsPage() {
       const [orgRes, usersRes, clientsRes, teamsRes, contractsRes] = await Promise.allSettled([
         api.api.GET("/api/v1/org"),
         isOwnerOrAdmin ? loadAllOrgUsers() : Promise.resolve<AnalyticsUserOption[]>([]),
-        getClients(),
-        api.api.GET("/api/v1/scheduling-groups"),
-        api.api.GET("/api/v1/contracts"),
+        canListClients ? getClients() : Promise.resolve(null),
+        canListTeams ? api.api.GET("/api/v1/scheduling-groups") : Promise.resolve(null),
+        canListContracts ? api.api.GET("/api/v1/contracts") : Promise.resolve(null),
       ]);
       if (cancelled) return;
       if (orgRes.status === "fulfilled" && orgRes.value.data !== undefined) {
@@ -119,23 +142,39 @@ export default function AnalyticsReportsPage() {
         setUsers([]);
         setUsersError("The staff directory could not be loaded.");
       }
-      if (clientsRes.status === "fulfilled" && clientsRes.value.data !== undefined) {
+      if (
+        canListClients &&
+        clientsRes.status === "fulfilled" &&
+        clientsRes.value?.data !== undefined
+      ) {
         setClients(
           clientsRes.value.data.map((client) => ({
             id: client.id,
             name: client.name,
           })),
         );
+      } else {
+        setClients([]);
       }
-      if (teamsRes.status === "fulfilled" && teamsRes.value.data !== undefined) {
+      if (
+        canListTeams &&
+        teamsRes.status === "fulfilled" &&
+        teamsRes.value?.data !== undefined
+      ) {
         setTeams(
           teamsRes.value.data.map((team) => ({
             id: team.id,
             name: team.name,
           })),
         );
+      } else {
+        setTeams([]);
       }
-      if (contractsRes.status === "fulfilled" && contractsRes.value.data !== undefined) {
+      if (
+        canListContracts &&
+        contractsRes.status === "fulfilled" &&
+        contractsRes.value?.data !== undefined
+      ) {
         setContracts(
           contractsRes.value.data.map((contract) => ({
             id: contract.id,
@@ -144,14 +183,34 @@ export default function AnalyticsReportsPage() {
             client_id: contract.client_id,
           })),
         );
+      } else {
+        setContracts([]);
       }
+      setReferenceErrors({
+        clients: canListClients && referenceLoadFailed(clientsRes),
+        teams: canListTeams && referenceLoadFailed(teamsRes),
+        contracts: canListContracts && referenceLoadFailed(contractsRes),
+      });
     })();
     return () => {
       cancelled = true;
     };
-  }, [auth.status, referenceReload, isOwnerOrAdmin]);
+  }, [
+    auth.status,
+    referenceReload,
+    isOwnerOrAdmin,
+    canListClients,
+    canListTeams,
+    canListContracts,
+  ]);
 
   if (auth.status !== "authed") return null;
+
+  const failedReferenceLists = [
+    referenceErrors.clients ? "clients" : null,
+    referenceErrors.teams ? "teams" : null,
+    referenceErrors.contracts ? "contracts" : null,
+  ].filter((label): label is string => label !== null);
 
   return (
     <main className="mx-auto grid w-full max-w-6xl gap-4 p-6">
@@ -199,6 +258,28 @@ export default function AnalyticsReportsPage() {
             onClick={() => setReferenceReload((value) => value + 1)}
           >
             Retry directory
+          </Button>
+        </div>
+      ) : null}
+
+      {failedReferenceLists.length > 0 ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 rounded-[var(--m-radius-control)] px-3 py-2 text-[13px] font-medium"
+          style={{
+            background: "var(--m-status-danger-bg)",
+            color: "var(--m-status-danger-fg)",
+          }}
+        >
+          <span className="flex-1">
+            Some report filter lists could not be loaded ({failedReferenceLists.join(", ")}).
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setReferenceReload((value) => value + 1)}
+          >
+            Retry reference data
           </Button>
         </div>
       ) : null}

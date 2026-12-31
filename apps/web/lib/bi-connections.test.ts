@@ -164,6 +164,15 @@ describe("analytics dataset recipes", () => {
     expect(powerBi?.body).not.toContain("BaseUrl &");
   });
 
+  it("offers no export recipes for a dataset without a primary key", () => {
+    const noPrimaryKey: DatasetDefinition = {
+      ...dataset,
+      slug: "client_margin",
+      primary_key: [],
+    };
+    expect(buildDatasetRecipes(noPrimaryKey, "https://api.example.com")).toEqual([]);
+  });
+
   it("uses relative paths when no origin is known", () => {
     expect(datasetDataUrl(dataset, "json")).toBe(
       "/api/v1/analytics/datasets/tickets/data?format=json",
