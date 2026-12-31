@@ -49,6 +49,12 @@ value, the new value and the actor: a person, an agent run or an import.
 
 - [Build dashboards and report schedules](../how-to/admin-dashboards-reports.md) —
   widgets over the read model, plus scheduled email digests.
+- [Read the business analytics reports](../how-to/analytics-reports.md) —
+  utilisation trends and MRR variance, plus profitability and churn cohorts,
+  with the gates, warnings and drill-downs.
+- [Connect a BI tool to analytics datasets](../how-to/admin-bi-export.md) —
+  mint a read-only BI key and pull the analytics marts into Metabase, Superset
+  or Power BI.
 - [Report against the read model](../how-to/read-model.md) — point a BI tool or a
   SQL client at the stable `ops.v1_*` views when the built-in dashboards are not
   the question.
@@ -103,8 +109,6 @@ rather than filled with invented behaviour.
 
 - Contract renewal: which contracts are up for renewal, and what changed last
   term. The contract pages cover setup, not the renewal cycle.
-- Margin per client or per ticket: labour cost is not a documented input, so no
-  page claims a margin figure.
 - Quoting: authoring is now covered by [describe it](../how-to/draft-a-quote-or-contract.md),
   and approval is covered from the client side by
   [approve or decline a quote](../how-to/client-quote-approval.md). The path from

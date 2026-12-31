@@ -7,7 +7,7 @@
 //! ticket per client + period + failure kind; a later pass resolves the open
 //! follow-up for that kind instead of duplicating work.
 //!
-//! All new statements are runtime queries because migration 0288 is new; the
+//! All new statements are runtime queries because migration 0289 is new; the
 //! pinned `.sqlx` offline cache is regenerated in the approved release gate
 //! step (the same precedent as `crate::workflow_templates`). The module is
 //! called from the workflow seam, the schedule sweep and the worker's overdue

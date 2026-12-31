@@ -57,6 +57,7 @@ import {
 } from "@marula-core/ui";
 import { LocalTime } from "../../components/local-time";
 import type { components } from "@marula-core/sdk";
+import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, useRequireAuth } from "../../lib/api";
@@ -644,6 +645,10 @@ function ReportsInner() {
           onChange={(id) => setTab(id as Tab)}
           label="Report sections"
         />
+        <span className="flex-1" />
+        <Button asChild variant="secondary" size="sm">
+          <Link href="/reports/analytics">Analytics reports</Link>
+        </Button>
       </div>
 
       {/* A rejected appearance.data_surfaces write reverts the user's

@@ -219,7 +219,7 @@ pub async fn update(
     Ok(row)
 }
 
-/// Typed per-schedule inputs added by migration 0288. Runtime SQL: the new
+/// Typed per-schedule inputs added by migration 0289. Runtime SQL: the new
 /// column postdates the pinned `.sqlx` cache, which regenerates in the
 /// approved gate step, and keeping these reads runtime preserves the checked
 /// queries already generated for this module.

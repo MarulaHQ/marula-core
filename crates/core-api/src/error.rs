@@ -15,7 +15,7 @@
 //! `validation_failed`, `conflict`,
 //! `org_slug_taken`, `edge_source_unknown`, `edge_assertion_invalid`, `edge_identity_unlinked`, `user_email_taken`, `role_name_taken`,
 //! `sku_taken`, `quote_number_taken`, `stage_name_taken`,
-//! `category_name_taken`, `settings_key_taken`, `alert_source_ref_taken`,
+//! `category_name_taken`, `bi_connection_label_taken`, `settings_key_taken`, `alert_source_ref_taken`,
 //! `calendar_sync_connection_name_taken`,
 //! `already_seeded`, `version_conflict`, `idempotency_key_reused`,
 //! `pre_close_checklist_blocked`, `tasks_unassigned`,
@@ -551,7 +551,7 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "workflow_ai_result_already_exists",
             "a completed result already exists for that AI invocation",
         )),
-        // Migration 0288: one verification result per client+workflow+period,
+        // Migration 0289: one verification result per client+workflow+period,
         // one follow-up per client+period+failure kind. Both creation paths
         // check first; these arms cover a racing pair.
         "uq_workflow_verification_results_period" => Some((
@@ -574,6 +574,10 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
         "pipeline_stages_name_key" => {
             Some(("stage_name_taken", "a stage with this name already exists"))
         }
+        "bi_connections_org_label_key" => Some((
+            "bi_connection_label_taken",
+            "a BI connection with this label already exists",
+        )),
         "uq_ticket_categories_root_name" | "uq_ticket_categories_child_name" => Some((
             "category_name_taken",
             "a category with this name already exists",
@@ -1577,6 +1581,7 @@ mod tests {
             // Migration 0275: one physical credit disposition per charge.
             "uq_credit_line_dispositions_source",
             "uq_credit_line_dispositions_note_line",
+            "bi_connections_org_label_key",
             // Wave 19 lane 2 (signing-key rotation, migration 0095).
             "plugin_signing_keys_key_id_key",
             // Wave 54 lane S3e (migration 0159): the pre-auth SSO names are
@@ -1594,7 +1599,7 @@ mod tests {
             "uq_payroll_export_runs_period_version",
             "uq_payroll_export_artifacts_run",
             "uq_payroll_export_submission_attempts_request_key",
-            // Migration 0288: default-workflow verification period and follow-up.
+            // Migration 0289: default-workflow verification period and follow-up.
             "uq_workflow_verification_results_period",
             "uq_workflow_followups_period_kind",
         ];
@@ -1613,9 +1618,9 @@ mod tests {
         // a deployment-wide collision of the same name are the same answer to
         // the admin), and the two credit-disposition indexes (same promise: one
         // physical disposition per charge; and the two verification constraints
-        // each answer their own kind). So 40 constraints map to 35 distinct
+        // each answer their own kind). So 41 constraints map to 36 distinct
         // codes.
-        assert_eq!(seen.len(), 35, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 36, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

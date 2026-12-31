@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**854 paths · 1124 operations · 1814 schemas.**
+**867 paths · 1139 operations · 1851 schemas.**
 
 ## accounting
 
@@ -97,6 +97,20 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/alerts/{id}/acknowledge` <a id="alerts_acknowledge"></a> | POST /api/alerts/{id}/acknowledge — triage: open → acknowledged. Instant-first (IF1/IF2): idempotency-keyed, read-your-write. Re-ack (or ack of an already-resolved alert) is a typed conflict — the state is honest, never silently rewritten. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [MutationParams](#schema-mutationparams) |
 | `POST` | `/api/v1/alerts/{id}/resolve` <a id="alerts_resolve"></a> | POST /api/alerts/{id}/resolve — triage: open/acknowledged → resolved. Resolving straight from `open` leaves the ack fields NULL (no acknowledgement ever happened — the row renders that honestly). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [MutationParams](#schema-mutationparams) |
 | `POST` | `/api/v1/alerts/ingest/{source_ref}` <a id="alerts_ingest"></a> | POST /api/alerts/ingest/{source_ref} — HMAC-verified alert ingest. | `200`, `400`, `401`, `403`, `404`, `422` | [IngestAlertRequest](#schema-ingestalertrequest) |
+
+## analytics
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/analytics/churn-cohorts` <a id="analytics_churn_cohorts"></a> | GET /api/analytics/churn-cohorts — retention/churn cohort matrix and per-period lifecycle/revenue summary. | `200`, `400`, `401`, `403`, `422` | — |
+| `GET` | `/api/v1/analytics/datasets` <a id="analytics_datasets_list"></a> | GET /api/analytics/datasets — the dataset manifest filtered to the caller's gates. | `200`, `401`, `403` | — |
+| `GET` | `/api/v1/analytics/datasets/{view}` <a id="analytics_dataset_schema"></a> | GET /api/analytics/datasets/{view} — one dataset schema and metadata. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `GET` | `/api/v1/analytics/datasets/{view}/data` <a id="analytics_dataset_data"></a> | GET /api/analytics/datasets/{view}/data — paged rows/export for one registered dataset. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `GET` | `/api/v1/analytics/mrr-variance` <a id="analytics_mrr_variance"></a> | GET /api/analytics/mrr-variance — expected (effective-dated contract versions) vs actual invoiced recurring revenue and collected payments. | `200`, `400`, `401`, `403`, `422` | — |
+| `GET` | `/api/v1/analytics/profitability` <a id="analytics_profitability"></a> | GET /api/analytics/profitability — revenue, cost, margin and minutes by client, contract or service type. | `200`, `400`, `401`, `403`, `422` | — |
+| `GET` | `/api/v1/analytics/profitability/facts` <a id="analytics_profitability_facts"></a> | GET /api/analytics/profitability/facts — drill-down to the underlying revenue and cost facts for a profitability group. | `200`, `400`, `401`, `403`, `422` | — |
+| `GET` | `/api/v1/analytics/utilization` <a id="analytics_utilization"></a> | GET /api/analytics/utilization — utilization trends over the capacity and activity marts. Non-managers are forced onto their own rows. | `200`, `400`, `401`, `403`, `422` | — |
+| `GET` | `/api/v1/analytics/utilization/entries` <a id="analytics_utilization_entries"></a> | GET /api/analytics/utilization/entries — drill-down list of time entries behind the utilization trend, same scope filters. | `200`, `400`, `401`, `403`, `422` | — |
 
 ## api-keys
 
@@ -215,6 +229,17 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/availability` <a id="availability_list"></a> | GET /api/availability — list one user's weekly templates. | `200`, `400`, `401`, `422` | — |
 | `POST` | `/api/v1/availability` <a id="availability_create"></a> | POST /api/availability — add a weekly template for a user. | `201`, `400`, `401`, `415`, `422` | [CreateAvailabilityRequest](#schema-createavailabilityrequest) |
 | `DELETE` | `/api/v1/availability/{id}` <a id="availability_delete"></a> | DELETE /api/availability/{id}?user_id= — remove one template. | `204`, `400`, `401`, `404`, `422` | — |
+
+## bi-connections
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/bi-connections` <a id="bi_connections_list"></a> | GET /api/bi-connections — list configured BI targets without secrets. | `200`, `401`, `403` | — |
+| `POST` | `/api/v1/bi-connections` <a id="bi_connections_create"></a> | POST /api/bi-connections — create a BI target and mint its read-only key. | `201`, `400`, `401`, `403`, `409`, `415`, `422` | [CreateBiConnectionRequest](#schema-createbiconnectionrequest) |
+| `DELETE` | `/api/v1/bi-connections/{id}` <a id="bi_connections_delete"></a> | DELETE /api/bi-connections/{id} — remove the connection and revoke its key. | `204`, `400`, `401`, `404`, `422` | — |
+| `PATCH` | `/api/v1/bi-connections/{id}` <a id="bi_connections_update"></a> | PATCH /api/bi-connections/{id} — update label, config or enabled state. | `200`, `400`, `401`, `404`, `415`, `422` | [UpdateBiConnectionRequest](#schema-updatebiconnectionrequest) |
+| `POST` | `/api/v1/bi-connections/{id}/credential` <a id="bi_connections_rotate_credential"></a> | POST /api/bi-connections/{id}/credential — rotate the read-only key. | `200`, `400`, `401`, `404`, `415`, `422` | [RotateBiCredentialRequest](#schema-rotatebicredentialrequest) |
+| `POST` | `/api/v1/bi-connections/{id}/test` <a id="bi_connections_test"></a> | POST /api/bi-connections/{id}/test — non-destructive configuration and credential check; records the typed result and audits the test. | `200`, `400`, `401`, `404`, `422` | — |
 
 ## billing
 
@@ -1914,6 +1939,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-automationtestrunresponse"></a>`AutomationTestRunResponse` | object |  |
 | <a id="schema-availabilitylistresponse"></a>`AvailabilityListResponse` | object |  |
 | <a id="schema-availabilityquery"></a>`AvailabilityQuery` | object |  |
+| <a id="schema-availabilitywarning"></a>`AvailabilityWarning` | object |  |
 | <a id="schema-availabilitywindow"></a>`AvailabilityWindow` | object | One recurring weekly availability template: `weekday` (0 = Monday … 6 = Sunday), local wall-clock `[start_local, end_local)` in `timezone`, optionally bounded by an effective date range. This is a TEMPLATE — occurrences are computed, never stored. |
 | <a id="schema-baselineresponse"></a>`BaselineResponse` | object |  |
 | <a id="schema-baselineview"></a>`BaselineView` | object | One captured baseline as a surface reads it. |
@@ -1924,6 +1950,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-batchticketslaentry"></a>`BatchTicketSlaEntry` | object | One requested id's clock; `status: null` means the ticket does not exist or the caller may not see it (the batch form of the single route's 404). |
 | <a id="schema-batchticketslaresponse"></a>`BatchTicketSlaResponse` | object |  |
 | <a id="schema-batchviewresponse"></a>`BatchViewResponse` | object |  |
+| <a id="schema-biconnectioncreatedresponse"></a>`BiConnectionCreatedResponse` | composite |  |
+| <a id="schema-biconnectionlist"></a>`BiConnectionList` | object |  |
+| <a id="schema-biconnectiontestresult"></a>`BiConnectionTestResult` | object |  |
+| <a id="schema-biconnectionview"></a>`BiConnectionView` | object |  |
 | <a id="schema-billcandidatesrequest"></a>`BillCandidatesRequest` | composite | What to bill, and under which contract. |
 | <a id="schema-billedcandidatesresponse"></a>`BilledCandidatesResponse` | object |  |
 | <a id="schema-billingcandidateline"></a>`BillingCandidateLine` | object | One draft invoice-line candidate. This is a PREVIEW shape: nothing persists until invoice run. |
@@ -1935,6 +1965,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-billmutationresponse"></a>`BillMutationResponse` | object |  |
 | <a id="schema-bindinglistresponse"></a>`BindingListResponse` | object |  |
 | <a id="schema-bindingview"></a>`BindingView` | object |  |
+| <a id="schema-bitargetkind"></a>`BiTargetKind` | string |  |
+| <a id="schema-bitestcheck"></a>`BiTestCheck` | object |  |
 | <a id="schema-blockconsumption"></a>`BlockConsumption` | object | The per-period consumption summary a block contract's evaluation carries back: draws in order, blocks that expired unused inside the window (for depletion/expiry alerts), and any minutes that found no open block (`unblocked_minutes` — they bill as T&M). |
 | <a id="schema-blockdrawview"></a>`BlockDrawView` | object | One draw: which entry consumed how many block minutes. |
 | <a id="schema-blockpanelview"></a>`BlockPanelView` | object | The retainer / prepaid block-consumption panel (report V7): which entries drew the included block versus billed as overage, the remaining balance, and the depletion alert. |
@@ -2047,6 +2079,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-checkoutlistquery"></a>`CheckoutListQuery` | object |  |
 | <a id="schema-chunkrequest"></a>`ChunkRequest` | composite | POST /imports/batches/{id}/chunks request body. |
 | <a id="schema-chunksummarywire"></a>`ChunkSummaryWire` | object | u32-friendly mirror of [`core_domain::import_core::ChunkSummary`] so the generated SDK gets plain integers without overflow caveats. |
+| <a id="schema-churncohortquery"></a>`ChurnCohortQuery` | object |  |
+| <a id="schema-churncohortreport"></a>`ChurnCohortReport` | object |  |
 | <a id="schema-cifieldprecedence"></a>`CiFieldPrecedence` | object | A per-type/per-source precedence override (CI5). |
 | <a id="schema-ciinterface"></a>`CiInterface` | object | A NIC attribute of a config item (ADR 0003 lifecycle rule). |
 | <a id="schema-cimerge"></a>`CiMerge` | object | An audited, undoable merge (the split substrate). |
@@ -2083,6 +2117,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-closeintakerequest"></a>`CloseIntakeRequest` | composite | POST /api/ewaste/intakes/{id}/close. The body is optional: a caller that has not read a version may close without one, and a caller that has read the intake passes the version it saw. |
 | <a id="schema-closekind"></a>`CloseKind` | string |  |
 | <a id="schema-closeorderrequest"></a>`CloseOrderRequest` | composite |  |
+| <a id="schema-cohortcell"></a>`CohortCell` | object |  |
+| <a id="schema-cohortperiodsummary"></a>`CohortPeriodSummary` | object |  |
+| <a id="schema-cohortrow"></a>`CohortRow` | object |  |
+| <a id="schema-cohortsummary"></a>`CohortSummary` | object |  |
 | <a id="schema-commentlistquery"></a>`CommentListQuery` | object |  |
 | <a id="schema-committedchunkref"></a>`CommittedChunkRef` | object | One committed chunk's position in the resume view. |
 | <a id="schema-completeallrequest"></a>`CompleteAllRequest` | composite | POST /api/tickets/{id}/checklist/complete-all request: the close gate's Option A batch — every listed item flips to `checked` and each lands its auto-append note, ALL in one transaction with per-item idempotency keys (duplicate-proof at the envelope, scored as REPORTED auto notes via `workflow_meta.auto = true`). |
@@ -2156,6 +2194,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-createassetrequest"></a>`CreateAssetRequest` | composite |  |
 | <a id="schema-createavailabilityrequest"></a>`CreateAvailabilityRequest` | object |  |
 | <a id="schema-createbatchrequest"></a>`CreateBatchRequest` | object | POST /api/imports/batches — opens a committed-run span. Chunks then land through `/chunks` (synchronous) or `/stage` + `/run` (async, D2 remainder) until the batch finishes. |
+| <a id="schema-createbiconnectionrequest"></a>`CreateBiConnectionRequest` | object |  |
 | <a id="schema-createbindingrequest"></a>`CreateBindingRequest` | object |  |
 | <a id="schema-createboardrequest"></a>`CreateBoardRequest` | object |  |
 | <a id="schema-createcalendarrequest"></a>`CreateCalendarRequest` | object |  |
@@ -2269,6 +2308,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
 | <a id="schema-dataset"></a>`Dataset` | object |  |
 | <a id="schema-datasetcolumn"></a>`DatasetColumn` | object |  |
+| <a id="schema-datasetdataquery"></a>`DatasetDataQuery` | object |  |
+| <a id="schema-datasetdataresponse"></a>`DatasetDataResponse` | object |  |
 | <a id="schema-datasetdiffview"></a>`DatasetDiffView` | object |  |
 | <a id="schema-datasetmanifest"></a>`DatasetManifest` | object |  |
 | <a id="schema-datasetmeasure"></a>`DatasetMeasure` | object |  |
@@ -2683,6 +2724,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-movementmutationresponse"></a>`MovementMutationResponse` | object | Instant-first mutation response for ledger legs. |
 | <a id="schema-movespec"></a>`MoveSpec` | object | One move in a batch: the booking's new user and slot. |
 | <a id="schema-movestagerequest"></a>`MoveStageRequest` | composite | POST /api/pipeline/deals/{id}/stage body — one audited transition. |
+| <a id="schema-mrrmovementbreakdown"></a>`MrrMovementBreakdown` | object |  |
+| <a id="schema-mrrvariancemonth"></a>`MrrVarianceMonth` | object |  |
+| <a id="schema-mrrvariancequery"></a>`MrrVarianceQuery` | object |  |
+| <a id="schema-mrrvariancereport"></a>`MrrVarianceReport` | object |  |
+| <a id="schema-mrrvariancesummary"></a>`MrrVarianceSummary` | object |  |
 | <a id="schema-mutationmeta"></a>`MutationMeta` | object | Read-your-write metadata every mutation response carries (IF2), merged as the additive `mutation` object alongside the entity fields. |
 | <a id="schema-mutationparams"></a>`MutationParams` | object | The autosave mutation parameters every gated create/update body carries (flattened into the request struct — purely additive fields). |
 | <a id="schema-mytaskview"></a>`MyTaskView` | object |  |
@@ -2895,6 +2941,13 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-procedurerequest"></a>`ProcedureRequest` | object |  |
 | <a id="schema-procedurestepinput"></a>`ProcedureStepInput` | object |  |
 | <a id="schema-proceduresteprecord"></a>`ProcedureStepRecord` | object |  |
+| <a id="schema-profitabilityfactrow"></a>`ProfitabilityFactRow` | object |  |
+| <a id="schema-profitabilityfactsquery"></a>`ProfitabilityFactsQuery` | object |  |
+| <a id="schema-profitabilityfactsreport"></a>`ProfitabilityFactsReport` | object |  |
+| <a id="schema-profitabilityquery"></a>`ProfitabilityQuery` | object |  |
+| <a id="schema-profitabilityreport"></a>`ProfitabilityReport` | object |  |
+| <a id="schema-profitabilityrow"></a>`ProfitabilityRow` | object |  |
+| <a id="schema-profitabilitysummary"></a>`ProfitabilitySummary` | object |  |
 | <a id="schema-project"></a>`Project` | object | A project engagement under a client (or internal when `client_id` is `None`). |
 | <a id="schema-projectbillingrelease"></a>`ProjectBillingRelease` | object | One released milestone: the durable record that a completed milestone or fixed-fee phase released its amount to the invoicing pipeline. `pending` rows bill on the first run that reaches the window; the run flips them `billed` with the consuming invoice, so a replay can never double-bill. |
 | <a id="schema-projectcalendarview"></a>`ProjectCalendarView` | object | A project's own working pattern. Absent means the organisation's calendar applies, which is the state of every project that has never needed one. |
@@ -3121,6 +3174,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-rostertemplatecreaterequest"></a>`RosterTemplateCreateRequest` | composite |  |
 | <a id="schema-rostertemplateforkrequest"></a>`RosterTemplateForkRequest` | composite |  |
 | <a id="schema-rostertemplatemutationresponse"></a>`RosterTemplateMutationResponse` | composite | Instant-first mutation response (IF2): the template at the top level plus the additive `mutation` metadata. |
+| <a id="schema-rotatebicredentialrequest"></a>`RotateBiCredentialRequest` | object |  |
 | <a id="schema-routingdayquery"></a>`RoutingDayQuery` | object |  |
 | <a id="schema-routingdayview"></a>`RoutingDayView` | object |  |
 | <a id="schema-routingprofile"></a>`RoutingProfile` | object | The routing-capability declaration a provider pack carries. Closed vocabularies only; a pack cannot declare a capability or mode the seam does not speak. |
@@ -3454,6 +3508,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-unscheduledproject"></a>`UnscheduledProject` | object |  |
 | <a id="schema-updatearticlerequest"></a>`UpdateArticleRequest` | composite |  |
 | <a id="schema-updateassetrequest"></a>`UpdateAssetRequest` | composite |  |
+| <a id="schema-updatebiconnectionrequest"></a>`UpdateBiConnectionRequest` | object |  |
 | <a id="schema-updatebindingrequest"></a>`UpdateBindingRequest` | object |  |
 | <a id="schema-updatecalendarrequest"></a>`UpdateCalendarRequest` | object |  |
 | <a id="schema-updatecatalogitemrequest"></a>`UpdateCatalogItemRequest` | composite | PATCH /api/catalog-items/{id} body. Absent fields keep their value; `Some(None)` clears an optional field. |
@@ -3517,6 +3572,13 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-userskillsmutationresponse"></a>`UserSkillsMutationResponse` | composite | The full-replace mutation envelope (IF2). |
 | <a id="schema-userskillsview"></a>`UserSkillsView` | object |  |
 | <a id="schema-usetemplaterequest"></a>`UseTemplateRequest` | object |  |
+| <a id="schema-utilizationentriesquery"></a>`UtilizationEntriesQuery` | object |  |
+| <a id="schema-utilizationentriesreport"></a>`UtilizationEntriesReport` | object |  |
+| <a id="schema-utilizationentryrow"></a>`UtilizationEntryRow` | object |  |
+| <a id="schema-utilizationquery"></a>`UtilizationQuery` | object | Query for `GET /api/analytics/utilization`. |
+| <a id="schema-utilizationreport"></a>`UtilizationReport` | object |  |
+| <a id="schema-utilizationrow"></a>`UtilizationRow` | object |  |
+| <a id="schema-utilizationsummary"></a>`UtilizationSummary` | object |  |
 | <a id="schema-validationissue"></a>`ValidationIssue` | object |  |
 | <a id="schema-validationreport"></a>`ValidationReport` | object |  |
 | <a id="schema-valueview"></a>`ValueView` | object | One effective value: registry default overlaid by any stored override. |
@@ -3607,4 +3669,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1814 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1851 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

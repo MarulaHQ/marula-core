@@ -192,6 +192,24 @@ pub const SCOPES: &[ApiScope] = &[
         description: "Request transport certificate lifecycle operations on the caller's own deployment: renew, rotate, apply, stage or commit a CA rollover, and backup or restore requests. Refused when the deployment does not own the issuer.",
         grants: &[Permission::ManageCertificateLifecycle],
     },
+    ApiScope {
+        name: "analytics:read",
+        description: "Read curated analytics datasets, metadata and paginated JSON/CSV/NDJSON exports. Financial datasets additionally require analytics:financial:read.",
+        grants: &[
+            matrix(Module::Reporting, Action::View),
+            matrix(Module::Clients, Action::View),
+        ],
+    },
+    ApiScope {
+        name: "analytics:financial:read",
+        description: "Read curated analytics datasets including financial marts: invoicing view and financial:read are included, and connection creation records that grant explicitly.",
+        grants: &[
+            matrix(Module::Reporting, Action::View),
+            matrix(Module::Clients, Action::View),
+            matrix(Module::Invoicing, Action::View),
+            Permission::ViewFinancials,
+        ],
+    },
 ];
 
 /// The scope with this wire name, if one exists.
@@ -272,12 +290,12 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/rag/query",
         methods: &["post"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/rag",
         methods: &["get"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/rag",
@@ -291,7 +309,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/kb/articles",
         methods: &["get"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/kb/articles",
@@ -313,12 +331,20 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/tickets/{id}/emails",
         methods: &["get"],
-        scopes: &["tickets_correspondence:read", "tickets:read"],
+        scopes: &[
+            "tickets_correspondence:read",
+            "tickets:read",
+            "tickets:write",
+        ],
     },
     MachineRule {
         prefix: "/api/v1/tickets",
         methods: &["get"],
-        scopes: &["tickets:read"],
+        scopes: &[
+            "tickets:read",
+            "tickets:write",
+            "tickets_correspondence:read",
+        ],
     },
     MachineRule {
         prefix: "/api/v1/tickets",
@@ -337,7 +363,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/documents",
         methods: &["get"],
-        scopes: &["documents:read"],
+        scopes: &["documents:read", "documents:write"],
     },
     MachineRule {
         prefix: "/api/v1/documents",
@@ -347,7 +373,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/assets",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/assets",
@@ -357,7 +383,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/clients",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/clients",
@@ -368,7 +394,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/config-items",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/config-items",
@@ -383,9 +409,12 @@ pub const RULES: &[MachineRule] = &[
         scopes: &["clients:write", "migration:write"],
     },
     MachineRule {
+        // The migration connector's write scope includes the pull half: a
+        // tool that pushes families also reads back its checkpoint and pulls
+        // the reference families. Read-only keys still cannot push.
         prefix: "/api/v1/migration",
         methods: &["get"],
-        scopes: &["migration:read"],
+        scopes: &["migration:read", "migration:write"],
     },
     MachineRule {
         prefix: "/api/v1/migration",
@@ -393,26 +422,46 @@ pub const RULES: &[MachineRule] = &[
         scopes: &["migration:write"],
     },
     MachineRule {
+        // The field-service write scope also reads its schedule back, the
+        // same way the migration connector's write scope pulls.
         prefix: "/api/v1/dispatch-connector",
         methods: &["get"],
-        scopes: &["dispatch:read"],
+        scopes: &["dispatch:read", "dispatch:write"],
     },
     MachineRule {
         prefix: "/api/v1/dispatch-connector",
         methods: &[],
         scopes: &["dispatch:write"],
     },
+    // Curated analytics dataset feed (#424): read-only JSON/CSV/NDJSON over
+    // the #423 marts. Financial datasets are gated in-handler by the key's
+    // resolved permissions; analytics:read alone never passes that gate.
+    MachineRule {
+        prefix: "/api/v1/analytics/datasets",
+        methods: &["get"],
+        scopes: &["analytics:read", "analytics:financial:read"],
+    },
     // `/api/v1/timers` is absent for the same reason it is absent from
     // `auth::middleware::API_KEY_PATHS`: a machine key cannot reach it, and a
     // scope published here would describe access the middleware refuses.
 ];
 
-/// Whether `path` is `prefix` itself or a child of it.
+/// Whether `path` is `prefix` itself or a child of it. A `{name}` segment in
+/// the published rule matches any one concrete request segment, so the same
+/// table serves documentation paths (`/api/v1/clients/{id}`) and the live
+/// middleware's request paths (`/api/v1/clients/<uuid>`).
 fn under(prefix: &str, path: &str) -> bool {
-    path == prefix
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
+    let mut path_segments = path.trim_start_matches('/').split('/');
+    for rule_segment in prefix.trim_start_matches('/').split('/') {
+        let Some(path_segment) = path_segments.next() else {
+            return false;
+        };
+        let is_placeholder = rule_segment.starts_with('{') && rule_segment.ends_with('}');
+        if !is_placeholder && rule_segment != path_segment {
+            return false;
+        }
+    }
+    true
 }
 
 /// The scopes that authorize a machine caller at this operation, if any.
@@ -421,14 +470,35 @@ fn under(prefix: &str, path: &str) -> bool {
 /// may authenticate and will then be refused. That distinction is the point
 /// of publishing this at all.
 pub fn scopes_for(path: &str, method: &str) -> Option<&'static [&'static str]> {
-    let method = method.to_ascii_lowercase();
+    // Axum serves HEAD through the GET handler, so HEAD takes the GET rules.
+    let normalized = method.to_ascii_lowercase();
+    let method: &str = if normalized == "head" {
+        "get"
+    } else {
+        normalized.as_str()
+    };
     RULES
         .iter()
         .find(|rule| {
-            under(rule.prefix, path)
-                && (rule.methods.is_empty() || rule.methods.contains(&method.as_str()))
+            under(rule.prefix, path) && (rule.methods.is_empty() || rule.methods.contains(&method))
         })
         .map(|rule| rule.scopes)
+}
+
+/// Whether a key holding `scopes` may reach a concrete request path.
+///
+/// Operations with a published rule require one of the rule's scopes; a path
+/// with no rule keeps the middleware's existing allowance behavior. This is
+/// the scope-to-route boundary: a key carrying only an analytics scope cannot
+/// borrow the Clients View permission that scope grants internally to reach
+/// `/api/clients`, while a key that also holds `clients:read` keeps that access.
+pub fn scopes_permit(scopes: &[String], path: &str, method: &str) -> bool {
+    let Some(required) = scopes_for(path, method) else {
+        return true;
+    };
+    required
+        .iter()
+        .any(|scope| scopes.iter().any(|held| held == scope))
 }
 
 #[cfg(test)]
@@ -495,7 +565,7 @@ mod tests {
     fn the_specific_rule_wins_over_the_family_rule() {
         assert_eq!(
             scopes_for("/api/v1/rag/query", "post"),
-            Some(["rag:read"].as_slice())
+            Some(["rag:read", "rag:write"].as_slice())
         );
         assert_eq!(
             scopes_for("/api/v1/rag/chunks", "post"),
@@ -512,5 +582,91 @@ mod tests {
         );
         // And an operation no scope grants answers `None`, not an empty list.
         assert_eq!(scopes_for("/api/v1/agent-proposals", "get"), None);
+    }
+
+    #[test]
+    fn write_scopes_keep_the_read_half_their_grants_promise() {
+        for (scope, method, path) in [
+            ("clients:write", "GET", "/api/v1/clients"),
+            ("clients:write", "GET", "/api/v1/clients/abc/contacts"),
+            ("clients:write", "GET", "/api/v1/assets"),
+            ("clients:write", "GET", "/api/v1/config-items"),
+            ("tickets:write", "GET", "/api/v1/tickets"),
+            ("tickets:write", "GET", "/api/v1/tickets/abc/emails"),
+            ("documents:write", "GET", "/api/v1/documents"),
+            ("documents:write", "GET", "/api/v1/documents/layouts"),
+            ("rag:write", "GET", "/api/v1/kb/articles"),
+            ("rag:write", "POST", "/api/v1/rag/query"),
+            ("rag:write", "GET", "/api/v1/rag/chunks"),
+            ("migration:write", "GET", "/api/v1/migration"),
+            (
+                "dispatch:write",
+                "GET",
+                "/api/v1/dispatch-connector/schedule",
+            ),
+        ] {
+            assert!(
+                scopes_permit(&[scope.to_string()], path, method),
+                "{scope} must keep {method} {path}"
+            );
+        }
+        for (scope, method, path) in [
+            ("analytics:read", "GET", "/api/v1/clients"),
+            ("analytics:read", "GET", "/api/v1/tickets"),
+            ("analytics:read", "GET", "/api/v1/kb/articles"),
+            ("clients:write", "GET", "/api/v1/tickets"),
+            ("rag:write", "GET", "/api/v1/clients"),
+        ] {
+            assert!(
+                !scopes_permit(&[scope.to_string()], path, method),
+                "{scope} must stay out of {method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn scopes_permit_matches_concrete_paths_and_preserves_other_scopes() {
+        let analytics = vec!["analytics:read".to_string()];
+        assert!(scopes_permit(
+            &analytics,
+            "/api/v1/analytics/datasets",
+            "GET"
+        ));
+        assert!(scopes_permit(
+            &analytics,
+            "/api/v1/analytics/datasets/profitability_daily/data",
+            "GET"
+        ));
+        assert!(!scopes_permit(&analytics, "/api/v1/clients", "GET"));
+        assert!(!scopes_permit(
+            &analytics,
+            "/api/v1/clients/abc/contacts",
+            "GET"
+        ));
+        let combined = vec!["analytics:read".to_string(), "clients:read".to_string()];
+        assert!(scopes_permit(&combined, "/api/v1/clients", "GET"));
+        let clients = vec!["clients:read".to_string()];
+        assert!(scopes_permit(
+            &clients,
+            "/api/v1/clients/abc/contacts",
+            "GET"
+        ));
+        assert!(scopes_permit(&clients, "/api/v1/clients", "HEAD"));
+        assert_eq!(
+            scopes_for("/api/v1/clients", "HEAD"),
+            Some(["clients:read", "clients:write"].as_slice())
+        );
+        assert!(!scopes_permit(&clients, "/api/v1/clients", "POST"));
+        assert!(!scopes_permit(&clients, "/api/v1/tickets", "GET"));
+        let correspondence = vec!["tickets_correspondence:read".to_string()];
+        assert!(scopes_permit(&correspondence, "/api/v1/tickets", "GET"));
+        assert!(scopes_permit(
+            &correspondence,
+            "/api/v1/tickets/abc/emails",
+            "GET"
+        ));
+        assert!(!scopes_permit(&correspondence, "/api/v1/tickets", "POST"));
+        // A path with no published rule keeps the existing allowance behavior.
+        assert!(scopes_permit(&analytics, "/api/v1/me", "GET"));
     }
 }

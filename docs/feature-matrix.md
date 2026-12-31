@@ -13,7 +13,7 @@ is planned. Every row is checked against the code, not against a plan.
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
 Last checked against `main` on 2026-12-30. The API column counts the documented
-surface: 835 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
+surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
 
@@ -220,6 +220,8 @@ surface: 835 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Scorecards | Organisation, client, personal scorecards | Web, API | Shipped | `crates/core-api/src/routes/scorecards.rs` |
 | Read models | Documented `ops.v1_*` views, including invoice FX/base snapshot columns, behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
 | Analytics marts | Versioned utilisation, recurring-revenue, profitability, cohort and money-fact views with shared metric definitions | API, CLI, BI | Shipped | `docs/reference/analytics-metrics.md`, `crates/core-db/migrations/0281_analytics_marts.sql` |
+| Business analytics reports | Utilisation trends, forecast-vs-actual MRR, profitability and churn cohorts with drill-downs, coverage warnings and financial/client gates | Web, API, BI | Shipped | `crates/core-api/src/routes/analytics_reports.rs`, `docs/site/how-to/analytics-reports.md` |
+| BI export connectors | Scoped read-only dataset API (JSON, CSV, NDJSON with cursor, filters and checksums) and the admin connection lifecycle for Metabase, Superset, Power BI and generic targets | API, BI | Shipped | `crates/core-api/src/routes/analytics_datasets.rs`, `crates/core-api/src/routes/bi_connections.rs`, `crates/core-db/migrations/0288_bi_connections.sql` |
 | Dataset manifest | Machine-readable mart columns, measures, grain, coverage, metrics and gates | API | Shipped | `GET /api/report-catalog/datasets`, `crates/core-reports/src/manifest.rs` |
 | Export | CSV from tables and organisation exports with signed links | Web, API | Shipped | `crates/core-api/src/routes/export.rs` |
 
@@ -286,7 +288,7 @@ surface: 835 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Plugin credentials | Secrets handed to a plugin without exposing them | API | Shipped | `crates/core-api/src/routes/plugin_credentials.rs` |
 | Install health | Pins, lifecycle state, last-good digest and quarantine | Web, API | Shipped | `crates/plugin-host/src/lifecycle.rs` |
 | Themes | Three presets, per-person override and theme packs | Web, API | Shipped | `packages/ui/src/theme.ts` |
-| API contract | 835 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
+| API contract | 865 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
 | SDK | A typed client generated from the OpenAPI pin | CLI | Shipped | `packages/sdk` |
 | API reference | An interactive reference served by the API | API | Shipped | `crates/core-api/src/routes/openapi.rs` |
 | Entitlement artifact | A signed file is verified and its revision reported | API | Shipped | `crates/core-api/src/routes/entitlements.rs` |

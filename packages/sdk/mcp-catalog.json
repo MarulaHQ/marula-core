@@ -179,6 +179,67 @@
       ]
     },
     {
+      "namespace": "analytics",
+      "capability": "analytics:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "analytics_churn_cohorts",
+          "path": "/api/analytics/churn-cohorts",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/churn-cohorts — retention/churn cohort matrix and\nper-period lifecycle/revenue summary."
+        },
+        {
+          "name": "analytics_datasets_list",
+          "path": "/api/analytics/datasets",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/datasets — the dataset manifest filtered to the\ncaller's gates."
+        },
+        {
+          "name": "analytics_dataset_schema",
+          "path": "/api/analytics/datasets/{view}",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/datasets/{view} — one dataset schema and metadata."
+        },
+        {
+          "name": "analytics_dataset_data",
+          "path": "/api/analytics/datasets/{view}/data",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/datasets/{view}/data — paged rows/export for one\nregistered dataset."
+        },
+        {
+          "name": "analytics_mrr_variance",
+          "path": "/api/analytics/mrr-variance",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/mrr-variance — expected (effective-dated contract\nversions) vs actual invoiced recurring revenue and collected payments."
+        },
+        {
+          "name": "analytics_profitability",
+          "path": "/api/analytics/profitability",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/profitability — revenue, cost, margin and minutes by\nclient, contract or service type."
+        },
+        {
+          "name": "analytics_profitability_facts",
+          "path": "/api/analytics/profitability/facts",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/profitability/facts — drill-down to the underlying\nrevenue and cost facts for a profitability group."
+        },
+        {
+          "name": "analytics_utilization",
+          "path": "/api/analytics/utilization",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/utilization — utilization trends over the capacity and\nactivity marts. Non-managers are forced onto their own rows."
+        },
+        {
+          "name": "analytics_utilization_entries",
+          "path": "/api/analytics/utilization/entries",
+          "capability": "analytics:read",
+          "summary": "GET /api/analytics/utilization/entries — drill-down list of time entries\nbehind the utilization trend, same scope filters."
+        }
+      ]
+    },
+    {
       "namespace": "appointment-requests",
       "capability": "appointment-requests:read",
       "sensitive": false,
@@ -271,6 +332,19 @@
           "path": "/api/availability",
           "capability": "availability:read",
           "summary": "GET /api/availability — list one user's weekly templates."
+        }
+      ]
+    },
+    {
+      "namespace": "bi-connections",
+      "capability": "bi-connections:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "bi_connections_list",
+          "path": "/api/bi-connections",
+          "capability": "bi-connections:read",
+          "summary": "GET /api/bi-connections — list configured BI targets without secrets."
         }
       ]
     },

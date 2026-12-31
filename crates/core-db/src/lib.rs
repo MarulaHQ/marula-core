@@ -20,6 +20,7 @@ pub mod attachments;
 pub mod audit;
 pub mod automations;
 pub mod backup_verification;
+pub mod bi_connections;
 pub mod boards;
 pub mod byok;
 pub mod calendar_sync;
