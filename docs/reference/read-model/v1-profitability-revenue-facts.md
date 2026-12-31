@@ -30,7 +30,7 @@ Time anchor: `occurred_on` (UTC date: invoice `issued_at` or credit-note `create
 | 13 | `currency` | text | Original document currency. |
 | 14 | `original_amount_minor` | bigint | Signed original-currency amount. |
 | 15 | `base_currency` | text | Org base currency. |
-| 16 | `base_amount_minor` | bigint | Signed base amount; NULL when unconverted. |
+| 16 | `base_amount_minor` | bigint | Signed base amount, NULL when unconverted. |
 | 17 | `fx_rate_used` | numeric | Locked snapshot rate, NULL for base/unconverted. |
 | 18 | `fx_rate_date` | date | Snapshot rate date. |
 | 19 | `fx_source` | text | Snapshot rate source. |
@@ -39,13 +39,13 @@ Time anchor: `occurred_on` (UTC date: invoice `issued_at` or credit-note `create
 
 ## Semantics
 
-- Draft and void invoices are excluded; draft/void credit notes are excluded.
-- Base currency uses the document total. Foreign invoices use the locked snapshot; foreign credits convert only through a matching-currency issuing invoice snapshot, else `unconverted` with base_amount_minor NULL.
+- Draft and void invoices are excluded, and so are draft and void credit notes.
+- Base currency uses the document total. Foreign invoices and foreign credit notes each use their own locked snapshot. A foreign credit note with no snapshot is `unconverted` with base_amount_minor NULL and never borrows the issuing invoice's rate.
 - Never sum original amounts across currencies. Filter `fx_status <> 'unconverted'` (or surface unconverted counts) for a base total.
 
 ## Access and coverage
 
-In-app report access requires `reporting:view`, `invoicing:view` and `financial:read`; these RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
+In-app report access requires `reporting:view`, `invoicing:view` and `financial:read`. These RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
 
 ## Example
 

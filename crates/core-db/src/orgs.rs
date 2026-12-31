@@ -144,6 +144,8 @@ where
               (SELECT count(*) FROM invoices          WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM invoice_lines     WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM invoice_payments  WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
+              (SELECT count(*) FROM credit_notes      WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
+              (SELECT count(*) FROM credit_note_lines WHERE org_id = $1 AND fx_rate_used IS NOT NULL) +
               (SELECT count(*) FROM device_assets     WHERE org_id = $1 AND purchase_fx_rate_used IS NOT NULL)
             )"#,
         org_id
@@ -191,6 +193,17 @@ pub async fn lock_base_currency_scope(conn: &mut PgConnection, org_id: Uuid) -> 
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
+    Ok(())
+}
+
+/// Shared companion to [`lock_base_currency_scope`] for snapshot writers.
+/// Concurrent FX snapshot writes in one org stay concurrent, while a
+/// `change_base_currency` exclusive lock waits for them and they wait for it.
+pub async fn lock_base_currency_shared(conn: &mut PgConnection, org_id: Uuid) -> DbResult<()> {
+    sqlx::query!(r#"SELECT id FROM orgs WHERE id = $1 FOR SHARE"#, org_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)?;
     Ok(())
 }
 

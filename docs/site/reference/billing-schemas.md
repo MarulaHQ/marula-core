@@ -144,6 +144,26 @@ does not depend on description text.
 a ticket. `ops.v1_time_entries` was restated with a LEFT join, and
 `phase_id` appended, so report rows survive.
 
+## Credit-note FX snapshots (migration 0282)
+
+`credit_notes` carries an optional immutable snapshot group: `fx_rate_used`,
+`fx_rate_date`, `fx_source` and `base_total_minor`. The four columns are
+all-NULL for base-currency credits and all-set for foreign credits; an UPDATE
+that changes any of them is refused by a trigger. `credit_note_lines` carries
+`fx_rate_used`, `fx_rate_date`, `fx_source` and `base_amount_minor`; it does
+not carry the header's `base_total_minor`, because `base_amount_minor` is the
+line's base amount. The line snapshot group is inserted atomically and
+append-only. Correcting a foreign invoice inherits that invoice's snapshot; a
+free-standing foreign credit stores its explicit source rate; line base
+amounts and the header base total are computed server-side with half-even
+rounding.
+
+The `ops.v1_invoices` and `ops.v1_invoice_lines` views append `base_currency`
+and the snapshot columns. `ops.v1_client_margin` appends
+`unconverted_invoice_minor`, `unconverted_currency`, `unconverted_invoice_count`
+and `unconverted_credit_count`; foreign rows without a snapshot contribute zero
+revenue and appear in an unconverted bucket.
+
 ## What is not here
 
 Sales tax. No tax engine computes anything on an invoice, and totals are

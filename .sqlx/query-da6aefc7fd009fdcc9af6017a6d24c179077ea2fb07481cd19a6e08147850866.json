@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,\n                                         fx_rate_used, fx_rate_date, fx_source, base_total_minor)\n               VALUES ($1, $2, $3, $4, 'EUR', 10000, 1.100000000000, $5, 'manual', 11000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da6aefc7fd009fdcc9af6017a6d24c179077ea2fb07481cd19a6e08147850866"
+}

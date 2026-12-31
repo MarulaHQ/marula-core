@@ -1644,6 +1644,7 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(&rp("/invoices"), get(invoices::list_invoices))
         .route(&rp("/invoices/{id}"), get(invoices::get_invoice))
         .route(&rp("/invoices/{id}/document"), get(invoices::get_document))
+        .route(&rp("/invoices/{id}/issue"), post(invoices::issue_invoice))
         .route(&rp("/invoices/{id}/void"), post(invoices::void_invoice))
         .route(
             &rp("/invoices/{id}/payments"),

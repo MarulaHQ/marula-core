@@ -22,6 +22,7 @@ import type {
   SourceSpan,
   Understanding,
 } from "../../lib/money-authoring";
+import { currencyExponent } from "../../lib/format";
 import { DecimalField } from "./decimal-field";
 import { formatMoneyMinor, lineAmountMinor, sectionsOf } from "./draft-math";
 import {
@@ -77,6 +78,7 @@ export function QuoteItemsTable({
   testIdPrefix: string;
 }): React.JSX.Element {
   const sections = sectionsOf(lines);
+  const exponent = currencyExponent(currency);
   return (
     <table className="m-dsc-items" data-testid={`${testIdPrefix}-items`}>
       <thead>
@@ -171,9 +173,9 @@ export function QuoteItemsTable({
                         <DecimalField
                           label={`Unit price for line ${index + 1}`}
                           value={line.unit_price_minor}
-                          scale={100}
+                          scale={10 ** exponent}
                           width={96}
-                          decimals={2}
+                          decimals={exponent}
                           onCommit={(unit_price_minor) =>
                             onChange(index, { unit_price_minor, price_assumed: false })
                           }

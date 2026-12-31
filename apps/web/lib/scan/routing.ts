@@ -11,6 +11,7 @@
 // a scan fills or queues, the human commits.
 
 import type { ScanResolution } from "../labels/model";
+import { minorToMajorString } from "../format";
 
 export type ScanKind =
   | "stock_item"
@@ -113,8 +114,9 @@ export function ticketPartDraft(
   const serial = resolution.kind === "serialized_unit" ? resolution.secondary : null;
   const description = serial != null && serial !== "" ? `${base} (${serial})` : base;
   const minor = item?.last_unit_cost_minor;
+  const currency = item?.currency ?? "USD";
   const unitCost =
-    minor != null && Number.isFinite(minor) ? (minor / 100).toFixed(2) : "";
+    minor != null && Number.isFinite(minor) ? minorToMajorString(minor, currency) : "";
   const notes: string[] = [];
   if (serial != null && serial !== "") notes.push(`serial ${serial}`);
   if (resolution.serial_status != null && resolution.serial_status !== "in_stock") {
@@ -126,7 +128,7 @@ export function ticketPartDraft(
     description,
     quantity: 1,
     unitCost,
-    currency: item?.currency ?? "USD",
+    currency,
     note: `Scan filled this line${notes.length > 0 ? ` (${notes.join(", ")})` : ""} — review, then add it.`,
   };
 }

@@ -24,6 +24,7 @@ pub mod events;
 pub mod fx;
 pub mod ids;
 pub mod import_core;
+pub mod iso4217;
 pub mod labels;
 pub mod mass;
 pub mod mentions;

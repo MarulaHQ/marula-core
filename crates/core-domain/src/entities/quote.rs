@@ -240,7 +240,7 @@ impl Quote {
         if self.number.trim().is_empty() {
             return Err(DomainError::Validation("quote number is required".into()));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::parse_historical(&self.currency)?;
         if self.valid_until < self.issued_on {
             return Err(DomainError::Validation(
                 "valid_until must not precede issued_on".into(),

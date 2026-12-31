@@ -56,7 +56,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { rejectionText } from "../../lib/error-copy";
 import { api, useRequireAuth } from "../../lib/api";
-import { money } from "../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../lib/format";
 import { ErrorNote } from "../../components/knowledge/ledger";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { useDataSurfacePrefs } from "../../lib/data-surface-prefs";
@@ -325,7 +330,10 @@ export default function ContractsPage(): ReactNode {
   const createDisabled =
     creating || number.trim() === "" || name.trim() === "" || clientId === "";
 
-  const pricingTotal = contractTotal(pricing, amount.trim() === "" ? null : Math.round(Number(amount) * 100));
+  const pricingTotal = contractTotal(
+    pricing,
+    amount.trim() === "" ? null : parseMajorToMinor(amount, currency),
+  );
 
   /** Forget the proposal: its draft, its rows and the base it was read from. */
   function resetChange(): void {
@@ -489,7 +497,7 @@ export default function ContractsPage(): ReactNode {
     setAmount(
       draft.value_minor === null || draft.value_minor === undefined
         ? ""
-        : (draft.value_minor / 100).toFixed(2),
+        : minorToMajorString(draft.value_minor, currency),
     );
     setChecks(draft.checks ?? []);
     setUnderstanding(draft.understanding ?? null);
@@ -913,8 +921,8 @@ export default function ContractsPage(): ReactNode {
                   id="ct-amount"
                   type="number"
                   min={0}
-                  step="0.01"
-                  value={pricing.length > 0 ? (pricingTotal / 100).toFixed(2) : amount}
+                  step={currencyStep(currency)}
+                  value={pricing.length > 0 ? minorToMajorString(pricingTotal, currency) : amount}
                   onChange={(e) => {
                     setPricing([]);
                     setAmount(e.target.value);

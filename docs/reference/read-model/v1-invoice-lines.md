@@ -26,6 +26,18 @@ for grouped reporting without a second join.
 | 13 | `amount_minor` | bigint | no | line amount, minor units |
 | 14 | `currency` | text | no | inherited from the invoice |
 | 15 | `position` | integer | no | display order within the invoice |
+| 16 | `base_currency` | text | no | org base currency joined from `orgs` |
+| 17 | `fx_rate_used` | numeric(24,12) | yes | locked rate, line→base major units |
+| 18 | `fx_rate_date` | date | yes | rate date the books recognize |
+| 19 | `fx_source` | text | yes | rate source at lock time |
+| 20 | `base_amount_minor` | bigint | yes | locked base-currency line amount |
+
+## Contract notes
+
+- Columns 16–20 were appended by migration 0283. Base-currency lines leave
+  the snapshot columns NULL; foreign lines carry the invoice's locked
+  snapshot, and the header base total is the sum of the line base amounts
+  when lines exist.
 
 ## Example
 

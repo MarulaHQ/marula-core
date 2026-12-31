@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contract_sla_credits (id, org_id, contract_id, reason, amount_minor,\n                                             currency, applies_on, status)\n           SELECT $1, c.org_id, c.id, 'legacy USD credit', 15000, 'USD', $2, 'pending'\n           FROM contracts c WHERE c.id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a26d2cb29013dfb0e9c0a68bbfd1f0f672f0c22e7b533d6dff058bc851afa688"
+}

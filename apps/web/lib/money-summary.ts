@@ -5,6 +5,7 @@
 // currency; a mixed-currency selection renders "mixed currencies" instead of
 // a fake total (docs/qa-money DESIGN-RESEARCH.md — never invent FX client-side).
 import type { components } from "@marula-core/sdk";
+import { currencyExponent } from "./format";
 
 type Invoice = components["schemas"]["Invoice"];
 type InvoiceStatus = components["schemas"]["InvoiceStatus"];
@@ -76,8 +77,20 @@ export function termSignal(
   return null;
 }
 
-const moneyFmt = (minor: number, currency: string): string =>
-  new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minor / 100);
+const moneyFmt = (minor: number, currency: string): string => {
+  const exponent = currencyExponent(currency);
+  const value = minor / 10 ** exponent;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: exponent,
+      maximumFractionDigits: exponent,
+    }).format(value);
+  } catch {
+    return `${value.toFixed(exponent)} ${currency}`.trim();
+  }
+};
 
 export function moneyDisplay(minor: number, currency: string): string {
   return moneyFmt(minor, currency);

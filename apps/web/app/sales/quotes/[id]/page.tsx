@@ -40,7 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { api, useRequireAuth } from "../../../../lib/api";
 import { runEnvelopeMutation } from "../../../../lib/envelope-write";
-import { money } from "../../../../lib/format";
+import { currencyExponent, money } from "../../../../lib/format";
 import { formatQtyMilli } from "../../../../lib/stock-format";
 import { daysUntil } from "../../../../lib/money-summary";
 import { quotePill } from "../../../../lib/money-ui";
@@ -533,8 +533,8 @@ export default function QuoteDetailPage(): ReactNode {
                           id={`quote-edit-price-${index}`}
                           label="Unit price (major)"
                           value={line.unit_amount_minor ?? 0}
-                          scale={100}
-                          decimals={2}
+                          scale={10 ** currencyExponent(quote.currency)}
+                          decimals={currencyExponent(quote.currency)}
                           onCommit={(unit_amount_minor) =>
                             setLines((cur) =>
                               (cur ?? []).map((l, i) =>

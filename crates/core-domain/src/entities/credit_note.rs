@@ -76,6 +76,19 @@ pub struct CreditNote {
     /// Sum refunded back out, minor units.
     pub refunded_minor: i64,
     pub reason: Option<String>,
+    /// Locked FX rate for a foreign-currency credit (base major units per
+    /// one credit major unit). NULL for base-currency credits and legacy rows.
+    #[serde(default)]
+    pub fx_rate_used: Option<String>,
+    /// Rate date the books recognize; set iff `fx_rate_used` is set.
+    #[serde(default)]
+    pub fx_rate_date: Option<chrono::NaiveDate>,
+    /// Where the rate came from; set iff `fx_rate_used` is set.
+    #[serde(default)]
+    pub fx_source: Option<String>,
+    /// Base-currency total locked with the FX snapshot.
+    #[serde(default)]
+    pub base_total_minor: Option<i64>,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub created_by: Option<uuid::Uuid>,
     pub created_at: chrono::DateTime<Utc>,
@@ -94,7 +107,43 @@ impl CreditNote {
                 "credit note number is required".into(),
             ));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::new_document(&self.currency)?;
+        let snapshot_fields = [
+            self.fx_rate_used.is_some(),
+            self.fx_rate_date.is_some(),
+            self.fx_source.is_some(),
+            self.base_total_minor.is_some(),
+        ];
+        let all_some = snapshot_fields.iter().all(|present| *present);
+        let all_none = snapshot_fields.iter().all(|present| !*present);
+        if !all_some && !all_none {
+            return Err(DomainError::Validation(
+                "credit note FX snapshot must be complete or absent".into(),
+            ));
+        }
+        if let Some(rate) = self.fx_rate_used.as_deref() {
+            let from = crate::money::CurrencyCode::new_document(&self.currency)?;
+            // FxRate::new needs a distinct target; the domain validate checks
+            // the decimal shape, the API checks the pair against the org base.
+            let probe = if from.as_str() == "USD" { "EUR" } else { "USD" };
+            let to = crate::money::CurrencyCode::new_document(probe)?;
+            crate::fx::FxRate::new(from, to, rate)?;
+            if self.fx_rate_date.is_none()
+                || self
+                    .fx_source
+                    .as_deref()
+                    .is_none_or(|source| source.trim().is_empty())
+            {
+                return Err(DomainError::Validation(
+                    "credit note FX snapshot needs a rate date and source".into(),
+                ));
+            }
+            if self.base_total_minor.is_some_and(|base| base < 0) {
+                return Err(DomainError::Validation(
+                    "credit note base total must be non-negative".into(),
+                ));
+            }
+        }
         if self.total_minor <= 0 {
             return Err(DomainError::Validation(
                 "credit note total must be positive".into(),
@@ -144,6 +193,13 @@ pub struct CreditNoteLine {
     pub quantity_minutes: i64,
     pub amount_minor: i64,
     pub base_amount_minor: Option<i64>,
+    /// Line FX snapshot (all four fields present together or all absent).
+    #[serde(default)]
+    pub fx_rate_used: Option<String>,
+    #[serde(default)]
+    pub fx_rate_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub fx_source: Option<String>,
     /// Whether this correction gives a physical unit back.
     pub physical: bool,
     /// What happened to the unit. Required when `physical`, absent otherwise.
@@ -216,6 +272,10 @@ mod tests {
             applied_minor: 0,
             refunded_minor: 0,
             reason: None,
+            fx_rate_used: None,
+            fx_rate_date: None,
+            fx_source: None,
+            base_total_minor: None,
             created_by: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

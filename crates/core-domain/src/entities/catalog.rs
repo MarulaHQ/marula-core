@@ -59,7 +59,7 @@ impl CatalogItem {
                 "catalog item unit is required".into(),
             ));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::parse_historical(&self.currency)?;
         if self.unit_price_minor < 0 {
             return Err(DomainError::Validation(
                 "unit price must not be negative".into(),

@@ -19,7 +19,10 @@
 //! the invoice run uses (`core_db::invoices::insert_invoice` +
 //! `insert_lines`, kind `fixed_fee`, `run_id = NULL`). One conversion per
 //! quote; the validity window is enforced at convert time. The draft
-//! invoice then rides the ordinary issue/void/pay/dunning surface.
+//! invoice then rides the ordinary issue/void/pay/dunning surface: staff
+//! issue it through `POST /api/invoices/{id}/issue`, which locks the FX
+//! snapshot and sets the final issue/due dates (a converted draft carries
+//! no snapshot and no entity sequence until that leg).
 //!
 //! **Optional lines are never billed.** A line marked `optional` is priced
 //! and shown beside the total (`quotes.optional_minor`), and every roll-up —
@@ -422,6 +425,9 @@ pub async fn create(
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
 
+        // New quotes enforce the document-currency rule; existing drafts may
+        // keep a legacy stored code on PATCH.
+        core_domain::money::CurrencyCode::new_document(&req.currency).map_err(ApiError::from)?;
         let id = Uuid::now_v7();
         let lines = resolve_lines(&mut ctx.tx, ctx.org_id, id, &req.currency, &req.lines).await?;
         let roll = rollup(&lines, req.tax_rate_bps).map_err(ApiError::from)?;
@@ -1228,10 +1234,10 @@ pub async fn convert(
             due_on,
             total_minor: quote.total_minor,
             total_paid_minor: 0,
-            // Draft document: no snapshot yet. The issue leg locks it
-            // (ADR 0002); there is no issue endpoint yet (manual-invoice
-            // API follow-up), so cross-currency quotes convert with the
-            // snapshot pending until that leg exists.
+            // Draft document: no snapshot yet. The issue leg
+            // (`POST /api/invoices/{id}/issue`) locks it once (ADR 0002)
+            // and resets issued_at/due_on from the issue request; the dates
+            // seeded here are only placeholders so the draft validates.
             fx_rate_used: None,
             fx_rate_date: None,
             fx_source: None,

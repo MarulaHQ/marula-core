@@ -128,7 +128,8 @@ pub(crate) fn verify_stripe_signature(
 #[utoipa::path(operation_id = "stripe_webhook_receive", post, path = "/api/webhooks/stripe", tag = "billing",
     request_body(content = Vec<u8>, content_type = "application/json"),
     responses((status = 200, body = Value), (status = 400), (status = 403),
-              (status = 409, description = "the invoice refused the settlement: it left its payable state, its total moved since the event was priced, or the amount exceeds the balance")))]
+              (status = 409, description = "the invoice refused the settlement: it left its payable state, its total moved since the event was priced, or the amount exceeds the balance"),
+              (status = 422, description = "the event currency does not match the invoice currency, or no FX rate is recorded for a foreign-currency settlement")))]
 pub async fn receive(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -178,7 +179,7 @@ pub async fn receive(
     let mut recorded = false;
     match event_type {
         "payment_intent.succeeded" => {
-            let (Some(org), Some(invoice), Some(amount)) = (org_id, invoice_id, amount_minor)
+            let (Some(org), Some(invoice), Some(amount_wire)) = (org_id, invoice_id, amount_minor)
             else {
                 // Not a Marula-tagged event (foreign webhook traffic) —
                 // accepted (200) but not acted on: webhooks MUST answer
@@ -188,6 +189,10 @@ pub async fn receive(
                     serde_json::json!({ "received": true, "acted": false }),
                 ));
             };
+            // Stripe sends ISK/UGX in hundredths even though ISO 4217 makes
+            // them zero-decimal; convert back before applying the balance.
+            let amount = core_billing::payments::stripe_minor_from_wire(amount_wire, &currency)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
             recorded = record_payment(&state, org, invoice, amount, &currency, &intent_id).await?;
             return Ok(Json(
                 serde_json::json!({ "received": true, "acted": recorded }),
@@ -239,6 +244,17 @@ async fn record_payment(
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     core_db::set_org(&mut tx, org_id).await?;
     let invoice = core_db::invoices::get_invoice(&mut *tx, org_id, invoice_id).await?;
+    let event_currency = core_domain::money::CurrencyCode::new_document(currency)
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
+    let invoice_currency = core_domain::money::CurrencyCode::new_document(&invoice.currency)
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
+    if event_currency != invoice_currency {
+        return Err(ApiError::Validation(format!(
+            "payment currency {} does not match invoice currency {}",
+            event_currency.as_str(),
+            invoice_currency.as_str()
+        )));
+    }
     // The total this event is priced on, read from the invoice in THIS
     // transaction — the one that validates the event (its provider_ref
     // idempotence and the invoice's payable state). Carrying it into the
@@ -266,9 +282,7 @@ async fn record_payment(
         &invoice.currency,
         chrono::Utc::now().date_naive(),
     )
-    .await
-    .ok()
-    .flatten();
+    .await?;
     let payment = core_domain::entities::InvoicePayment {
         id: Uuid::now_v7(),
         org_id,

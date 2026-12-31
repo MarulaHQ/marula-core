@@ -1,0 +1,20 @@
+{
+  "event_type": "invoice.issued",
+  "entity": "invoice",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.1.0",
+  "payload": {
+    "invoice_id": "00000000-0000-0000-0000-000000000020",
+    "number": "INV-000042",
+    "client_id": "00000000-0000-0000-0000-000000000003",
+    "currency": "USD",
+    "total_minor": 150000,
+    "base_total_minor": null,
+    "fx_rate_used": null,
+    "fx_rate_date": null,
+    "fx_source": null,
+    "issued_at": "2024-01-28",
+    "due_on": "2024-01-28"
+  }
+}

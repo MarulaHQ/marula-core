@@ -524,6 +524,9 @@ pub mod types {
     /// and dunning-state transitions (states as data, forward-only).
     pub const INVOICE_RUN_COMPLETED: &str = "invoice_run.completed";
     pub const INVOICE_CREATED: &str = "invoice.created";
+    /// A draft invoice was issued and its FX snapshot locked (or left NULL
+    /// for a base-currency document).
+    pub const INVOICE_ISSUED: &str = "invoice.issued";
     pub const INVOICE_VOIDED: &str = "invoice.voided";
     pub const INVOICE_PAYMENT_RECORDED: &str = "invoice.payment_recorded";
     pub const INVOICE_DUNNING_CHANGED: &str = "invoice.dunning_changed";
@@ -2409,6 +2412,28 @@ pub struct InvoiceRunCompleted {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InvoiceCreated {
     pub invoice: crate::entities::Invoice,
+}
+
+/// invoice.issued — a draft invoice was issued. Carries the locked FX
+/// snapshot when the invoice currency differs from the org base currency;
+/// all four fields stay `None` for a base-currency document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct InvoiceIssued {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub invoice_id: uuid::Uuid,
+    pub number: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub client_id: uuid::Uuid,
+    pub currency: String,
+    pub total_minor: i64,
+    pub base_total_minor: Option<i64>,
+    pub fx_rate_used: Option<String>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub fx_rate_date: Option<NaiveDate>,
+    pub fx_source: Option<String>,
+    pub issued_at: NaiveDate,
+    pub due_on: NaiveDate,
 }
 
 /// invoice.voided — the invoice was withdrawn. Consumption markers

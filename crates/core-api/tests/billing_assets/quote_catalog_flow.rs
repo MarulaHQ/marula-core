@@ -12,6 +12,12 @@
 //!
 //! Non-purpose: UI (Wave 12 lane 11), FX (lane 10), tax engines (flat
 //! bps rate only).
+//!
+//! Issue #425 adds the draft issue leg: a converted draft locks its FX
+//! snapshot once on issue (same rate/date/source on header and lines, base
+//! total = sum of line bases), a base-currency draft stays all-NULL, a
+//! missing rate fails closed leaving the draft untouched, replay is
+//! byte-identical, and a draft can be voided before issue.
 
 use crate::common::{body_json, register_org as common_register_org, send, state_with};
 use axum::Router;
@@ -606,5 +612,295 @@ async fn pipeline_stages_deals_and_audited_transitions() {
         denied.status(),
         403,
         "read-only members cannot mutate deals"
+    );
+}
+
+/// Creates, sends, accepts, and converts a one-line quote into its draft
+/// invoice. Returns the draft invoice id.
+async fn converted_draft_invoice(
+    app: &Router,
+    bearer: &str,
+    client_id: &str,
+    currency: &str,
+    amount_minor: i64,
+) -> String {
+    let today = chrono::Utc::now().date_naive();
+    let valid_until = (today + chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+    let quote: Value = body_json(
+        send(
+            app,
+            axum::http::Method::POST,
+            "/api/quotes",
+            Some(bearer),
+            Some(json!({
+                "client_id": client_id,
+                "currency": currency,
+                "valid_until": valid_until,
+                "tax_rate_bps": 0,
+                "lines": [{
+                    "description": "Consulting",
+                    "quantity_milli": 1000,
+                    "unit_amount_minor": amount_minor,
+                    "taxable": false,
+                }],
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let quote_id = quote["id"].as_str().unwrap().to_string();
+    let mut version = quote["mutation"]["version"].as_i64().unwrap();
+    let sent: Value = body_json(
+        send(
+            app,
+            axum::http::Method::POST,
+            &format!("/api/quotes/{quote_id}/send"),
+            Some(bearer),
+            Some(json!({"version": version, "idempotency_key": Uuid::now_v7().to_string()})),
+        )
+        .await,
+    )
+    .await;
+    version = sent["mutation"]["version"].as_i64().unwrap();
+    let accepted: Value = body_json(
+        send(
+            app,
+            axum::http::Method::POST,
+            &format!("/api/quotes/{quote_id}/accept"),
+            Some(bearer),
+            Some(json!({"version": version, "idempotency_key": Uuid::now_v7().to_string()})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(accepted["status"], "accepted");
+    let converted: Value = body_json(
+        send(
+            app,
+            axum::http::Method::POST,
+            &format!("/api/quotes/{quote_id}/convert-to-invoice"),
+            Some(bearer),
+            Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(converted["invoice"]["status"], "draft");
+    assert!(converted["invoice"]["fx_rate_used"].is_null());
+    converted["invoice"]["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn draft_invoice_issue_locks_fx_snapshot_and_voids_draft() {
+    let (state, app) = test_state().await;
+    let tokens = register_org(&app, format!("qiss-{}", Uuid::now_v7().simple())).await;
+    let bearer = tokens["access_token"].as_str().unwrap().to_string();
+    let client_id = create_client(&app, &bearer, "Issue Co").await;
+    let today = chrono::Utc::now().date_naive();
+    let today_s = today.format("%Y-%m-%d").to_string();
+    let yesterday_s = (today - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let due_s = (today + chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // Seed 1 USD = 2 EUR, so an EUR invoice (base USD) converts at 0.5.
+    let rate = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/fx/rates",
+        Some(&bearer),
+        Some(json!({
+            "base_currency": "USD",
+            "quote_currency": "EUR",
+            "as_of_date": yesterday_s,
+            "rate": "2",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(rate.status(), 200, "manual rate entry must succeed");
+
+    let inv_id = converted_draft_invoice(&app, &bearer, &client_id, "EUR", 10_000).await;
+    let wrong_version = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/invoices/{inv_id}/issue"),
+        Some(&bearer),
+        Some(json!({
+            "version": 99,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        wrong_version.status(),
+        409,
+        "issue is version-gated when If-Match version is supplied"
+    );
+    let issue_body = json!({
+        "issued_at": today_s,
+        "due_on": due_s,
+        "idempotency_key": Uuid::now_v7().to_string(),
+    });
+    let first: Value = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/invoices/{inv_id}/issue"),
+            Some(&bearer),
+            Some(issue_body.clone()),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(first["status"], "issued");
+    assert_eq!(first["issued_at"], today_s);
+    assert_eq!(first["due_on"], due_s);
+    assert_eq!(first["fx_rate_used"], "0.500000000000");
+    assert_eq!(first["fx_rate_date"], yesterday_s);
+    assert_eq!(first["fx_source"], "manual");
+    assert_eq!(first["base_total_minor"], 5_000);
+    let lines = first["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["fx_rate_used"], "0.500000000000");
+    assert_eq!(lines[0]["fx_rate_date"], yesterday_s);
+    assert_eq!(lines[0]["fx_source"], "manual");
+    assert_eq!(lines[0]["base_amount_minor"], 5_000);
+
+    // Same key + same body replays the stored response byte-identically.
+    let replay: Value = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/invoices/{inv_id}/issue"),
+            Some(&bearer),
+            Some(issue_body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(replay, first, "idempotent issue replay is byte-identical");
+
+    // The issue writes one audit row and one outbox event; the replay added none.
+    let org_id: Uuid = sqlx::query_scalar!(
+        r#"SELECT org_id FROM invoices WHERE id = $1"#,
+        Uuid::parse_str(&inv_id).unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("invoice org");
+    let audit_count: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM audit_events
+           WHERE org_id = $1 AND action = 'invoice.issued' AND entity_id = $2"#,
+        org_id,
+        &inv_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("issue audit count");
+    assert_eq!(audit_count, 1, "issue audits once, replay adds none");
+    let event_payloads: Vec<Value> = sqlx::query_scalar!(
+        r#"SELECT payload AS "payload!" FROM outbox_events
+           WHERE org_id = $1 AND event_type = 'invoice.issued' AND entity_id = $2"#,
+        org_id,
+        &inv_id,
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("issue outbox events");
+    assert_eq!(
+        event_payloads.len(),
+        1,
+        "the replay added no second invoice.issued outbox event"
+    );
+    let event_payload = &event_payloads[0];
+    assert_eq!(event_payload["currency"], json!("EUR"));
+    assert_eq!(event_payload["base_total_minor"], json!(5_000));
+    assert_eq!(event_payload["fx_rate_used"], json!("0.500000000000"));
+
+    // A second issue without the original key is a typed 409.
+    let second = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/invoices/{inv_id}/issue"),
+        Some(&bearer),
+        Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+    )
+    .await;
+    assert_eq!(second.status(), 409, "only a draft can be issued");
+
+    // Base-currency draft issue leaves every snapshot column NULL.
+    let usd_inv = converted_draft_invoice(&app, &bearer, &client_id, "USD", 7_500).await;
+    let usd_issued: Value = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/invoices/{usd_inv}/issue"),
+            Some(&bearer),
+            Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(usd_issued["status"], "issued");
+    assert!(usd_issued["fx_rate_used"].is_null());
+    assert!(usd_issued["base_total_minor"].is_null());
+    assert!(usd_issued["lines"][0]["base_amount_minor"].is_null());
+
+    // Missing rate fails closed: typed 422, draft and lines stay unmodified.
+    let gbp_inv = converted_draft_invoice(&app, &bearer, &client_id, "GBP", 9_000).await;
+    let failed = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/invoices/{gbp_inv}/issue"),
+        Some(&bearer),
+        Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+    )
+    .await;
+    assert_eq!(failed.status(), 422, "missing rate fails closed");
+    let still_draft: Value = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/invoices/{gbp_inv}"),
+            Some(&bearer),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(still_draft["status"], "draft");
+    assert!(still_draft["fx_rate_used"].is_null());
+    assert!(still_draft["lines"][0]["fx_rate_used"].is_null());
+
+    // Draft void works and is terminal: a voided draft can never be issued.
+    let voided = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/invoices/{gbp_inv}/void"),
+        Some(&bearer),
+        Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+    )
+    .await;
+    assert_eq!(voided.status(), 200, "draft void must succeed");
+    let voided_body = body_json(voided).await;
+    assert_eq!(voided_body["status"], "void");
+    let issue_voided = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/invoices/{gbp_inv}/issue"),
+        Some(&bearer),
+        Some(json!({"idempotency_key": Uuid::now_v7().to_string()})),
+    )
+    .await;
+    assert_eq!(
+        issue_voided.status(),
+        409,
+        "a voided invoice cannot be issued"
     );
 }

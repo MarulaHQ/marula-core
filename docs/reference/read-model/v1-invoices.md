@@ -33,18 +33,27 @@ machines as data).
 | 20 | `created_by` | uuid | yes | nullable authoring staff member |
 | 21 | `created_at` | timestamptz | no | |
 | 22 | `updated_at` | timestamptz | no | |
+| 23 | `base_currency` | text | no | org base currency joined from `orgs` |
+| 24 | `fx_rate_used` | numeric(24,12) | yes | locked rate, invoice→base major units. NULL for base-currency documents |
+| 25 | `fx_rate_date` | date | yes | rate date the books recognize |
+| 26 | `fx_source` | text | yes | rate source at lock time |
+| 27 | `base_total_minor` | bigint | yes | locked base-currency total |
 
 ## Contract notes
 
 - Money is integer minor units; never floats.
 - `balance_minor` is derived from two contract columns (not stored); it can
   never disagree with them.
+- Columns 23–27 were appended by migration 0283. The snapshot group is
+  all-NULL or all-set: base-currency documents carry no snapshot, and a
+  foreign document with a missing snapshot is not converted at read time.
 
 ## Example
 
 ```sql
 SELECT number, client_name, status, dunning_state,
-       total_minor, total_paid_minor, balance_minor, currency
+       total_minor, total_paid_minor, balance_minor, currency,
+       base_currency, base_total_minor
 FROM ops.v1_invoices
 WHERE org_id = $1 AND status = 'issued'
 ORDER BY due_on;

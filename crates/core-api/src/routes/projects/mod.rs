@@ -186,7 +186,7 @@ pub(crate) async fn list_all_tasks(
 }
 
 pub(crate) fn valid_currency(code: &str) -> bool {
-    CurrencyCode::new(code).is_ok()
+    CurrencyCode::new_document(code).is_ok()
 }
 
 /// Validates the project→contract billing link (Wave 39 lane 4, report
@@ -286,12 +286,9 @@ pub(crate) fn resolve_amount(
                     "milestone amount requires a currency (explicit or the project's)".into(),
                 )
             })?;
-            if !valid_currency(code) {
-                return Err(ApiError::Validation(format!(
-                    "invalid ISO 4217 currency code: {code}"
-                )));
-            }
-            Ok(Some((minor, code.to_string())))
+            let code = CurrencyCode::new_document(code)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
+            Ok(Some((minor, code.as_str().to_string())))
         }
         None => {
             if currency.is_some() {
@@ -328,15 +325,10 @@ async fn emit_milestone_completed(
             phase_id,
             task_id,
             name: name.to_string(),
-            amount: amount.map(|(minor, code)| {
-                CurrencyCode::new(&code)
+            amount: amount.and_then(|(minor, code)| {
+                CurrencyCode::new_document(&code)
+                    .ok()
                     .map(|c| core_domain::money::Money::new(minor, c))
-                    .unwrap_or_else(|_| {
-                        core_domain::money::Money::new(
-                            minor,
-                            CurrencyCode::new("USD").expect("USD"),
-                        )
-                    })
             }),
             billing_method: project.billing_method.to_string(),
             completed_at: at,

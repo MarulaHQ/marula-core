@@ -134,7 +134,7 @@ impl OutboundKind {
                 invoice_lines,
                 ..
             } => {
-                let total = format_minor(*total_outstanding_minor);
+                let total = format_minor(*total_outstanding_minor, currency);
                 let mut body = String::from("Your current account statement:\n\n");
                 for line in invoice_lines {
                     body.push_str(line);
@@ -292,7 +292,7 @@ impl OutboundKind {
                 ctx.insert("invoice.currency".into(), currency.clone());
                 ctx.insert(
                     "invoice.total_outstanding".into(),
-                    format_minor(*total_outstanding_minor),
+                    format_minor(*total_outstanding_minor, currency),
                 );
                 // The caller renders one pre-formatted line per open
                 // invoice; the template carries a single placeholder whose
@@ -339,12 +339,25 @@ pub fn escape_html(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Minor units rendered with an assumed two-decimal exponent (the
-/// currency code is rendered alongside by the caller's lines and total).
-fn format_minor(minor: i64) -> String {
+/// Minor units rendered with the currency's ISO 4217 exponent (0 decimals
+/// for JPY, 2 for USD, 3 for KWD, 4 for CLF). Unknown codes fall back to a
+/// two-decimal display rather than panicking on a render path.
+fn format_minor(minor: i64, currency: &str) -> String {
+    let exp = core_domain::money::CurrencyCode::new(currency)
+        .map(|c| c.exponent())
+        .unwrap_or(2);
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+    if exp == 0 {
+        return format!("{sign}{abs}");
+    }
+    let scale = 10_u64.pow(exp);
+    format!(
+        "{sign}{}.{:0width$}",
+        abs / scale,
+        abs % scale,
+        width = exp as usize
+    )
 }
 
 /// Backoff before attempt number `attempts` (1-based count of attempts

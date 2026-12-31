@@ -43,6 +43,7 @@ import { rejectionText } from "../../lib/error-copy";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { isNoStockedCostRefusal, NO_STOCKED_COST_COPY } from "../../lib/stock-copy";
 import { formatQtyMilli, parseQtyToMilli } from "../../lib/stock-format";
+import { parseMajorToMinor } from "../../lib/format";
 import { ScanBar, type ScanEvent } from "../scan/scan-bar";
 
 type StockItemView = components["schemas"]["StockItemView"];
@@ -114,6 +115,7 @@ interface ItemOption {
   name: string;
   unit: string;
   kind: string;
+  currency: string;
   search: string;
 }
 
@@ -181,6 +183,7 @@ export function MovementDialog({
       name: i.name,
       unit: i.unit,
       kind: i.kind,
+      currency: i.currency,
       search: `${i.name} ${i.sku ?? ""} ${i.part_number ?? ""}`.toLowerCase(),
     }));
     if (scannedItem !== null && !base.some((option) => option.id === scannedItem.id)) {
@@ -305,6 +308,7 @@ export function MovementDialog({
       name: resolution.display_name !== "" ? resolution.display_name : "Scanned item",
       unit: "",
       kind: resolution.item_kind === "serialized" ? "serialized" : "consumable",
+      currency: items.find((candidate) => candidate.id === resolvedItemId)?.currency ?? "USD",
       search: `${resolution.display_name} ${resolution.secondary ?? ""}`.toLowerCase(),
     });
     if (resolution.kind === "serialized_unit" && resolution.serial_id != null) {
@@ -465,7 +469,9 @@ export function MovementDialog({
 
     setBusy(true);
     const unitCostMinor =
-      unitCostText.trim() === "" ? null : Math.round(Number(unitCostText) * 100) || null;
+      unitCostText.trim() === ""
+        ? null
+        : parseMajorToMinor(unitCostText, item?.currency ?? "USD") || null;
     let recorded: StockMovementView | null = null;
 
     const result = await runEnvelopeMutation({

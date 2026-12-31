@@ -44,7 +44,12 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import { DEAL_STATUS_TONE, perCurrencySum } from "../../../lib/money-summary";
 import { useDataSurfacePrefs } from "../../../lib/data-surface-prefs";
 import { MoneyHeader, MoneyStatPill } from "../../../components/money";
@@ -174,7 +179,10 @@ export default function PipelinePage(): ReactNode {
         client_id: newClientId,
         stage_id: newStageId,
         currency: newCurrency,
-        amount_minor: newAmount !== "" && !Number.isNaN(amountMajor) ? Math.round(amountMajor * 100) : undefined,
+        amount_minor:
+          newAmount !== "" && !Number.isNaN(amountMajor)
+            ? parseMajorToMinor(amountMajor, newCurrency || "USD")
+            : undefined,
         ...base,
       }),
       optimistic: () => {
@@ -186,7 +194,9 @@ export default function PipelinePage(): ReactNode {
             client_id: newClientId,
             stage_id: newStageId,
             name,
-            amount_minor: Number.isNaN(amountMajor) ? 0 : Math.round(amountMajor * 100),
+            amount_minor: Number.isNaN(amountMajor)
+              ? 0
+              : parseMajorToMinor(amountMajor, newCurrency || "USD"),
             currency: newCurrency,
             status: "open" as DealStatus,
             created_at: new Date().toISOString(),
@@ -302,8 +312,11 @@ export default function PipelinePage(): ReactNode {
                   <Label htmlFor="deal-amount">Amount</Label>
                   <Input
                     id="deal-amount"
+                    type="number"
                     inputMode="decimal"
-                    placeholder="0.00"
+                    min="0"
+                    step={currencyStep(newCurrency || "USD")}
+                    placeholder={minorToMajorString(0, newCurrency || "USD")}
                     value={newAmount}
                     onChange={(e) => setNewAmount(e.target.value)}
                   />

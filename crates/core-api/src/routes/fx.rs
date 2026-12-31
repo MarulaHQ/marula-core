@@ -85,8 +85,8 @@ pub(crate) async fn lock_snapshot_allow_unconverted(
             .map_err(|_| ApiError::Validation(format!("invalid base currency code: {base}")))?,
         as_of,
     };
-    let rate = match provider.resolve_in_tx(&mut *tx, &req).await {
-        Ok(rate) => rate,
+    let (rate, rate_date) = match provider.resolve_in_tx(&mut *tx, &req).await {
+        Ok(resolved) => resolved,
         Err(FxError::NoRate { .. }) => return Ok((base, None)),
         Err(other) => {
             return Err(ApiError::Internal(anyhow::anyhow!(
@@ -95,7 +95,7 @@ pub(crate) async fn lock_snapshot_allow_unconverted(
         }
     };
     let original = Money::new(amount_minor, req.from.clone());
-    let snapshot = FxSnapshot::lock(&original, &req.to, rate, as_of, provider.name())
+    let snapshot = FxSnapshot::lock(&original, &req.to, rate, rate_date, provider.name())
         .map_err(|e| ApiError::Validation(e.to_string()))?;
     let (rate_used, rate_date, source, base_amount_minor) = snapshot.columns();
     Ok((
@@ -141,7 +141,7 @@ impl ManualFxRateProvider {
         &self,
         tx: &mut sqlx::Transaction<'_, Postgres>,
         req: &FxRateRequest,
-    ) -> Result<FxRate, FxError> {
+    ) -> Result<(FxRate, NaiveDate), FxError> {
         core_db::set_org(tx, req.org_id)
             .await
             .map_err(|e| FxError::Backend {
@@ -166,6 +166,7 @@ impl ManualFxRateProvider {
         // Stored pair (base, quote, rate) = "1 base buys rate quote".
         // Directed coverage matches (from, to) directly; inverse coverage
         // (stored to→from) inverts through the typed operation.
+        let rate_date = entry.as_of_date;
         let rate = if entry.base_currency == req.from.as_str() {
             FxRate::new(req.from.clone(), req.to.clone(), &entry.rate)
         } else {
@@ -174,7 +175,7 @@ impl ManualFxRateProvider {
         .map_err(|e| FxError::Backend {
             reason: e.to_string(),
         })?;
-        Ok(rate)
+        Ok((rate, rate_date))
     }
 }
 
@@ -206,6 +207,12 @@ pub(crate) async fn lock_snapshot(
     as_of: NaiveDate,
 ) -> ApiResult<Option<LockedSnapshot>> {
     core_db::set_org(tx, org_id).await.map_err(ApiError::from)?;
+    // Serialize with change_base_currency so the base cannot flip between
+    // resolving the rate and committing the snapshot that names it. Shared
+    // mode keeps concurrent snapshot writers in one org concurrent.
+    core_db::orgs::lock_base_currency_shared(tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
     let base = core_db::fx::base_currency(&mut **tx, org_id)
         .await
         .map_err(ApiError::from)?;
@@ -221,7 +228,7 @@ pub(crate) async fn lock_snapshot(
             .map_err(|_| ApiError::Validation(format!("invalid base currency code: {base}")))?,
         as_of,
     };
-    let rate = provider
+    let (rate, rate_date) = provider
         .resolve_in_tx(&mut *tx, &req)
         .await
         .map_err(|e| match e {
@@ -232,7 +239,7 @@ pub(crate) async fn lock_snapshot(
             other => ApiError::Internal(anyhow::anyhow!("fx provider error: {other}")),
         })?;
     let original = Money::new(amount_minor, req.from.clone());
-    let snapshot = FxSnapshot::lock(&original, &req.to, rate, as_of, provider.name())
+    let snapshot = FxSnapshot::lock(&original, &req.to, rate, rate_date, provider.name())
         .map_err(|e| ApiError::Validation(e.to_string()))?;
     let (rate_used, rate_date, source, base_amount_minor) = snapshot.columns();
     Ok(Some(LockedSnapshot {
@@ -269,7 +276,7 @@ pub(crate) async fn resolve_lock_rate(
             .map_err(|_| ApiError::Validation(format!("invalid base currency code: {base}")))?,
         as_of,
     };
-    let rate = provider
+    let (rate, rate_date) = provider
         .resolve_in_tx(&mut *tx, &req)
         .await
         .map_err(|e| match e {
@@ -282,7 +289,7 @@ pub(crate) async fn resolve_lock_rate(
     // provider name, with the actual base amounts computed per line by the
     // caller. One rate object, one text, for every line of the document.
     let probe = Money::new(0, req.from.clone());
-    let snapshot = FxSnapshot::lock(&probe, &req.to, rate.clone(), as_of, provider.name())
+    let snapshot = FxSnapshot::lock(&probe, &req.to, rate.clone(), rate_date, provider.name())
         .map_err(|e| ApiError::Validation(e.to_string()))?;
     let (rate_used, rate_date, source, _) = snapshot.columns();
     Ok((base, Some((rate, rate_used, rate_date, source.to_string()))))

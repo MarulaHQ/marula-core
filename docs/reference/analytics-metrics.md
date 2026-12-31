@@ -45,13 +45,13 @@ reference these names rather than re-deriving the rules.
 
 | Metric | Definition |
 |---|---|
-| `expected_minutes` | Available working minutes for one user's local day: the union of availability windows effective on that weekday minus time-off exclusions. Overlapping windows merge. Exclusions subtract. |
+| `expected_minutes` | Available working minutes for one user's local day: the union of availability windows effective on that weekday minus time-off exclusions. Overlapping windows merge, and exclusions subtract. |
 | `availability_status` | `available` (calendar exists and timezone is valid), `no_calendar` (no availability windows), or `timezone_missing` (blank/invalid timezone). The latter two carry `expected_minutes = 0` and are never treated as fully available. |
 | `logged_minutes` | Sum of minutes on time entries starting in the bucket, billable or not, approved or not. Approval filtering is not applied: work costs and effort are facts when logged. |
 | `billable_minutes` | Logged minutes whose entry has `billable = true`. |
 | `non_billable_minutes` | Logged minutes whose entry has `billable = false`. |
-| `service_type` | The organization's time-category slug when `time_entries.work_type` matches a category. Otherwise the raw legacy work type. Blank/null becomes the named `uncategorized` bucket. |
-| `team_membership` | Current scheduling-group membership from `scheduling_groups` / `scheduling_group_members`. A person in two groups appears once per group. Aggregation across groups can double count. |
+| `service_type` | The organization's time-category slug when `time_entries.work_type` matches a category. Otherwise the raw legacy work type is used. Blank or null becomes the named `uncategorized` bucket. |
+| `team_membership` | Current scheduling-group membership from `scheduling_groups` / `scheduling_group_members`. A person in two groups appears once per group, so aggregation across groups can double count. |
 
 Utilisation percent is `100.0 * billable_minutes / expected_minutes` for rows
 with `availability_status = 'available'` and positive expected minutes (the
@@ -67,15 +67,14 @@ explainable.
   negative, dated by the UTC date of `created_at`, and included only when
   `status = 'issued'`.
 - Base amount: a base-currency document uses its document total. A foreign
-  invoice uses its locked `base_total_minor` snapshot (or `fx_rate_used` when
-  present). A credit note converts through the issuing invoice's locked
-  snapshot only when the invoice and credit currencies match. Otherwise it is
-  `unconverted`.
+  invoice or credit note uses its own locked `base_total_minor` snapshot (or
+  `fx_rate_used` when present). A foreign credit note without its own snapshot
+  is `unconverted`. It never borrows the issuing invoice's rate.
 - Revenue facts also carry a `service_type` bucket for grouping: invoice-line
   `kind` when the invoice has one distinct line kind, `mixed` when it has
   several, `unclassified` when it has none, and `credit` for credit notes.
 - Payments are separate positive money events in `v1_invoice_payment_facts`.
-  They are not revenue and do not replace the invoice/credit revenue rule.
+  they are not revenue and do not replace the invoice/credit revenue rule.
 
 ## Cost and margin
 
@@ -93,7 +92,7 @@ explainable.
   `unconverted`.
 - **Cost** is costed labour + expenses + cost lines in base currency. A cost
   fact carries `contract_id` when its time entry or cost line is linked to an
-  invoice. Otherwise it stays unattributed (NULL) and groups in the non-contract
+  invoice; otherwise it stays unattributed (NULL). It groups in the non-contract
   bucket. Inventory/cost layers that cannot be attributed to a
   client/contract/time entry are out of scope for this mart and documented as
   excluded rather than allocated.
@@ -106,13 +105,17 @@ explainable.
   and cost and show unknown when either summed count is positive:
   `CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END`.
   Do not sum `margin_base_minor` across rows that may carry unknowns, because
-  SQL `sum` skips NULLs. The report builder rejects `sum`/`avg` on
+  SQL `sum` skips NULLs, and the report builder rejects `sum`/`avg` on
   `margin_base_minor` and `margin_minor` as non-additive. The existing
   `v1_client_margin` view keeps its earlier contract: missing cost makes its
-  margin NULL and `unconverted_credit_minor` reports unconvertible credits.
-  An aggregated client margin is unknown when summed `uncosted_minutes` or
-  `unconverted_credit_minor` is non-zero.
-- Revenue is shown **net of credits** and without tax computation. This mart
+  margin NULL. `unconverted_credit_minor` and `unconverted_invoice_minor`
+  report unconvertible credit and invoice amounts, with
+  `unconverted_currency` naming the currency on that row; keep those original
+  amounts separate by currency. `unconverted_credit_count` and
+  `unconverted_invoice_count` count unconverted credits and invoices. An
+  aggregated client margin is unknown when summed `uncosted_minutes`,
+  `unconverted_credit_count` or `unconverted_invoice_count` is non-zero.
+- Revenue is shown **net of credits** and without tax computation, and this mart
   makes no tax or revenue-recognition judgement.
 
 ## Recurring revenue (MRR)
@@ -121,7 +124,7 @@ The #527 facts remain the single definition:
 
 - Recurring, retainer and per-unit contract types count. Time-and-materials,
   fixed-fee and per-incident contracts are not MRR.
-- `active` status is included. `draft`, `ended` and `cancelled` are excluded
+- `active` status is included, while `draft`, `ended` and `cancelled` are excluded
   as facts that explain history.
 - Monthly normalisation is half-even integer math:
   `period_amount_minor × periods_per_year / 12` (52 weekly, 12 monthly, 4
@@ -142,7 +145,7 @@ The #527 facts remain the single definition:
   rows, because superseded versions remain in the append-only history.
   Version snapshot amounts (`mrr_amount_minor`, `base_mrr_amount_minor`, and
   the other per-version amount columns) are non-additive in the catalog, so
-  the report builder rejects `sum`/`avg` on them. Only movement delta columns
+  the report builder rejects `sum`/`avg` on them, and only movement delta columns
   (`delta_mrr_amount_minor`, `delta_base_mrr_amount_minor`) stay additive.
   Movement deltas sum across the selected period's rows.
 
@@ -191,11 +194,11 @@ report access adds:
 ## Run windows
 
 Report runs default to a trailing window on the view's time anchor.
-Current-state snapshots are the exception: `ops.v1_team_membership`
-(`added_at`), `ops.v1_client_lifecycle` (`started_on`) and
-`ops.v1_contract_revenue_coverage` (`coverage_starts_on`) are not narrowed by
-that implicit window because their anchor is a record date, not a period.
-Filter explicitly on the anchor if a date subset is wanted.
+Current-state snapshots (`ops.v1_team_membership` (`added_at`),
+`ops.v1_client_lifecycle` (`started_on`) and
+`ops.v1_contract_revenue_coverage` (`coverage_starts_on`)) are not narrowed
+by that implicit window: their anchor is a record date, not a period. Filter
+explicitly on the anchor if a date subset is wanted.
 
 ## Business analytics reports
 
@@ -280,13 +283,14 @@ and cohort routes add the view gates named below.
 
 `GET /api/v1/analytics/utilization/entries` returns the underlying time entries
 for the same `from`, `to`, `user_id`, `client_id`, `service_type`, `billable`
-and `limit` filters. It reads `ops.v1_time_entries` on the entry's **UTC**
-`day_utc` anchor (not the local day bucket used by the trend), ordered newest
-first. Its `service_type` filter compares the entry's raw `work_type`
-(trimmed, blank or null becomes `uncategorized`), so a category slug mapped
-from a different legacy work type may not match the trend rows. Non-managers
-are self-scoped, restricted clients are excluded, and `truncated` reports
-whether another row exists past the limit.
+and `limit` filters. Like the activity mart, it resolves the entry's local day
+in the user's effective timezone (UTC when blank/invalid) and applies the
+inclusive `from`/`to` window to that local day, ordered newest first. Its
+`service_type` filter compares the entry's raw `work_type` (trimmed, blank or
+null becomes `uncategorized`), so a category slug mapped from a different
+legacy work type may not match the trend rows. Non-managers are self-scoped,
+restricted clients are excluded, and `truncated` reports whether another row
+exists past the limit.
 
 ### Forecast-vs-actual MRR
 

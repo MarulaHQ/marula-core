@@ -469,6 +469,45 @@ where
     Ok(rows.into_iter().map(invoice_row).collect())
 }
 
+/// Open (issued, with balance remaining) invoices for one client in one
+/// currency. The statement path needs the currency predicate in SQL before
+/// the limit; filtering a general newest-first page afterwards can hide an
+/// older open invoice behind newer invoices in another currency.
+pub async fn list_open_invoices_by_currency<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    client_id: Uuid,
+    currency: &str,
+    limit: i64,
+) -> DbResult<Vec<Invoice>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query_as!(
+        InvoiceRow,
+        r#"SELECT id, org_id, run_id, client_id, contract_id, number, status, currency,
+                  period_from, period_to, issued_at, due_on, total_minor, total_paid_minor,
+                  dunning_state, dunning_updated_at, dunning_note, po_number, notes, created_by,
+                  fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_total_minor,
+                  created_at, updated_at
+           FROM invoices
+           WHERE org_id = $1
+             AND client_id = $2
+             AND status = 'issued'
+             AND currency = $3
+             AND total_minor > total_paid_minor
+           ORDER BY number DESC
+           LIMIT $4"#,
+        org_id,
+        client_id,
+        currency,
+        limit,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(invoice_row).collect())
+}
+
 /// Portal v2 client-scoped invoice reads. Doctrine mirrors portal v1
 /// tickets: client scoping happens IN the query on top of org RLS, so a
 /// correctly-org-scoped caller still cannot see another client's
@@ -650,8 +689,9 @@ where
 
 // --- mutations: void / dunning / payments -------------------------------------
 
-/// Voids an ISSUED invoice; `None` return means the invoice was not in a
-/// voidable state (paid/void/draft invoices are terminal or immaterial).
+/// Voids a DRAFT or ISSUED invoice; `None` return means the invoice was not
+/// in a voidable state (paid/void invoices are terminal). A draft void
+/// releases nothing and stays terminal, exactly like an issued void.
 pub async fn void_invoice<'e, E>(executor: E, org_id: Uuid, id: Uuid) -> DbResult<Option<Invoice>>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
@@ -659,7 +699,7 @@ where
     let row = sqlx::query_as!(
         InvoiceRow,
         r#"UPDATE invoices SET status = 'void', updated_at = now()
-           WHERE org_id = $1 AND id = $2 AND status = 'issued'
+           WHERE org_id = $1 AND id = $2 AND status IN ('draft', 'issued')
            RETURNING id, org_id, run_id, client_id, contract_id, number, status, currency,
                      period_from, period_to, issued_at, due_on, total_minor, total_paid_minor,
                      dunning_state, dunning_updated_at, dunning_note, po_number, notes,
@@ -669,6 +709,139 @@ where
         id
     )
     .fetch_optional(executor)
+    .await?;
+    Ok(row.map(invoice_row))
+}
+
+/// The FX snapshot a draft issue locks (all `None` for a base-currency
+/// invoice). `line_bases` pairs each invoice line id with its base-currency
+/// amount, computed by the caller from the same locked rate.
+#[derive(Debug, Clone, Copy)]
+pub struct IssueInvoiceFx<'a> {
+    pub rate_used: &'a str,
+    pub rate_date: chrono::NaiveDate,
+    pub source: &'a str,
+    pub base_total_minor: i64,
+    pub line_bases: &'a [(Uuid, i64)],
+}
+
+/// Locks the invoice row for the issue transaction so the caller reads a
+/// stable header and line set until commit. A missing invoice is left for
+/// `get_invoice` to map to its normal visibility answer.
+pub async fn lock_invoice_for_issue(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<()> {
+    let _: Option<Uuid> = sqlx::query_scalar!(
+        r#"SELECT id FROM invoices WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Issues a DRAFT invoice in one transaction-shaped connection path: the
+/// lines' FX snapshot columns are written FIRST (while the parent is still
+/// `draft`, as the 0282 trigger requires), then the header flips to
+/// `issued` with its own snapshot and the issue/due dates. `None` means the
+/// invoice was not a draft at write time. Base-currency invoices pass
+/// `fx = None`, so every snapshot column stays NULL. Callers must supply a
+/// transaction-bound connection so a failed header write rolls the line
+/// snapshots back with it.
+pub async fn issue_invoice(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    issued_at: chrono::NaiveDate,
+    due_on: chrono::NaiveDate,
+    fx: Option<IssueInvoiceFx<'_>>,
+) -> DbResult<Option<Invoice>> {
+    // Lock the header before touching lines: the line guard only admits the
+    // NULL -> snapshot transition while the parent is still a draft, so a
+    // concurrent issue racing this one must serialize here and read the
+    // committed state instead of tripping the guard with a 500.
+    let status: Option<String> = sqlx::query_scalar!(
+        r#"SELECT status FROM invoices WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if status.as_deref() != Some("draft") {
+        return Ok(None);
+    }
+    if let Some(fx) = fx {
+        let line_count: i64 = sqlx::query_scalar!(
+            r#"SELECT count(*)::bigint AS "n!" FROM invoice_lines
+               WHERE org_id = $1 AND invoice_id = $2"#,
+            org_id,
+            id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if line_count != fx.line_bases.len() as i64 {
+            return Err(DbError::Conflict(
+                "invoice lines changed while issuing; retry".into(),
+            ));
+        }
+        let ids: Vec<Uuid> = fx.line_bases.iter().map(|(line_id, _)| *line_id).collect();
+        let bases: Vec<i64> = fx.line_bases.iter().map(|(_, base)| *base).collect();
+        let updated = sqlx::query!(
+            r#"UPDATE invoice_lines AS l
+               SET fx_rate_used = $3::text::numeric, fx_rate_date = $4, fx_source = $5,
+                   base_amount_minor = u.base
+               FROM UNNEST($6::uuid[], $7::bigint[]) AS u(line_id, base)
+               WHERE l.org_id = $1 AND l.invoice_id = $2 AND l.id = u.line_id"#,
+            org_id,
+            id,
+            fx.rate_used,
+            fx.rate_date,
+            fx.source,
+            &ids,
+            &bases,
+        )
+        .execute(&mut *conn)
+        .await?;
+        if updated.rows_affected() as usize != ids.len() {
+            return Err(DbError::Conflict(
+                "invoice lines changed while issuing; retry".into(),
+            ));
+        }
+    }
+    let (rate_used, rate_date, source, base_total) = match fx {
+        Some(fx) => (
+            Some(fx.rate_used.to_string()),
+            Some(fx.rate_date),
+            Some(fx.source.to_string()),
+            Some(fx.base_total_minor),
+        ),
+        None => (None, None, None, None),
+    };
+    let row = sqlx::query_as!(
+        InvoiceRow,
+        r#"UPDATE invoices
+           SET status = 'issued', issued_at = $3, due_on = $4,
+               fx_rate_used = $5::text::numeric, fx_rate_date = $6, fx_source = $7,
+               base_total_minor = $8, updated_at = now()
+           WHERE org_id = $1 AND id = $2 AND status = 'draft'
+           RETURNING id, org_id, run_id, client_id, contract_id, number, status, currency,
+                     period_from, period_to, issued_at, due_on, total_minor, total_paid_minor,
+                     dunning_state, dunning_updated_at, dunning_note, po_number, notes,
+                     fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_total_minor,
+                     created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        issued_at,
+        due_on,
+        rate_used,
+        rate_date,
+        source,
+        base_total,
+    )
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(row.map(invoice_row))
 }
