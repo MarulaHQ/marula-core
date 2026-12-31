@@ -36,6 +36,10 @@ export interface WorkflowDocumentDoc {
   nodes: WorkflowNodeDoc[];
   edges: WorkflowEdgeDoc[];
   loop_max_depth: number;
+  /** Authored manual/scheduled inputs; preserved through canvas edits. */
+  inputs?: unknown[];
+  /** Explicit deterministic / AI-augmented mode, when the document sets one. */
+  execution_mode?: string;
 }
 
 export interface DocumentIssue {
@@ -84,13 +88,16 @@ export function parseDocument(value: unknown): WorkflowDocumentDoc | null {
       if (typeof e.label === "string") edge.label = e.label;
       return edge;
     });
-  return {
+  const doc: WorkflowDocumentDoc = {
     version: value.version,
     nodes,
     edges,
     loop_max_depth:
       typeof value.loop_max_depth === "number" ? value.loop_max_depth : DEFAULT_LOOP_MAX_DEPTH,
   };
+  if (Array.isArray(value.inputs)) doc.inputs = value.inputs;
+  if (typeof value.execution_mode === "string") doc.execution_mode = value.execution_mode;
+  return doc;
 }
 
 export function edgeKey(from: string, to: string, label?: string | null): string {

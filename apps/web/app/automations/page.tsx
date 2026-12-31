@@ -82,6 +82,7 @@ import {
   downloadCsv,
 } from "../../components/knowledge/ledger";
 import { api, useRequireAuth } from "../../lib/api";
+import { WorkflowStudioNav } from "../../components/workflow-studio/studio-nav";
 import { rejectionText } from "../../lib/error-copy";
 import {
   OPERATOR_VERB,
@@ -830,6 +831,9 @@ export default function AutomationsPage() {
 
   return (
     <PageFrame>
+      <div className="px-1 pt-4">
+        <WorkflowStudioNav />
+      </div>
       <SurfaceHeader
         title="Automation rules"
         description="WHEN · IF · THEN, in that order"
@@ -871,6 +875,15 @@ export default function AutomationsPage() {
                 if (id === "canvas") router.push("/automations/canvas");
               }}
             />
+            <Button variant="secondary" asChild>
+              <Link href="/automations/templates">Templates &amp; examples</Link>
+            </Button>
+            <Button variant="secondary" asChild>
+              <Link href="/automations/canvas?ai=1">Build with AI</Link>
+            </Button>
+            <Button variant="secondary" asChild>
+              <Link href="/automations/tasks">My tasks</Link>
+            </Button>
             <Button variant="secondary" asChild>
               <Link href="/automations/runs">Runs</Link>
             </Button>
@@ -997,7 +1010,14 @@ export default function AutomationsPage() {
             rulesSorted.length === 0 ? (
               <EmptyState
                 message="No automation rules yet. A rule answers: WHEN an event fires, IF these conditions hold, THEN apply these effects."
-                action={<Button onClick={openNewRule}>New rule</Button>}
+                action={
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <Button onClick={openNewRule}>New rule</Button>
+                    <Button variant="secondary" asChild>
+                      <Link href="/automations/canvas?ai=1">Build with AI</Link>
+                    </Button>
+                  </div>
+                }
               />
             ) : (
               <NoMatches

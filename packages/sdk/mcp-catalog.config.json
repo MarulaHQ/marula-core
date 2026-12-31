@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Authored policy for the MCP read surface (row A29). The generator (scripts/gen-mcp-catalog.mjs) reads this plus packages/sdk/openapi.json and writes packages/sdk/mcp-catalog.json and the cutover migration. Change here, re-run the generator, review the diff.",
+  "_comment": "Authored policy for the MCP read surface (row A29). The generator (scripts/gen-mcp-catalog.mjs) reads this plus packages/sdk/openapi.json and writes packages/sdk/mcp-catalog.json only; migration 0171 is immutable. Change here, re-run the generator, review the diff.",
   "exclude_families": [
     "events",
     "mcp",
@@ -12,6 +12,7 @@
     "secrets"
   ],
   "exclude_paths": {
+    "accounting": ["/api/accounting/package.csv"],
     "admin": ["/api/admin/quarantine", "/api/admin/quarantine/{sha256}"],
     "ai": ["/api/ai/me/credentials"],
     "assets": ["/api/assets/{id}/vault"],

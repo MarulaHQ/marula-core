@@ -38,6 +38,10 @@ export const TOUR_SURFACE_RULES: readonly (readonly [RegExp, string])[] = [
   // Purchasing has no route key either, so orders and vendors would
   // otherwise sit in the fallback bucket.
   [/^\/purchasing(?:\/|$)/, "purchasing"],
+  // Workflow studio sub-surfaces each have their own grammar.
+  [/^\/automations\/templates(?:\/|$)/, "automation-templates"],
+  [/^\/automations\/tasks(?:\/|$)/, "automation-tasks"],
+  [/^\/automations\/canvas(?:\/|$)/, "automation-canvas"],
 ];
 
 /**

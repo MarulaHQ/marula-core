@@ -72,6 +72,7 @@ import { WbTimeline } from "../../../components/workbench-v2/timeline";
 import { WbContextPanel } from "../../../components/workbench-v2/context-panel";
 import { WbAgentPanel } from "../../../components/workbench-v2/agent-panel";
 import { DecisionSuggestionsCard } from "../../../components/workbench-v2/decision-card";
+import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
 import { WbComposer } from "../../../components/workbench-v2/composer";
 import { MergeBanner } from "../../../components/tickets/merge-banner";
 import { useTabCounts } from "../../../components/ticket-workspace/tab-counts";
@@ -991,7 +992,11 @@ async function changeStatus(statusId: string): Promise<void> {
         />
 
         {/* Header */}
-        <div className="shrink-0 border-b px-5 pb-3 pt-3" style={{ borderColor: "var(--m-border)", background: "var(--m-surface)" }}>
+        <div
+          className="m-wb-ticket-header shrink-0 border-b px-5 pb-3 pt-3"
+          data-testid="wb-ticket-header"
+          style={{ borderColor: "var(--m-border)", background: "var(--m-surface)" }}
+        >
           <div className="flex items-center gap-3">
             <div
               className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px]"
@@ -1262,6 +1267,9 @@ async function changeStatus(statusId: string): Promise<void> {
               AI triage suggestions — suggestions-by-default, pending state
               below threshold, silently absent with the decision model off. */}
           <DecisionSuggestionsCard ticketId={ticket.id} onApplied={() => void refresh()} />
+          <div className="mt-3">
+            <RecordWorkflowPanel subjectKind="ticket" subjectId={ticket.id} />
+          </div>
         </div>
 
         {/* Tabs */}

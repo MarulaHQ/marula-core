@@ -62,6 +62,11 @@ pub enum Gate {
 /// true are listed in [`TOOL_GATES`] and the namespace row holds the common
 /// case.
 pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
+    ("accounting", Gate::All(&["commercial:view"])),
+    (
+        "acquisition-costs",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("admin", Gate::All(&["admin:view"])),
     ("agent-proposals", Gate::All(&["admin:view"])),
     ("agent-skills", Gate::All(&["admin:view"])),
@@ -87,12 +92,14 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("client-loans", Gate::All(&["commercial:view"])),
     ("clients", Gate::All(&["clients:view"])),
     ("config-items", Gate::All(&["clients:view"])),
+    ("connector-connections", Gate::All(&["plugins:view"])),
     ("connectors", Gate::Session),
     (
         "contracts",
         Gate::All(&["commercial:view", "financial:read"]),
     ),
     ("credit-notes", Gate::All(&["commercial:view"])),
+    ("dashboards", Gate::All(&["reporting:view"])),
     ("day-pack", Gate::All(&["scheduling:view"])),
     ("dedupe", Gate::All(&["admin:view"])),
     (
@@ -114,6 +121,8 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("dispatch", Gate::All(&["scheduling:view"])),
     ("documents", Gate::All(&["documents:view"])),
     ("entity-dedupe", Gate::All(&["clients:view"])),
+    ("event-types", Gate::All(&["special:manage_plugins"])),
+    ("ewaste", Gate::All(&["commercial:view"])),
     ("fx", Gate::All(&["commercial:view"])),
     (
         "imports",
@@ -123,8 +132,10 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
         },
     ),
     ("invoice-candidates", Gate::All(&["financial:read"])),
+    ("inventory", Gate::All(&["commercial:view"])),
     ("invoices", Gate::All(&["commercial:view"])),
     ("kb", Gate::All(&["kb:view"])),
+    ("knowledge", Gate::All(&["kb:view"])),
     ("label-templates", Gate::Session),
     ("meeting-types", Gate::All(&["scheduling:view"])),
     ("notification-org-defaults", Gate::All(&["admin:view"])),
@@ -145,13 +156,20 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("pipeline", Gate::All(&["commercial:view"])),
     ("plugins", Gate::All(&["plugins:view"])),
     ("pm-schedules", Gate::All(&["tickets:view"])),
+    ("project-invoice-candidates", Gate::All(&["financial:read"])),
+    ("project-pods", Gate::All(&["projects:view"])),
     ("project-templates", Gate::All(&["projects:view"])),
     ("project-views", Gate::All(&["projects:view"])),
     ("projects", Gate::All(&["projects:view"])),
     ("provenance", Gate::All(&["special:view_audit_log"])),
     ("purchase-orders", Gate::All(&["commercial:view"])),
+    (
+        "purchase-receipts",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("quotes", Gate::All(&["commercial:view"])),
     ("rag", Gate::All(&["kb:view"])),
+    ("records", Gate::Session),
     // A snippet is composer material: staff read it, and its own writes are
     // admin-gated, so the read accepts either staff grant.
     ("reply-snippets", Gate::Any(&["tickets:view", "admin:view"])),
@@ -189,9 +207,15 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("tool-checkouts", Gate::All(&["commercial:view"])),
     ("tool-kits", Gate::All(&["commercial:view"])),
     ("tools", Gate::All(&["commercial:view"])),
+    (
+        "vendor-rentals",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     ("vendors", Gate::All(&["commercial:view"])),
     ("workflow-overrides", Gate::Session),
+    ("workflow-tasks", Gate::Session),
     ("workflows", Gate::All(&["admin:view"])),
+    ("workspace", Gate::Session),
 ];
 
 /// The tools whose handler enforces something other than their namespace's
@@ -199,6 +223,10 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
 /// narrower grant (portal administration), a self-scoped read with no
 /// permission check at all, or a branch the namespace row cannot express.
 pub const TOOL_GATES: &[(&str, Gate)] = &[
+    (
+        "accounting_package",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
     (
         "billing_preview",
         Gate::All(&["commercial:view", "financial:read"]),
@@ -217,6 +245,7 @@ pub const TOOL_GATES: &[(&str, Gate)] = &[
     // The org's commercial facts: `authorize_org(.., View)` checks Admin:read,
     // not the membership read the `orgs` family row admits. Without this row a
     // key holding only org_usage:read would see a tool the handler refuses.
+    ("knowledge_get_totp_state", Gate::All(&["secrets:view"])),
     ("org_entitlement_get", Gate::All(&["admin:view"])),
     (
         "org_custom_domain_get",
@@ -270,6 +299,42 @@ pub const TOOL_GATES: &[(&str, Gate)] = &[
     ("workflow_nodes_get", Gate::Session),
     ("workflow_nodes_list", Gate::Session),
     ("workflow_plugin_nodes", Gate::Session),
+    // Handler gates that differ from their namespace row (review #585:
+    // per-tool visibility mirrors the API guard, never just the family row).
+    (
+        "workflow_applicable",
+        Gate::Any(&[
+            "admin:view",
+            "tickets:view",
+            "clients:view",
+            "invoicing:view",
+            "commercial:view",
+        ]),
+    ),
+    ("contract_clauses_list", Gate::All(&["commercial:view"])),
+    ("connectors_roster", Gate::All(&["plugins:view"])),
+    (
+        "client_loans_charges",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
+    (
+        "purchase_orders_recharges",
+        Gate::All(&["commercial:view", "financial:read"]),
+    ),
+    (
+        "org_certificates_get",
+        Gate::Subject {
+            machine: &["certificates:read"],
+            human: &["admin:view"],
+        },
+    ),
+    (
+        "settings_certificates_get",
+        Gate::Subject {
+            machine: &["certificates:read"],
+            human: &["admin:view"],
+        },
+    ),
 ];
 
 /// The caller in front of the adapter, as far as visibility is concerned.
@@ -530,6 +595,57 @@ mod tests {
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ":_-".contains(c)),
                 "{key:?} is not a permission key"
             );
+        }
+    }
+    #[test]
+    fn added_read_tools_mirror_their_handler_gates() {
+        fn named(name: &str, capability: &str) -> Tool {
+            Tool {
+                name: name.into(),
+                description: String::new(),
+                capability: capability.into(),
+                path: "/api/x".into(),
+                method: "GET".into(),
+                input_schema: serde_json::json!({ "type": "object" }),
+                key_reachable: true,
+            }
+        }
+
+        let applicable = named("workflow_applicable", "workflows:read");
+        assert!(may_see(&applicable, &caller(&["tickets:view"], false)));
+        assert!(may_see(&applicable, &caller(&["clients:view"], false)));
+        assert!(may_see(&applicable, &caller(&["admin:view"], false)));
+        assert!(!may_see(&applicable, &caller(&["financial:read"], false)));
+
+        let clauses = named("contract_clauses_list", "contracts:read");
+        assert!(may_see(&clauses, &caller(&["commercial:view"], false)));
+        assert!(!may_see(&clauses, &caller(&["financial:read"], false)));
+
+        let roster = named("connectors_roster", "connectors:read");
+        assert!(may_see(&roster, &caller(&["plugins:view"], false)));
+        assert!(!may_see(&roster, &caller(&["tickets:view"], false)));
+
+        for (name, cap) in [
+            ("client_loans_charges", "client-loans:read"),
+            ("purchase_orders_recharges", "purchase-orders:read"),
+        ] {
+            let tool = named(name, cap);
+            assert!(may_see(
+                &tool,
+                &caller(&["commercial:view", "financial:read"], false)
+            ));
+            assert!(!may_see(&tool, &caller(&["commercial:view"], false)));
+        }
+
+        for (name, cap) in [
+            ("org_certificates_get", "orgs:read"),
+            ("settings_certificates_get", "settings:read"),
+        ] {
+            let tool = named(name, cap);
+            assert!(may_see(&tool, &caller(&["certificates:read"], true)));
+            assert!(!may_see(&tool, &caller(&["org_usage:read"], true)));
+            assert!(may_see(&tool, &caller(&["admin:view"], false)));
+            assert!(!may_see(&tool, &caller(&["tickets:view"], false)));
         }
     }
 }

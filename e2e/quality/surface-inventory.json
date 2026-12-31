@@ -11,6 +11,8 @@
     { "id": "automations-canvas", "path": "/automations/canvas", "area": "automation", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "automations-runs", "path": "/automations/runs", "area": "automation", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "automations-runs-id", "path": "/automations/runs/[id]", "area": "automation", "auth": "staff", "dynamic": true, "critical": false },
+    { "id": "automations-tasks", "path": "/automations/tasks", "area": "automation", "auth": "staff", "dynamic": false, "critical": false },
+    { "id": "automations-templates", "path": "/automations/templates", "area": "automation", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "billing", "path": "/billing", "area": "clients", "auth": "staff", "dynamic": false, "critical": true },
     { "id": "billing-id", "path": "/billing/[id]", "area": "clients", "auth": "staff", "dynamic": true, "critical": true },
     { "id": "billing-credit-notes", "path": "/billing/credit-notes", "area": "clients", "auth": "staff", "dynamic": false, "critical": false },

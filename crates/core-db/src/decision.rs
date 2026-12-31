@@ -98,6 +98,28 @@ pub async fn get_surface_config(
     ))
 }
 
+/// Whether the org has at least one enabled decision surface with a pinned
+/// model, which is what the workflow setup capability `ai_decision_surface`
+/// reports without exposing the surface's configuration or secrets.
+pub async fn has_enabled_configured_surface(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+) -> DbResult<bool> {
+    // Plain string query per the module header (decision configs stay
+    // independent of the offline query-cache state).
+    let exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM ai_decision_surface_configs
+             WHERE org_id = $1 AND enabled
+               AND model_provider IS NOT NULL AND model_id IS NOT NULL
+           )"#,
+    )
+    .bind(org_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(exists)
+}
+
 /// Insert or update the org's config row for a surface. A customized
 /// write pins the fork (`customized = true`, full `config`); a starter
 /// reference write passes `customized = false, config = NULL`.

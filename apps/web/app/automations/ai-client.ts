@@ -174,7 +174,10 @@ export interface AuthoringIssue {
 }
 
 export interface DiffEntry {
-  [key: string]: unknown;
+  op: string;
+  path: string;
+  before?: unknown;
+  after?: unknown;
 }
 
 export interface AuthorDraft {
@@ -188,7 +191,20 @@ export interface AuthorDraft {
   usage: { prompt_tokens: number; completion_tokens: number; steps: number };
   model_info: { provider: string; model: string; resolution: string };
   catalogue: { version: string; digest: string; node_count: number };
+  explanation?: string | null;
+  assumptions?: string[];
+  clarification_questions?: string[];
+  setup_requirements?: { capability: string; available: boolean; nodeId?: string; nodeType?: string }[];
+  people_channels?: string[];
+  skill_version?: string;
   error?: string;
+}
+
+export interface AuthorOptions {
+  /** Current document to refine; omitted means generate fresh. */
+  document?: Record<string, unknown> | null;
+  subject_kind?: string;
+  trigger_event?: string;
 }
 
 export type AuthorOutcome =
@@ -202,13 +218,18 @@ interface RefusalShape {
 }
 
 /** Ask lane 17 for a whole-workflow draft from one sentence. Never saves. */
-export async function authorWorkflowDraft(prompt: string): Promise<AuthorOutcome> {
+export async function authorWorkflowDraft(
+  prompt: string,
+  options: AuthorOptions = {},
+): Promise<AuthorOutcome> {
   const started = performance.now();
   const { data, error, response } = await api.api.POST("/api/v1/workflows/author", {
     body: {
       surface_key: "general_chat",
       prompt,
-      document: null,
+      document: options.document ?? null,
+      subject_kind: options.subject_kind ?? null,
+      trigger_event: options.trigger_event ?? null,
     },
   } as never);
   const latencyMs = Math.round(performance.now() - started);

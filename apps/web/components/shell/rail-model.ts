@@ -117,11 +117,11 @@ export const RAIL_SECTIONS: RailSection[] = [
     href: "/automations",
     match: ["/automations", "/alerts"],
     links: [
-      { label: "Automations", href: "/automations" },
-      { label: "Alerts", href: "/alerts" },
-      // Webhook deliveries are the second tab on Runs, and are administered
-      // on the integrations page.
+      { label: "Workflows", href: "/automations" },
+      { label: "Templates & examples", href: "/automations/templates" },
       { label: "Runs", href: "/automations/runs" },
+      { label: "My tasks", href: "/automations/tasks" },
+      { label: "Alerts", href: "/alerts" },
     ],
   },
   {

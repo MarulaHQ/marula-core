@@ -276,3 +276,12 @@ The per-verb CLI references live in the repository docs:
 [`reconfigure.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/reconfigure.md),
 [`uninstall.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/uninstall.md)
 and [`update.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/update.md).
+
+## 9. Workflow Studio note (2026-12-30)
+
+The workflow engine expansion and the Workflow Studio/template library add the
+canvas-first studio, template gallery, template node blocks,
+data templates, Build with AI review, My tasks inbox, record workflow panels
+and the workflow authoring skill/tool surface. The five how-to pages and the `tutorials/build-your-first-workflow` tutorial under
+`how-to/admin-workflow-*` document those tasks; `automations` remains the
+route key for the studio family and now links them in the help panel.

@@ -13,7 +13,8 @@ import WorkflowCanvas from "./WorkflowCanvas";
 function CanvasRoute() {
   const params = useSearchParams();
   const rule = params.get("rule") ?? undefined;
-  return <WorkflowCanvas ruleId={rule} />;
+  const openAi = params.get("ai") === "1";
+  return <WorkflowCanvas ruleId={rule} openAi={openAi} />;
 }
 
 export default function AutomationsCanvasPage() {

@@ -377,6 +377,10 @@ pub async fn register(
         .get(core_domain::policy::BuiltinRole::Owner.as_str())
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("owner role missing after seed")))?;
     core_db::users::assign_role(&mut *tx, user_id, *owner_role_id).await?;
+    // Workflow template defaults (#539): seed the shipped default catalogue
+    // for this fresh org after the owner exists, so every seeded workflow has
+    // an explicit owner/author from its first row.
+    core_db::workflow_templates::sync_org_templates(&mut tx, org_id, Some(user_id)).await?;
 
     // Registration itself is the org's first audit event.
     core_db::audit::insert(

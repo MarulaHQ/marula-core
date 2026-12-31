@@ -671,13 +671,10 @@ mod tests {
         let server = real_server();
         assert_eq!(
             server.resource_families(),
-            vec!["tickets", "clients", "documents"]
+            vec!["tickets", "clients", "documents", "workflow-templates"]
         );
         for entry in server.resources.iter() {
-            assert_eq!(
-                entry.tool.capability,
-                format!("{}:read", entry.family.family)
-            );
+            assert_eq!(entry.tool.capability, entry.family.capability);
         }
         for prompt in prompts::PROMPTS {
             let family = resources::FAMILIES

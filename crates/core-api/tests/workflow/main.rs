@@ -24,3 +24,4 @@ mod workflow_engine_flow;
 mod workflow_node_authority_flow;
 mod workflow_overrides_flow;
 mod workflow_run_ledger_flow;
+mod workflow_studio_flow;

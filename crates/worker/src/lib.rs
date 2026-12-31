@@ -409,6 +409,16 @@ pub async fn run(
         publisher
     };
     tracing::info!("worker connected; starting background loops");
+
+    // Workflow template catalogue reconciliation (#539): existing orgs get
+    // any newly shipped default templates installed idempotently at upgrade,
+    // while org copies with local edits are never overwritten. A failure is
+    // logged and does not stop the worker; the next boot retries because the
+    // org's synced digest only advances on success.
+    match core_db::workflow_templates::sync_all_org_templates(&pool).await {
+        Ok(installed) => tracing::info!(installed, "workflow template catalogue synced"),
+        Err(error) => tracing::warn!(%error, "workflow template catalogue sync failed"),
+    }
     tracing::info!(
         roles = config.roles.label(),
         relay_wakeup = config.relay_wakeup,

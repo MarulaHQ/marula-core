@@ -9,6 +9,16 @@
  * stagger ≤40ms/item, no spring physics, prefers-reduced-motion honored.
  */
 
+/* The ticket header holds the status, stepper, decision card and the
+   Workflows & tasks panel. Bound it to a viewport share with its own scroll so
+   a populated panel on a short window cannot push the tabs, timeline or
+   composer below the overflow-hidden column. */
+.m-wb-ticket-header {
+  max-height: min(38vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* ---- Timeline geometry (mockup grammar: gutter / icon column / body) --- */
 
 .m-wb-timeline {

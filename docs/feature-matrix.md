@@ -13,7 +13,7 @@ is planned. Every row is checked against the code, not against a plan.
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
 Last checked against `main` on 2026-12-30. The API column counts the documented
-surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
+surface: 835 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
 
@@ -174,6 +174,9 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Deterministic and AI-augmented modes | Explicit execution mode, per-step AI evidence, typed AI refusals with routing and retry protection | API | Built | `crates/core-api/src/routes/internal.rs`, `crates/worker/src/workflow.rs` |
 | Node coverage contract | Every executable registry node has a worker executor path and test; non-executable nodes are refused at author time | API | Built | `crates/worker/src/workflow.rs`, `crates/core-domain/src/node_registry.rs` |
 | Canvas | The visual authoring surface | Web | Shipped | `apps/web/app/automations/canvas` |
+| Workflow templates and lifecycle | Versioned template catalogue, idempotent default seeding, fork/archive/restore, update preview/apply/reset/dismiss, setup and owner blocking | Web, API | Built | `crates/core-domain/src/workflow_templates.rs`, `crates/core-api/src/routes/workflow_templates.rs` |
+| Workflow Studio | Unified canvas-first studio with drag-and-drop nodes and template nodes, human help metadata, advanced code/logic editor, template gallery and My tasks inbox | Web, API | Built | `apps/web/app/automations`, `apps/web/app/automations/templates`, `apps/web/app/automations/tasks` |
+| Workflow authoring agent tools | Product-owned authoring skill pack, node/template/help/example/capability/data tools, draft validation and reviewable Build with AI drafts | API, Web | Built | `crates/core-api/src/routes/workflow_skills.rs`, `crates/core-api/src/routes/workflow_authoring.rs` |
 | Domain events | A typed event catalogue with a deprecation clock | API | Shipped | `crates/core-events` |
 | Outbound webhooks | Subscriptions, signed deliveries, a ledger and a test | Web, API | Shipped | `crates/core-api/src/routes/webhooks.rs` |
 | Inbound webhooks | A generic source with HMAC verification and alert ingest | API | Shipped | `crates/core-api/src/routes/webhook_receiver.rs` |
@@ -279,7 +282,7 @@ surface: 821 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Plugin credentials | Secrets handed to a plugin without exposing them | API | Shipped | `crates/core-api/src/routes/plugin_credentials.rs` |
 | Install health | Pins, lifecycle state, last-good digest and quarantine | Web, API | Shipped | `crates/plugin-host/src/lifecycle.rs` |
 | Themes | Three presets, per-person override and theme packs | Web, API | Shipped | `packages/ui/src/theme.ts` |
-| API contract | 821 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
+| API contract | 835 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
 | SDK | A typed client generated from the OpenAPI pin | CLI | Shipped | `packages/sdk` |
 | API reference | An interactive reference served by the API | API | Shipped | `crates/core-api/src/routes/openapi.rs` |
 | Entitlement artifact | A signed file is verified and its revision reported | API | Shipped | `crates/core-api/src/routes/entitlements.rs` |
