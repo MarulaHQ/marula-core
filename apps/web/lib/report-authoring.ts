@@ -420,10 +420,15 @@ export type AcceptOutcome =
   | { ok: true; id: string; created: boolean }
   | { ok: false; message: string };
 
+let fallbackKeyCounter = 0;
+
 function idempotencyKey(prefix: string): string {
-  return typeof crypto !== "undefined" && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `${prefix}-${Date.now()}`;
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  fallbackKeyCounter += 1;
+  const random = Math.floor(Math.random() * 1_000_000_000);
+  return `${prefix}-${Date.now()}-${fallbackKeyCounter}-${random}`;
 }
 
 /**
@@ -520,6 +525,11 @@ export interface DashboardAcceptAttempt {
   created: Record<number, { id: string; name: string }>;
   /** The card whose save last hit a confirmed 409 name conflict. */
   conflictedCard: number | null;
+  /**
+   * A card whose save request may have committed without a response. Its
+   * original name and key must replay unchanged until a response resolves it.
+   */
+  pendingUnconfirmed?: { cardIndex: number; name: string } | null;
 }
 
 export interface DashboardAcceptFailure {
@@ -547,7 +557,7 @@ export interface DashboardAcceptResult {
   notAttempted: Array<{ cardIndex: number; name: string }>;
   placementSaved: boolean;
   placements: WidgetPlacement[] | null;
-  unplacedReason: "unreadable" | "no-vocabulary" | null;
+  unplacedReason: "unreadable" | "no-vocabulary" | "full" | null;
   message: string;
 }
 
@@ -557,7 +567,7 @@ export function createDashboardAttempt(dashboard: DashboardDraft): DashboardAcce
   for (const card of dashboard.cards) {
     keys[card.index] = idempotencyKey("dashboard-card");
   }
-  return { keys, created: {}, conflictedCard: null };
+  return { keys, created: {}, conflictedCard: null, pendingUnconfirmed: null };
 }
 
 /**
@@ -570,6 +580,7 @@ export function resetDashboardCardKey(
   cardIndex: number,
 ): DashboardAcceptAttempt {
   if (attempt.created[cardIndex] !== undefined) return attempt;
+  if (attempt.pendingUnconfirmed?.cardIndex === cardIndex) return attempt;
   const keys = { ...attempt.keys };
   delete keys[cardIndex];
   return {
@@ -597,6 +608,47 @@ function bodyMessage(error: unknown): string | undefined {
   return typeof message === "string" && message.trim() !== "" ? message : undefined;
 }
 
+async function readUserSettings() {
+  try {
+    return await api.api.GET("/api/v1/settings/user");
+  } catch {
+    return null;
+  }
+}
+
+async function readReportDefinitions() {
+  try {
+    return await api.api.GET("/api/v1/report-definitions");
+  } catch {
+    return null;
+  }
+}
+
+function placementsFromSettingsRows(
+  rows: unknown,
+  vocab: CardVocabulary,
+): {
+  status: "read" | "unset" | "unavailable";
+  placements: WidgetPlacement[];
+} {
+  if (!Array.isArray(rows)) return { status: "unavailable", placements: [] };
+  const stored = rows.find(
+    (row) =>
+      typeof row === "object" &&
+      row !== null &&
+      (row as { key?: unknown }).key === WIDGET_ROWS_KEY,
+  ) as { value?: unknown } | undefined;
+  if (stored === undefined) {
+    return { status: "unset", placements: defaultPlacements(vocab) };
+  }
+  const read = readArrangement(stored.value, vocab);
+  if (read.status === "read") return { status: "read", placements: read.placements };
+  if (read.status === "unset") {
+    return { status: "unset", placements: defaultPlacements(vocab) };
+  }
+  return { status: "unavailable", placements: [] };
+}
+
 /**
  * Saves an accepted dashboard draft through the EXISTING routes:
  *   - preflight: clean verification, valid unique names (<=200 chars), the
@@ -604,11 +656,13 @@ function bodyMessage(error: unknown): string | undefined {
  *   - sequential `POST /api/v1/report-definitions` per card in arrangement
  *     order with stable per-card idempotency keys;
  *   - one `PUT /api/v1/settings/user` for `dashboards.widgets` after every
- *     card exists (Add appends, Replace applies the proposed grid exactly);
+ *     card exists (Add re-reads the arrangement and dedupes proposed ids so a
+ *     retry or another tab's placement survives; Replace applies the proposed
+ *     grid exactly);
  *   - partial failure stops before settings and reports created / failed /
  *     not-attempted cards. Calling again with the returned attempt resumes
- *     without duplicates; after all cards exist it performs only the settings
- *     PUT (the placement retry).
+ *     without duplicates, replays an unanswered card's original name and key,
+ *     and after all cards exist performs only the settings PUT.
  */
 export async function acceptDashboardDraft(args: {
   dashboard: DashboardDraft;
@@ -626,6 +680,7 @@ export async function acceptDashboardDraft(args: {
         keys: { ...args.attempt.keys },
         created: { ...args.attempt.created },
         conflictedCard: args.attempt.conflictedCard,
+        pendingUnconfirmed: args.attempt.pendingUnconfirmed ?? null,
       }
     : createDashboardAttempt(dashboard);
   const createdList = (): DashboardCreatedCard[] => {
@@ -696,7 +751,11 @@ export async function acceptDashboardDraft(args: {
   const names: Record<number, string> = {};
   const seenNames = new Map<string, number>();
   for (const card of dashboard.cards) {
-    const trimmed = (args.names[card.index] ?? "").trim();
+    const pending =
+      attempt.pendingUnconfirmed?.cardIndex === card.index
+        ? attempt.pendingUnconfirmed.name
+        : null;
+    const trimmed = (pending ?? args.names[card.index] ?? "").trim();
     names[card.index] = trimmed;
     if (trimmed === "") {
       preflight.push(`Give card ${card.index + 1} a name.`);
@@ -722,61 +781,44 @@ export async function acceptDashboardDraft(args: {
   }
   if (preflight.length > 0) return failPreflight(preflight.join(" "));
 
-  // Re-read the user's arrangement and saved definitions immediately before
-  // writing anything. An unreadable arrangement never blocks saving the
-  // reports; it only means they cannot be placed.
-  const reads = await (async () => {
-    try {
-      return await Promise.all([
-        api.api.GET("/api/v1/settings/user"),
-        api.api.GET("/api/v1/report-definitions"),
-      ]);
-    } catch {
-      return null;
-    }
-  })();
-  if (reads === null) {
-    return failPreflight("Your dashboard could not be read before saving. Nothing was written.");
-  }
-  const [settingsResult, definitionsResult] = reads;
-  if (definitionsResult.error !== undefined || definitionsResult.data === undefined) {
+  // Read the user's arrangement and saved definitions before writing anything.
+  // An unreadable arrangement never blocks saving the reports; it only means
+  // they cannot be placed. The two reads fail independently.
+  const [settingsResult, definitionsResult] = await Promise.all([
+    readUserSettings(),
+    readReportDefinitions(),
+  ]);
+  if (
+    definitionsResult === null ||
+    definitionsResult.error !== undefined ||
+    definitionsResult.data === undefined
+  ) {
     return failPreflight(
       "Your saved reports could not be read before saving. Nothing was written.",
     );
   }
   let arrangementStatus: "read" | "unset" | "unavailable" = "unavailable";
   let existing: WidgetPlacement[] = [];
-  if (
-    vocab !== null &&
-    settingsResult.error === undefined &&
-    settingsResult.data !== undefined &&
-    Array.isArray(settingsResult.data)
-  ) {
-    const stored = settingsResult.data.find((row) => row.key === WIDGET_ROWS_KEY);
-    if (stored === undefined) {
-      arrangementStatus = "unset";
-      existing = defaultPlacements(vocab);
-    } else {
-      const read = readArrangement(stored.value, vocab);
-      if (read.status === "read") {
-        arrangementStatus = "read";
-        existing = read.placements;
-      } else if (read.status === "unset") {
-        arrangementStatus = "unset";
-        existing = defaultPlacements(vocab);
-      } else {
-        arrangementStatus = "unavailable";
-      }
-    }
+  if (vocab !== null) {
+    const rows =
+      settingsResult !== null && settingsResult.error === undefined
+        ? settingsResult.data
+        : undefined;
+    const read = placementsFromSettingsRows(rows, vocab);
+    arrangementStatus = read.status;
+    existing = read.placements;
   }
-  if (
-    args.mode === "add" &&
-    arrangementStatus !== "unavailable" &&
-    existing.length + ordered.length > MAX_DASHBOARD_PLACEMENTS
-  ) {
-    return failPreflight(
-      `Your dashboard already has ${existing.length} cards and this draft adds ${ordered.length}; the limit is ${MAX_DASHBOARD_PLACEMENTS}. Remove cards or choose Replace my dashboard. Nothing was saved.`,
-    );
+  if (args.mode === "add" && arrangementStatus !== "unavailable") {
+    const existingIds = new Set(existing.map((placement) => placement.id));
+    const added = ordered.filter(({ card }) => {
+      const saved = attempt.created[card.index];
+      return saved === undefined || !existingIds.has(definitionWidgetId(saved.id));
+    }).length;
+    if (existing.length + added > MAX_DASHBOARD_PLACEMENTS) {
+      return failPreflight(
+        `Your dashboard already has ${existing.length} cards and this draft adds ${added}; the limit is ${MAX_DASHBOARD_PLACEMENTS}. Remove cards or choose Replace my dashboard. Nothing was saved.`,
+      );
+    }
   }
 
   // --- create each definition sequentially, in arrangement order ------------
@@ -813,6 +855,7 @@ export async function acceptDashboardDraft(args: {
         response?: { status?: number };
       };
     } catch {
+      attempt.pendingUnconfirmed = { cardIndex: card.index, name };
       stoppedAt = position;
       failed = {
         cardIndex: card.index,
@@ -833,6 +876,11 @@ export async function acceptDashboardDraft(args: {
       const ambiguous = status === undefined || status === 408 || status >= 500;
       const detail = bodyMessage(postResult.error);
       if (conflict) attempt.conflictedCard = card.index;
+      if (ambiguous) {
+        attempt.pendingUnconfirmed = { cardIndex: card.index, name };
+      } else if (attempt.pendingUnconfirmed?.cardIndex === card.index) {
+        attempt.pendingUnconfirmed = null;
+      }
       stoppedAt = position;
       failed = {
         cardIndex: card.index,
@@ -847,6 +895,9 @@ export async function acceptDashboardDraft(args: {
     }
     attempt.created[card.index] = { id: postResult.data.id, name };
     if (attempt.conflictedCard === card.index) attempt.conflictedCard = null;
+    if (attempt.pendingUnconfirmed?.cardIndex === card.index) {
+      attempt.pendingUnconfirmed = null;
+    }
   }
 
   if (failed !== null) {
@@ -883,7 +934,37 @@ export async function acceptDashboardDraft(args: {
       size: { span: placement.span, height: placement.height },
     });
   }
-  const next = args.mode === "replace" ? proposed : [...existing, ...proposed];
+  let placementBase = args.mode === "replace" ? [] : existing;
+  if (args.mode === "add") {
+    // Read the arrangement again after the creates so another tab's change is
+    // kept and a retry after a lost settings response sees its own placements.
+    const freshSettings = await readUserSettings();
+    const rows =
+      freshSettings !== null && freshSettings.error === undefined
+        ? freshSettings.data
+        : undefined;
+    const fresh = placementsFromSettingsRows(rows, vocab);
+    if (fresh.status === "unavailable") {
+      return result(
+        "saved_unplaced",
+        `All ${created.length} reports were saved, but your dashboard arrangement could not be read, so they were not placed. Add them from the dashboard when it loads.`,
+        { unplacedReason: "unreadable" },
+      );
+    }
+    placementBase = fresh.placements;
+  }
+  const proposedIds = new Set(proposed.map((placement) => placement.id));
+  const next = [
+    ...placementBase.filter((placement) => !proposedIds.has(placement.id)),
+    ...proposed,
+  ];
+  if (next.length > MAX_DASHBOARD_PLACEMENTS) {
+    return result(
+      "saved_unplaced",
+      `All ${created.length} reports were saved, but adding them would pass the ${MAX_DASHBOARD_PLACEMENTS}-card dashboard limit, so they were not placed. Remove some cards, then add these from the dashboard.`,
+      { unplacedReason: "full" },
+    );
+  }
   let placementError: string | null = null;
   try {
     const putResult = await api.api.PUT("/api/v1/settings/user", {

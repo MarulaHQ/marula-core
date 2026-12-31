@@ -119,8 +119,9 @@ test("report authoring: on-device speech becomes editable text and reaches the a
   await authedPage.addInitScript(() => {
     const scope = window as unknown as Record<string, unknown>;
     let active = false;
-    let instance: { onresult?: (event: unknown) => void } | null = null;
+    let instance: { onresult?: ((event: unknown) => void) | null } | null = null;
     scope.__speechNetworkCalls = 0;
+    scope.__speechProcessLocally = null;
     scope.__mediaRecorderUsed = false;
     const originalFetch = window.fetch.bind(window);
     window.fetch = (...args: Parameters<typeof fetch>) => {
@@ -147,6 +148,7 @@ test("report authoring: on-device speech becomes editable text and reaches the a
       }
       start() {
         active = true;
+        scope.__speechProcessLocally = this.processLocally;
       }
       stop() {
         active = false;
@@ -157,7 +159,7 @@ test("report authoring: on-device speech becomes editable text and reaches the a
       }
     }
     Object.defineProperty(MockRecognition.prototype, "processLocally", {
-      value: true,
+      value: false,
       writable: true,
       configurable: true,
     });
@@ -254,12 +256,27 @@ test("report authoring: on-device speech becomes editable text and reaches the a
     };
   });
   expect(speechState).toEqual({ network: 0, mediaRecorder: false });
+  expect(
+    await authedPage.evaluate(
+      () => (window as unknown as Record<string, unknown>).__speechProcessLocally,
+    ),
+  ).toBe(true);
 });
 
 test("dashboards: Describe a dashboard opens a multi-card review without writing @surface:reports", async ({
   authedPage,
 }) => {
   const requests: Array<Record<string, unknown>> = [];
+  const writes: string[] = [];
+  authedPage.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      (request.method() === "POST" && path.endsWith("/api/v1/report-definitions")) ||
+      (request.method() === "PUT" && path.endsWith("/api/v1/settings/user"))
+    ) {
+      writes.push(`${request.method()} ${path}`);
+    }
+  });
   await authedPage.route("**/api/v1/reports/author", async (route) => {
     requests.push(route.request().postDataJSON() as Record<string, unknown>);
     const spec = {
@@ -359,6 +376,7 @@ test("dashboards: Describe a dashboard opens a multi-card review without writing
   expect(requests).toHaveLength(1);
   expect(requests[0]?.target).toBe("dashboard");
   expect(requests[0]?.transcript).toBe("Open tickets and a total ticket count.");
+  expect(writes).toEqual([]);
 });
 
 test("a described schedule becomes fields, and a cadence the route cannot express is refused @surface:reports", async ({

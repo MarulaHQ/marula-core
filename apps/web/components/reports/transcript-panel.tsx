@@ -218,6 +218,10 @@ export function TranscriptPanel({
         recognitionRef.current = null;
         return;
       }
+      if (finishRef.current) {
+        finishNow();
+        return;
+      }
       if (pauseStopRef.current) {
         pauseStopRef.current = false;
         commitWithoutInterim();
@@ -307,6 +311,7 @@ export function TranscriptPanel({
       return;
     }
     finishRef.current = true;
+    pauseStopRef.current = false;
     cancelledRef.current = false;
     setStopping(true);
     clearFallback();
@@ -405,7 +410,8 @@ export function TranscriptPanel({
     onChange(next);
     if (voiceState === "listening") {
       // Editing while listening makes the edited text the new base and drops
-      // the interim words; restart the recogniser on the new base.
+      // the interim words; restart the recogniser on the new base unless a
+      // Stop or Pause transition is already pending.
       baseRef.current = next;
       finalsRef.current = "";
       interimRef.current = "";
@@ -418,6 +424,20 @@ export function TranscriptPanel({
         } catch {
           // Already stopped.
         }
+      }
+      if (stopping || finishRef.current) {
+        clearFallback();
+        finishNow(false);
+        return;
+      }
+      if (pauseStopRef.current) {
+        clearFallback();
+        pauseStopRef.current = false;
+        finishRef.current = false;
+        setStopping(false);
+        setVoiceState("paused");
+        setVoiceMessage(null);
+        return;
       }
       beginSession(next);
     } else if (voiceState === "paused") {

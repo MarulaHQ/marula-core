@@ -327,6 +327,47 @@ describe("TranscriptPanel on-device voice", () => {
     expect(textarea().value).toBe("Typed hello world");
   });
 
+  it("settles an edit made while Stop or Pause is pending without restarting", async () => {
+    const instances = installSpeech();
+    render(<Harness initial="Typed" />);
+    const first = await startTalk(instances);
+    act(() =>
+      first.onresult?.(resultsEvent([{ text: "spoken", final: true }])),
+    );
+    fireEvent.click(screen.getByTestId("transcript-voice-stop"));
+    fireEvent.change(textarea(), {
+      target: { value: "Edited while stopping" },
+    });
+    expect(first.abort).toHaveBeenCalled();
+    expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Stopped");
+    expect(textarea().value).toBe("Edited while stopping");
+    expect(instances).toHaveLength(1);
+    act(() => first.onend?.());
+    expect(textarea().value).toBe("Edited while stopping");
+
+    const second = await startTalk(instances);
+    fireEvent.click(screen.getByTestId("transcript-voice-pause"));
+    fireEvent.change(textarea(), {
+      target: { value: "Edited while pausing" },
+    });
+    expect(second.abort).toHaveBeenCalled();
+    expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Paused");
+    expect(textarea().value).toBe("Edited while pausing");
+    expect(instances).toHaveLength(2);
+  });
+
+  it("lets Stop win over a pending Pause", async () => {
+    const instances = installSpeech();
+    render(<Harness initial="Typed" />);
+    const first = await startTalk(instances);
+    fireEvent.click(screen.getByTestId("transcript-voice-pause"));
+    fireEvent.click(screen.getByTestId("transcript-voice-stop"));
+    act(() => first.onend?.());
+    expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Stopped");
+    expect(screen.queryByTestId("transcript-voice-resume")).not.toBeInTheDocument();
+    expect(screen.getByTestId("transcript-voice")).toHaveTextContent("Talk");
+  });
+
   it("stops only after onend and falls back when onend never arrives", async () => {
     const instances = installSpeech();
     render(<Harness initial="Typed" />);

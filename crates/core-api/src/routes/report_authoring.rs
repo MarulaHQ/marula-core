@@ -2016,6 +2016,7 @@ pub async fn run_authoring_loop(
     let mut draft: Option<ReportDraft> = None;
     let mut dashboard: Option<DashboardDraft> = None;
     let mut issues: Vec<ReportAuthoringIssue> = Vec::new();
+    let mut surviving_findings: Vec<DraftFinding> = Vec::new();
 
     'repair: loop {
         let mut final_content = String::new();
@@ -2086,6 +2087,9 @@ pub async fn run_authoring_loop(
                 parse_dashboard_output(&final_content, scope, now)
             };
             let Some(candidate) = parsed.dashboard else {
+                // A repair that did not yield a usable answer cannot clear the
+                // findings the previous verified attempt left behind.
+                log.findings = surviving_findings.clone();
                 issues = parsed.issues;
                 break;
             };
@@ -2107,6 +2111,7 @@ pub async fn run_authoring_loop(
                 round: log.attempts.len(),
                 findings: findings.clone(),
             });
+            surviving_findings = findings.clone();
             if findings.is_empty() && parsed.issues.is_empty() {
                 dashboard = Some(candidate);
                 break;
@@ -2151,7 +2156,10 @@ pub async fn run_authoring_loop(
 
         let Some(candidate) = parsed.draft else {
             // The registry refused the answer: a repair prompt cannot help a
-            // draft that never parsed, and the issues already say why.
+            // draft that never parsed, and the issues already say why. A
+            // failed repair must not mark the previous verified findings as
+            // repaired.
+            log.findings = surviving_findings.clone();
             issues = parsed.issues;
             break;
         };
@@ -2166,6 +2174,7 @@ pub async fn run_authoring_loop(
             round: log.attempts.len(),
             findings: findings.clone(),
         });
+        surviving_findings = findings.clone();
         if findings.is_empty() {
             draft = Some(candidate);
             break;
@@ -2828,7 +2837,8 @@ pub async fn author(
         .max_steps
         .map(|n| n as usize)
         .unwrap_or(step_cap)
-        .min(step_cap);
+        .min(step_cap)
+        .max(1);
     // The verifier is the production port: it runs a candidate through
     // `report_defs::run_inline_spec`, the function `POST /api/reports/run-spec`
     // runs, on this request's reporting pool.
@@ -2896,7 +2906,7 @@ pub async fn author(
                 AuthoringTarget::Report => None,
                 AuthoringTarget::Dashboard => Some(MAX_DASHBOARD_CARDS),
             },
-            max_steps: step_cap,
+            max_steps,
         },
         verification: outcome.verification.clone(),
         error: outcome.transport_error.clone(),

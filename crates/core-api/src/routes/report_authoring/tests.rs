@@ -1446,6 +1446,52 @@ async fn dashboard_exhaustion_keeps_the_draft_but_marks_it_invalid() {
 }
 
 #[tokio::test]
+async fn a_dashboard_repair_that_does_not_parse_keeps_the_previous_finding() {
+    let content = json!({
+        "cards": [
+            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+            dashboard_card("hours", "Hours", ticket_spec_json(), card_json()),
+        ]
+    })
+    .to_string();
+    let verifier = FakeVerifier::scripted(vec![Vec::new(), vec![no_rows(Some(1))]]);
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content,
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+        ModelTurn {
+            content: "Here is a repair without JSON.".to_string(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            target: AuthoringTarget::Dashboard,
+            transcript: "Two cards.",
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_DASHBOARD_AUTHORING_STEPS,
+            verification: Verification::with_rounds(&verifier, 2),
+        },
+    )
+    .await;
+    assert!(outcome.dashboard.is_none());
+    assert!(!outcome.valid());
+    assert_eq!(outcome.verification.attempts.len(), 1);
+    assert_eq!(outcome.verification.findings, vec![no_rows(Some(1))]);
+    assert!(outcome.verification.repaired.is_empty());
+    assert!(outcome.issues.iter().any(|issue| issue.code == "not_json"));
+}
+
+#[tokio::test]
 async fn an_unchecked_draft_is_never_valid() {
     let transport = ScriptedTransport::new(vec![ModelTurn {
         content: envelope(ticket_spec_json(), card_json()),

@@ -320,6 +320,33 @@ describe("DescribeDashboardPanel", () => {
     expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(0);
   });
 
+  it("keeps an unanswered save locked after a preflight failure", async () => {
+    const mock = setupApi({
+      create: (body, call) =>
+        body.name === "Open tickets" && call === 2
+          ? { status: 503, json: { error: { message: "upstream unavailable" } } }
+          : { json: { id: `id-${String(body.name)}`, mutation: {} } },
+    });
+    renderPanel();
+    await describeDashboard();
+    await screen.findByTestId("dashboard-accept");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(/Failed: Open tickets/);
+    expect(screen.getByLabelText("Card 1 name")).toBeDisabled();
+
+    mock.on("GET", DEFINITIONS_PATH, () => ({
+      status: 503,
+      json: { error: { message: "definitions down" } },
+    }));
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(/saved reports could not be read before saving/i);
+    expect(screen.getByLabelText("Card 1 name")).toBeDisabled();
+    expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry saving");
+    expect(screen.getByTestId("dashboard-draft-row")).toHaveTextContent(
+      /did not return an answer/i,
+    );
+  });
+
   it("rejects an unsaved draft and writes nothing", async () => {
     const mock = setupApi();
     renderPanel();

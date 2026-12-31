@@ -810,7 +810,8 @@ async fn describe_it_returns_a_dashboard_draft_and_writes_nothing() {
         json!({
             "surface_key": "general_chat",
             "target": "dashboard",
-            "transcript": "A dashboard with open tickets and a total count."
+            "transcript": "A dashboard with open tickets and a total count.",
+            "max_steps": 2
         }),
     )
     .await;
@@ -854,10 +855,7 @@ async fn describe_it_returns_a_dashboard_draft_and_writes_nothing() {
         body["catalogue"]["max_cards"],
         json!(report_authoring::MAX_DASHBOARD_CARDS)
     );
-    assert_eq!(
-        body["catalogue"]["max_steps"],
-        json!(report_authoring::MAX_DASHBOARD_AUTHORING_STEPS)
-    );
+    assert_eq!(body["catalogue"]["max_steps"], json!(2));
     assert_eq!(
         body["catalogue"]["prompt_chars"],
         json!(report_authoring::measure_dashboard_prompt_footprint().0)
@@ -1021,6 +1019,10 @@ async fn a_dashboard_that_stays_undrawable_names_its_card_and_is_not_valid() {
     let issue = &body["issues"][0];
     assert_eq!(issue["code"], json!("no_rows"));
     assert_eq!(issue["card_index"], json!(0));
+    assert_eq!(
+        body["catalogue"]["max_steps"],
+        json!(report_authoring::MAX_DASHBOARD_AUTHORING_STEPS)
+    );
     assert_eq!(body["usage"]["steps"], json!(3));
 }
 

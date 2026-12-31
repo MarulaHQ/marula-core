@@ -93,9 +93,11 @@ export function DescribeDashboardPanel({
 
   const onNameChange = useCallback(
     (cardIndex: number, next: string) => {
+      if (accepting) return;
       // A card already created in this attempt keeps its saved name; an
-      // ambiguous network failure keeps the same payload for its retry.
+      // ambiguous failure keeps the same payload for its retry.
       if (attempt?.created[cardIndex] !== undefined) return;
+      if (attempt?.pendingUnconfirmed?.cardIndex === cardIndex) return;
       if (
         acceptResult?.failed?.ambiguous === true &&
         acceptResult.failed.cardIndex === cardIndex
@@ -111,7 +113,7 @@ export function DescribeDashboardPanel({
         setAttempt(resetDashboardCardKey(attempt, cardIndex));
       }
     },
-    [acceptResult, attempt],
+    [acceptResult, accepting, attempt],
   );
 
   const accept = useCallback(async () => {
@@ -149,17 +151,20 @@ export function DescribeDashboardPanel({
       setRejectedCreated(created);
     }
     const failed = acceptResult?.failed;
+    const pending = attempt?.pendingUnconfirmed ?? null;
     setRejectedUnconfirmed(
       failed?.ambiguous === true
         ? failed.name || `Card ${failed.cardIndex + 1}`
-        : null,
+        : pending !== null
+          ? pending.name || `Card ${pending.cardIndex + 1}`
+          : null,
     );
     setAnswer(null);
     setRefusal(null);
     setAttempt(null);
     setAcceptResult(null);
     setStatus("rejected");
-  }, [acceptResult]);
+  }, [acceptResult, attempt]);
 
   const showRow = status !== "idle" && status !== "rejected";
   const noAiGate =

@@ -103,16 +103,21 @@ export function DashboardDraftRow({
     acceptResult?.outcome === "saved_unplaced";
   const canAccept =
     status === "ready" && dashboard !== null && !accepting && !accepted;
+  const pendingUnconfirmed = acceptResult?.attempt.pendingUnconfirmed ?? null;
   const acceptLabel =
     acceptResult?.outcome === "placement_failed"
       ? "Retry placement"
-      : acceptResult?.outcome === "failed"
+      : acceptResult?.outcome === "failed" ||
+          (acceptResult?.outcome === "preflight_failed" &&
+            pendingUnconfirmed !== null)
         ? "Retry saving"
         : "Accept and save";
   const hasSavedCards =
     (acceptResult?.created.length ?? 0) > 0 && !accepted;
   const hasAttemptedSaves =
-    hasSavedCards || acceptResult?.failed?.ambiguous === true;
+    hasSavedCards ||
+    acceptResult?.failed?.ambiguous === true ||
+    pendingUnconfirmed !== null;
 
   return (
     <Card
@@ -321,7 +326,9 @@ export function DashboardDraftRow({
                       placeholder="Name this report"
                       aria-label={`Card ${cardNumber} name`}
                       disabled={
+                        accepting ||
                         acceptResult?.attempt.created[card.index] !== undefined ||
+                        pendingUnconfirmed?.cardIndex === card.index ||
                         (acceptResult?.failed?.ambiguous === true &&
                           acceptResult.failed.cardIndex === card.index)
                       }
@@ -392,6 +399,18 @@ export function DashboardDraftRow({
               {acceptResult.message}
             </Banner>
           )}
+
+          {acceptResult.failed === null && pendingUnconfirmed !== null ? (
+            <p className="text-[12px] text-mc-attn-fg">
+              The save for{" "}
+              <span className="font-medium">
+                {pendingUnconfirmed.name ||
+                  `Card ${pendingUnconfirmed.cardIndex + 1}`}
+              </span>{" "}
+              did not return an answer. Retry sends the original request first;
+              confirm it before renaming or discarding.
+            </p>
+          ) : null}
 
           {hasSavedCards && acceptResult.outcome !== "accepted" ? (
             <div className="grid gap-1 text-[12px]">

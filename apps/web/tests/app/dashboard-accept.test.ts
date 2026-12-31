@@ -115,10 +115,12 @@ function existingStore(placements: Array<{ id: string; size: { span: string; hei
 function installReads(options: {
   settings?: unknown;
   settingsError?: boolean;
+  settingsThrow?: boolean;
   definitionsError?: boolean;
 } = {}) {
   GET.mockImplementation(async (path: string) => {
     if (path === "/api/v1/settings/user") {
+      if (options.settingsThrow === true) throw new Error("settings transport down");
       if (options.settingsError === true) {
         return { data: undefined, error: { message: "settings unavailable" } };
       }
@@ -575,5 +577,213 @@ describe("acceptDashboardDraft", () => {
     });
     expect(result.outcome).toBe("preflight_failed");
     expect(POST).not.toHaveBeenCalled();
+  });
+
+  it("preserves a pending ambiguous save across a preflight failure and replays its payload", async () => {
+    let definitionsFail = false;
+    GET.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/settings/user") {
+        return {
+          data: settingsRow(JSON.stringify({ version: 2, widgets: [] })),
+          error: undefined,
+        };
+      }
+      if (path === "/api/v1/report-definitions") {
+        if (definitionsFail) {
+          return { data: undefined, error: { message: "definitions down" } };
+        }
+        return { data: { definitions: [] }, error: undefined };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    POST.mockImplementation(async (_path: string, init: { body: Record<string, unknown> }) => {
+      bodies.push(init.body);
+      if (bodies.length === 1) throw new Error("socket closed");
+      return { data: { id: `id-${bodies.length}` }, error: undefined };
+    });
+    installPutSuccess();
+
+    const first = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(first.outcome).toBe("failed");
+    expect(first.failed?.ambiguous).toBe(true);
+    expect(first.attempt.pendingUnconfirmed).toEqual({
+      cardIndex: 1,
+      name: "Total tickets",
+    });
+    const firstKey = bodies[0]?.idempotency_key;
+
+    definitionsFail = true;
+    const blocked = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: { 0: "Open tickets", 1: "Renamed during preflight" },
+      mode: "add",
+      attempt: first.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(blocked.outcome).toBe("preflight_failed");
+    expect(blocked.attempt.pendingUnconfirmed).toEqual({
+      cardIndex: 1,
+      name: "Total tickets",
+    });
+    expect(bodies).toHaveLength(1);
+
+    definitionsFail = false;
+    const retried = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: { 0: "Open tickets", 1: "Renamed again" },
+      mode: "add",
+      attempt: blocked.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(retried.outcome).toBe("accepted");
+    expect(retried.attempt.pendingUnconfirmed).toBeNull();
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1]?.name).toBe("Total tickets");
+    expect(bodies[1]?.idempotency_key).toBe(firstKey);
+    expect(bodies[2]?.name).toBe("Open tickets");
+  });
+
+  it("saves definitions without placing when only the settings read throws", async () => {
+    installReads({ settingsThrow: true });
+    installCreateSuccess();
+    const result = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(result.outcome).toBe("saved_unplaced");
+    expect(result.unplacedReason).toBe("unreadable");
+    expect(POST).toHaveBeenCalledTimes(2);
+    expect(PUT).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the Add arrangement before placement so another tab's card survives", async () => {
+    const cardA = {
+      id: "definition:a",
+      size: { span: "half", height: "regular" },
+    };
+    const cardB = {
+      id: "definition:b",
+      size: { span: "half", height: "regular" },
+    };
+    let settingsReads = 0;
+    GET.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/settings/user") {
+        settingsReads += 1;
+        const widgets = settingsReads === 1 ? [cardA] : [cardA, cardB];
+        return { data: existingStore(widgets), error: undefined };
+      }
+      if (path === "/api/v1/report-definitions") {
+        return { data: { definitions: [] }, error: undefined };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    installCreateSuccess(["id-total", "id-open"]);
+    installPutSuccess();
+    const result = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(result.outcome).toBe("accepted");
+    expect(settingsReads).toBe(2);
+    const payload = JSON.parse(
+      (PUT.mock.calls[0] as [string, { body: { value: string } }])[1].body.value,
+    ) as { widgets: Array<{ id: string }> };
+    expect(payload.widgets.map((widget) => widget.id)).toEqual([
+      "definition:a",
+      "definition:b",
+      "definition:id-total",
+      "definition:id-open",
+    ]);
+  });
+
+  it("retries a lost placement response at the cap without duplicating widgets", async () => {
+    const base = Array.from({ length: 14 }, (_, index) => ({
+      id: `definition:existing-${index}`,
+      size: { span: "half", height: "regular" },
+    }));
+    let storedWidgets = base;
+    GET.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/settings/user") {
+        return { data: existingStore(storedWidgets), error: undefined };
+      }
+      if (path === "/api/v1/report-definitions") {
+        return { data: { definitions: [] }, error: undefined };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    installCreateSuccess(["id-total", "id-open"]);
+    let putCalls = 0;
+    PUT.mockImplementation(async (_path: string, init: { body: { value: string } }) => {
+      putCalls += 1;
+      const payload = JSON.parse(init.body.value) as {
+        widgets: Array<{ id: string; size: { span: string; height: string } }>;
+      };
+      storedWidgets = payload.widgets;
+      if (putCalls === 1) {
+        return { data: undefined, error: { message: "response lost" } };
+      }
+      return { data: { key: "dashboards.widgets" }, error: undefined };
+    });
+
+    const first = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(first.outcome).toBe("placement_failed");
+    expect(first.created).toHaveLength(2);
+    expect(first.attempt.pendingUnconfirmed ?? null).toBeNull();
+
+    const retried = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      attempt: first.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(retried.outcome).toBe("accepted");
+    expect(putCalls).toBe(2);
+    const finalWidgets = JSON.parse(
+      (PUT.mock.calls[1] as [string, { body: { value: string } }])[1].body.value,
+    ) as { widgets: Array<{ id: string }> };
+    expect(finalWidgets.widgets).toHaveLength(16);
+    expect(new Set(finalWidgets.widgets.map((widget) => widget.id)).size).toBe(16);
+  });
+
+  it("generates distinct fallback keys for every card when crypto.randomUUID is unavailable", () => {
+    vi.stubGlobal("crypto", {});
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      const attempt = createDashboardAttempt(DASHBOARD);
+      expect(new Set(Object.values(attempt.keys)).size).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

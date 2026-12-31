@@ -408,10 +408,15 @@ export default function DashboardsPage() {
       if (result.placements !== null) {
         arrangementRevision.current += 1;
         setPlacements(result.placements);
+        setSaveError(null);
+        setReadOnlyReason((previous) => {
+          if (previous === null) return null;
+          return vocabulary === null ? "catalogue" : null;
+        });
       }
       void refreshDefinitions();
     },
-    [refreshDefinitions],
+    [refreshDefinitions, vocabulary],
   );
 
   const grid = placements ?? [];

@@ -125,6 +125,14 @@ describe("DashboardDraftRow", () => {
     expect(edit).toHaveAttribute("target", "_blank");
   });
 
+  it("disables name edits and actions while acceptance is in progress", () => {
+    renderRow({ accepting: true });
+    expect(screen.getByLabelText("Card 1 name")).toBeDisabled();
+    expect(screen.getByLabelText("Card 2 name")).toBeDisabled();
+    expect(screen.getByTestId("dashboard-accept")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+  });
+
   it("shows per-card issues and findings, dedupes matching issue copies, and keeps card-less issues top-level", () => {
     const finding = {
       kind: "no_rows",
