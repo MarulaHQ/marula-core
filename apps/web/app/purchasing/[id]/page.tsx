@@ -831,6 +831,10 @@ export default function PurchaseOrderPage(): ReactNode {
       setBillError("Enter an amount in major units, or leave it blank.");
       return;
     }
+    if (amountMinor === null && billCurrency !== detail.order.currency) {
+      setBillError("Enter an amount in major units. The received total is in the order currency.");
+      return;
+    }
     setBillBusy(true);
     const box: { next: PurchaseOrderDetail | null } = { next: null };
     const result = await runEnvelopeMutation({

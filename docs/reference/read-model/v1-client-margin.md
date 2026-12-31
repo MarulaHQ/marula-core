@@ -30,6 +30,7 @@ report builder refuses stored specs on this view.
 | 11 | `unconverted_invoice_minor` | bigint | no | invoices in a non-base currency with no locked snapshot |
 | 12 | `unconverted_currency` | text | yes | original currency of the unconverted amount on this row, NULL when neither bucket is non-zero |
 | 13 | `unconverted_invoice_count` | integer | no | 1 for an invoice row with no locked snapshot, else 0; safe to sum as a count |
+| 14 | `unconverted_credit_count` | integer | no | 1 for a credit-note row with no locked snapshot, else 0; safe to sum as a count |
 
 ## What counts
 
@@ -80,10 +81,10 @@ SELECT client_name,
        SUM(revenue_minor)   AS revenue_minor,
        SUM(cost_minor)      AS cost_minor,
        SUM(uncosted_minutes) AS uncosted_minutes,
-       SUM(CASE WHEN unconverted_credit_minor <> 0 THEN 1 ELSE 0 END) AS unconverted_credit_count,
+       SUM(unconverted_credit_count) AS unconverted_credit_count,
        SUM(unconverted_invoice_count) AS unconverted_invoice_count,
        CASE WHEN SUM(uncosted_minutes) = 0
-              AND SUM(CASE WHEN unconverted_credit_minor <> 0 THEN 1 ELSE 0 END) = 0
+              AND SUM(unconverted_credit_count) = 0
               AND SUM(unconverted_invoice_count) = 0
             THEN SUM(revenue_minor) - SUM(cost_minor) END AS margin_minor
 FROM ops.v1_client_margin
@@ -95,8 +96,8 @@ ORDER BY margin_minor DESC NULLS LAST;
 ```
 
 To inspect original-currency amounts, group by `unconverted_currency` instead of summing
-the amounts across currencies. `unconverted_invoice_count` gives the currency-safe
-count for invoice rows.
+the amounts across currencies. `unconverted_credit_count` and
+`unconverted_invoice_count` give currency-safe counts for credit and invoice rows.
 
 A client with cost and no invoice appears with a negative `margin_minor`. That
 is the point of the view: starting from the invoice list would hide it.

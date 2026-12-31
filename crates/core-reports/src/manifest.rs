@@ -164,6 +164,9 @@ fn col_description(name: &str) -> String {
         "unconverted_invoice_count" => {
             "1 when this row is an invoice with no locked FX snapshot, else 0.".to_string()
         }
+        "unconverted_credit_count" => {
+            "1 when this row is a credit note with no locked FX snapshot, else 0.".to_string()
+        }
         "mrr_amount_minor" => {
             "Included monthly recurring revenue in the original currency; excluded rows are 0."
                 .to_string()
@@ -321,12 +324,12 @@ pub fn measure_catalogue(view: ViewId) -> Vec<DatasetMeasure> {
                 Some("minutes"),
             ),
             m(
-                "unconverted_credit_minor",
+                "unconverted_credits",
                 "Unconverted credits",
                 "sum",
-                Some("unconverted_credit_minor"),
-                "Original-currency amount of credit notes that could not be converted; non-zero makes an aggregated margin unknown.",
-                Some("minor units"),
+                Some("unconverted_credit_count"),
+                "Count of credit notes that could not be converted; non-zero makes an aggregated margin unknown. Never sum original credit amounts across currencies.",
+                Some("rows"),
             ),
             m(
                 "unconverted_invoices",
@@ -631,7 +634,7 @@ pub fn metric_definitions() -> Vec<MetricDefinition> {
         metric("expense_cost", "Expense cost", "Ticket expenses dated by incurred_at UTC date, with original amount and locked FX snapshot; foreign rows without a snapshot are unconverted.", "amount_minor or stored snapshot base", Some("expense currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_cost_facts"]),
         metric("cost_line_cost", "Cost-line cost", "Ticket cost lines dated by created_at UTC date; quantity times unit cost rounded half-even to integer minor units using the existing FX helper, then converted via the locked snapshot when foreign.", "half_even(quantity * 1000000 * unit_cost_minor / 1000000)", Some("cost-line currency; base via FX snapshot"), Some("UTC calendar day"), &["ops.v1_profitability_cost_facts"]),
         metric("cost_base", "Cost (base currency)", "Costed labour plus expenses plus cost lines in org base currency. Uncosted/unconverted facts are counted as unknown rather than rolled into zero.", "sum(base_amount_minor where cost_status = 'costed')", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily"]),
-        metric("margin_base", "Margin (base currency)", "Revenue minus cost in base currency. At the v1_profitability_daily row grain a row with unconverted revenue or unknown cost has NULL margin_base_minor; for any coarser group compute CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END, never a plain sum of row margins, because SQL sum skips NULLs. On ops.v1_client_margin the aggregate guard is sum(uncosted_minutes) = 0 AND sum(unconverted_credit_minor) = 0 AND sum(unconverted_invoice_count) = 0 with revenue_minor - COALESCE(cost_minor, 0).", "row: revenue_base_minor - cost_base_minor; aggregate: CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily", "ops.v1_client_margin"]),
+        metric("margin_base", "Margin (base currency)", "Revenue minus cost in base currency. At the v1_profitability_daily row grain a row with unconverted revenue or unknown cost has NULL margin_base_minor; for any coarser group compute CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END, never a plain sum of row margins, because SQL sum skips NULLs. On ops.v1_client_margin the aggregate guard is sum(uncosted_minutes) = 0 AND sum(unconverted_credit_count) = 0 AND sum(unconverted_invoice_count) = 0 with revenue_minor - COALESCE(cost_minor, 0).", "row: revenue_base_minor - cost_base_minor; aggregate: CASE WHEN sum(unconverted_revenue_count) = 0 AND sum(unknown_cost_count) = 0 THEN sum(revenue_base_minor) - sum(cost_base_minor) END", Some("org base currency"), Some("UTC calendar day"), &["ops.v1_profitability_daily", "ops.v1_client_margin"]),
         metric("unknown_cost", "Unknown cost", "Count of cost facts in a group whose cost_status is uncosted or unconverted; forces margin_base_minor NULL on a row and makes an aggregated margin unknown while non-zero.", "count where cost_status <> 'costed'", None, Some("UTC calendar day"), &["ops.v1_profitability_daily"]),
         metric("client_lifecycle_state", "Client lifecycle state", "Explicit active/churned state from the latest lifecycle event; ending a contract does not churn a client.", "latest event.state by effective_on, created_at, id", None, Some("effective date"), &["ops.v1_client_lifecycle", "ops.v1_client_lifecycle_events", "ops.v1_client_cohort_facts"]),
         metric("cohort_month", "Cohort month", "First day of the month containing the client's recorded lifecycle start date. Backfilled clients use their UTC creation date.", "date_trunc('month', lifecycle_started_on)::date", None, Some("calendar month"), &["ops.v1_client_cohort_facts"]),
@@ -670,7 +673,7 @@ fn example_sql(view: ViewId) -> String {
         ViewId::ContractRevenueVersions => "SELECT currency, fx_status,\n       sum(mrr_amount_minor) AS mrr_amount_minor,\n       sum(base_mrr_amount_minor) AS base_mrr_amount_minor\nFROM (\n  SELECT DISTINCT ON (contract_id) *\n  FROM ops.v1_contract_revenue_versions\n  WHERE version_effective_on <= $1\n  ORDER BY contract_id, version_effective_on DESC, version_no DESC\n) latest\nWHERE included\n  AND contract_effective_from <= $1\n  AND (contract_effective_until IS NULL OR contract_effective_until >= $1)\nGROUP BY currency, fx_status;".to_string(),
         ViewId::ContractRevenueMovements => "SELECT movement, count(*) AS versions,\n       sum(delta_base_mrr_amount_minor) AS base_delta\nFROM ops.v1_contract_revenue_movements\nWHERE NOT is_opening AND version_effective_on >= $1 AND version_effective_on < $2\nGROUP BY movement\nORDER BY movement;".to_string(),
         ViewId::ContractRevenueCoverage => "SELECT org_id, coverage_starts_on, origin\nFROM ops.v1_contract_revenue_coverage;".to_string(),
-        ViewId::ClientMargin => "SELECT client_id, sum(revenue_minor) AS revenue_minor,\n       sum(cost_minor) AS cost_minor,\n       CASE WHEN sum(uncosted_minutes) = 0\n              AND sum(unconverted_credit_minor) = 0\n              AND sum(unconverted_invoice_count) = 0\n            THEN (sum(revenue_minor) - COALESCE(sum(cost_minor), 0))::bigint\n       END AS margin_minor,\n       sum(uncosted_minutes) AS uncosted_minutes,\n       sum(unconverted_credit_minor) AS unconverted_credit_minor,\n       sum(unconverted_invoice_count) AS unconverted_invoice_count\nFROM ops.v1_client_margin\nWHERE period_day >= $1 AND period_day < $2\nGROUP BY client_id\nORDER BY margin_minor DESC NULLS LAST;".to_string(),
+        ViewId::ClientMargin => "SELECT client_id, sum(revenue_minor) AS revenue_minor,\n       sum(cost_minor) AS cost_minor,\n       CASE WHEN sum(uncosted_minutes) = 0\n              AND sum(unconverted_credit_count) = 0\n              AND sum(unconverted_invoice_count) = 0\n            THEN (sum(revenue_minor) - COALESCE(sum(cost_minor), 0))::bigint\n       END AS margin_minor,\n       sum(uncosted_minutes) AS uncosted_minutes,\n       sum(unconverted_credit_count) AS unconverted_credit_count,\n       sum(unconverted_invoice_count) AS unconverted_invoice_count\nFROM ops.v1_client_margin\nWHERE period_day >= $1 AND period_day < $2\nGROUP BY client_id\nORDER BY margin_minor DESC NULLS LAST;".to_string(),
         _ => format!(
             "SELECT *\nFROM {}\nLIMIT 100;",
             view.qualified_name()
@@ -827,6 +830,24 @@ mod tests {
         let before = keys.len();
         keys.dedup();
         assert_eq!(before, keys.len(), "duplicate metric key");
+    }
+
+    #[test]
+    fn client_margin_measures_do_not_sum_original_credit_amounts() {
+        let manifest = dataset_manifest();
+        let client = manifest
+            .datasets
+            .iter()
+            .find(|d| d.view == ViewId::ClientMargin)
+            .expect("client margin dataset");
+        assert!(!client.example_sql.contains("unconverted_credit_minor"));
+        assert!(client.example_sql.contains("sum(unconverted_credit_count)"));
+        assert!(client.measures.iter().any(|m| {
+            m.column.as_deref() == Some("unconverted_credit_count") && m.aggregate == "sum"
+        }));
+        assert!(!client.measures.iter().any(|m| {
+            m.column.as_deref() == Some("unconverted_credit_minor") && m.aggregate == "sum"
+        }));
     }
 
     #[test]

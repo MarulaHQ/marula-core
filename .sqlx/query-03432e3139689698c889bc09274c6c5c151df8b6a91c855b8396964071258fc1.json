@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contracts (id, org_id, client_id, number, name, contract_type, status,\n                                 currency, hourly_rate_minor, effective_from)\n           VALUES ($1, $2, $3, $4, 'Webhook T&M', 'time_and_materials', 'active', $5, 15000,\n                   CURRENT_DATE)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03432e3139689698c889bc09274c6c5c151df8b6a91c855b8396964071258fc1"
+}

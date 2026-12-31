@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO orgs (id, name, slug) VALUES ($1, 'Webhook FX Co', $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e084aea389ae61804775147791e7c128afb7a4640b9094a4c71ed7c581f59549"
+}

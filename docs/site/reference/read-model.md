@@ -15,9 +15,10 @@ views (`v1_invoices`, `v1_invoice_lines`) expose the org `base_currency` plus
 the locked FX snapshot columns (`fx_rate_used`, `fx_rate_date`, `fx_source`,
 `base_total_minor` / `base_amount_minor`), appended at the end of each v1
 column list. `v1_client_margin` appends `unconverted_invoice_minor`,
-`unconverted_currency` and `unconverted_invoice_count`; foreign documents
-without a snapshot contribute zero revenue and are reported in an explicit
-unconverted column rather than converted at read time.
+`unconverted_currency`, `unconverted_invoice_count` and
+`unconverted_credit_count`; foreign documents without a snapshot contribute
+zero revenue and are reported in an explicit unconverted column rather than
+converted at read time.
 
 - [Analytics metric definitions](analytics-metrics.md) — currency, rounding, time-bucket and cohort rules shared by the analytics marts
 - [v1-board-statuses](../../reference/read-model/v1-board-statuses.md)

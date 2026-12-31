@@ -8,10 +8,11 @@
 -- immutable snapshot (0282), so the view uses that; a foreign row without a
 -- snapshot contributes 0 to revenue and its original amount lands in an
 -- explicit unconverted bucket. Existing columns keep their order and types;
--- `unconverted_invoice_minor`, `unconverted_currency` and
--- `unconverted_invoice_count` append at the end (v1 additive policy) so
--- consumers can keep the original unconverted amounts separate by currency
--- and count unconverted invoices without summing money across currencies.
+-- `unconverted_invoice_minor`, `unconverted_currency`,
+-- `unconverted_invoice_count` and `unconverted_credit_count` append at the
+-- end (v1 additive policy) so consumers can keep the original unconverted
+-- amounts separate by currency and count unconverted events without summing
+-- money across currencies.
 
 CREATE OR REPLACE VIEW ops.v1_client_margin WITH (security_invoker = true) AS
 SELECT f.org_id,
@@ -29,7 +30,8 @@ SELECT f.org_id,
        f.unconverted_credit_minor,
        f.unconverted_invoice_minor,
        f.unconverted_currency,
-       f.unconverted_invoice_count
+       f.unconverted_invoice_count,
+       f.unconverted_credit_count
 FROM (
   -- Invoiced revenue: issued or paid documents, base-currency amount from
   -- the locked snapshot. A foreign document with no snapshot is not base
@@ -60,7 +62,8 @@ FROM (
            WHEN i.currency <> o.base_currency AND i.base_total_minor IS NULL
              THEN 1
            ELSE 0
-         END AS unconverted_invoice_count
+         END AS unconverted_invoice_count,
+         0 AS unconverted_credit_count
   FROM invoices i
   JOIN orgs o ON o.id = i.org_id
   WHERE i.status IN ('issued', 'paid')
@@ -90,7 +93,12 @@ FROM (
              THEN cn.currency
            ELSE NULL::text
          END AS unconverted_currency,
-         0 AS unconverted_invoice_count
+         0 AS unconverted_invoice_count,
+         CASE
+           WHEN cn.currency <> o.base_currency AND cn.base_total_minor IS NULL
+             THEN 1
+           ELSE 0
+         END AS unconverted_credit_count
   FROM credit_notes cn
   JOIN orgs o ON o.id = cn.org_id
   WHERE cn.status = 'issued'
@@ -112,7 +120,8 @@ FROM (
          0::bigint AS unconverted_credit_minor,
          0::bigint AS unconverted_invoice_minor,
          NULL::text AS unconverted_currency,
-         0 AS unconverted_invoice_count
+         0 AS unconverted_invoice_count,
+         0 AS unconverted_credit_count
   FROM ops.v1_time_entries te
   LEFT JOIN users u ON u.id = te.user_id
   LEFT JOIN orgs o ON o.id = te.org_id

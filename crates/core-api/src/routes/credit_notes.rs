@@ -489,9 +489,22 @@ async fn issue_inner(
                                 )
                                 .await
                                 .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                            let prior_credit_base =
+                                core_db::credit_notes::issued_credit_base_total_for_invoice(
+                                    &mut ctx.tx,
+                                    ctx.org_id,
+                                    invoice.id,
+                                )
+                                .await
+                                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
                             (
                                 Some((rate, date, source)),
-                                Some((invoice.total_minor, base_total, prior_credit_minor)),
+                                Some((
+                                    invoice.total_minor,
+                                    base_total,
+                                    prior_credit_minor,
+                                    prior_credit_base,
+                                )),
                             )
                         }
                         _ => {
@@ -925,7 +938,7 @@ async fn issue_inner(
         }
 
         if !lines.is_empty() {
-            if let Some((invoice_total, _, prior_credit_minor)) = invoice_allocation {
+            if let Some((invoice_total, _, prior_credit_minor, _)) = invoice_allocation {
                 let Some(cumulative_credit) = prior_credit_minor.checked_add(req.total_minor) else {
                     return Err(ApiError::Validation(
                         "credit total exceeds the money range".into(),
@@ -941,8 +954,12 @@ async fn issue_inner(
         let base_total_minor = match invoice_snapshot.as_ref() {
             Some(snapshot) => {
                 if lines.is_empty() {
-                    if let Some((invoice_total, invoice_base_total, prior_credit_minor)) =
-                        invoice_allocation
+                    if let Some((
+                        invoice_total,
+                        invoice_base_total,
+                        prior_credit_minor,
+                        prior_credit_base,
+                    )) = invoice_allocation
                     {
                         if invoice_total <= 0 {
                             return Err(ApiError::Validation(
@@ -962,23 +979,28 @@ async fn issue_inner(
                                 "credit notes against this invoice would total {cumulative_credit}, exceeding the invoice total {invoice_total}"
                             )));
                         }
-                        // Allocate the change in cumulative rounded base from
-                        // the invoice's locked base total, so partial credits
-                        // never reverse more base currency than booked and a
-                        // full credit lands exactly on that base total.
-                        let before = core_domain::fx::div_half_even(
-                            prior_credit_minor as i128 * invoice_base_total as i128,
-                            invoice_total as i128,
-                        );
-                        let after = core_domain::fx::div_half_even(
+                        // Target base for all issued credits against the invoice,
+                        // then subtract the base surviving credits already hold.
+                        // A voided credit can leave the surviving base above the
+                        // target, so the new credit's own base floors at zero.
+                        let target = core_domain::fx::div_half_even(
                             cumulative_credit as i128 * invoice_base_total as i128,
                             invoice_total as i128,
                         );
-                        Some(i64::try_from(after - before).map_err(|_| {
+                        let target = i64::try_from(target).map_err(|_| {
                             ApiError::Validation(
                                 "credit base total exceeds the money range".into(),
                             )
-                        })?)
+                        })?;
+                        Some(if target > prior_credit_base {
+                            target.checked_sub(prior_credit_base).ok_or_else(|| {
+                                ApiError::Validation(
+                                    "credit base total exceeds the money range".into(),
+                                )
+                            })?
+                        } else {
+                            0
+                        })
                     } else {
                         Some(convert_snapshot_minor(req.total_minor, snapshot)?)
                     }
@@ -1560,6 +1582,9 @@ pub async fn refund(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1708,6 +1733,9 @@ pub async fn void(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;

@@ -95,6 +95,25 @@ pub async fn issued_credit_total_for_invoice(
     Ok(total)
 }
 
+/// Total locked base already carried by issued credits against one invoice.
+/// Legacy rows with no base snapshot count as zero.
+pub async fn issued_credit_base_total_for_invoice(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    invoice_id: Uuid,
+) -> DbResult<i64> {
+    let total = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(COALESCE(base_total_minor, 0)), 0)::bigint AS "total!"
+           FROM credit_notes
+           WHERE org_id = $1 AND issued_against_invoice_id = $2 AND status = 'issued'"#,
+        org_id,
+        invoice_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(total)
+}
+
 pub async fn insert_credit_note<'e, E>(executor: E, note: &CreditNote) -> DbResult<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
