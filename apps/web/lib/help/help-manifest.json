@@ -834,6 +834,22 @@
           "title": "How to bill project work \u2014 contracts, milestones, fees"
         }
       ]
+    },
+    "settings-payroll": {
+      "docs": [
+        {
+          "path": "how-to/admin-payroll-exports",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to export approved time to payroll"
+        },
+        {
+          "path": "reference/payroll-exports",
+          "audience": "all",
+          "updated": "2026-12-30",
+          "title": "Payroll export reference"
+        }
+      ]
     }
   }
 }

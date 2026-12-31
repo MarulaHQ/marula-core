@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_provider_connections\n            SET mapping_version = mapping_version + 1, updated_at = now()\n          WHERE org_id = $1 AND id = $2\n          RETURNING mapping_version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mapping_version",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6fb1fd53382ad5f6d9ec6531a4465d4b9dc971f1027a72ddbcfce2deefb4fb1c"
+}

@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id, e.user_id, u.display_name, u.email, e.started_at, e.ended_at,\n                  e.minutes, e.billable, e.approval_status, e.work_type, e.notes,\n                  t.number AS \"ticket_reference?\",\n                  tc.slug AS \"category_slug?\", tc.label AS \"category_label?\"\n             FROM time_entries e\n             JOIN users u ON u.id = e.user_id AND u.org_id = e.org_id\n             LEFT JOIN tickets t ON t.id = e.ticket_id AND t.org_id = e.org_id\n             LEFT JOIN time_categories tc\n               ON tc.org_id = e.org_id AND tc.slug = e.work_type\n            WHERE e.org_id = $1 AND e.started_at >= $2 AND e.started_at < $3\n            ORDER BY e.started_at, e.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "started_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "ended_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "billable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "approval_status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "work_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "ticket_reference?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "category_slug?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "category_label?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e773e19e2462ac62e9a3ca9c19c663b4b93c191bbd5953be0384bc01f18ea12b"
+}

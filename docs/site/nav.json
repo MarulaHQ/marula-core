@@ -58,7 +58,8 @@
         "how-to/admin-entitlements",
         "how-to/admin-connectors",
         "how-to/operator-dead-work",
-        "how-to/operator-object-integrity"
+        "how-to/operator-object-integrity",
+        "how-to/admin-payroll-exports"
       ]
     },
     {
@@ -153,6 +154,7 @@
         "reference/openapi",
         "reference/glossary",
         "reference/billing-schemas",
+        "reference/payroll-exports",
         "reference/read-model",
         "reference/analytics-metrics",
         "reference/routing",

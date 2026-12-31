@@ -753,6 +753,34 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "revenue_version_conflict",
             "this contract's revenue history was just updated; reload and retry",
         )),
+        // Migration 0281: one payroll connection per provider per org, one
+        // mapping per (connection, user/key), and one run version per
+        // (connection, period, timezone). Handlers check first; these arms
+        // cover a racing pair with a typed conflict.
+        "uq_payroll_provider_connections_org_provider" => Some((
+            "payroll_connection_exists",
+            "this workspace already has a connection for that payroll provider",
+        )),
+        "uq_payroll_worker_mappings_connection_user" => Some((
+            "payroll_worker_mapping_exists",
+            "that worker already has a payroll mapping on this connection",
+        )),
+        "uq_payroll_pay_code_mappings_connection_key" => Some((
+            "payroll_pay_code_mapping_exists",
+            "that pay code already has a mapping on this connection",
+        )),
+        "uq_payroll_export_runs_period_version" => Some((
+            "payroll_export_version_conflict",
+            "another export for this period was created at the same time; reload and retry",
+        )),
+        "uq_payroll_export_artifacts_run" => Some((
+            "payroll_export_artifact_exists",
+            "this export already has a generated artifact",
+        )),
+        "uq_payroll_export_submission_attempts_request_key" => Some((
+            "payroll_submission_exists",
+            "a payroll submission with this request key already exists",
+        )),
         _ => None,
     }
 }
@@ -1547,6 +1575,14 @@ mod tests {
             "oidc_providers_org_id_name_key",
             "edge_assertion_configs_global_name_key",
             "edge_assertion_configs_org_id_name_key",
+            // Migration 0281: payroll connections, mappings, run versions and
+            // artifacts each surface a typed conflict.
+            "uq_payroll_provider_connections_org_provider",
+            "uq_payroll_worker_mappings_connection_user",
+            "uq_payroll_pay_code_mappings_connection_key",
+            "uq_payroll_export_runs_period_version",
+            "uq_payroll_export_artifacts_run",
+            "uq_payroll_export_submission_attempts_request_key",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1562,9 +1598,9 @@ mod tests {
         // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
         // a deployment-wide collision of the same name are the same answer to
         // the admin), and the two credit-disposition indexes (same promise: one
-        // physical disposition per charge). So 32 constraints map to 27
+        // physical disposition per charge). So 38 constraints map to 33
         // distinct codes.
-        assert_eq!(seen.len(), 27, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 33, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

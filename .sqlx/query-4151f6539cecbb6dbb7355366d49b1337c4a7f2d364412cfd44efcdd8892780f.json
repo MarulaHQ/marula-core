@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_export_artifacts (id, org_id, run_id, filename, content_type, bytes, sha256)\n             VALUES ($1, $2, $3, 'payroll.csv', 'text/csv', $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4151f6539cecbb6dbb7355366d49b1337c4a7f2d364412cfd44efcdd8892780f"
+}

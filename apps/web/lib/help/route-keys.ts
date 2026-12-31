@@ -61,6 +61,7 @@ export const ROUTE_KEY_RULES: readonly (readonly [RegExp, string])[] = [
   [/^\/settings\/toolboxes/, "settings-toolboxes"],
   [/^\/settings\/self-host/, "settings-self-host"],
   [/^\/settings\/certificates/, "settings-certificates"],
+  [/^\/settings\/payroll/, "settings-payroll"],
   [/^\/settings/, "settings-general"],
 ];
 

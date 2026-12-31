@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_provider_connections (id, org_id, provider_key, label)\n         VALUES ($1, $2, 'stub_api', 'Hijack')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d87ee700c502aeb80e5c9862656a97518ecfc57eeb3d88cf0f65937d8c2d9aea"
+}

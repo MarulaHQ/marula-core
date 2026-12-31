@@ -8261,6 +8261,311 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/org/payroll/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/org/payroll/connections — org connections with credential
+         *     presence only (never values).
+         */
+        get: operations["payroll_connections_list"];
+        put?: never;
+        /**
+         * POST /api/v1/org/payroll/connections — create the org's connection for
+         *     one provider. Credentials are write-only and sealed.
+         */
+        post: operations["payroll_connections_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * DELETE /api/v1/org/payroll/connections/{id} — remove a connection that
+         *     has no export history. A connection with runs is refused, so history
+         *     cannot be erased by deleting its connection.
+         */
+        delete: operations["payroll_connections_delete"];
+        options?: never;
+        head?: never;
+        /**
+         * PATCH /api/v1/org/payroll/connections/{id} — update label/base URL/
+         *     settings; optionally replace or clear the sealed credentials.
+         */
+        patch: operations["payroll_connections_update"];
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/mappings/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/org/payroll/connections/{id}/mappings/health — unmapped
+         *     workers and pay codes on this connection, plus the offered pay-code keys.
+         */
+        get: operations["payroll_mapping_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/pay-code-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/v1/org/payroll/connections/{id}/pay-code-mappings */
+        get: operations["payroll_pay_code_mappings_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** PUT /api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key} */
+        put: operations["payroll_pay_code_mappings_put"];
+        post?: never;
+        /** DELETE /api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key} */
+        delete: operations["payroll_pay_code_mappings_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/v1/org/payroll/connections/{id}/test — verify the
+         *     configuration/credential against the adapter. Records status + a
+         *     non-secret detail; credentials never appear in the response or log.
+         */
+        post: operations["payroll_connections_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/worker-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/v1/org/payroll/connections/{id}/worker-mappings?search= */
+        get: operations["payroll_worker_mappings_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/connections/{id}/worker-mappings/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** PUT /api/v1/org/payroll/connections/{id}/worker-mappings/{user_id} */
+        put: operations["payroll_worker_mappings_put"];
+        post?: never;
+        /** DELETE /api/v1/org/payroll/connections/{id}/worker-mappings/{user_id} */
+        delete: operations["payroll_worker_mappings_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/org/payroll/preview — read-only period preview: included
+         *     approved entries, excluded counts by status, totals, and the itemised
+         *     unmapped refusal for the connection.
+         */
+        get: operations["payroll_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/v1/org/payroll/providers — providers available in this process. */
+        get: operations["payroll_providers_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/v1/org/payroll/runs — paged, filterable export history. */
+        get: operations["payroll_runs_list"];
+        put?: never;
+        /**
+         * POST /api/v1/org/payroll/runs — create an export run from approved time
+         *     in the period. Read-only preview is separate; this writes the snapshot
+         *     and a deterministic artifact (or holds the run itemised when mappings are
+         *     incomplete). Idempotency-keyed.
+         */
+        post: operations["payroll_runs_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/org/payroll/runs/{id} — one run with its immutable dataset,
+         *     mapping snapshot, refusal and diff.
+         */
+        get: operations["payroll_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/runs/{id}/artifact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/org/payroll/runs/{id}/artifact — authenticated download of
+         *     the deterministic file bytes. Requires `payroll:manage` (the same
+         *     permission as creating/sending the export), never a bare signed link,
+         *     and writes an audit row + domain event in the same transaction.
+         */
+        get: operations["payroll_runs_artifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/runs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/v1/org/payroll/runs/{id}/retry — re-check a held run or retry a
+         *     failed one as a NEW immutable run (never overwrites the prior run).
+         */
+        post: operations["payroll_runs_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/org/payroll/runs/{id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/v1/org/payroll/runs/{id}/submit — explicit staff action to
+         *     submit a ready API-mode run to its provider. A succeeded run is never
+         *     submitted again; a retry re-sends with the run id as the provider
+         *     idempotency key so a crash/replay cannot double-submit.
+         */
+        post: operations["payroll_runs_submit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/org/pod-visibility": {
         parameters: {
             query?: never;
@@ -23111,6 +23416,19 @@ export interface components {
             /** @description Domain event type, e.g. "ticket.created". */
             trigger_event: string;
         };
+        CreateRunRequest: components["schemas"]["MutationParams"] & {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: date */
+            period_from: string;
+            /** Format: date */
+            period_to: string;
+            /**
+             * @description IANA timezone; defaults to the org's `general.default_timezone`
+             *     setting, then UTC.
+             */
+            timezone?: string | null;
+        };
         CreateScheduleRequest: components["schemas"]["MutationParams"] & components["schemas"]["CadenceSpec"] & {
             assignee_id?: string | null;
             /** Format: uuid */
@@ -23967,6 +24285,21 @@ export interface components {
             name: string;
             value_type: string;
         };
+        DatasetDiffView: {
+            /** Format: int64 */
+            added_entries: number;
+            /** Format: int64 */
+            after_total_minutes: number;
+            /** Format: int64 */
+            before_total_minutes: number;
+            /** Format: int64 */
+            changed_entries: number;
+            changes: components["schemas"]["EntryChangeView"][];
+            /** Format: int64 */
+            minutes_delta: number;
+            /** Format: int64 */
+            removed_entries: number;
+        };
         DatasetManifest: {
             datasets: components["schemas"]["Dataset"][];
             manifest_version: string;
@@ -23983,6 +24316,27 @@ export interface components {
         DatasetTimeAnchor: {
             column: string;
             value_type: string;
+        };
+        DatasetView: {
+            entries: components["schemas"]["PreviewEntryView"][];
+            excluded_counts: components["schemas"]["ExcludedCountsView"];
+            pay_code_totals: components["schemas"]["PayCodeTotalView"][];
+            /** Format: date-time */
+            period_end_utc: string;
+            /** Format: date */
+            period_from: string;
+            /** Format: date-time */
+            period_start_utc: string;
+            /** Format: date */
+            period_to: string;
+            /** Format: int32 */
+            schema_version: number;
+            timezone: string;
+            /** Format: int64 */
+            total_entries: number;
+            /** Format: int64 */
+            total_minutes: number;
+            worker_totals: components["schemas"]["WorkerTotalView"][];
         };
         /** @description One technician's capacity for one day of the horizon. */
         DayCapacity: {
@@ -25920,6 +26274,17 @@ export interface components {
             entry_id: string;
             mutation: components["schemas"]["MutationMeta"];
         };
+        EntryChangeView: {
+            /** Format: int64 */
+            after_minutes?: number | null;
+            after_pay_code_key?: string | null;
+            /** Format: int64 */
+            before_minutes?: number | null;
+            before_pay_code_key?: string | null;
+            /** Format: uuid */
+            entry_id: string;
+            kind: string;
+        };
         /** @description Suggestion payload built from one `decision_billing_audit` row. */
         EntrySuggestion: {
             /**
@@ -26142,6 +26507,17 @@ export interface components {
              * @description Legacy whole-gram mirror of `weight` for v1 clients.
              */
             weight_g: number;
+        };
+        ExcludedCountsView: {
+            draft: components["schemas"]["ExcludedStatusView"];
+            rejected: components["schemas"]["ExcludedStatusView"];
+            submitted: components["schemas"]["ExcludedStatusView"];
+        };
+        ExcludedStatusView: {
+            /** Format: int64 */
+            entries: number;
+            /** Format: int64 */
+            minutes: number;
         };
         ExpenseMutationResponse: {
             expense: components["schemas"]["TicketExpense"];
@@ -29606,6 +29982,23 @@ export interface components {
             /** Format: uuid */
             workflow_id: string;
         };
+        MappingHealthResponse: {
+            /** Format: int32 */
+            mapping_version: number;
+            pay_code_options: components["schemas"]["PayCodeOptionView"][];
+            unmapped_pay_codes: components["schemas"]["PayCodeOptionView"][];
+            unmapped_workers: components["schemas"]["StaffLiteView"][];
+        };
+        MappingRefusalView: {
+            unmapped_pay_codes: components["schemas"]["UnmappedPayCodeView"][];
+            unmapped_workers: components["schemas"]["UnmappedWorkerView"][];
+        };
+        MappingSnapshotView: {
+            /** Format: int32 */
+            mapping_version: number;
+            pay_codes: components["schemas"]["PayCodeMappingView"][];
+            workers: components["schemas"]["WorkerView"][];
+        };
         MarkReadBulkRequest: {
             /** @description 1..=500 notification ids. */
             ids: string[];
@@ -31169,6 +31562,35 @@ export interface components {
             /** @description Omit to act on the caller's active timer. */
             session_id?: string | null;
         };
+        PayCodeMappingListResponse: {
+            /** Format: int32 */
+            mapping_version: number;
+            mappings: components["schemas"]["PayCodeMappingView"][];
+        };
+        PayCodeMappingMutation: {
+            mapping: components["schemas"]["PayCodeMappingView"];
+            /** Format: int32 */
+            mapping_version: number;
+        };
+        PayCodeMappingView: {
+            provider_label?: string | null;
+            provider_pay_code: string;
+            source_key: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        PayCodeOptionView: {
+            key: string;
+            label: string;
+            standard: boolean;
+        };
+        PayCodeTotalView: {
+            /** Format: int64 */
+            entries: number;
+            /** Format: int64 */
+            minutes: number;
+            pay_code_key: string;
+        };
         /**
          * @description Payment receipt response. The invoice is nested (not flattened) so
          *     the stored replay payload — `{payment, invoice}` plus the merged
@@ -31178,6 +31600,134 @@ export interface components {
             invoice: components["schemas"]["Invoice"];
             mutation: components["schemas"]["MutationMeta"];
             payment: components["schemas"]["InvoicePayment"];
+        };
+        PayrollConnectionView: {
+            base_url?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /** Format: date-time */
+            last_tested_at?: string | null;
+            /** Format: int32 */
+            mapping_version: number;
+            /** Format: int64 */
+            pay_code_mapping_count: number;
+            provider_key: string;
+            provider_name: string;
+            /** Format: int64 */
+            run_count: number;
+            /** @description Names only — the credential values are write-only. */
+            secrets_set: string[];
+            /**
+             * @description True when a sealed credential document exists but cannot be opened
+             *     with this server's key. Operations that need the credential refuse.
+             */
+            secrets_unreadable: boolean;
+            settings: unknown;
+            /** @description `unconfigured` | `connected` | `error`. */
+            status: string;
+            status_detail?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            worker_mapping_count: number;
+        };
+        PayrollCreateConnectionRequest: {
+            base_url?: string | null;
+            label: string;
+            provider_key: string;
+            /**
+             * @description Credential values keyed by field name. Write-only: never returned,
+             *     never logged.
+             */
+            secrets?: Record<string, never> | null;
+            settings?: unknown;
+        };
+        PayrollPreviewQuery: {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: date */
+            period_from: string;
+            /** Format: date */
+            period_to: string;
+            /**
+             * @description IANA timezone; defaults to the org's `general.default_timezone`
+             *     setting, then UTC.
+             */
+            timezone?: string | null;
+        };
+        PayrollProviderView: {
+            display_name: string;
+            /** @description `file_artifact` | `api_submission`. */
+            handoff_mode: string;
+            key: string;
+            /**
+             * @description Names of credential fields this provider reads. Values are never
+             *     returned anywhere.
+             */
+            secret_fields: string[];
+            supports_connection_test: boolean;
+            supports_mapping_validation: boolean;
+            supports_status_reconciliation: boolean;
+            supports_worker_refresh: boolean;
+        };
+        PayrollRunDetailView: components["schemas"]["RunSummaryView"] & {
+            artifact_filename?: string | null;
+            dataset: components["schemas"]["DatasetView"];
+            diff?: components["schemas"]["DatasetDiffView"] | null;
+            has_artifact: boolean;
+            /** Format: int32 */
+            mapping_version: number;
+            mappings: components["schemas"]["MappingSnapshotView"];
+            refusal?: components["schemas"]["MappingRefusalView"] | null;
+        };
+        PayrollRunListQuery: {
+            /** Format: uuid */
+            connection_id?: string | null;
+            /**
+             * Format: int64
+             * @description Page size (1–200, default 50).
+             */
+            limit?: number | null;
+            /**
+             * Format: int64
+             * @description Offset into the newest-first history (default 0).
+             */
+            offset?: number | null;
+            /** Format: date */
+            period_from?: string | null;
+            /** Format: date */
+            period_to?: string | null;
+            status?: string | null;
+        };
+        PayrollRunListResponse: {
+            /** Format: int64 */
+            limit: number;
+            /** Format: int64 */
+            offset: number;
+            runs: components["schemas"]["RunSummaryView"][];
+            /** Format: int64 */
+            total: number;
+        };
+        PayrollTestConnectionResponse: {
+            account?: string | null;
+            detail: string;
+            ok: boolean;
+            /** @description `connected` | `error`. */
+            status: string;
+            /** Format: date-time */
+            tested_at: string;
+        };
+        PayrollUpdateConnectionRequest: {
+            base_url?: string | null;
+            /** @description Remove the stored credential document. */
+            clear_secrets?: boolean;
+            label?: string | null;
+            /** @description Replaces the whole credential document when present. Write-only. */
+            secrets?: Record<string, never> | null;
+            settings?: unknown;
         };
         /** @description Every allocation in the org, or in one project. */
         PhaseAllocationListView: {
@@ -32504,6 +33054,25 @@ export interface components {
             name: string;
             permissions: unknown;
         };
+        PreviewEntryView: {
+            billable: boolean;
+            category_label?: string | null;
+            display_name: string;
+            email: string;
+            /** Format: uuid */
+            entry_id: string;
+            /** Format: int64 */
+            minutes: number;
+            notes?: string | null;
+            pay_code_key: string;
+            reference?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: uuid */
+            user_id: string;
+            work_date: string;
+            work_type?: string | null;
+        };
         /**
          * @description Draft render body (the designer preview). Same shape as create minus the
          *     template identity: nothing is persisted.
@@ -32542,6 +33111,15 @@ export interface components {
              * @description Window end (inclusive), ISO date.
              */
             to?: string | null;
+        };
+        PreviewResponse: {
+            /** Format: uuid */
+            connection_id: string;
+            dataset: components["schemas"]["DatasetView"];
+            /** Format: int32 */
+            mapping_version: number;
+            provider_key: string;
+            unmapped: components["schemas"]["MappingRefusalView"];
         };
         PreviewRole: {
             /** Format: int64 */
@@ -33155,6 +33733,9 @@ export interface components {
             source_url: string;
             /** Format: uuid */
             uploader?: string | null;
+        };
+        ProviderCatalogResponse: {
+            providers: components["schemas"]["PayrollProviderView"][];
         };
         /** @description Instant-first mutation response (IF2) for provider rows. */
         ProviderMutationResponse: components["schemas"]["KbEmbedProvider"] & {
@@ -36128,6 +36709,9 @@ export interface components {
             next_cursor?: string | null;
             runs: components["schemas"]["RunView"][];
         };
+        RunMutationResponse: components["schemas"]["PayrollRunDetailView"] & {
+            mutation: components["schemas"]["MutationMeta"];
+        };
         /**
          * @description Per-row fate report — the D2 contract shape
          *     (`row_index → errors[] | ok | would_skip | would_update`).
@@ -36205,6 +36789,43 @@ export interface components {
             status: components["schemas"]["WorkflowStepStatus"];
             /** Format: int32 */
             step_index: number;
+        };
+        RunSummaryView: {
+            /** Format: uuid */
+            connection_id: string;
+            connection_label: string;
+            content_hash?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            error_code?: string | null;
+            error_detail?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: date */
+            period_from: string;
+            /** Format: date */
+            period_to: string;
+            /** Format: uuid */
+            previous_run_id?: string | null;
+            provider_key: string;
+            provider_reference?: string | null;
+            /** Format: uuid */
+            retry_of_run_id?: string | null;
+            /** Format: int32 */
+            run_version: number;
+            /** @description `draft` | `ready` | `submitted` | `succeeded` | `held` | `failed`. */
+            status: string;
+            /** Format: date-time */
+            submitted_at?: string | null;
+            timezone: string;
+            /** Format: int32 */
+            total_entries: number;
+            /** Format: int64 */
+            total_minutes: number;
+            /** Format: int32 */
+            total_workers: number;
+            /** Format: date-time */
+            updated_at: string;
         };
         /**
          * @description A run as the operator surface reads it. The document snapshot is NOT
@@ -37847,6 +38468,12 @@ export interface components {
         } | {
             linked: boolean;
         };
+        StaffLiteView: {
+            display_name: string;
+            email: string;
+            /** Format: uuid */
+            user_id: string;
+        };
         /**
          * @description POST /imports/batches/{id}/stage request: uploads ONE chunk of rows to
          *     the ObjectStore under a deterministic key without executing anything.
@@ -38192,6 +38819,7 @@ export interface components {
          *     (including its new approval state) plus the decision trail entry.
          */
         SubmitResponse: components["schemas"]["TimeEntry"];
+        SubmitRunRequest: components["schemas"]["MutationParams"];
         /** @description POST /api/dispatch/travel-drafts/{id}/submit body. */
         SubmitTravelDraftRequest: components["schemas"]["MutationParams"];
         SubnetRecord: {
@@ -40400,6 +41028,21 @@ export interface components {
          * @enum {string}
          */
         UnitBasis: "devices" | "users";
+        UnmappedPayCodeView: {
+            entry_ids: string[];
+            /** Format: int64 */
+            minutes: number;
+            source_key: string;
+        };
+        UnmappedWorkerView: {
+            display_name: string;
+            email: string;
+            entry_ids: string[];
+            /** Format: int64 */
+            minutes: number;
+            /** Format: uuid */
+            user_id: string;
+        };
         UnreadCount: {
             /** Format: int64 */
             count: number;
@@ -40995,6 +41638,10 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        UpsertPayCodeMappingRequest: {
+            provider_label?: string | null;
+            provider_pay_code: string;
+        };
         UpsertPrecedenceRequest: {
             field_key: string;
             layout_id?: string | null;
@@ -41048,6 +41695,11 @@ export interface components {
         UpsertWorkTypeMapRequest: components["schemas"]["MutationParams"] & {
             category_slug: string;
             legacy_value: string;
+        };
+        UpsertWorkerMappingRequest: {
+            provider_display_name?: string | null;
+            provider_status?: string | null;
+            provider_worker_id: string;
         };
         UseTemplateRequest: {
             name?: string | null;
@@ -41731,6 +42383,40 @@ export interface components {
             field_sources: unknown;
             identity_keys: unknown;
             observed_fields: unknown;
+        };
+        WorkerMappingListResponse: {
+            /** Format: int32 */
+            mapping_version: number;
+            mappings: components["schemas"]["WorkerView"][];
+        };
+        WorkerMappingMutation: {
+            mapping: components["schemas"]["WorkerView"];
+            /** Format: int32 */
+            mapping_version: number;
+        };
+        WorkerMappingQuery: {
+            /** @description Filter by worker name, email or provider worker id. */
+            search?: string | null;
+        };
+        WorkerTotalView: {
+            display_name: string;
+            /** Format: int64 */
+            entries: number;
+            /** Format: int64 */
+            minutes: number;
+            /** Format: uuid */
+            user_id: string;
+        };
+        WorkerView: {
+            display_name: string;
+            email: string;
+            provider_display_name?: string | null;
+            provider_status?: string | null;
+            provider_worker_id: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            user_id: string;
         };
         WorkflowDocumentListView: {
             documents: components["schemas"]["WorkflowDocumentView"][];
@@ -59637,6 +60323,836 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    payroll_connections_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollConnectionView"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_connections_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayrollCreateConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description a connection for this provider already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid provider, label, URL, settings or credential shape */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_connections_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description connection has export history */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_connections_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayrollUpdateConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_mapping_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingHealthResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_pay_code_mappings_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayCodeMappingListResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_pay_code_mappings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                source_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertPayCodeMappingRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayCodeMappingMutation"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_pay_code_mappings_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                source_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_connections_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollTestConnectionResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description stored credential cannot be opened */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_worker_mappings_list: {
+        parameters: {
+            query?: {
+                /** @description Filter by worker name, email or provider worker id. */
+                search?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerMappingListResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_worker_mappings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertWorkerMappingRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerMappingMutation"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description connection or worker not found in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_worker_mappings_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_preview: {
+        parameters: {
+            query: {
+                connection_id: string;
+                period_from: string;
+                period_to: string;
+                /**
+                 * @description IANA timezone; defaults to the org's `general.default_timezone`
+                 *     setting, then UTC.
+                 */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description connection not found in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid period or timezone */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_providers_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderCatalogResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_runs_list: {
+        parameters: {
+            query?: {
+                connection_id?: string;
+                status?: string;
+                period_from?: string;
+                period_to?: string;
+                /** @description Page size (1–200, default 50). */
+                limit?: number;
+                /** @description Offset into the newest-first history (default 0). */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollRunListResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invalid filter */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_runs_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description connection not found in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description idempotency key reused or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid period or timezone */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayrollRunDetailView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_runs_artifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the deterministic artifact bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description run or artifact not found in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    payroll_runs_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description only held or failed runs can be retried */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    payroll_runs_submit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description run is not submittable (held, failed, file-only provider) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     org_pod_visibility_get: {

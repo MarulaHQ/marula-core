@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id, u.display_name, u.email FROM users u\n          WHERE u.org_id = $1\n            AND (u.is_active OR EXISTS (\n                  SELECT 1 FROM time_entries e\n                   WHERE e.org_id = u.org_id AND e.user_id = u.id\n                     AND e.approval_status = 'approved'\n                ))\n          ORDER BY u.display_name, u.email, u.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "email",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5c00192fbf34a65e783dceca970a2fc5e172777ed7e79235ea665584b19d7546"
+}

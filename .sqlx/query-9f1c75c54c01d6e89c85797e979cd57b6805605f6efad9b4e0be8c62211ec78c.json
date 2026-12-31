@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_export_submission_attempts\n               (id, org_id, run_id, request_key, request_hash, reserved_seq, state)\n             VALUES ($1, $2, $3, $4, 'hash', 1, 'pending')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f1c75c54c01d6e89c85797e979cd57b6805605f6efad9b4e0be8c62211ec78c"
+}

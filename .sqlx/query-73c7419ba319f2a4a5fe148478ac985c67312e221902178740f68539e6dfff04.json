@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO orgs (id, name, slug) VALUES ($1, 'Payroll A', 'payroll-rls-a'), ($2, 'Payroll B', 'payroll-rls-b')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73c7419ba319f2a4a5fe148478ac985c67312e221902178740f68539e6dfff04"
+}

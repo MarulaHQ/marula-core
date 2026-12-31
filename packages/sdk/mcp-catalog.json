@@ -1343,6 +1343,60 @@
           "summary": "GET /api/org/manifest — the org's customization manifest."
         },
         {
+          "name": "payroll_connections_list",
+          "path": "/api/org/payroll/connections",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections — org connections with credential\npresence only (never values)."
+        },
+        {
+          "name": "payroll_mapping_health",
+          "path": "/api/org/payroll/connections/{id}/mappings/health",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/mappings/health — unmapped\nworkers and pay codes on this connection, plus the offered pay-code keys."
+        },
+        {
+          "name": "payroll_pay_code_mappings_list",
+          "path": "/api/org/payroll/connections/{id}/pay-code-mappings",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/pay-code-mappings"
+        },
+        {
+          "name": "payroll_worker_mappings_list",
+          "path": "/api/org/payroll/connections/{id}/worker-mappings",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/worker-mappings?search="
+        },
+        {
+          "name": "payroll_preview",
+          "path": "/api/org/payroll/preview",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/preview — read-only period preview: included\napproved entries, excluded counts by status, totals, and the itemised\nunmapped refusal for "
+        },
+        {
+          "name": "payroll_providers_list",
+          "path": "/api/org/payroll/providers",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/providers — providers available in this process."
+        },
+        {
+          "name": "payroll_runs_list",
+          "path": "/api/org/payroll/runs",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs — paged, filterable export history."
+        },
+        {
+          "name": "payroll_runs_get",
+          "path": "/api/org/payroll/runs/{id}",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs/{id} — one run with its immutable dataset,\nmapping snapshot, refusal and diff."
+        },
+        {
+          "name": "payroll_runs_artifact",
+          "path": "/api/org/payroll/runs/{id}/artifact",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs/{id}/artifact — authenticated download of\nthe deterministic file bytes. Requires `payroll:manage` (the same\npermission as creating/"
+        },
+        {
           "name": "org_pod_visibility_get",
           "path": "/api/org/pod-visibility",
           "capability": "org:read",

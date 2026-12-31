@@ -85,6 +85,16 @@ Some operations are not module-scoped. They are granted by name:
 A module grant never implies a special grant. A dispatcher who can edit a ticket
 still cannot approve the hours logged against it.
 
+**Payroll** sits outside the module matrix as its own pair of grants:
+
+| Preset | Payroll grants |
+|---|---|
+| **Owner**, **Admin** | `payroll:read` and `payroll:manage` |
+| Every other preset | None by default — grant a custom role exactly the read or manage key it needs |
+
+Payroll carries people's hours and identifiers, so the pair is separate from
+generic admin and from the module matrix. No API-key scope grants either key.
+
 ## 4. Know what narrows a grant
 
 Three things sit beside the role. The first two can only take access away:

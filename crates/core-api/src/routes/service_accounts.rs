@@ -103,6 +103,13 @@ pub fn permission_from_key(key: &str) -> Option<Permission> {
         "stock:move" => return Some(Permission::MoveStock),
         "certificates:read" => return Some(Permission::ViewCertificateLifecycle),
         "certificates:manage" => return Some(Permission::ManageCertificateLifecycle),
+        // Payroll exports: module-namespaced like `financial:read`, so custom
+        // roles and explicitly-delegated service accounts can carry the
+        // read/manage pair. No API-key scope in `api_scopes::SCOPES` grants
+        // either key — reachable only by a human session or a deliberate
+        // service-account grant.
+        "payroll:read" => return Some(Permission::ViewPayrollExports),
+        "payroll:manage" => return Some(Permission::ManagePayrollExports),
         // Wave 45 lane 1 (ADR 0020): RAG capability aliases resolve onto the
         // Kb matrix (`kb:view` / `kb:edit`), matching `PluginCapability::RagRead`
         // and `PluginCapability::RagWrite`.
