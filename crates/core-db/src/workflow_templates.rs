@@ -5,11 +5,11 @@
 //! upgraded orgs, install snapshots used by update previews, dismissal,
 //! setup confirmation and fork lineage.
 //!
-//! Runtime SQL only: migration 0286 added the install/state tables and new
-//! nullable lineage columns to `automation_rules`, and runtime `sqlx::query`
-//! statements keep this module buildable without regenerating the offline
-//! `.sqlx` query cache for those schema additions. Every call runs inside an
-//! org-bound transaction (RLS).
+//! Query style: runtime `sqlx::query` statements, because migration 0286 added
+//! the install/state tables and new nullable lineage columns to
+//! `automation_rules`; converting all statements to checked macros requires a
+//! migrated database and a regenerated workspace `.sqlx` offline cache. Every
+//! call runs inside an org-bound transaction (RLS).
 
 use crate::automations::WorkflowDocumentRecord;
 use crate::{DbError, DbResult};
@@ -503,6 +503,26 @@ pub async fn confirm_setup(
     Ok(install_from(row))
 }
 
+/// Row-locks one workflow before a read-modify-write decision, so an archive
+/// committed during a concurrent setup confirmation or update apply cannot be
+/// overwritten by stale state.
+pub async fn lock_workflow_row(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    workflow_id: Uuid,
+) -> DbResult<()> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM automation_rules
+          WHERE org_id = $1 AND id = $2 AND definition IS NOT NULL
+          FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(workflow_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    locked.map(|_| ()).ok_or(DbError::NotFound)
+}
+
 /// Sets the workflow's lifecycle fields directly (archive/restore/pause/
 /// confirm setup) and returns the fresh document row. Kept separate from
 /// [`crate::automations::update_workflow`] so the public PATCH route continues
@@ -515,6 +535,7 @@ pub async fn set_lifecycle(
     paused_at: Option<Option<DateTime<Utc>>>,
     archived_at: Option<Option<DateTime<Utc>>>,
 ) -> DbResult<WorkflowDocumentRecord> {
+    lock_workflow_row(&mut *conn, org_id, workflow_id).await?;
     let current =
         crate::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await?;
     let new_paused = paused_at.unwrap_or(current.paused_at);
@@ -577,6 +598,12 @@ pub async fn unique_workflow_name(
     requested: &str,
     id: Uuid,
 ) -> DbResult<String> {
+    // Serialize name selection per org so two concurrent uses/forks cannot both
+    // pick the same free name and race into the unique constraint at insert.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(format!("workflow_name:{org_id}"))
+        .execute(&mut *conn)
+        .await?;
     if !workflow_name_taken(conn, org_id, requested).await? {
         return Ok(requested.to_string());
     }

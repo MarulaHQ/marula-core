@@ -373,7 +373,7 @@ export function BuildWithAiPanel({
   currentDoc: WorkflowDocumentDoc | null;
   subjectKind: string;
   triggerEvent: string;
-  onAccept: (draft: AuthorDraft) => void;
+  onAccept: (draft: AuthorDraft, mode: "new" | "refine") => void;
 }) {
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
@@ -398,8 +398,7 @@ export function BuildWithAiPanel({
     setUploadError(null);
     setReading(true);
     try {
-      let next = prompt;
-      const names: string[] = [];
+      const chunks: string[] = [];
       for (const file of Array.from(files)) {
         if (file.size > 256 * 1024) {
           setUploadError(`${file.name} is larger than 256 KB. Paste the relevant notes instead.`);
@@ -407,16 +406,18 @@ export function BuildWithAiPanel({
         }
         const text = (await file.text()).trim();
         if (text === "") continue;
-        next = next.trim() === "" ? text : `${next.trim()}\n\n${text}`;
-        names.push(file.name);
+        chunks.push(text);
       }
-      if (names.length > 0) setPrompt(next);
+      if (chunks.length > 0) {
+        const appended = chunks.join("\n\n");
+        setPrompt((current) => (current.trim() === "" ? appended : `${current.trim()}\n\n${appended}`));
+      }
     } catch {
       setUploadError("The notes could not be read. Check the file and try again.");
     } finally {
       setReading(false);
     }
-  }, [prompt]);
+  }, []);
 
   if (!open) return null;
 
@@ -717,7 +718,7 @@ export function BuildWithAiPanel({
               size="sm"
               data-testid="workflow-ai-accept"
               disabled={!draft.draft || !draft.valid}
-              onClick={() => onAccept(draft)}
+              onClick={() => onAccept(draft, refine ? "refine" : "new")}
             >
               <Icon name="spark" size={15} /> Use draft on canvas
             </Button>
@@ -767,6 +768,7 @@ function WorkflowTalkCard({
   const finishRef = useRef(false);
   const handedOverRef = useRef(false);
   const cancelledRef = useRef(false);
+  const endedRef = useRef(false);
   const onStopRef = useRef(onStop);
   const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
 
@@ -816,6 +818,7 @@ function WorkflowTalkCard({
       );
     };
     recognition.onend = () => {
+      endedRef.current = true;
       setInterim("");
       if (finishRef.current) {
         finishRef.current = false;
@@ -825,6 +828,7 @@ function WorkflowTalkCard({
     recognitionRef.current = recognition;
     if (!paused) {
       try {
+        endedRef.current = false;
         recognition.start();
       } catch {
         // The failure path reports a refused microphone; typing stays available.
@@ -847,6 +851,7 @@ function WorkflowTalkCard({
       recognition.stop();
     } else {
       try {
+        endedRef.current = false;
         recognition.start();
       } catch {
         // Already running.
@@ -856,7 +861,7 @@ function WorkflowTalkCard({
 
   const finish = useCallback(() => {
     const recognition = recognitionRef.current;
-    if (recognition === null) {
+    if (recognition === null || endedRef.current) {
       handOver(finalRef.current);
       return;
     }
@@ -1023,7 +1028,8 @@ export function TemplateUpdatePanel({
         right: 16,
         top: 16,
         zIndex: 15,
-        width: 360,
+        width: "min(360px, calc(100vw - 32px))",
+        maxWidth: "calc(100vw - 32px)",
         background: "var(--m-surface)",
         border: "1px solid var(--m-border)",
         borderRadius: 12,
@@ -1062,12 +1068,18 @@ export function TemplateUpdatePanel({
               Kept locally on conflict: {preview.merge_conflicts.join(", ")}
             </p>
           ) : null}
+          {preview.merge_error ? (
+            <p role="alert" style={{ margin: 0, color: "var(--m-danger)", fontSize: 12.5 }}>
+              Apply is unavailable: {preview.merge_error}. Reset to default or keep your copy.
+            </p>
+          ) : null}
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <Button
               variant="primary"
               size="sm"
               data-testid="workflow-update-apply"
-              disabled={busy}
+              disabled={busy || Boolean(preview.merge_error)}
+              title={preview.merge_error ? "This merge does not validate; reset or keep yours." : undefined}
               onClick={() => apply("apply")}
             >
               Apply update

@@ -48,7 +48,7 @@ pub fn template() -> WorkflowTemplate {
                         "instructions": "Check the suggested classification and adjust the ticket if needed.",
                         "assignee": { "kind": "any" },
                         "expiresIn": "24h",
-                        "onExpiry": "continue"
+                        "onExpiry": "fail"
                     }
                 },
                 { "id": "stop", "node_type": "flow.stop", "params": {} }

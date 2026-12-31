@@ -135,12 +135,61 @@ function childPath(path: string, key: string): string {
  * violation rather than the first, so the canvas can badge several fields at
  * once. Mirrors `node_registry::validate_against_schema`.
  */
+/** A typed upstream reference is a valid value wherever a scalar or list is
+ * expected; its shape mirrors `node_registry::parse_param_ref`. */
+function typedReferenceViolations(instance: unknown, path: string): SchemaViolation[] | null {
+  if (!isObj(instance) || Object.keys(instance).length !== 1 || !("$ref" in instance)) {
+    return null;
+  }
+  const body = instance.$ref;
+  if (!isObj(body)) return [violation(path, "$ref body must be an object")];
+  const from = typeof body.from === "string" ? body.from : undefined;
+  if (from === "nodes" || (from === undefined && !("node" in body))) {
+    if (from === "nodes") {
+      if (typeof body.node !== "string" || body.node.trim() === "") {
+        return [violation(path, "$ref node must be non-empty")];
+      }
+      if (body.path !== undefined && typeof body.path !== "string") {
+        return [violation(path, "$ref path must be text")];
+      }
+      if (Object.keys(body).some((key) => !["from", "node", "path"].includes(key))) {
+        return [violation(path, "$ref carries only from, node and path")];
+      }
+      return [];
+    }
+  }
+  if (from === undefined) {
+    if (typeof body.node !== "string" || body.node.trim() === "") {
+      return [violation(path, "$ref node must be non-empty")];
+    }
+    if (body.path !== undefined && typeof body.path !== "string") {
+      return [violation(path, "$ref path must be text")];
+    }
+    if (Object.keys(body).some((key) => key !== "node" && key !== "path")) {
+      return [violation(path, "$ref carries only node and path")];
+    }
+    return [];
+  }
+  if (["inputs", "event", "subject"].includes(from)) {
+    if (typeof body.path !== "string" || body.path.trim() === "") {
+      return [violation(path, "$ref path must be non-empty")];
+    }
+    if (Object.keys(body).length !== 2) {
+      return [violation(path, "$ref carries only from and path")];
+    }
+    return [];
+  }
+  return [violation(path, "$ref from must be nodes, inputs, event or subject")];
+}
+
 export function validateAgainstSchema(
   schema: JsonSchema | null | undefined,
   instance: unknown,
   path = "",
 ): SchemaViolation[] {
   if (!schema) return [];
+  const refViolations = typedReferenceViolations(instance, path);
+  if (refViolations !== null) return refViolations;
   const out: SchemaViolation[] = [];
 
   if (schema.const !== undefined && !deepEqual(schema.const, instance)) {

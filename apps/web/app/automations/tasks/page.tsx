@@ -46,9 +46,14 @@ export default function WorkflowTasksPage() {
   const [fields, setFields] = useState<Record<string, Record<string, string>>>({});
   const [files, setFiles] = useState<Record<string, string>>({});
   const requestSeq = useRef(0);
+  const historyRef = useRef(history);
+
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
 
   const load = useCallback(
-    async (opts?: { clear?: boolean }) => {
+    async (opts?: { clear?: boolean; history?: boolean }) => {
       const seq = ++requestSeq.current;
       setLoading(true);
       setError(null);
@@ -57,7 +62,7 @@ export default function WorkflowTasksPage() {
         setOverdue(0);
       }
       try {
-        const res = await listWorkflowTasks({ history });
+        const res = await listWorkflowTasks({ history: opts?.history ?? historyRef.current });
         if (seq !== requestSeq.current) return;
         setTasks(res.tasks);
         setOverdue(res.overdue_count);
@@ -70,12 +75,12 @@ export default function WorkflowTasksPage() {
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [history],
+    [],
   );
 
   useEffect(() => {
-    if (status === "authed") void load({ clear: true });
-  }, [status, load]);
+    if (status === "authed") void load({ clear: true, history });
+  }, [status, history, load]);
 
   const openTasks = useMemo(() => tasks.filter((t) => t.status === "open"), [tasks]);
 
@@ -189,9 +194,14 @@ export default function WorkflowTasksPage() {
           recorded reason.
         </p>
         {error ? (
-          <p role="alert" style={{ color: "var(--m-danger)", fontSize: 13 }}>
-            {error}
-          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <p role="alert" style={{ margin: 0, color: "var(--m-danger)", fontSize: 13 }}>
+              {error}
+            </p>
+            <Button variant="secondary" size="sm" data-testid="workflow-tasks-retry" onClick={() => void load()}>
+              Retry
+            </Button>
+          </div>
         ) : null}
         {loading ? <Spinner /> : null}
         {!loading && !error && tasks.length === 0 ? (

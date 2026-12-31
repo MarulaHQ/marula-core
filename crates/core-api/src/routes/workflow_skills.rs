@@ -162,11 +162,7 @@ pub fn render(template: &str, fields: &Value) -> String {
         if bytes[i] == b'{' {
             if let Some(close) = template[i + 1..].find('}') {
                 let name = &template[i + 1..i + 1 + close];
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-                {
+                if !name.is_empty() && !name.contains('{') {
                     let value = fields.get(name).map(|v| match v {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
@@ -329,6 +325,11 @@ mod tests {
     fn template_rendering_is_closed_substitution() {
         let out = render("Hello {name}, {missing}", &json!({ "name": "Ada" }));
         assert_eq!(out, "Hello Ada, {missing}");
+        // Runtime placeholder names may contain punctuation such as a hyphen.
+        assert_eq!(
+            render("Hi {first-name}", &json!({ "first-name": "Ada" })),
+            "Hi Ada"
+        );
         assert_eq!(
             render("${process.env.SECRET}", &json!({})),
             "${process.env.SECRET}"

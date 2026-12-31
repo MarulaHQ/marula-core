@@ -9090,6 +9090,13 @@ you go, because the escalation record is what the SLA credit claim is read from 
     )
     .await?;
 
+    // Count what was actually seeded, including the default workflow
+    // templates installed by sync_org_templates at the top of this seed.
+    let automation_rule_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM automation_rules WHERE org_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&mut *tx)
+            .await?;
     tx.commit().await?;
 
     Ok(DemoSeedReport {
@@ -9126,7 +9133,7 @@ you go, because the escalation record is what the SLA credit claim is read from 
         vault_entries: vault_specs.len(),
         notifications: notif_specs.len(),
         pm_schedules: 2,
-        automation_rules: 2,
+        automation_rules: usize::try_from(automation_rule_count).unwrap_or(0),
         plugin_installs: 1,
         vendors: vendor_specs.len(),
         purchase_orders: purchase_order_count,

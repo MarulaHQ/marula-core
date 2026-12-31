@@ -4,7 +4,7 @@
 // record panel. Each case stages its own workflow through the API and archives
 // it afterwards, so the demo org's defaults stay untouched.
 import { expect, test } from "../helpers/harness";
-import { authedFetch, firstDemoTicket } from "../helpers/api";
+import { authedFetch, createDemoTicket } from "../helpers/api";
 
 interface WorkflowView {
   id: string;
@@ -86,7 +86,10 @@ function runIdFromUrl(url: string): string {
 test.describe("workflow studio", { tag: "@surface:sweep" }, () => {
   test("gallery → customise → simulate → enable → run", async ({ authedPage, ownerTokens }) => {
     const api = authedFetch(ownerTokens.access_token);
-    const ticket = await firstDemoTicket(ownerTokens.access_token);
+    const ticket = await createDemoTicket(
+      ownerTokens.access_token,
+      `Workflow studio ticket ${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
+    );
     let workflowId: string | null = null;
 
     try {
@@ -383,7 +386,10 @@ test.describe("workflow studio", { tag: "@surface:sweep" }, () => {
     ownerTokens,
   }) => {
     const api = authedFetch(ownerTokens.access_token);
-    const ticket = await firstDemoTicket(ownerTokens.access_token);
+    const ticket = await createDemoTicket(
+      ownerTokens.access_token,
+      `Workflow studio ticket ${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
+    );
     const run = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
     const title = `E2E review ${run}`;
     let workflowId: string | null = null;
@@ -472,7 +478,10 @@ test.describe("workflow studio", { tag: "@surface:sweep" }, () => {
     ownerTokens,
   }) => {
     const api = authedFetch(ownerTokens.access_token);
-    const ticket = await firstDemoTicket(ownerTokens.access_token);
+    const ticket = await createDemoTicket(
+      ownerTokens.access_token,
+      `Workflow studio ticket ${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
+    );
     const run = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
     const name = `E2E record run ${run}`;
     let workflowId: string | null = null;

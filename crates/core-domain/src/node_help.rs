@@ -41,7 +41,6 @@ pub struct NodeHelp {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_hint: Option<String>,
     pub repeat_safety: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_note: Option<String>,

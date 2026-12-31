@@ -38869,6 +38869,11 @@ export interface components {
             /** Format: int32 */
             latest_version: number;
             merge_conflicts: string[];
+            /**
+             * @description Set when the merged document could not validate. The preview still
+             *     carries template metadata so Reset and Keep mine remain available.
+             */
+            merge_error?: string | null;
             template_key: string;
             template_name: string;
             update_available: boolean;
@@ -40953,6 +40958,11 @@ export interface components {
             /** @description Replacing the document advances the revision by one. */
             definition?: unknown;
             enabled?: boolean | null;
+            /**
+             * @description Optimistic concurrency guard for document saves: refuse the write when
+             *     the stored revision has moved since the editor read it.
+             */
+            expected_revision?: number | null;
             name?: string | null;
             /** @description Transfer ownership/authority to another active member (audited). */
             owner_user_id?: string | null;

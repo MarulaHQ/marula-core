@@ -46,6 +46,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import {
   fetchCatalogue,
   listWorkflowDocuments,
+  getWorkflowDocument,
   createWorkflowDocument,
   updateWorkflowDocument,
   forkWorkflow,
@@ -317,6 +318,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [draftIssues, setDraftIssues] = useState<DocumentIssue[]>([]);
+  const [invalidFields, setInvalidFields] = useState<Set<string>>(new Set());
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState("ticket.created");
   const [subject, setSubject] = useState("ticket");
@@ -589,6 +591,21 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     [nodes, edges],
   );
 
+  useEffect(() => {
+    setInvalidFields(new Set());
+  }, [selected]);
+
+  const currentDocJson = useMemo(() => JSON.stringify(currentDoc()), [currentDoc]);
+  const savedView = meta?.id ? documents.find((d) => d.id === meta.id) : undefined;
+  // Unsaved definition/selector edits block enable/run until Save or Discard.
+  const dirty =
+    Boolean(meta?.id) &&
+    (!savedView ||
+      JSON.stringify(parseDocument(savedView.definition) ?? emptyDocument()) !== currentDocJson ||
+      savedView.name !== name ||
+      savedView.trigger_event !== trigger ||
+      (savedView.subject_kind || "ticket") !== subject);
+
   const issues = useMemo<DocumentIssue[]>(() => {
     const doc = currentDoc();
     const known = new Set(palette.map((n) => n.id));
@@ -774,16 +791,17 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
 
   const applyDocumentToFlow = useCallback(
     async (doc: WorkflowDocumentDoc) => {
+      const positions = await layoutDocument(doc, layoutDirection());
+      const flow = docToFlow(doc, byId, positionsLookup(positions), new Map());
       docExtras.current = {
         loop_max_depth: doc.loop_max_depth,
         ...(doc.inputs !== undefined ? { inputs: doc.inputs } : {}),
         ...(doc.execution_mode !== undefined ? { execution_mode: doc.execution_mode } : {}),
       };
-      const positions = await layoutDocument(doc, layoutDirection());
-      const flow = docToFlow(doc, byId, positionsLookup(positions), new Map());
       setNodes(flow.nodes);
       setEdges(flow.edges);
       setDraftIssues([]);
+      setInvalidFields(new Set());
       setSelected((current) => (doc.nodes.some((n) => n.id === current) ? current : null));
       setDryRun(null);
       past.current = [];
@@ -811,6 +829,34 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
       archived_at: saved.archived_at,
       owner_user_id: saved.owner_user_id,
     });
+    setDocuments((current) => {
+      const rest = current.filter((d) => d.id !== saved.id);
+      return [...rest, saved];
+    });
+  }, []);
+
+  // Lifecycle-only responses (enable/pause/owner/archive) must not overwrite
+  // selectors the person edited on the canvas before saving.
+  const applyLifecycleMeta = useCallback((saved: WorkflowDocumentView) => {
+    setOwnerUserId(saved.owner_user_id ?? "");
+    setRevision(saved.revision);
+    setMeta((current) => ({
+      ...(current ?? {
+        id: saved.id,
+        name: saved.name,
+        trigger: saved.trigger_event,
+        revision: saved.revision,
+      }),
+      id: saved.id,
+      revision: saved.revision,
+      lifecycle_state: saved.lifecycle_state,
+      setup_missing: saved.setup_missing,
+      update_available: saved.update_available,
+      blocked_reason: saved.blocked_reason,
+      template_key: saved.template_key,
+      archived_at: saved.archived_at,
+      owner_user_id: saved.owner_user_id,
+    }));
     setDocuments((current) => {
       const rest = current.filter((d) => d.id !== saved.id);
       return [...rest, saved];
@@ -847,8 +893,8 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
           await applySavedView(saved);
           setSaveState("saved");
         } else {
-          // Metadata-only mutations keep unsaved canvas edits and selection.
-          applySavedMeta(saved);
+          // Metadata-only mutations keep unsaved canvas edits, selectors and selection.
+          applyLifecycleMeta(saved);
         }
         setShowUpdate(false);
       } catch (e) {
@@ -857,15 +903,19 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         setLifecycleBusy(false);
       }
     },
-    [applySavedMeta, applySavedView, meta?.id, meta?.revision],
+    [applyLifecycleMeta, applySavedView, meta?.id, meta?.revision],
   );
 
   const setEnabled = useCallback(
     async (enabled: boolean) => {
       if (!meta?.id) return;
+      if (enabled && dirty) {
+        setLifecycleError("Save or discard your changes before enabling this workflow.");
+        return;
+      }
       await runLifecycle(() => updateWorkflowDocument(meta.id!, { enabled }));
     },
-    [meta, runLifecycle],
+    [dirty, meta, runLifecycle],
   );
 
   const transferOwner = useCallback(
@@ -878,6 +928,10 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
 
   const runManual = useCallback(async () => {
     if (!meta?.id) return;
+    if (dirty) {
+      setLifecycleError("Save or discard your changes before running this workflow.");
+      return;
+    }
     setLifecycleError(null);
     setManualRunText(null);
     if (subject !== "organization" && testSubjectId.trim() === "") {
@@ -900,10 +954,10 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     } finally {
       setLifecycleBusy(false);
     }
-  }, [meta, subject, testSubjectId]);
+  }, [dirty, meta, subject, testSubjectId]);
 
   const acceptAiDraft = useCallback(
-    async (draft: AuthorDraft) => {
+    async (draft: AuthorDraft, mode: "new" | "refine") => {
       if (!draft.draft) return;
       const doc = parseDocument(draft.draft);
       if (!doc) {
@@ -912,12 +966,32 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
       }
       if (draft.name) setName(draft.name);
       if (draft.trigger_event) setTrigger(draft.trigger_event);
+      if (mode === "new") {
+        // A new AI workflow must create a separate record on Save, not update
+        // whichever workflow happened to be open on the canvas.
+        setMeta((current) => ({
+          ...(current ?? { name: draft.name ?? "", trigger: draft.trigger_event ?? trigger, revision: 0 }),
+          id: undefined,
+          name: draft.name ?? name,
+          trigger: draft.trigger_event ?? trigger,
+          revision: 0,
+          lifecycle_state: undefined,
+          setup_missing: [],
+          update_available: false,
+          blocked_reason: null,
+          template_key: null,
+          archived_at: null,
+          owner_user_id: null,
+        }));
+        setOwnerUserId("");
+        setRevision(0);
+      }
       await applyDocumentToFlow(doc);
       setAiOpen(false);
       setView("canvas");
       setSaveState("idle");
     },
-    [applyDocumentToFlow],
+    [applyDocumentToFlow, name, subject, trigger],
   );
 
   const acceptAdvancedDocument = useCallback(
@@ -1024,7 +1098,27 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
 
   // --- save ------------------------------------------------------------------
 
+  const discardChanges = useCallback(async () => {
+    if (!meta?.id) return;
+    setLifecycleBusy(true);
+    setLifecycleError(null);
+    try {
+      const saved = await getWorkflowDocument(meta.id);
+      await applySavedView(saved);
+      setSaveState("idle");
+    } catch (e) {
+      setLifecycleError(e instanceof Error ? e.message : "Could not reload the saved workflow.");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }, [applySavedView, meta?.id]);
+
   const save = useCallback(async () => {
+    if (invalidFields.size > 0) {
+      setSaveState("error");
+      setSaveError("Fix invalid JSON fields before saving.");
+      return;
+    }
     if (
       meta?.id &&
       meta.lifecycle_state === "active" &&
@@ -1043,6 +1137,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
             trigger_event: trigger,
             subject_kind: subject,
             definition,
+            expected_revision: meta.revision,
           })
         : await createWorkflowDocument({
             name,
@@ -1073,9 +1168,20 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : "Could not save.");
     }
-  }, [currentDoc, meta, name, trigger, subject, ownerUserId]);
+  }, [currentDoc, invalidFields, meta, name, trigger, subject, ownerUserId]);
 
   const runPreflight = useCallback(async () => {
+    if (invalidFields.size > 0) {
+      setDryRun({ text: "Fix invalid JSON fields before running a simulation.", clean: false });
+      return;
+    }
+    if (dirty) {
+      setDryRun({
+        text: "Save or discard your changes first — Test run simulates the saved workflow.",
+        clean: false,
+      });
+      return;
+    }
     if (errorCount > 0) {
       setDryRun({ text: `${errorCount} problem${errorCount === 1 ? "" : "s"} to fix before this can run.`, clean: false });
       return;
@@ -1115,7 +1221,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         clean: false,
       });
     }
-  }, [errorCount, meta, subject, testSubjectId]);
+  }, [dirty, errorCount, invalidFields, meta, subject, testSubjectId]);
 
   if (status === "loading" || loading) {
     return (
@@ -1188,7 +1294,8 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
                 variant="ghost"
                 size="sm"
                 data-testid="workflow-fork"
-                disabled={lifecycleBusy}
+                disabled={lifecycleBusy || dirty}
+                title={dirty ? "Save or discard your changes before forking" : undefined}
                 onClick={() => runLifecycle(() => forkWorkflow(meta.id!))}
               >
                 Fork
@@ -1237,16 +1344,31 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
                 variant="secondary"
                 size="sm"
                 data-testid="workflow-run-now"
-                disabled={lifecycleBusy}
+                disabled={lifecycleBusy || dirty}
+                title={dirty ? "Save or discard your changes before running" : undefined}
                 onClick={() => void runManual()}
               >
                 Run now
               </Button>
             ) : null}
-            <Button variant="secondary" size="sm" data-testid="workflow-test-run" onClick={runPreflight}>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="workflow-test-run"
+              disabled={dirty}
+              title={dirty ? "Save or discard your changes before testing" : undefined}
+              onClick={runPreflight}
+            >
               Test run
             </Button>
-            <Button variant="primary" size="sm" data-testid="workflow-save" onClick={save} disabled={saveState === "saving"}>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="workflow-save"
+              onClick={save}
+              disabled={saveState === "saving" || invalidFields.size > 0}
+              title={invalidFields.size > 0 ? "Fix invalid JSON fields before saving" : undefined}
+            >
               {meta?.id ? "Save" : "Create workflow"}
             </Button>
           </div>
@@ -1317,16 +1439,30 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
               </select>
             </label>
           ) : null}
+          {dirty ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="workflow-discard"
+              disabled={lifecycleBusy}
+              onClick={() => void discardChanges()}
+              title="Reload the saved workflow and drop unsaved edits"
+            >
+              Discard changes
+            </Button>
+          ) : null}
           <span className="wf-saved">
-            {saveState === "saving"
-              ? "Saving…"
-              : saveState === "saved"
-                ? "Saved just now"
-                : saveState === "error"
-                  ? (saveError ?? "Not saved")
-                  : meta?.id
-                    ? `Saved · v${revision}`
-                    : "Not saved yet"}
+            {dirty
+              ? "Unsaved changes"
+              : saveState === "saving"
+                ? "Saving…"
+                : saveState === "saved"
+                  ? "Saved just now"
+                  : saveState === "error"
+                    ? (saveError ?? "Not saved")
+                    : meta?.id
+                      ? `Saved · v${revision}`
+                      : "Not saved yet"}
           </span>
         </div>
       </header>
@@ -1372,7 +1508,8 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
             variant="primary"
             size="sm"
             data-testid="workflow-confirm-setup"
-            disabled={lifecycleBusy}
+            disabled={lifecycleBusy || dirty}
+            title={dirty ? "Save or discard your changes before enabling" : undefined}
             onClick={() => meta.id && runLifecycle(() => confirmWorkflowSetup(meta.id!, true))}
           >
             Confirm setup &amp; enable
@@ -1523,6 +1660,15 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
                 onParam={updateParams}
                 onRemove={removeNode}
                 onConnect={connectTo}
+                onFieldValidity={(key, invalid) =>
+                  setInvalidFields((current) => {
+                    if (invalid === current.has(key)) return current;
+                    const next = new Set(current);
+                    if (invalid) next.add(key);
+                    else next.delete(key);
+                    return next;
+                  })
+                }
               />
             ) : (
               <div className="wf-insp-b">
@@ -1740,6 +1886,7 @@ function Inspector({
   onParam,
   onRemove,
   onConnect,
+  onFieldValidity,
 }: {
   node: StepNodeType;
   registry: RegistryNodeView | undefined;
@@ -1753,6 +1900,7 @@ function Inspector({
   onParam: (nodeId: string, key: string, value: unknown) => void;
   onRemove: (nodeId: string) => void;
   onConnect: (from: string, to: string) => void;
+  onFieldValidity: (fieldKey: string, invalid: boolean) => void;
 }) {
   const fields = useMemo(
     () => schemaFields((registry?.input_schema ?? {}) as JsonSchema),
@@ -1878,6 +2026,9 @@ function Inspector({
                     users={users}
                     roles={roles}
                     onChange={(v) => onParam(node.id, field.key, v)}
+                    onValidityChange={(invalid) =>
+                      onFieldValidity(`${node.id}:${field.key}`, invalid)
+                    }
                   />
                   {hf?.help || field.description ? (
                     <div className="wf-hint">{hf?.help ?? field.description}</div>
@@ -2024,12 +2175,14 @@ function FieldControl({
   users,
   roles,
   onChange,
+  onValidityChange,
 }: {
   field: ReturnType<typeof schemaFields>[number];
   value: unknown;
   users: OrgUserOption[];
   roles: RoleOption[];
   onChange: (value: unknown) => void;
+  onValidityChange: (invalid: boolean) => void;
 }) {
   const id = `wf-f-${field.key}`;
   const activeUsers = users.filter((u) => u.is_active);
@@ -2056,9 +2209,21 @@ function FieldControl({
               </span>
             </label>
           ))}
-          {selected.some((id) => !activeUsers.some((u) => u.id === id)) ? (
-            <div className="wf-hint">Also includes ids outside the current team list.</div>
-          ) : null}
+          {selected
+            .filter((id) => !activeUsers.some((u) => u.id === id))
+            .map((id) => (
+              <div key={id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span className="wf-hint">{id}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove ${id}`}
+                  onClick={() => onChange(selected.filter((item) => item !== id))}
+                >
+                  Remove
+                </Button>
+              </div>
+            ))}
         </div>
       );
     }
@@ -2173,13 +2338,29 @@ function FieldControl({
       const items = (field.schema as { items?: { type?: string } }).items;
       if (items?.type === "string") {
         const values = Array.isArray(value) ? value.map(String) : [];
-        return <CsvFieldInput id={id} values={values} onChange={onChange} />;
+        return <StringListFieldInput id={id} values={values} onChange={onChange} />;
       }
-      return <JsonFieldTextarea id={id} value={value} onChange={onChange} placeholder="[]" />;
+      return (
+        <JsonFieldTextarea
+          id={id}
+          value={value}
+          onChange={onChange}
+          placeholder="[]"
+          onValidityChange={onValidityChange}
+        />
+      );
     }
     case "object":
     case "unknown":
-      return <JsonFieldTextarea id={id} value={value} onChange={onChange} placeholder="{}" />;
+      return (
+        <JsonFieldTextarea
+          id={id}
+          value={value}
+          onChange={onChange}
+          placeholder="{}"
+          onValidityChange={onValidityChange}
+        />
+      );
     case "text":
       return (
         <textarea
@@ -2202,7 +2383,7 @@ function FieldControl({
 }
 
 
-function CsvFieldInput({
+function StringListFieldInput({
   id,
   values,
   onChange,
@@ -2211,33 +2392,34 @@ function CsvFieldInput({
   values: string[];
   onChange: (value: string[]) => void;
 }) {
-  const committed = values.join(", ");
-  const [text, setText] = useState(committed);
-  useEffect(() => {
-    setText(committed);
-  }, [committed]);
-  const commit = () =>
-    onChange(
-      text
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean),
-    );
   return (
-    <input
-      id={id}
-      className="wf-fi"
-      placeholder="Comma-separated values"
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commit();
-        }
-      }}
-    />
+    <div style={{ display: "grid", gap: 4 }}>
+      {values.map((value, index) => (
+        <div key={index} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <input
+            id={index === 0 ? id : undefined}
+            className="wf-fi"
+            value={value}
+            onChange={(e) => {
+              const next = [...values];
+              next[index] = e.target.value;
+              onChange(next);
+            }}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`Remove item ${index + 1}`}
+            onClick={() => onChange(values.filter((_, i) => i !== index))}
+          >
+            Remove
+          </Button>
+        </div>
+      ))}
+      <Button variant="secondary" size="sm" onClick={() => onChange([...values, ""])}>
+        Add item
+      </Button>
+    </div>
   );
 }
 
@@ -2246,18 +2428,23 @@ function JsonFieldTextarea({
   value,
   onChange,
   placeholder,
+  onValidityChange,
 }: {
   id: string;
   value: unknown;
   onChange: (value: unknown) => void;
   placeholder: string;
+  onValidityChange?: (invalid: boolean) => void;
 }) {
   const serialized = value === undefined ? "" : JSON.stringify(value, null, 2);
   const [text, setText] = useState(serialized);
   const [error, setError] = useState<string | null>(null);
+  const validityRef = useRef(onValidityChange);
+  validityRef.current = onValidityChange;
   useEffect(() => {
     setText(serialized);
     setError(null);
+    validityRef.current?.(false);
   }, [serialized]);
   return (
     <>
@@ -2271,14 +2458,17 @@ function JsonFieldTextarea({
           setText(raw);
           if (raw.trim() === "") {
             setError(null);
+            validityRef.current?.(false);
             onChange(undefined);
             return;
           }
           try {
             onChange(JSON.parse(raw));
             setError(null);
+            validityRef.current?.(false);
           } catch {
             setError("Enter valid JSON.");
+            validityRef.current?.(true);
           }
         }}
       />

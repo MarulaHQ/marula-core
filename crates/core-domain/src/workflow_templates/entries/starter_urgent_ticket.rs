@@ -19,7 +19,7 @@ pub fn template() -> WorkflowTemplate {
         required_setup: vec![],
         inputs: vec![],
         steps: vec![
-            "Set the ticket priority to P1".into(),
+            "Continue only when the ticket priority is already P1".into(),
             "Add an internal note explaining the automatic escalation".into(),
         ],
         version_notes: "Initial starter workflow".into(),
@@ -30,11 +30,16 @@ pub fn template() -> WorkflowTemplate {
             "loop_max_depth": 1,
             "execution_mode": "deterministic",
             "nodes": [
+                { "id": "priority", "node_type": "field.equals", "params": { "field": "ticket.priority", "value": "p1" } },
+                { "id": "is_p1", "node_type": "flow.branch", "params": { "condition": "priority" } },
                 { "id": "raise", "node_type": "ticket.setPriority", "params": { "priority": "p1" } },
                 { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Escalated automatically: a critical ticket arrived." } },
                 { "id": "stop", "node_type": "flow.stop", "params": {} }
             ],
             "edges": [
+                { "from": "priority", "to": "is_p1" },
+                { "from": "is_p1", "to": "raise", "label": "true" },
+                { "from": "is_p1", "to": "stop", "label": "false" },
                 { "from": "raise", "to": "note" },
                 { "from": "note", "to": "stop" }
             ]

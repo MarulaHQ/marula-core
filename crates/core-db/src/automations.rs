@@ -193,6 +193,8 @@ pub struct WorkflowRuleRecord {
     pub definition: Value,
     pub subject_kind: AutomationSubjectKind,
     pub trigger_filter: Value,
+    /// Archive state rechecked by the worker before a queued start runs.
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 type WorkflowRuleRowTuple = (
@@ -204,13 +206,24 @@ type WorkflowRuleRowTuple = (
     Value,
     Option<String>,
     Value,
+    Option<DateTime<Utc>>,
 );
 
 const WORKFLOW_COLUMNS: &str =
-    "id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter";
+    "id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter, archived_at";
 
 fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
-    let (id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter) = row;
+    let (
+        id,
+        org_id,
+        name,
+        revision,
+        created_by,
+        definition,
+        subject_kind,
+        trigger_filter,
+        archived_at,
+    ) = row;
     WorkflowRuleRecord {
         id,
         org_id,
@@ -220,6 +233,7 @@ fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
         definition,
         subject_kind: AutomationSubjectKind::from_db(subject_kind.as_deref()),
         trigger_filter,
+        archived_at,
     }
 }
 
@@ -236,7 +250,7 @@ where
     let rows = sqlx::query_as::<_, WorkflowRuleRowTuple>(&format!(
         "SELECT {WORKFLOW_COLUMNS} FROM automation_rules
             WHERE org_id = $1 AND trigger_event = $2 AND enabled
-              AND definition IS NOT NULL
+              AND definition IS NOT NULL AND archived_at IS NULL
             ORDER BY name"
     ))
     .bind(org_id)
@@ -551,7 +565,8 @@ where
               trigger_event = COALESCE($7, trigger_event),
               conditions = COALESCE($8, conditions),
               actions = COALESCE($9, actions),
-              enabled = COALESCE($10, enabled),
+              enabled = CASE WHEN archived_at IS NOT NULL THEN false
+                             ELSE COALESCE($10, enabled) END,
               updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING {SELECT_COLUMNS}"

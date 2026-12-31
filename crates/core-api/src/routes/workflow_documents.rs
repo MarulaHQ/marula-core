@@ -186,6 +186,10 @@ pub struct UpdateWorkflowDocumentRequest {
     /// Transfer ownership/authority to another active member (audited).
     #[serde(default)]
     pub owner_user_id: Option<Uuid>,
+    /// Optimistic concurrency guard for document saves: refuse the write when
+    /// the stored revision has moved since the editor read it.
+    #[serde(default)]
+    pub expected_revision: Option<i32>,
 }
 
 /// Parses and validates a document through core-domain. Every author-time
@@ -458,7 +462,16 @@ pub async fn update(
     };
     let new_owner = req.owner_user_id;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
+        core_db::workflow_templates::lock_workflow_row(&mut ctx.tx, org_id, id).await?;
         let current = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
+        if let Some(expected) = req.expected_revision {
+            if current.revision != expected {
+                return Err(ApiError::VersionConflict {
+                    expected: current.revision as i64,
+                    provided: expected as i64,
+                });
+            }
+        }
         if req.enabled == Some(true) && current.archived_at.is_some() {
             return Err(ApiError::Validation(
                 "archived workflows must be restored before they can be enabled".into(),

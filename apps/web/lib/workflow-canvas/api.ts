@@ -151,6 +151,7 @@ export interface TemplateUpdatePreview {
   diff: { op: string; path: string; before?: unknown; after?: unknown }[];
   latest_document: WorkflowDocumentDoc;
   merge_conflicts?: string[];
+  merge_error?: string | null;
 }
 
 export interface WorkflowTaskView {
@@ -267,6 +268,7 @@ export async function updateWorkflowDocument(
     definition?: WorkflowDocumentDoc;
     enabled?: boolean;
     owner_user_id?: string;
+    expected_revision?: number;
   },
 ): Promise<WorkflowDocumentView> {
   const { data, error } = await client.PATCH("/api/v1/workflows/documents/{id}", {
@@ -295,13 +297,24 @@ export interface RoleOption {
 }
 
 export async function listOrgUsers(): Promise<OrgUserOption[]> {
-  const { data, error } = await client.GET("/api/v1/org/users", {
-    params: { query: { limit: 200 } },
-  });
-  if (error !== undefined || data === undefined) {
-    throw new CanvasApiError(messageOf(error, "Could not load the team directory."), 0, reasonOf(error));
+  const users: OrgUserOption[] = [];
+  let offset = 0;
+  const limit = 200;
+  for (;;) {
+    const { data, error } = await client.GET("/api/v1/org/users", {
+      params: { query: { limit, offset } },
+    });
+    if (error !== undefined || data === undefined) {
+      throw new CanvasApiError(messageOf(error, "Could not load the team directory."), 0, reasonOf(error));
+    }
+    const page = data as { users?: OrgUserOption[]; total?: number };
+    const batch = page.users ?? [];
+    users.push(...batch);
+    offset += batch.length;
+    const total = typeof page.total === "number" ? page.total : users.length;
+    if (batch.length === 0 || offset >= total) break;
   }
-  return (data as { users: OrgUserOption[] }).users;
+  return users;
 }
 
 export async function listWorkflowRoles(): Promise<RoleOption[]> {

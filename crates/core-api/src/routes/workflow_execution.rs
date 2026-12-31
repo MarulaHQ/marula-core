@@ -117,6 +117,11 @@ async fn prepare_start(
 ) -> ApiResult<PreparedStart> {
     let record =
         core_db::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await?;
+    if record.archived_at.is_some() {
+        return Err(ApiError::Validation(
+            "archived workflows cannot be started; restore the workflow first".into(),
+        ));
+    }
     let doc = WorkflowDocument::parse(&record.definition)
         .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
     let policy = org_policy(&mut *conn, org_id).await?;

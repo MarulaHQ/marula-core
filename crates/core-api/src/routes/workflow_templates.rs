@@ -189,6 +189,8 @@ pub(crate) struct EnrichmentPreload {
     pub capabilities: Map<String, Value>,
     pub installs: Vec<core_db::workflow_templates::InstallRow>,
     pub policy: OrgNodePolicy,
+    /// Exact decision-surface readiness per template `ai_requirements` key.
+    pub ai_requirements: std::collections::HashMap<String, bool>,
 }
 
 impl EnrichmentPreload {
@@ -208,10 +210,32 @@ pub(crate) async fn preload_enrichment(
     let raw_policy =
         core_db::settings::get_org_value(&mut *conn, org_id, WORKFLOW_DISABLED_NODE_KINDS).await?;
     let policy = OrgNodePolicy::from_setting(raw_policy.as_ref());
+    let ai_enabled = capabilities
+        .get("ai_enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut ai_requirements = std::collections::HashMap::new();
+    if ai_enabled {
+        for template in workflow_templates::catalogue() {
+            for key in &template.ai_requirements {
+                if ai_requirements.contains_key(key) {
+                    continue;
+                }
+                let ready = core_db::decision::get_surface_config(&mut *conn, org_id, key)
+                    .await?
+                    .map(|cfg| {
+                        cfg.enabled && cfg.model_provider.is_some() && cfg.model_id.is_some()
+                    })
+                    .unwrap_or(false);
+                ai_requirements.insert(key.clone(), ready);
+            }
+        }
+    }
     Ok(EnrichmentPreload {
         capabilities,
         installs,
         policy,
+        ai_requirements,
     })
 }
 
@@ -248,13 +272,18 @@ pub(crate) async fn enrich_document_view_with(
     let mut missing = Vec::new();
     if let Some(t) = &template {
         for item in &t.required_setup {
-            if confirmation.is_none()
-                && !preload
+            let ready = if item == "ai_decision_surface" && !t.ai_requirements.is_empty() {
+                t.ai_requirements
+                    .iter()
+                    .all(|key| preload.ai_requirements.get(key).copied().unwrap_or(false))
+            } else {
+                preload
                     .capabilities
                     .get(item)
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
-            {
+            };
+            if confirmation.is_none() && !ready {
                 missing.push(item.clone());
             }
         }
@@ -779,6 +808,7 @@ pub async fn confirm_setup(
     let policy =
         crate::routes::workflow_documents::org_node_policy(&state, org_id, user_id).await?;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
+        core_db::workflow_templates::lock_workflow_row(&mut ctx.tx, org_id, id).await?;
         let current = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
         if current.archived_at.is_some() {
             return Err(ApiError::Validation(
@@ -864,6 +894,10 @@ pub struct TemplateUpdatePreview {
     pub diff: Vec<Value>,
     pub latest_document: Value,
     pub merge_conflicts: Vec<String>,
+    /// Set when the merged document could not validate. The preview still
+    /// carries template metadata so Reset and Keep mine remain available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_error: Option<String>,
 }
 
 async fn update_preview_inner(
@@ -881,13 +915,15 @@ async fn update_preview_inner(
             install.template_key
         ))
     })?;
-    let (merged_document, merge_conflicts) =
-        crate::routes::workflow_authoring::merge_template_update(
+    let (merged_document, merge_conflicts, merge_error) =
+        match crate::routes::workflow_authoring::merge_template_update(
             &install.base_definition,
             &rec.definition,
             &template.document,
-        )
-        .map_err(ApiError::Validation)?;
+        ) {
+            Ok((merged, conflicts)) => (merged, conflicts, None),
+            Err(error) => (template.document.clone(), Vec::new(), Some(error)),
+        };
     let diff = crate::routes::workflow_authoring::diff_documents(&rec.definition, &merged_document)
         .into_iter()
         .map(|d| serde_json::to_value(d).unwrap_or(Value::Null))
@@ -908,6 +944,7 @@ async fn update_preview_inner(
         diff,
         latest_document: template.document,
         merge_conflicts,
+        merge_error,
     })
 }
 
@@ -959,6 +996,7 @@ pub async fn update_apply(
     let policy =
         crate::routes::workflow_documents::org_node_policy(&state, org_id, user_id).await?;
     let saved = org_tx::with_org_tx(&state, org_id, user_id, move |mut ctx| async move {
+        core_db::workflow_templates::lock_workflow_row(&mut ctx.tx, org_id, id).await?;
         let current = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
         if current.archived_at.is_some() {
             return Err(ApiError::Validation(
@@ -1010,7 +1048,7 @@ pub async fn update_apply(
         if schedules.iter().any(|s| s.enabled) {
             crate::routes::workflow_schedules::validate_scheduled_document(&doc)?;
         }
-        let rec = core_db::automations::update_workflow(
+        core_db::automations::update_workflow(
             &mut *ctx.tx,
             org_id,
             id,
@@ -1025,6 +1063,7 @@ pub async fn update_apply(
         )
         .await?;
         core_db::workflow_templates::mark_applied(&mut ctx.tx, org_id, id, &template).await?;
+        let rec = core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, id).await?;
         let action = if mode == "reset" {
             "workflow.template_reset"
         } else {

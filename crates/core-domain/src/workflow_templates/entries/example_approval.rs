@@ -35,7 +35,7 @@ pub fn template() -> WorkflowTemplate {
                         "instructions": "Check the ticket details and record the outcome.",
                         "assignee": { "kind": "any" },
                         "expiresIn": "24h",
-                        "onExpiry": "continue"
+                        "onExpiry": "fail"
                     }
                 },
                 { "id": "stop", "node_type": "flow.stop", "params": {} }

@@ -500,3 +500,34 @@ fn template_update_merge_is_conservative_on_conflicts_and_dangling_edges() {
         .all(|n| n["id"] != "stop"));
     assert_eq!(merged["edges"], json!([{ "from": "note", "to": "extra" }]));
 }
+
+#[test]
+fn template_update_merge_refuses_an_empty_merged_document() {
+    let base = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [
+            { "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Base" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ],
+        "edges": [{ "from": "note", "to": "stop" }]
+    });
+    let local = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [{ "id": "note", "node_type": "ticket.internalNote", "params": { "body": "Base" } }],
+        "edges": []
+    });
+    let latest = json!({
+        "version": "1",
+        "execution_mode": "deterministic",
+        "nodes": [{ "id": "stop", "node_type": "flow.stop", "params": {} }],
+        "edges": []
+    });
+    for doc in [&base, &local, &latest] {
+        assert!(WorkflowDocument::parse(doc).is_ok(), "each input validates");
+    }
+    let error = merge_template_update(&base, &local, &latest)
+        .expect_err("an empty merged document must be refused");
+    assert!(error.contains("does not validate"), "{error}");
+}

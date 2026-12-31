@@ -266,6 +266,74 @@ describe("human-task inbox", () => {
     cleanup();
   });
 
+  it("shows the empty state when no tasks are assigned", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workflow-tasks", () => ({ json: { tasks: [], overdue_count: 0 } }));
+    mock.install();
+    render(
+      <AuthProvider>
+        <WorkflowTasksPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("Nothing is assigned to you right now.")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("reports a failed completion and succeeds on retry", async () => {
+    const mock = setupMockForTasks();
+    let attempts = 0;
+    mock.on("POST", "/api/v1/workflow-tasks/task-1/complete", () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return { status: 500, json: { error: { message: "The completion was rejected." } } };
+      }
+      return { status: 204 };
+    });
+    render(
+      <AuthProvider>
+        <WorkflowTasksPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Review the AI suggestion");
+    fireEvent.change(screen.getByPlaceholderText("What did you do, check or find?"), {
+      target: { value: "First try" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Complete task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The completion was rejected.");
+    fireEvent.click(screen.getByRole("button", { name: "Complete task" }));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/workflow-tasks/task-1/complete").length).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    cleanup();
+  });
+
+  it("shows a load error and loads tasks after Retry", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    let requests = 0;
+    mock.on("GET", "/api/v1/workflow-tasks", () => {
+      requests += 1;
+      if (requests === 1) {
+        return { status: 500, json: { error: { message: "Tasks are unavailable." } } };
+      }
+      return { json: { tasks: [task], overdue_count: 1 } };
+    });
+    mock.install();
+    render(
+      <AuthProvider>
+        <WorkflowTasksPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tasks are unavailable.");
+    fireEvent.click(screen.getByTestId("workflow-tasks-retry"));
+    expect(await screen.findByText("Review the AI suggestion")).toBeInTheDocument();
+    cleanup();
+  });
+
   function setupMockForTasks(): MockApi {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
@@ -317,6 +385,37 @@ describe("record workflow panel", () => {
       subject_kind: "ticket",
       subject_id: "ticket-9",
     });
+    cleanup();
+  });
+
+  it("explains when the viewer cannot run manual workflows", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: [] } }));
+    mock.on("GET", "/api/v1/workflows/applicable", () => ({
+      json: {
+        workflows: [
+          {
+            id: "wf-manual",
+            name: "Triage this ticket",
+            trigger_event: "trigger.manual",
+            subject_kind: "ticket",
+            trigger_filter: {},
+            execution_mode: "deterministic",
+            uses_ai: false,
+            ai_nodes: [],
+          },
+        ],
+      },
+    }));
+    mock.on("GET", "/api/v1/workflow-tasks", () => ({ json: { tasks: [], overdue_count: 0 } }));
+    mock.install();
+    render(
+      <AuthProvider>
+        <RecordWorkflowPanel subjectKind="ticket" subjectId="ticket-9" />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("Needs Admin edit permission")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
     cleanup();
   });
 });
@@ -418,6 +517,43 @@ describe("advanced editor", () => {
       expect(mock.callsTo("POST", "/api/v1/workflows/documents/wf-1/template-update/apply").length).toBe(1);
       expect(onApplied).toHaveBeenCalled();
     });
+    cleanup();
+  });
+  it("shows an invalid merge error and keeps reset available", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workflows/documents/wf-1/template-update", () => ({
+      json: {
+        workflow_id: "wf-1",
+        template_key: "starter-urgent-ticket",
+        template_name: "Urgent ticket starter",
+        installed_version: 1,
+        latest_version: 2,
+        customized: true,
+        update_available: true,
+        dismissed: false,
+        diff: [],
+        latest_document: DOC,
+        merge_error: "the merged document does not validate",
+      },
+    }));
+    mock.install();
+    render(
+      <AuthProvider>
+        <TemplateUpdatePanel
+          workflowId="wf-1"
+          onApplied={vi.fn()}
+          onDismissed={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the merged document does not validate",
+    );
+    expect(screen.getByTestId("workflow-update-apply")).toBeDisabled();
+    expect(screen.getByTestId("workflow-update-reset")).toBeEnabled();
+    expect(screen.getByTestId("workflow-update-dismiss")).toBeEnabled();
     cleanup();
   });
 });

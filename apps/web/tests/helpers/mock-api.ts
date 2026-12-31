@@ -354,6 +354,6 @@ export const ME_FIXTURE = {
   email: "owner@marula.test",
   display_name: "Owner",
   timezone: "UTC",
-  permissions: ["special:manage_boards"],
+  permissions: ["special:manage_boards", "admin:edit"],
   roles: ["owner"],
 };

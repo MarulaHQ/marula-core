@@ -131,7 +131,9 @@ export default function WorkflowTemplatesPage() {
             placeholder="Search templates, categories, steps…"
             className="wf-fi"
             style={{
-              minWidth: 280,
+              flex: "1 1 220px",
+              minWidth: 0,
+              maxWidth: 360,
               height: 34,
               border: "1px solid var(--m-input)",
               borderRadius: 8,
@@ -171,7 +173,7 @@ export default function WorkflowTemplatesPage() {
         {data && templates.length === 0 ? (
           <EmptyState message="No templates match these filters. Clear the search or choose another category." />
         ) : null}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))", gap: 12 }}>
           {templates.map((t) => (
             <article
               key={t.key}
@@ -302,6 +304,11 @@ export default function WorkflowTemplatesPage() {
               </Button>
             </div>
             <p style={{ margin: 0, fontSize: 13 }}>{preview.description}</p>
+            {actionError ? (
+              <p role="alert" style={{ margin: 0, color: "var(--m-danger)", fontSize: 13 }}>
+                {actionError}
+              </p>
+            ) : null}
             <dl style={{ margin: 0, display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 12 }}>
               {[
                 ["Mode", preview.execution_mode === "ai_augmented" ? "AI-augmented" : "Deterministic"],
