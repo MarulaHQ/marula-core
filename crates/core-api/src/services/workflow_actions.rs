@@ -177,19 +177,19 @@ pub async fn execute(
             api_key_revoke_owned(ctx, org_id, actor_id, params, context).await
         }
         DomainOp::UserOffboardingInventory => {
-            user_offboarding_inventory(ctx, org_id, actor_id, params, context).await
+            user_offboarding_inventory(ctx, org_id, actor_id, principal, params, context).await
         }
         DomainOp::UserReassignOpenWork => {
-            user_reassign_open_work(ctx, org_id, actor_id, params, context).await
+            user_reassign_open_work(ctx, org_id, actor_id, principal, params, context).await
         }
         DomainOp::SecretRevokeOwnedShares => {
             secret_revoke_owned_shares(ctx, org_id, actor_id, params, context).await
         }
         DomainOp::BackupVerificationOpen => {
-            backup_verification_open(ctx, org_id, actor_id, params, context).await
+            backup_verification_open(ctx, org_id, actor_id, principal, params, context).await
         }
         DomainOp::BackupVerificationRecord => {
-            backup_verification_record(ctx, org_id, actor_id, params, context).await
+            backup_verification_record(ctx, org_id, actor_id, principal, params, context).await
         }
         other => Err(ApiError::Validation(format!(
             "workflow action {other:?} has no seam handler"
@@ -254,6 +254,25 @@ async fn client_create(
     )
     .await?;
     Ok(json!({ "clientId": client.id, "name": client.name }))
+}
+
+async fn client_visible(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    principal: &Principal,
+    client_id: Option<Uuid>,
+) -> bool {
+    match client_id {
+        None => true,
+        Some(client_id) => crate::routes::clients::require_client_visible(
+            &mut ctx.tx,
+            org_id,
+            client_id,
+            principal,
+        )
+        .await
+        .is_ok(),
+    }
 }
 
 async fn client_id_for(
@@ -828,8 +847,25 @@ async fn ticket_move_to_board(
     }
     core_db::tickets::move_to_board(&mut *ctx.tx, org_id, ticket.id, target_board_id, target.id)
         .await?;
-    core_db::checklists::instantiate_missing(&mut ctx.tx, org_id, target_board_id, ticket.id)
+    let instantiated =
+        core_db::checklists::instantiate_missing(&mut ctx.tx, org_id, target_board_id, ticket.id)
+            .await?;
+    if instantiated > 0 {
+        let checklist = core_db::tickets::list_checklist(&mut *ctx.tx, org_id, ticket.id).await?;
+        ctx.emit(
+            types::TICKET_CHECKLIST_UPDATED,
+            "ticket",
+            Some(&ticket.id.to_string()),
+            &serde_json::to_value(core_domain::events::TicketChecklistUpdated {
+                ticket_id: ticket.id,
+                board_id: target_board_id,
+                items: checklist,
+                updated_by: Some(actor_id),
+            })
+            .unwrap_or_default(),
+        )
         .await?;
+    }
     let after = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, ticket.id).await?;
     ctx.emit(
         types::TICKET_BOARD_MOVED,
@@ -1242,6 +1278,7 @@ async fn user_offboarding_inventory(
     ctx: &mut OrgTx<'_>,
     org_id: Uuid,
     actor_id: Uuid,
+    principal: &Principal,
     params: &Value,
     context: &Value,
 ) -> ApiResult<Value> {
@@ -1268,33 +1305,39 @@ async fn user_offboarding_inventory(
         })
         .collect();
     let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
-    let open_tickets: Vec<Value> = tickets
-        .into_iter()
-        .map(|t| {
-            json!({
-                "id": t.id,
-                "number": t.number,
-                "title": t.title,
-                "board_id": t.board_id,
-                "priority": t.priority.as_str(),
-                "client_id": t.client_id,
-                "due_at": t.due_at,
-            })
-        })
-        .collect();
+    let mut open_tickets = Vec::new();
+    for t in tickets {
+        if !client_visible(ctx, org_id, principal, t.client_id).await {
+            continue;
+        }
+        open_tickets.push(json!({
+            "id": t.id,
+            "number": t.number,
+            "title": t.title,
+            "board_id": t.board_id,
+            "priority": t.priority.as_str(),
+            "client_id": t.client_id,
+            "due_at": t.due_at,
+        }));
+    }
     let tasks = core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
-    let project_tasks: Vec<Value> = tasks
-        .into_iter()
-        .map(|t| {
-            json!({
-                "id": t.id,
-                "project_id": t.project_id,
-                "title": t.title,
-                "status": t.status.as_str(),
-                "due_at": t.due_at,
-            })
-        })
-        .collect();
+    let mut project_tasks = Vec::new();
+    for t in tasks {
+        let client_id = core_db::projects::get_project(&mut *ctx.tx, org_id, t.project_id)
+            .await
+            .ok()
+            .and_then(|project| project.client_id);
+        if !client_visible(ctx, org_id, principal, client_id).await {
+            continue;
+        }
+        project_tasks.push(json!({
+            "id": t.id,
+            "project_id": t.project_id,
+            "title": t.title,
+            "status": t.status.as_str(),
+            "due_at": t.due_at,
+        }));
+    }
     let checkouts = core_db::tools::list_checkouts(
         &mut *ctx.tx,
         org_id,
@@ -1365,6 +1408,7 @@ async fn user_reassign_open_work(
     ctx: &mut OrgTx<'_>,
     org_id: Uuid,
     actor_id: Uuid,
+    principal: &Principal,
     params: &Value,
     context: &Value,
 ) -> ApiResult<Value> {
@@ -1394,6 +1438,9 @@ async fn user_reassign_open_work(
     if include_tickets {
         let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
         for ticket in tickets {
+            if !client_visible(ctx, org_id, principal, ticket.client_id).await {
+                continue;
+            }
             core_db::tickets::update_ticket(
                 &mut *ctx.tx,
                 org_id,
@@ -1433,6 +1480,13 @@ async fn user_reassign_open_work(
         let tasks =
             core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
         for task in tasks {
+            let client_id = core_db::projects::get_project(&mut *ctx.tx, org_id, task.project_id)
+                .await
+                .ok()
+                .and_then(|project| project.client_id);
+            if !client_visible(ctx, org_id, principal, client_id).await {
+                continue;
+            }
             let updated = core_db::projects::update_task(
                 &mut *ctx.tx,
                 org_id,
@@ -1531,6 +1585,7 @@ async fn backup_verification_open(
     ctx: &mut OrgTx<'_>,
     org_id: Uuid,
     actor_id: Uuid,
+    principal: &Principal,
     params: &Value,
     context: &Value,
 ) -> ApiResult<Value> {
@@ -1547,6 +1602,8 @@ async fn backup_verification_open(
         .ok_or_else(|| {
             ApiError::Validation("backupVerification.open: the run subject is not a client".into())
         })?;
+    crate::routes::clients::require_client_visible(&mut *ctx.tx, org_id, client_id, principal)
+        .await?;
     let slot = run.schedule_slot;
     let fallback_key = slot.unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string();
     let period_key = param_str(params, "periodKey")
@@ -1635,6 +1692,7 @@ async fn backup_verification_record(
     ctx: &mut OrgTx<'_>,
     org_id: Uuid,
     actor_id: Uuid,
+    principal: &Principal,
     params: &Value,
     context: &Value,
 ) -> ApiResult<Value> {
@@ -1686,6 +1744,13 @@ async fn backup_verification_record(
             )
         })?
     };
+    crate::routes::clients::require_client_visible(
+        &mut *ctx.tx,
+        org_id,
+        period.client_id,
+        principal,
+    )
+    .await?;
     let completed_by = param_uuid(params, "completedBy").unwrap_or(actor_id);
     let completed_at = parse_instant(param_str(params, "completedAt")).unwrap_or_else(Utc::now);
     let assignee = context_input(context, "escalation_assignee_id")

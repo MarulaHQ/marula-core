@@ -1270,6 +1270,8 @@ pub async fn parse_priority_or_err(s: &str) -> DbResult<Priority> {
 }
 
 /// Open tickets assigned to one staff user, for offboarding handover.
+/// Runtime query assembled from the closed `TICKET_SUMMARY_COLS` fragment so
+/// the projection matches the ledger; no user input enters the SQL text.
 pub async fn open_for_assignee(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -1293,6 +1295,8 @@ pub async fn open_for_assignee(
 }
 
 /// Earliest staff-authored comment on a ticket: the real first response.
+/// Runtime query: added with the wave-1 triage action after the pinned `.sqlx`
+/// snapshot; prepared in the approved gate step.
 pub async fn earliest_staff_comment(
     conn: &mut PgConnection,
     org_id: Uuid,

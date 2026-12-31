@@ -11,6 +11,7 @@
  * Non-purpose: no AI summary, no vendor backup API, no queue mutation.
  */
 import { Badge, Button } from "@marula-core/ui";
+import Link from "next/link";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, useAuth } from "../../lib/api";
 import { LocalTime } from "../local-time";
@@ -513,9 +514,9 @@ export function BackupVerificationPanel({
         <Badge tone="neutral">Deterministic</Badge>
         <span style={{ flex: 1 }} />
         {loading ? <span style={{ color: "var(--m-text-muted)" }}>Loading…</span> : null}
-        <a href="/automations/tasks" style={{ color: "var(--m-primary)" }}>
+        <Link href="/automations/tasks" style={{ color: "var(--m-primary)" }}>
           Open verification tasks
-        </a>
+        </Link>
       </div>
 
       {error ? (

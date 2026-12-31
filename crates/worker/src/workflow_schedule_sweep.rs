@@ -95,6 +95,18 @@ pub async fn sweep_once(pool: &PgPool, batch_limit: i64) -> anyhow::Result<usize
                 .and_then(serde_json::Value::as_i64)
                 .unwrap_or(4)
                 .clamp(1, 365);
+            let assignee = [
+                "escalation_assignee_id",
+                "escalation_assignee",
+                "responsible_user_id",
+            ]
+            .iter()
+            .find_map(|key| {
+                inputs
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|raw| raw.parse::<Uuid>().ok())
+            });
             let (period, _) = core_db::backup_verification::open_period(
                 &mut tx,
                 slot.schedule.org_id,
@@ -116,7 +128,7 @@ pub async fn sweep_once(pool: &PgPool, batch_limit: i64) -> anyhow::Result<usize
                 &period_key,
                 "missed",
                 &format!("Backup verification slot {period_key} was missed"),
-                None,
+                assignee,
                 None,
             )
             .await?;
@@ -130,7 +142,7 @@ pub async fn sweep_once(pool: &PgPool, batch_limit: i64) -> anyhow::Result<usize
                     &period_key,
                     "restore_missed",
                     &format!("Restore check for period {period_key} was missed"),
-                    None,
+                    assignee,
                     None,
                 )
                 .await?;

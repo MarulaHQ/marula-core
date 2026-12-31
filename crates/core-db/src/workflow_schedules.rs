@@ -219,9 +219,10 @@ pub async fn update(
     Ok(row)
 }
 
-/// Typed per-schedule inputs added by migration 0288. Read/written with
-/// runtime SQL so the existing checked schedule queries stay valid until the
-/// next sanctioned `.sqlx` regeneration.
+/// Typed per-schedule inputs added by migration 0288. Runtime SQL: the new
+/// column postdates the pinned `.sqlx` cache, which regenerates in the
+/// approved gate step, and keeping these reads runtime preserves the checked
+/// queries already generated for this module.
 pub async fn get_inputs(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<Value> {
     let raw: Option<Value> =
         sqlx::query_scalar("SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2")

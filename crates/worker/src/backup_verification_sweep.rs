@@ -16,6 +16,9 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 60;
 pub const SWEEP_BATCH: i64 = 100;
 
 pub async fn sweep_once(pool: &PgPool) -> anyhow::Result<usize> {
+    // Runtime query on the worker's cross-org posture: the sweep enumerates
+    // orgs before entering each org-bound transaction, so no RLS-scoped query
+    // can express it.
     let org_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM orgs ORDER BY created_at")
         .fetch_all(pool)
         .await?;

@@ -2457,6 +2457,8 @@ where
 }
 
 /// Open project tasks assigned to one staff user, for offboarding handover.
+/// Runtime query assembled from the closed `TASK_COLS` fragment so the
+/// projection matches the task read model; no user input enters the SQL text.
 pub async fn open_tasks_for_assignee(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,

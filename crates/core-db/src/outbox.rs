@@ -42,8 +42,8 @@ pub async fn insert(
 }
 
 /// Same insert as [`insert`], on a plain connection inside the caller's
-/// already-open transaction (runtime query so no `.sqlx` cache entry is
-/// needed for this additive helper).
+/// already-open transaction. Runtime query: this additive helper runs before
+/// the approved `.sqlx` regeneration and cannot use the macro cache yet.
 pub async fn insert_with_conn(
     conn: &mut sqlx::PgConnection,
     id: Uuid,

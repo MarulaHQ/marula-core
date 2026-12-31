@@ -551,6 +551,17 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "workflow_ai_result_already_exists",
             "a completed result already exists for that AI invocation",
         )),
+        // Migration 0288: one verification result per client+workflow+period,
+        // one follow-up per client+period+failure kind. Both creation paths
+        // check first; these arms cover a racing pair.
+        "uq_workflow_verification_results_period" => Some((
+            "workflow_verification_period_taken",
+            "a verification result already exists for that client and period",
+        )),
+        "uq_workflow_followups_period_kind" => Some((
+            "workflow_followup_already_exists",
+            "a follow-up already exists for that client, period and failure kind",
+        )),
         // Migration 0237: a vendor's unit is promised to one agreement at a time.
         "uq_vendor_rentals_open_asset" => Some((
             "unit_already_rented",
@@ -1583,6 +1594,9 @@ mod tests {
             "uq_payroll_export_runs_period_version",
             "uq_payroll_export_artifacts_run",
             "uq_payroll_export_submission_attempts_request_key",
+            // Migration 0288: default-workflow verification period and follow-up.
+            "uq_workflow_verification_results_period",
+            "uq_workflow_followups_period_kind",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1598,9 +1612,10 @@ mod tests {
         // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
         // a deployment-wide collision of the same name are the same answer to
         // the admin), and the two credit-disposition indexes (same promise: one
-        // physical disposition per charge). So 38 constraints map to 33
-        // distinct codes.
-        assert_eq!(seen.len(), 33, "unexpected reason-code fan-out: {seen:?}");
+        // physical disposition per charge; and the two verification constraints
+        // each answer their own kind). So 40 constraints map to 35 distinct
+        // codes.
+        assert_eq!(seen.len(), 35, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

@@ -94,6 +94,8 @@ pub struct RunRow {
 
 /// Whether a workflow already has an active (running or waiting) run for one
 /// subject. Used by the document's `duplicate_policy = refuse_active`.
+/// Runtime query: added with the wave-1 workflow policy after the pinned
+/// `.sqlx` snapshot; prepared in the approved gate step.
 pub async fn has_active_for_subject(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,

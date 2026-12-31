@@ -273,6 +273,8 @@ pub async fn claim_due_rotation(
 }
 
 /// Live share links created by one staff user, for offboarding revocation.
+/// Runtime query assembled from the closed `SHARE_COLS` fragment; no user
+/// input enters the SQL text.
 pub async fn list_active_created_by(
     conn: &mut PgConnection,
     org_id: Uuid,
