@@ -307,6 +307,8 @@ pub enum DomainOp {
     TicketMerge,
     TicketMoveToBoard,
     TicketSetField,
+    TicketApplySla,
+    TicketVerifyFirstResponse,
     // time
     TimeEntryLog,
     TimeEntryUpdate,
@@ -343,6 +345,7 @@ pub enum DomainOp {
     SmsSend,
     CsatRequest,
     PortalNotify,
+    PortalUserDisable,
     // field service
     AlertAcknowledge,
     AlertResolve,
@@ -365,15 +368,25 @@ pub enum DomainOp {
     KbArticleCreate,
     KbArticleUpdate,
     SecretRecord,
+    SecretRevokeOwnedShares,
     // projects
     ProjectCreate,
     ProjectPhaseComplete,
     ProjectTaskCreate,
     ProjectTaskComplete,
+    ProjectTaskAssign,
+    // staff offboarding / open-work handover
+    UserDisable,
+    ApiKeyRevokeOwned,
+    UserOffboardingInventory,
+    UserReassignOpenWork,
+    // backup verification
+    BackupVerificationOpen,
+    BackupVerificationRecord,
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 68] = [
+    pub const ALL: [DomainOp; 79] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -388,6 +401,8 @@ impl DomainOp {
         Self::TicketMerge,
         Self::TicketMoveToBoard,
         Self::TicketSetField,
+        Self::TicketApplySla,
+        Self::TicketVerifyFirstResponse,
         Self::TimeEntryLog,
         Self::TimeEntryUpdate,
         Self::TimeEntrySubmitForApproval,
@@ -419,6 +434,7 @@ impl DomainOp {
         Self::SmsSend,
         Self::CsatRequest,
         Self::PortalNotify,
+        Self::PortalUserDisable,
         Self::AlertAcknowledge,
         Self::AlertResolve,
         Self::TravelDraftCreate,
@@ -438,10 +454,18 @@ impl DomainOp {
         Self::KbArticleCreate,
         Self::KbArticleUpdate,
         Self::SecretRecord,
+        Self::SecretRevokeOwnedShares,
         Self::ProjectCreate,
         Self::ProjectPhaseComplete,
         Self::ProjectTaskCreate,
         Self::ProjectTaskComplete,
+        Self::ProjectTaskAssign,
+        Self::UserDisable,
+        Self::ApiKeyRevokeOwned,
+        Self::UserOffboardingInventory,
+        Self::UserReassignOpenWork,
+        Self::BackupVerificationOpen,
+        Self::BackupVerificationRecord,
     ];
 
     /// The stable selector name `domain.update`'s `operation` input uses
@@ -462,6 +486,8 @@ impl DomainOp {
             Self::TicketMerge => "ticket.merge",
             Self::TicketMoveToBoard => "ticket.move_to_board",
             Self::TicketSetField => "ticket.set_field",
+            Self::TicketApplySla => "ticket.apply_sla",
+            Self::TicketVerifyFirstResponse => "ticket.verify_first_response",
             Self::TimeEntryLog => "time_entry.log",
             Self::TimeEntryUpdate => "time_entry.update",
             Self::TimeEntrySubmitForApproval => "time_entry.submit_for_approval",
@@ -493,6 +519,7 @@ impl DomainOp {
             Self::SmsSend => "sms.send",
             Self::CsatRequest => "csat.request",
             Self::PortalNotify => "portal.notify",
+            Self::PortalUserDisable => "portal_user.disable",
             Self::AlertAcknowledge => "alert.acknowledge",
             Self::AlertResolve => "alert.resolve",
             Self::TravelDraftCreate => "travel_draft.create",
@@ -512,10 +539,18 @@ impl DomainOp {
             Self::KbArticleCreate => "kb_article.create",
             Self::KbArticleUpdate => "kb_article.update",
             Self::SecretRecord => "secret.record",
+            Self::SecretRevokeOwnedShares => "secret.revoke_owned_shares",
             Self::ProjectCreate => "project.create",
             Self::ProjectPhaseComplete => "project.phase.complete",
             Self::ProjectTaskCreate => "project.task.create",
             Self::ProjectTaskComplete => "project.task.complete",
+            Self::ProjectTaskAssign => "project.task.assign",
+            Self::UserDisable => "user.disable",
+            Self::ApiKeyRevokeOwned => "api_key.revoke_owned",
+            Self::UserOffboardingInventory => "user.offboarding_inventory",
+            Self::UserReassignOpenWork => "user.reassign_open_work",
+            Self::BackupVerificationOpen => "backup_verification.open",
+            Self::BackupVerificationRecord => "backup_verification.record",
         }
     }
 
@@ -540,7 +575,9 @@ impl DomainOp {
             | Self::TicketLink
             | Self::TicketMerge
             | Self::TicketMoveToBoard
-            | Self::TicketSetField => "ticket",
+            | Self::TicketSetField
+            | Self::TicketApplySla
+            | Self::TicketVerifyFirstResponse => "ticket",
             Self::TimeEntryLog | Self::TimeEntryUpdate | Self::TimeEntrySubmitForApproval => {
                 "time_entry"
             }
@@ -561,6 +598,7 @@ impl DomainOp {
             }
             Self::EmailSend => "email",
             Self::NotificationSend | Self::PortalNotify => "notification",
+            Self::PortalUserDisable => "portal_user",
             Self::SmsSend => "sms",
             Self::CsatRequest => "csat",
             Self::AlertAcknowledge | Self::AlertResolve => "alert",
@@ -575,10 +613,19 @@ impl DomainOp {
             Self::DocumentCreate | Self::DocumentAttach => "document",
             Self::AttachmentUpload => "attachment",
             Self::KbArticleCreate | Self::KbArticleUpdate => "kb_article",
-            Self::SecretRecord => "secret",
+            Self::SecretRecord | Self::SecretRevokeOwnedShares => "secret",
             Self::ProjectCreate => "project",
             Self::ProjectPhaseComplete => "project_phase",
-            Self::ProjectTaskCreate | Self::ProjectTaskComplete => "project_task",
+            Self::ProjectTaskCreate | Self::ProjectTaskComplete | Self::ProjectTaskAssign => {
+                "project_task"
+            }
+            Self::UserDisable
+            | Self::UserOffboardingInventory
+            | Self::UserReassignOpenWork => "user",
+            Self::ApiKeyRevokeOwned => "api_key",
+            Self::BackupVerificationOpen | Self::BackupVerificationRecord => {
+                "backup_verification"
+            }
         }
     }
 
@@ -603,6 +650,8 @@ impl DomainOp {
             Self::TicketMerge => "ticket.merged",
             Self::TicketMoveToBoard => "ticket.board_moved",
             Self::TicketSetField => "ticket.field_set",
+            Self::TicketApplySla => "ticket.updated",
+            Self::TicketVerifyFirstResponse => "ticket.updated",
             Self::TimeEntryLog => "time_entry.created",
             Self::TimeEntryUpdate => "time_entry.updated",
             Self::TimeEntrySubmitForApproval => "time_entry.approval_submitted",
@@ -629,6 +678,7 @@ impl DomainOp {
             Self::AppointmentRequestDecline => "appointment_request.declined",
             Self::EmailSend => "email.message_recorded",
             Self::NotificationSend | Self::PortalNotify => "notification.created",
+            Self::PortalUserDisable => "portal_user.updated",
             Self::CsatRequest => "csat.survey_sent",
             Self::AlertAcknowledge => "alert.acknowledged",
             Self::AlertResolve => "alert.resolved",
@@ -648,10 +698,17 @@ impl DomainOp {
             Self::KbArticleCreate => "kb_article.created",
             Self::KbArticleUpdate => "kb_article.updated",
             Self::SecretRecord => "secret.record_created",
+            Self::SecretRevokeOwnedShares => "",
             Self::ProjectCreate => "project.created",
             Self::ProjectPhaseComplete => "project.phase_completed",
             Self::ProjectTaskCreate => "project.task_created",
             Self::ProjectTaskComplete => "project.task_completed",
+            Self::ProjectTaskAssign => "project.task_updated",
+            Self::UserDisable => "user.deactivated",
+            Self::ApiKeyRevokeOwned => "api_key.revoked",
+            Self::UserOffboardingInventory | Self::UserReassignOpenWork => "",
+            Self::BackupVerificationOpen => "workflow.verification_opened",
+            Self::BackupVerificationRecord => "workflow.verification_recorded",
             // No dedicated event today: the write is observable through the
             // entity's own stream, and the loop refusal must stay
             // conservative (an unlinkable op can never deadlock a wait).

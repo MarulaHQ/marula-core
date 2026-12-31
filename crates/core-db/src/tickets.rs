@@ -1269,6 +1269,48 @@ pub async fn parse_priority_or_err(s: &str) -> DbResult<Priority> {
     parse_priority(s)
 }
 
+/// Open tickets assigned to one staff user, for offboarding handover.
+pub async fn open_for_assignee(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> DbResult<Vec<TicketSummary>> {
+    let sql = format!(
+        "SELECT {TICKET_SUMMARY_COLS} FROM tickets
+          WHERE org_id = $1 AND assignee_id = $2
+            AND category <> 'closed' AND archived_at IS NULL
+          ORDER BY created_at DESC LIMIT 200"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(row_to_ticket_summary)
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Earliest staff-authored comment on a ticket: the real first response.
+pub async fn earliest_staff_comment(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    ticket_id: Uuid,
+) -> DbResult<Option<(Uuid, chrono::DateTime<chrono::Utc>)>> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT id, created_at FROM ticket_comments
+          WHERE org_id = $1 AND ticket_id = $2 AND author_id IS NOT NULL
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(ticket_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|r| (r.get("id"), r.get("created_at"))))
+}
+
 #[cfg(test)]
 mod archive_tests {
     use super::*;

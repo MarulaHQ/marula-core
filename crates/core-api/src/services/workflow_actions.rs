@@ -1,0 +1,1801 @@
+//! Org-scoped workflow action handlers shared by the internal node seam.
+//!
+//! Every handler runs inside the caller's org-bound transaction as the run's
+//! author (`Principal` already resolved by the seam), reuses the same
+//! core-db/route service paths as the interactive surface, emits the normal
+//! domain events and records an audit row. No handler reads secret values.
+
+use crate::error::{ApiError, ApiResult};
+use crate::org_tx::OrgTx;
+use crate::state::AppState;
+use chrono::{DateTime, NaiveDate, Utc};
+use core_db::DbError;
+use core_db::portal::PortalUserPatch;
+use core_domain::entities::{
+    Actor, AuditEvent, BillingMethod, PortalRole, PortalUserStatus, Principal,
+};
+use core_domain::events::{
+    types, ClientCreated, ContactCreated, ProjectTaskCreated, ProjectTaskUpdated, SiteCreated,
+    TicketAssigned, UserDeactivated,
+};
+use core_domain::node_registry::DomainOp;
+use core_domain::policy::BoardOp;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+async fn audit(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor: Uuid,
+    action: &str,
+    entity_type: &str,
+    entity_id: &str,
+    detail: Value,
+) -> ApiResult<()> {
+    core_db::audit::insert(
+        &mut *ctx.tx,
+        &AuditEvent {
+            id: Uuid::now_v7(),
+            org_id,
+            actor: Actor::Human(actor),
+            action: action.into(),
+            entity_type: Some(entity_type.into()),
+            entity_id: Some(entity_id.into()),
+            detail,
+            ip: None,
+            occurred_at: Utc::now(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+fn context_id(context: &Value, path: &str) -> Option<Uuid> {
+    path.split('.')
+        .try_fold(context, |cur, key| cur.get(key))
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+fn context_subject_id(context: &Value, kind: &str) -> Option<Uuid> {
+    if context.get("subject_kind").and_then(Value::as_str) == Some(kind) {
+        if let Some(id) = context
+            .get("subject_id")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn context_input<'a>(context: &'a Value, key: &str) -> Option<&'a Value> {
+    context.get("inputs").and_then(|inputs| inputs.get(key))
+}
+
+fn param_uuid(params: &Value, key: &str) -> Option<Uuid> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+}
+
+fn param_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(Value::as_str)
+}
+
+fn parse_instant(raw: Option<&str>) -> Option<DateTime<Utc>> {
+    let raw = raw?.trim();
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|| {
+            NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .map(|d| d.and_utc())
+        })
+}
+
+async fn workflow_ticket(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<core_domain::entities::Ticket> {
+    let ticket_id = param_uuid(params, "ticketId")
+        .or_else(|| context_subject_id(context, "ticket"))
+        .or_else(|| context_id(context, "event.ticket_id"))
+        .ok_or_else(|| {
+            ApiError::Validation(
+                "node names no ticketId and the triggering context carried no ticket".into(),
+            )
+        })?;
+    core_db::tickets::get_ticket(&mut *ctx.tx, org_id, ticket_id)
+        .await
+        .map_err(|_| ApiError::NotFound)
+}
+
+async fn require_user_active(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    user_id: Uuid,
+    label: &str,
+) -> ApiResult<core_domain::entities::User> {
+    match core_db::users::get_user(&mut *ctx.tx, org_id, user_id).await {
+        Ok(user) if user.is_active => Ok(user),
+        _ => Err(ApiError::Validation(format!(
+            "{label}: the target user is unknown or inactive"
+        ))),
+    }
+}
+
+/// The org-scoped handlers for the default-workflow action nodes.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    principal: &Principal,
+    op: DomainOp,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let actor_id = principal.user.id;
+    match op {
+        DomainOp::ClientCreate => client_create(ctx, org_id, actor_id, params, context).await,
+        DomainOp::ContactCreate => contact_create(ctx, org_id, actor_id, principal, params, context).await,
+        DomainOp::SiteCreate => site_create(ctx, org_id, actor_id, principal, params, context).await,
+        DomainOp::EmailSend => email_send(ctx, state, org_id, actor_id, params, context).await,
+        DomainOp::ProjectCreate => project_create(ctx, org_id, actor_id, principal, params, context).await,
+        DomainOp::ProjectTaskCreate => {
+            project_task_create(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::ProjectTaskAssign => {
+            project_task_assign(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::TicketSetTags => ticket_set_tags(ctx, org_id, actor_id, params, context).await,
+        DomainOp::TicketMoveToBoard => {
+            ticket_move_to_board(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::TicketApplySla => {
+            ticket_apply_sla(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::TicketVerifyFirstResponse => {
+            ticket_verify_first_response(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::UserDisable => user_disable(ctx, org_id, actor_id, params, context).await,
+        DomainOp::PortalUserDisable => {
+            portal_user_disable(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::ApiKeyRevokeOwned => {
+            api_key_revoke_owned(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::UserOffboardingInventory => {
+            user_offboarding_inventory(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::UserReassignOpenWork => {
+            user_reassign_open_work(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::SecretRevokeOwnedShares => {
+            secret_revoke_owned_shares(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::BackupVerificationOpen => {
+            backup_verification_open(ctx, org_id, actor_id, params, context).await
+        }
+        DomainOp::BackupVerificationRecord => {
+            backup_verification_record(ctx, org_id, actor_id, params, context).await
+        }
+        other => Err(ApiError::Validation(format!(
+            "workflow action {other:?} has no seam handler"
+        ))),
+    }
+}
+
+async fn client_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    _context: &Value,
+) -> ApiResult<Value> {
+    let name = param_str(params, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("client.create: name is required".into()))?;
+    let today = Utc::now().date_naive();
+    let created = core_db::clients::create_client_started(
+        &mut *ctx.tx,
+        org_id,
+        Uuid::now_v7(),
+        name,
+        param_str(params, "notes"),
+        today,
+    )
+    .await?;
+    core_db::client_lifecycle::insert_event(
+        &mut *ctx.tx,
+        org_id,
+        created.id,
+        Uuid::now_v7(),
+        core_domain::entities::ClientLifecycleState::Active,
+        created.lifecycle_started_on,
+        None,
+        Some(actor_id),
+        "live",
+        created.created_at,
+    )
+    .await?;
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, created.id).await?;
+    ctx.emit(
+        types::CLIENT_CREATED,
+        "client",
+        Some(&client.id.to_string()),
+        &serde_json::to_value(ClientCreated {
+            client_id: client.id,
+            name: client.name.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "client.created",
+        "client",
+        &client.id.to_string(),
+        json!({ "name": client.name, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "clientId": client.id, "name": client.name }))
+}
+
+async fn client_id_for(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Uuid> {
+    let client_id = param_uuid(params, "clientId")
+        .or_else(|| context_subject_id(context, "client"))
+        .or_else(|| context_id(context, "event.client_id"))
+        .ok_or_else(|| ApiError::Validation("node names no clientId and context carried no client".into()))?;
+    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal).await?;
+    Ok(client_id)
+}
+
+async fn contact_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let client_id = client_id_for(ctx, org_id, principal, params, context).await?;
+    let name = param_str(params, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("contact.create: name is required".into()))?;
+    let contact = core_db::clients::create_contact(
+        &mut *ctx.tx,
+        org_id,
+        Uuid::now_v7(),
+        client_id,
+        None,
+        name,
+        param_str(params, "email"),
+        param_str(params, "phone"),
+        param_str(params, "role"),
+        false,
+    )
+    .await?;
+    ctx.emit(
+        types::CONTACT_CREATED,
+        "contact",
+        Some(&contact.id.to_string()),
+        &serde_json::to_value(ContactCreated {
+            contact_id: contact.id,
+            client_id: contact.client_id,
+            name: contact.name.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "contact.created",
+        "contact",
+        &contact.id.to_string(),
+        json!({ "client_id": client_id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "contactId": contact.id, "clientId": client_id }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn site_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let client_id = client_id_for(ctx, org_id, principal, params, context).await?;
+    let name = param_str(params, "name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("site.create: name is required".into()))?;
+    let address = params.get("address").and_then(Value::as_object);
+    let text = |key: &str| address.and_then(|a| a.get(key)).and_then(Value::as_str);
+    let site = core_db::clients::create_site(
+        &mut *ctx.tx,
+        org_id,
+        Uuid::now_v7(),
+        client_id,
+        name,
+        text("line1").or_else(|| text("address")),
+        text("city"),
+        text("region"),
+        text("postalCode").or_else(|| text("postal_code")),
+        text("country"),
+        None,
+        None,
+        text("timezone"),
+    )
+    .await?;
+    ctx.emit(
+        types::SITE_CREATED,
+        "site",
+        Some(&site.id.to_string()),
+        &serde_json::to_value(SiteCreated {
+            site_id: site.id,
+            client_id: site.client_id,
+            name: site.name.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "site.created",
+        "site",
+        &site.id.to_string(),
+        json!({ "client_id": client_id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "siteId": site.id, "clientId": client_id }))
+}
+
+async fn email_send(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let to = param_str(params, "to")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("email.send: to is required".into()))?;
+    let subject = param_str(params, "subject")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("email.send: subject is required".into()))?;
+    let body = param_str(params, "body")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::Validation("email.send: body is required".into()))?;
+    let ticket_id = param_uuid(params, "ticketId")
+        .or_else(|| context_subject_id(context, "ticket"))
+        .or_else(|| context_id(context, "event.ticket_id"));
+    let caps = crate::routes::workflow_templates::org_capability_map(&mut *ctx.tx, org_id).await?;
+    let configured = caps
+        .get("email_transport")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !configured {
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.email_not_configured",
+            "email",
+            "none",
+            json!({ "requested_by": actor_id, "transport_configured": false }),
+        )
+        .await?;
+        return Ok(json!({
+            "status": "not_configured",
+            "sent": false,
+            "queued": false,
+            "messageId": Value::Null,
+            "to": to,
+            "deliveryState": "not_configured",
+        }));
+    }
+    let message_id = crate::email::enqueue_rendered_outbound(
+        &mut ctx.tx,
+        &state.mail,
+        org_id,
+        to,
+        subject,
+        body,
+        ticket_id,
+        crate::email::RenderedSources::unrecorded(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.email_queued",
+        "email_message",
+        &message_id.to_string(),
+        json!({ "ticket_id": ticket_id, "delivery_state": "queued" }),
+    )
+    .await?;
+    Ok(json!({
+        "status": "queued",
+        "sent": false,
+        "queued": true,
+        "messageId": message_id,
+        "to": to,
+        "deliveryState": "queued",
+    }))
+}
+
+async fn project_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let name = param_str(params, "name")
+        .or_else(|| param_str(params, "title"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("project.create: name is required".into()))?;
+    let client_id = param_uuid(params, "clientId")
+        .or_else(|| context_subject_id(context, "client"));
+    if let Some(client_id) = client_id {
+        crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+            .await?;
+    }
+    let start_date = param_str(params, "startsAt")
+        .and_then(|raw| NaiveDate::parse_from_str(&raw[..raw.len().min(10)], "%Y-%m-%d").ok());
+    let due_date = param_str(params, "dueDate")
+        .and_then(|raw| NaiveDate::parse_from_str(&raw[..raw.len().min(10)], "%Y-%m-%d").ok());
+    let project = core_db::projects::insert_project(
+        &mut *ctx.tx,
+        core_db::projects::NewProject {
+            id: Uuid::now_v7(),
+            org_id,
+            client_id,
+            name,
+            description: param_str(params, "description"),
+            billing_method: BillingMethod::NonBillable,
+            budget_minor: None,
+            currency: None,
+            start_date,
+            due_date,
+            billing_contract_id: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_CREATED,
+        "project",
+        Some(&project.id.to_string()),
+        &serde_json::to_value(core_domain::events::ProjectCreated {
+            project: project.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.created",
+        "project",
+        &project.id.to_string(),
+        json!({ "client_id": client_id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "projectId": project.id, "name": project.name }))
+}
+
+async fn project_task_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    _context: &Value,
+) -> ApiResult<Value> {
+    let project_id = param_uuid(params, "projectId").ok_or_else(|| {
+        ApiError::Validation("projectTask.create: projectId is required".into())
+    })?;
+    let project = core_db::projects::get_project(&mut *ctx.tx, org_id, project_id).await?;
+    if let Some(client_id) = project.client_id {
+        crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+            .await?;
+    }
+    let phase_id = param_uuid(params, "phaseId");
+    if let Some(phase_id) = phase_id {
+        let phase = core_db::projects::get_phase(&mut *ctx.tx, org_id, phase_id).await?;
+        if phase.project_id != project_id {
+            return Err(ApiError::Validation(
+                "phaseId belongs to a different project".into(),
+            ));
+        }
+    }
+    let title = param_str(params, "name")
+        .or_else(|| param_str(params, "title"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("projectTask.create: name is required".into()))?;
+    let assignee_id = param_uuid(params, "assigneeId");
+    if let Some(assignee_id) = assignee_id {
+        require_user_active(ctx, org_id, assignee_id, "projectTask.create").await?;
+    }
+    let due_at = parse_instant(param_str(params, "dueAt"));
+    let task = core_db::projects::insert_task(
+        &mut *ctx.tx,
+        core_db::projects::NewTask {
+            id: Uuid::now_v7(),
+            org_id,
+            project_id,
+            phase_id,
+            title,
+            description: param_str(params, "description"),
+            assignee_id,
+            sort_order: 0,
+            is_milestone: false,
+            milestone_amount_minor: None,
+            milestone_currency: None,
+            due_at,
+            start_at: None,
+            duration_minutes: None,
+            effort_estimate_minutes: None,
+            effort_remaining_minutes: None,
+            work_type: None,
+            priority: None,
+            role_key: None,
+            required_skills: &[],
+            is_critical: false,
+            external_owner: None,
+            calendar_pin: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_TASK_CREATED,
+        "project_task",
+        Some(&task.id.to_string()),
+        &serde_json::to_value(ProjectTaskCreated { task: task.clone() }).unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.task_created",
+        "project_task",
+        &task.id.to_string(),
+        json!({ "project_id": project_id, "assignee_id": assignee_id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({
+        "taskId": task.id,
+        "projectId": project_id,
+        "assigneeId": assignee_id,
+        "dueAt": due_at,
+    }))
+}
+
+async fn project_task_assign(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    _context: &Value,
+) -> ApiResult<Value> {
+    let task_id = param_uuid(params, "taskId")
+        .ok_or_else(|| ApiError::Validation("projectTask.assign: taskId is required".into()))?;
+    let assignee_id = param_uuid(params, "assigneeId").ok_or_else(|| {
+        ApiError::Validation("projectTask.assign: assigneeId is required".into())
+    })?;
+    let task = core_db::projects::get_task(&mut *ctx.tx, org_id, task_id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    let project = core_db::projects::get_project(&mut *ctx.tx, org_id, task.project_id).await?;
+    if let Some(client_id) = project.client_id {
+        crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+            .await?;
+    }
+    require_user_active(ctx, org_id, assignee_id, "projectTask.assign").await?;
+    let updated = core_db::projects::update_task(
+        &mut *ctx.tx,
+        org_id,
+        task_id,
+        core_db::projects::TaskPatch {
+            assignee_id: Some(Some(assignee_id)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_TASK_UPDATED,
+        "project_task",
+        Some(&updated.id.to_string()),
+        &serde_json::to_value(ProjectTaskUpdated {
+            task_id: updated.id,
+            project_id: updated.project_id,
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.task_assigned",
+        "project_task",
+        &updated.id.to_string(),
+        json!({ "assignee_id": assignee_id, "previous_assignee_id": task.assignee_id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "taskId": updated.id, "assigneeId": assignee_id }))
+}
+
+async fn ticket_set_tags(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, params, context).await?;
+    let requested: Vec<String> = params
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut wanted: Vec<core_domain::entities::Tag> = Vec::new();
+    for name in &requested {
+        let tag = core_db::tags::get_tag_by_name(&mut *ctx.tx, org_id, name)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "ticket.setTags: tag {name:?} does not exist in this org"
+                ))
+            })?;
+        if !wanted.iter().any(|t| t.id == tag.id) {
+            wanted.push(tag);
+        }
+    }
+    let current = core_db::tags::list_ticket_tags(&mut *ctx.tx, org_id, ticket.id).await?;
+    for tag in &current {
+        if !wanted.iter().any(|t| t.id == tag.id) {
+            core_db::tags::remove_tag(&mut *ctx.tx, org_id, ticket.id, tag.id).await?;
+            ctx.emit(
+                types::TICKET_TAGS_CHANGED,
+                "ticket",
+                Some(&ticket.id.to_string()),
+                &serde_json::to_value(core_domain::events::TicketTagsChanged {
+                    ticket_id: ticket.id,
+                    board_id: ticket.board_id,
+                    tag_id: tag.id,
+                    applied: false,
+                    changed_by: Some(actor_id),
+                })
+                .unwrap_or_default(),
+            )
+            .await?;
+        }
+    }
+    for tag in &wanted {
+        if !current.iter().any(|t| t.id == tag.id) {
+            core_db::tags::apply_tag(&mut *ctx.tx, org_id, ticket.id, tag.id, Some(actor_id)).await?;
+            ctx.emit(
+                types::TICKET_TAGS_CHANGED,
+                "ticket",
+                Some(&ticket.id.to_string()),
+                &serde_json::to_value(core_domain::events::TicketTagsChanged {
+                    ticket_id: ticket.id,
+                    board_id: ticket.board_id,
+                    tag_id: tag.id,
+                    applied: true,
+                    changed_by: Some(actor_id),
+                })
+                .unwrap_or_default(),
+            )
+            .await?;
+        }
+    }
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "ticket.tags_set",
+        "ticket",
+        &ticket.id.to_string(),
+        json!({ "tags": requested, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({
+        "ticketId": ticket.id,
+        "tags": wanted.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+    }))
+}
+
+async fn ticket_move_to_board(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, params, context).await?;
+    let target_board_id = param_uuid(params, "boardId")
+        .ok_or_else(|| ApiError::Validation("ticket.moveToBoard: boardId is required".into()))?;
+    if target_board_id == ticket.board_id {
+        return Err(ApiError::Validation(
+            "the ticket is already on that board".into(),
+        ));
+    }
+    let target_board = core_db::boards::get_board(&mut *ctx.tx, org_id, target_board_id).await?;
+    crate::routes::board_access::authorize_board_op(
+        &mut ctx.tx,
+        principal,
+        ticket.board_id,
+        BoardOp::WorkTicket,
+    )
+    .await?;
+    crate::routes::board_access::authorize_board_op(
+        &mut ctx.tx,
+        principal,
+        target_board_id,
+        BoardOp::CreateTicket,
+    )
+    .await?;
+    let statuses = core_db::boards::list_statuses(&mut *ctx.tx, target_board_id).await?;
+    let target = if let Some(pinned) = param_str(params, "statusId")
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    {
+        statuses
+            .iter()
+            .find(|s| s.id == pinned)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::Validation("statusId does not belong to the target board".into())
+            })?
+    } else if let Some(name) = param_str(params, "status") {
+        statuses
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::Validation(format!(
+                    "target board has no status named {name:?}"
+                ))
+            })?
+    } else {
+        statuses
+            .iter()
+            .find(|s| s.category == ticket.category)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::Validation(
+                    "target board has no status in the ticket's semantic category; name one explicitly"
+                        .into(),
+                )
+            })?
+    };
+    if target.category == core_domain::status::TicketStatusCategory::Closed {
+        crate::routes::board_access::authorize_board_op(
+            &mut ctx.tx,
+            principal,
+            target_board_id,
+            BoardOp::CloseTicket,
+        )
+        .await?;
+    }
+    core_db::tickets::move_to_board(&mut *ctx.tx, org_id, ticket.id, target_board_id, target.id)
+        .await?;
+    core_db::checklists::instantiate_missing(&mut ctx.tx, org_id, target_board_id, ticket.id)
+        .await?;
+    let after = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, ticket.id).await?;
+    ctx.emit(
+        types::TICKET_BOARD_MOVED,
+        "ticket",
+        Some(&after.id.to_string()),
+        &json!({
+            "ticket_id": after.id,
+            "number": after.number.0,
+            "from_board_id": ticket.board_id,
+            "to_board_id": after.board_id,
+            "from_status": ticket.status_id,
+            "to_status": target.name,
+            "to_status_id": target.id,
+            "from_category": ticket.category.as_str(),
+            "to_category": target.category.as_str(),
+            "sla_reset": false,
+            "moved_by": actor_id,
+            "occurred_at": Utc::now(),
+            "via_automation": true,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "ticket.board_move",
+        "ticket",
+        &after.id.to_string(),
+        json!({
+            "from_board_id": ticket.board_id,
+            "to_board_id": after.board_id,
+            "from_status_id": ticket.status_id,
+            "to_status_id": target.id,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "ticketId": after.id,
+        "boardId": target_board.id,
+        "status": target.name,
+    }))
+}
+
+async fn ticket_apply_sla(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, params, context).await?;
+    let policy = if let Some(policy_id) = param_uuid(params, "policyId") {
+        core_db::sla::get_policy_by_id(&mut *ctx.tx, org_id, policy_id)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(
+                    "ticket.applySla: policyId is not a policy in this org".into(),
+                )
+            })?
+    } else {
+        core_db::sla::get_default_policy(&mut *ctx.tx, org_id)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(
+                    "ticket.applySla: this org has no default SLA policy".into(),
+                )
+            })?
+    };
+    let existing = core_db::sla::get_ticket_state(&mut *ctx.tx, ticket.id)
+        .await
+        .ok()
+        .flatten();
+    let mut state =
+        core_domain::entities::TicketSlaState::init(org_id, ticket.id, &policy, ticket.priority, ticket.created_at);
+    if let Some(existing) = existing {
+        state.first_responded_at = existing.first_responded_at;
+        state.paused_business_secs = existing.paused_business_secs;
+        state.paused_since = existing.paused_since;
+        state.breached = existing.breached;
+    }
+    core_db::sla::upsert_ticket_state(&mut *ctx.tx, &state).await?;
+    ctx.emit(
+        types::TICKET_UPDATED,
+        "ticket",
+        Some(&ticket.id.to_string()),
+        &json!({
+            "ticket_id": ticket.id,
+            "board_id": ticket.board_id,
+            "sla_policy_id": policy.id,
+            "priority": ticket.priority.as_str(),
+            "via_automation": true,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "ticket.sla_applied",
+        "ticket",
+        &ticket.id.to_string(),
+        json!({
+            "policy_id": policy.id,
+            "priority": ticket.priority.as_str(),
+            "first_response_due": state.first_response_due,
+            "resolution_due": state.resolution_due,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "ticketId": ticket.id,
+        "policyId": policy.id,
+        "priority": ticket.priority.as_str(),
+        "firstResponseDue": state.first_response_due,
+        "resolutionDue": state.resolution_due,
+        "recalculated": true,
+    }))
+}
+
+async fn ticket_verify_first_response(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, params, context).await?;
+    let Some((comment_id, responded_at)) =
+        core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket.id).await?
+    else {
+        return Err(ApiError::Validation(format!(
+            "ticket.verifyFirstResponse: ticket {} has no real staff-authored response to link",
+            ticket.id
+        )));
+    };
+    core_db::sla::mark_first_response(&mut *ctx.tx, ticket.id, responded_at).await?;
+    let state = core_db::sla::get_ticket_state(&mut *ctx.tx, ticket.id)
+        .await
+        .ok()
+        .flatten();
+    ctx.emit(
+        types::TICKET_UPDATED,
+        "ticket",
+        Some(&ticket.id.to_string()),
+        &json!({
+            "ticket_id": ticket.id,
+            "board_id": ticket.board_id,
+            "first_response_comment_id": comment_id,
+            "first_responded_at": responded_at,
+            "via_automation": true,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "ticket.first_response_verified",
+        "ticket",
+        &ticket.id.to_string(),
+        json!({
+            "comment_id": comment_id,
+            "responded_at": responded_at,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "ticketId": ticket.id,
+        "commentId": comment_id,
+        "respondedAt": responded_at,
+        "firstResponseDue": state.and_then(|s| s.first_response_due),
+        "verified": true,
+    }))
+}
+
+async fn user_disable(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| ApiError::Validation("user.disable: userId is required".into()))?;
+    if target_id == actor_id {
+        return Err(ApiError::Validation(
+            "user.disable: you cannot deactivate your own account".into(),
+        ));
+    }
+    core_db::org_users::lock_owner_guard(&mut ctx.tx, org_id).await?;
+    let before = core_db::org_users::get_entry(&mut *ctx.tx, org_id, target_id)
+        .await
+        .map_err(|e| match e {
+            DbError::NotFound => ApiError::NotFound,
+            other => other.into(),
+        })?;
+    if !before.is_active {
+        return Ok(json!({
+            "userId": before.id,
+            "email": before.email,
+            "deactivatedAt": Value::Null,
+            "sessionsRevoked": 0,
+            "alreadyInactive": true,
+        }));
+    }
+    let role = before.org_role.as_deref();
+    if matches!(role, Some("owner")) {
+        let owners = core_db::org_users::count_active_with_builtin_role(
+            &mut *ctx.tx,
+            org_id,
+            "owner",
+        )
+        .await?;
+        if owners <= 1 {
+            return Err(ApiError::Conflict(
+                "user.disable: cannot deactivate the last active owner".into(),
+            ));
+        }
+    }
+    if matches!(role, Some("owner") | Some("admin")) {
+        let owners = core_db::org_users::count_active_with_builtin_role(
+            &mut *ctx.tx,
+            org_id,
+            "owner",
+        )
+        .await?;
+        let admins = core_db::org_users::count_active_with_builtin_role(
+            &mut *ctx.tx,
+            org_id,
+            "admin",
+        )
+        .await?;
+        if owners + admins <= 1 {
+            return Err(ApiError::Conflict(
+                "user.disable: cannot deactivate the last active owner or admin".into(),
+            ));
+        }
+    }
+    let after = core_db::org_users::set_active(&mut *ctx.tx, org_id, target_id, false).await?;
+    let sessions = core_db::org_users::revoke_all_sessions(&mut *ctx.tx, target_id).await?;
+    ctx.emit(
+        types::USER_DEACTIVATED,
+        "user",
+        Some(&target_id.to_string()),
+        &serde_json::to_value(UserDeactivated { user_id: target_id }).unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "org_user.deactivated",
+        "user",
+        &target_id.to_string(),
+        json!({ "email": after.email, "sessions_revoked": sessions, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({
+        "userId": target_id,
+        "email": after.email,
+        "deactivatedAt": Utc::now(),
+        "sessionsRevoked": sessions,
+        "alreadyInactive": false,
+    }))
+}
+
+async fn portal_user_disable(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let portal_user = if let Some(id) = param_uuid(params, "portalUserId") {
+        core_db::portal::get_portal_user(&mut *ctx.tx, org_id, id)
+            .await
+            .map_err(|_| ApiError::NotFound)?
+    } else {
+        let client_id = param_uuid(params, "clientId")
+            .or_else(|| context_subject_id(context, "client"))
+            .ok_or_else(|| {
+                ApiError::Validation(
+                    "portalUser.disable: portalUserId or clientId/email is required".into(),
+                )
+            })?;
+        let email = param_str(params, "email")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::Validation(
+                    "portalUser.disable: portalUserId or clientId + email is required".into(),
+                )
+            })?;
+        let users = core_db::portal::list_portal_users(&mut *ctx.tx, org_id, Some(client_id)).await?;
+        users
+            .into_iter()
+            .find(|u| u.email.eq_ignore_ascii_case(email))
+            .ok_or_else(|| {
+                ApiError::NotFound
+            })?
+    };
+    crate::routes::clients::require_client_visible(
+        &mut ctx.tx,
+        org_id,
+        portal_user.client_id,
+        principal,
+    )
+    .await?;
+    let updated = core_db::portal::update_portal_user(
+        &mut *ctx.tx,
+        org_id,
+        portal_user.id,
+        PortalUserPatch {
+            display_name: None,
+            role: None::<PortalRole>,
+            status: Some(PortalUserStatus::Disabled),
+            password_hash: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PORTAL_USER_UPDATED,
+        "portal_user",
+        Some(&updated.id.to_string()),
+        &json!({
+            "portal_user_id": updated.id,
+            "client_id": updated.client_id,
+            "role": updated.role.as_str(),
+            "status": updated.status.as_str(),
+            "via_automation": true,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "portal.user_updated",
+        "portal_user",
+        &updated.id.to_string(),
+        json!({
+            "status_changed": true,
+            "status": updated.status.as_str(),
+            "client_id": updated.client_id,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "portalUserId": updated.id,
+        "clientId": updated.client_id,
+        "status": updated.status.as_str(),
+        "disabledAt": updated.updated_at,
+    }))
+}
+
+async fn api_key_revoke_owned(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| ApiError::Validation("apiKey.revokeOwned: userId is required".into()))?;
+    let keys = core_db::webhooks::list_api_keys(&mut *ctx.tx, org_id).await?;
+    let owned: Vec<_> = keys
+        .into_iter()
+        .filter(|k| k.created_by == Some(target_id) && k.revoked_at.is_none())
+        .collect();
+    let mut revoked = Vec::new();
+    for key in owned {
+        if core_db::webhooks::revoke_api_key(&mut *ctx.tx, org_id, key.id)
+            .await
+            .is_ok()
+        {
+            revoked.push(key.id.to_string());
+            ctx.emit(
+                "api_key.revoked",
+                "api_key",
+                Some(&key.id.to_string()),
+                &json!({
+                    "key_id": key.id,
+                    "name": key.name,
+                    "prefix": key.prefix,
+                    "created_by": target_id,
+                    "revoked_by": actor_id,
+                    "via_automation": true,
+                }),
+            )
+            .await?;
+            audit(
+                ctx,
+                org_id,
+                actor_id,
+                "apikey.revoked",
+                "api_key",
+                &key.id.to_string(),
+                json!({ "name": key.name, "created_by": target_id, "via_workflow": true }),
+            )
+            .await?;
+        }
+    }
+    Ok(json!({
+        "userId": target_id,
+        "revokedIds": revoked,
+        "count": revoked.len(),
+    }))
+}
+
+async fn user_offboarding_inventory(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| {
+            ApiError::Validation("user.offboardingInventory: userId is required".into())
+        })?;
+    let user = core_db::users::get_user(&mut *ctx.tx, org_id, target_id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    let keys = core_db::webhooks::list_api_keys(&mut *ctx.tx, org_id).await?;
+    let api_keys: Vec<Value> = keys
+        .into_iter()
+        .filter(|k| k.created_by == Some(target_id) && k.revoked_at.is_none())
+        .map(|k| {
+            json!({
+                "id": k.id,
+                "name": k.name,
+                "prefix": k.prefix,
+                "scopes": k.scopes,
+                "created_at": k.created_at,
+            })
+        })
+        .collect();
+    let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
+    let open_tickets: Vec<Value> = tickets
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "number": t.number,
+                "title": t.title,
+                "board_id": t.board_id,
+                "priority": t.priority.as_str(),
+                "client_id": t.client_id,
+                "due_at": t.due_at,
+            })
+        })
+        .collect();
+    let tasks = core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
+    let project_tasks: Vec<Value> = tasks
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "project_id": t.project_id,
+                "title": t.title,
+                "status": t.status.as_str(),
+                "due_at": t.due_at,
+            })
+        })
+        .collect();
+    let checkouts = core_db::tools::list_checkouts(
+        &mut *ctx.tx,
+        org_id,
+        &core_db::tools::CheckoutFilter {
+            status: Some("open"),
+            holder_user_id: Some(target_id),
+            kit_id: None,
+            overdue_only: false,
+            limit: 100,
+        },
+    )
+    .await?;
+    let tool_checkouts: Vec<Value> = checkouts
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "kit_id": c.kit_id,
+                "due_at": c.due_at,
+                "status": c.status,
+            })
+        })
+        .collect();
+    let shares = core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+    let share_links: Vec<Value> = shares
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "subject_kind": s.subject_kind.as_str(),
+                "subject_id": s.subject_id,
+                "label": s.label,
+                "expires_at": s.expires_at,
+                "created_at": s.created_at,
+            })
+        })
+        .collect();
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.offboarding_inventory_listed",
+        "user",
+        &target_id.to_string(),
+        json!({
+            "api_keys": api_keys.len(),
+            "open_tickets": open_tickets.len(),
+            "project_tasks": project_tasks.len(),
+            "tool_checkouts": tool_checkouts.len(),
+            "share_links": share_links.len(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "userId": user.id,
+        "email": user.email,
+        "apiKeys": api_keys,
+        "openTickets": open_tickets,
+        "projectTasks": project_tasks,
+        "toolCheckouts": tool_checkouts,
+        "shareLinks": share_links,
+    }))
+}
+
+async fn user_reassign_open_work(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let from_id = param_uuid(params, "fromUserId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| ApiError::Validation("user.reassignOpenWork: fromUserId is required".into()))?;
+    let to_id = param_uuid(params, "toUserId")
+        .ok_or_else(|| ApiError::Validation("user.reassignOpenWork: toUserId is required".into()))?;
+    if from_id == to_id {
+        return Err(ApiError::Validation(
+            "user.reassignOpenWork: source and target user are the same".into(),
+        ));
+    }
+    require_user_active(ctx, org_id, to_id, "user.reassignOpenWork").await?;
+    let include_tickets = params
+        .get("includeTickets")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_tasks = params
+        .get("includeProjectTasks")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut ticket_ids = Vec::new();
+    if include_tickets {
+        let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
+        for ticket in tickets {
+            core_db::tickets::update_ticket(
+                &mut *ctx.tx,
+                org_id,
+                ticket.id,
+                core_db::tickets::TicketPatch {
+                    title: None,
+                    body: None,
+                    priority: None,
+                    assignee_id: Some(Some(to_id)),
+                    client_id: None,
+                    site_id: None,
+                    contact_id: None,
+                    due_at: None,
+                    type_id: None,
+                    category_id: None,
+                },
+            )
+            .await?;
+            ctx.emit(
+                types::TICKET_ASSIGNED,
+                "ticket",
+                Some(&ticket.id.to_string()),
+                &serde_json::to_value(TicketAssigned {
+                    ticket_id: ticket.id,
+                    board_id: ticket.board_id,
+                    assignee_id: Some(to_id),
+                    assigned_by: Some(actor_id),
+                })
+                .unwrap_or_default(),
+            )
+            .await?;
+            ticket_ids.push(ticket.id.to_string());
+        }
+    }
+    let mut task_ids = Vec::new();
+    if include_tasks {
+        let tasks = core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
+        for task in tasks {
+            let updated = core_db::projects::update_task(
+                &mut *ctx.tx,
+                org_id,
+                task.id,
+                core_db::projects::TaskPatch {
+                    assignee_id: Some(Some(to_id)),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            ctx.emit(
+                types::PROJECT_TASK_UPDATED,
+                "project_task",
+                Some(&updated.id.to_string()),
+                &serde_json::to_value(ProjectTaskUpdated {
+                    task_id: updated.id,
+                    project_id: updated.project_id,
+                })
+                .unwrap_or_default(),
+            )
+            .await?;
+            task_ids.push(updated.id.to_string());
+        }
+    }
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.open_work_reassigned",
+        "user",
+        &from_id.to_string(),
+        json!({
+            "to_user_id": to_id,
+            "tickets": ticket_ids.len(),
+            "project_tasks": task_ids.len(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "fromUserId": from_id,
+        "toUserId": to_id,
+        "reassignedTicketIds": ticket_ids,
+        "reassignedProjectTaskIds": task_ids,
+        "tickets": ticket_ids.len(),
+        "projectTasks": task_ids.len(),
+    }))
+}
+
+async fn secret_revoke_owned_shares(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| {
+            ApiError::Validation("secret.revokeOwnedShares: userId is required".into())
+        })?;
+    let links = core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+    let mut revoked = Vec::new();
+    for link in links {
+        if core_db::share_links::revoke(&mut ctx.tx, org_id, link.id)
+            .await
+            .is_ok()
+        {
+            revoked.push(link.id.to_string());
+            audit(
+                ctx,
+                org_id,
+                actor_id,
+                "share_link.revoked",
+                "share_link",
+                &link.id.to_string(),
+                json!({
+                    "created_by": target_id,
+                    "subject_kind": link.subject_kind.as_str(),
+                    "subject_id": link.subject_id,
+                    "via_workflow": true,
+                }),
+            )
+            .await?;
+        }
+    }
+    Ok(json!({
+        "userId": target_id,
+        "revokedShareIds": revoked,
+        "count": revoked.len(),
+    }))
+}
+
+async fn backup_verification_open(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let run_id = context_id(context, "run_id").ok_or_else(|| {
+        ApiError::Validation("backupVerification.open: the run context carries no run_id".into())
+    })?;
+    let run = core_db::workflow_runs::get_run(&mut ctx.tx, org_id, run_id).await?;
+    let workflow_id = run.rule_id.ok_or_else(|| {
+        ApiError::Validation("backupVerification.open: the run has no workflow id".into())
+    })?;
+    let client_id = run
+        .subject_id
+        .filter(|_| run.subject_kind.as_deref() == Some("client"))
+        .ok_or_else(|| {
+            ApiError::Validation("backupVerification.open: the run subject is not a client".into())
+        })?;
+    let slot = run.schedule_slot;
+    let fallback_key = slot
+        .unwrap_or_else(Utc::now)
+        .format("%Y-%m-%d")
+        .to_string();
+    let period_key = param_str(params, "periodKey")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            context_input(context, "period_key")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or(fallback_key);
+    let due_at = parse_instant(param_str(params, "dueAt"))
+        .or_else(|| {
+            context_input(context, "due_at")
+                .and_then(Value::as_str)
+                .and_then(|raw| parse_instant(Some(raw)))
+        })
+        .unwrap_or_else(|| {
+            slot.map(|s| s + chrono::Duration::hours(24))
+                .unwrap_or_else(|| Utc::now() + chrono::Duration::hours(24))
+        });
+    let restore_every_n = params
+        .get("restoreEveryN")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            context_input(context, "restore_check_every_n")
+                .and_then(Value::as_i64)
+        })
+        .unwrap_or(4)
+        .clamp(1, 365);
+    let (period, created) = core_db::backup_verification::open_period(
+        &mut *ctx.tx,
+        org_id,
+        workflow_id,
+        Some(run_id),
+        client_id,
+        &period_key,
+        slot,
+        due_at,
+        restore_every_n,
+    )
+    .await?;
+    if created {
+        ctx.emit(
+            "workflow.verification_opened",
+            "workflow_verification_result",
+            Some(&period.id.to_string()),
+            &json!({
+                "period_id": period.id,
+                "client_id": client_id,
+                "workflow_id": workflow_id,
+                "run_id": run_id,
+                "period_key": period_key,
+                "restore_due": period.restore_due,
+                "due_at": period.due_at,
+            }),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.verification_opened",
+            "workflow_verification_result",
+            &period.id.to_string(),
+            json!({ "client_id": client_id, "period_key": period_key, "restore_due": period.restore_due }),
+        )
+        .await?;
+    }
+    let previous_restore_at = core_db::backup_verification::latest_restore_at(
+        &mut *ctx.tx,
+        org_id,
+        workflow_id,
+        client_id,
+    )
+    .await?;
+    Ok(json!({
+        "periodId": period.id,
+        "clientId": client_id,
+        "periodKey": period.period_key,
+        "dueAt": period.due_at,
+        "restoreDue": period.restore_due,
+        "previousRestoreAt": previous_restore_at,
+    }))
+}
+
+async fn backup_verification_record(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let kind = param_str(params, "kind")
+        .ok_or_else(|| ApiError::Validation("backupVerification.record: kind is required".into()))?;
+    let result = param_str(params, "result")
+        .ok_or_else(|| ApiError::Validation("backupVerification.record: result is required".into()))?;
+    let run_id = context_id(context, "run_id");
+    let run = match run_id {
+        Some(id) => Some(core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?),
+        None => None,
+    };
+    let period = if let Some(period_id) = param_uuid(params, "periodId") {
+        core_db::backup_verification::get_period(&mut *ctx.tx, org_id, period_id)
+            .await
+            .map_err(|_| ApiError::NotFound)?
+    } else {
+        let client_id = run
+            .as_ref()
+            .and_then(|r| r.subject_id)
+            .or_else(|| context_subject_id(context, "client"))
+            .ok_or_else(|| {
+                ApiError::Validation(
+                    "backupVerification.record: periodId or client subject is required".into(),
+                )
+            })?;
+        let workflow_id = run
+            .as_ref()
+            .and_then(|r| r.rule_id)
+            .ok_or_else(|| {
+                ApiError::Validation("backupVerification.record: run has no workflow id".into())
+            })?;
+        let slot = run.as_ref().and_then(|r| r.schedule_slot);
+        let period_key = context_input(context, "period_key")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                slot.unwrap_or_else(Utc::now)
+                    .format("%Y-%m-%d")
+                    .to_string()
+            });
+        core_db::backup_verification::find_period(
+            &mut *ctx.tx,
+            org_id,
+            workflow_id,
+            client_id,
+            &period_key,
+        )
+        .await?
+        .ok_or_else(|| {
+            ApiError::Validation(
+                "backupVerification.record: open the verification period before recording a result"
+                    .into(),
+            )
+        })?
+    };
+    let completed_by = param_uuid(params, "completedBy").unwrap_or(actor_id);
+    let completed_at = parse_instant(param_str(params, "completedAt")).unwrap_or_else(Utc::now);
+    let assignee = context_input(context, "escalation_assignee_id")
+        .or_else(|| context_input(context, "escalation_assignee"))
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let fallback = match (kind, result) {
+        ("verification", "fail") => "Backup verification failed",
+        ("restore", "fail") => "Restore check failed",
+        _ => "Backup verification result recorded",
+    };
+    let outcome = core_db::backup_verification::record_result(
+        &mut *ctx.tx,
+        org_id,
+        period.id,
+        kind,
+        result,
+        param_str(params, "notes"),
+        param_str(params, "evidence"),
+        Some(completed_by),
+        completed_at,
+        run_id,
+        fallback,
+        assignee,
+    )
+    .await?;
+    let ticket_id = outcome.opened_followup.as_ref().and_then(|f| f.ticket_id);
+    let followup_id = outcome.opened_followup.as_ref().map(|f| f.id);
+    ctx.emit(
+        "workflow.verification_recorded",
+        "workflow_verification_result",
+        Some(&outcome.period.id.to_string()),
+        &json!({
+            "period_id": outcome.period.id,
+            "client_id": outcome.period.client_id,
+            "period_key": outcome.period.period_key,
+            "kind": kind,
+            "result": result,
+            "recorded_by": completed_by,
+            "followup_id": followup_id,
+            "ticket_id": ticket_id,
+            "resolved_followups": outcome.resolved_followups,
+        }),
+    )
+    .await?;
+    if outcome.resolved_followups > 0 {
+        ctx.emit(
+            "workflow.verification_followup_resolved",
+            "workflow_verification_result",
+            Some(&outcome.period.id.to_string()),
+            &json!({
+                "client_id": outcome.period.client_id,
+                "period_key": outcome.period.period_key,
+                "kind": kind,
+                "resolved": outcome.resolved_followups,
+                "run_id": run_id,
+            }),
+        )
+        .await?;
+    }
+    audit(
+        ctx,
+        org_id,
+        completed_by,
+        "workflow.verification_recorded",
+        "workflow_verification_result",
+        &outcome.period.id.to_string(),
+        json!({
+            "kind": kind,
+            "result": result,
+            "client_id": outcome.period.client_id,
+            "period_key": outcome.period.period_key,
+            "followup_created": followup_id.is_some(),
+            "resolved_followups": outcome.resolved_followups,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "periodId": outcome.period.id,
+        "periodKey": outcome.period.period_key,
+        "kind": kind,
+        "result": result,
+        "followUpId": followup_id,
+        "ticketId": ticket_id,
+        "resolvedFollowUps": outcome.resolved_followups,
+    }))
+}
+
+/// Shared validation helper for `ticket.comment`: the existing seam arm
+/// inserts a comment as `author_id: None`; the triage template records a real
+/// staff response through the comment route. This function is kept for callers
+/// that need to know whether a staff response exists.
+pub async fn has_staff_response(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    ticket_id: Uuid,
+) -> ApiResult<bool> {
+    Ok(core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket_id)
+        .await?
+        .is_some())
+}
+
+

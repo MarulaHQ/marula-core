@@ -83,8 +83,8 @@ fn the_catalogue_is_narrow() {
     // declaration per domain operation, and Tier C is the plugin slots. If
     // the count grows past the recorded shape, the catalogue is drifting
     // toward the 200-node list the reference document rejects.
-    assert_eq!(all().len(), 125, "catalogue size changed — record why");
-    assert_eq!(tier_a().len(), 121);
+    assert_eq!(all().len(), 136, "catalogue size changed — record why");
+    assert_eq!(tier_a().len(), 132);
 }
 
 #[test]
@@ -100,6 +100,25 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "ticket.transition",
         "ticket.comment",
         "ticket.internalNote",
+        "ticket.setTags",
+        "ticket.moveToBoard",
+        "ticket.applySla",
+        "ticket.verifyFirstResponse",
+        "client.create",
+        "contact.create",
+        "site.create",
+        "email.send",
+        "project.create",
+        "projectTask.create",
+        "projectTask.assign",
+        "user.disable",
+        "portalUser.disable",
+        "apiKey.revokeOwned",
+        "user.offboardingInventory",
+        "user.reassignOpenWork",
+        "secret.revokeOwnedShares",
+        "backupVerification.open",
+        "backupVerification.record",
         "notification.send",
         "plugin.action",
         "field.equals",
@@ -118,7 +137,6 @@ fn the_executable_flag_matches_what_the_executor_implements() {
     }
     for id in [
         "ticket.create",
-        "ticket.setTags",
         "signOff.capture",
         "sms.send",
     ] {
@@ -311,7 +329,7 @@ fn every_tier_a_action_emits_the_event_its_operation_produces() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 68, "every closed operation must have a wrapper");
+    assert_eq!(checked, 79, "every closed operation must have a wrapper");
 }
 
 #[test]

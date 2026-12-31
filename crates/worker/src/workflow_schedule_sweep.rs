@@ -67,6 +67,75 @@ pub async fn sweep_once(pool: &PgPool, batch_limit: i64) -> anyhow::Result<usize
             },
         )
         .await?;
+
+        // A missed slot belongs to a backup-verification schedule: record the
+        // missed period and open its follow-up instead of silently losing the
+        // compliance period. Replay-safe through the period/follow-up keys.
+        if !slot.fires
+            && slot.schedule.subject_kind.as_deref() == Some("client")
+            && slot.schedule.subject_id.is_some()
+            && core_db::backup_verification::workflow_uses_verification(
+                &mut tx,
+                slot.schedule.org_id,
+                slot.schedule.workflow_id,
+            )
+            .await?
+        {
+            let client_id = slot.schedule.subject_id.unwrap_or_default();
+            let period_key = slot.slot.format("%Y-%m-%d").to_string();
+            let inputs = core_db::workflow_schedules::get_inputs(
+                &mut tx,
+                slot.schedule.org_id,
+                slot.schedule.id,
+            )
+            .await
+            .unwrap_or_else(|_| json!({}));
+            let restore_every_n = inputs
+                .get("restore_check_every_n")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(4)
+                .clamp(1, 365);
+            let (period, _) = core_db::backup_verification::open_period(
+                &mut tx,
+                slot.schedule.org_id,
+                slot.schedule.workflow_id,
+                None,
+                client_id,
+                &period_key,
+                Some(slot.slot),
+                slot.slot,
+                restore_every_n,
+            )
+            .await?;
+            let _ = core_db::backup_verification::ensure_followup(
+                &mut tx,
+                slot.schedule.org_id,
+                client_id,
+                Some(slot.schedule.workflow_id),
+                Some(period.id),
+                &period_key,
+                "missed",
+                &format!("Backup verification slot {period_key} was missed"),
+                None,
+                None,
+            )
+            .await?;
+            if period.restore_due {
+                let _ = core_db::backup_verification::ensure_followup(
+                    &mut tx,
+                    slot.schedule.org_id,
+                    client_id,
+                    Some(slot.schedule.workflow_id),
+                    Some(period.id),
+                    &period_key,
+                    "restore_missed",
+                    &format!("Restore check for period {period_key} was missed"),
+                    None,
+                    None,
+                )
+                .await?;
+            }
+        }
     }
     tx.commit().await?;
     Ok(slots.len())

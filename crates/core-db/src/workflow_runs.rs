@@ -92,6 +92,32 @@ pub struct RunRow {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Whether a workflow already has an active (running or waiting) run for one
+/// subject. Used by the document's `duplicate_policy = refuse_active`.
+pub async fn has_active_for_subject(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    rule_id: Uuid,
+    subject_kind: &str,
+    subject_id: Uuid,
+) -> DbResult<bool> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM workflow_runs
+            WHERE org_id = $1 AND rule_id = $2
+              AND subject_kind = $3 AND subject_id = $4
+              AND status IN ('running','waiting')
+         )",
+    )
+    .bind(org_id)
+    .bind(rule_id)
+    .bind(subject_kind)
+    .bind(subject_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(found)
+}
+
 /// A run as a listing returns it: the row plus the two facts DERIVED from
 /// the chain rather than stored on it. A stored "superseded" flag would be
 /// a mutation of the parked row wearing a different name, so the ledger

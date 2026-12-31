@@ -473,6 +473,9 @@ pub fn issue_from_error(error: &WorkflowDocError) -> AuthoringIssue {
         WorkflowDocError::InvalidHumanTask { id, .. } => {
             ("invalid_human_task", Some(id.clone()), error.to_string())
         }
+        WorkflowDocError::DuplicateSubjectKind => {
+            ("duplicate_subject_kind", None, error.to_string())
+        }
     };
     AuthoringIssue {
         code: code.to_string(),

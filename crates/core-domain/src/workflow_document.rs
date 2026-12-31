@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::automations::AutomationSubjectKind;
 use crate::node_registry::{
     self, DomainOp, ExecutorPath, NodeRegistryError, ParamRef, PluginNodeKind,
 };
@@ -135,6 +136,51 @@ pub struct WorkflowDocument {
     /// it must agree with the nodes so metadata and execution cannot drift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<WorkflowExecutionMode>,
+    /// Subject kinds this document accepts when it is more than one (for
+    /// example offboarding, which covers a staff `user` and a `client`
+    /// contact/portal user). Empty means the rule row's `subject_kind` is the
+    /// only accepted kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subject_kinds: Vec<AutomationSubjectKind>,
+    /// What a second start does while this workflow already has a run active
+    /// for the same subject. Default is `allow`; standard triage workflows
+    /// opt into `refuse_active`.
+    #[serde(default, skip_serializing_if = "DuplicatePolicy::is_allow")]
+    pub duplicate_policy: DuplicatePolicy,
+    /// When true, a manual start may omit `subject_id`; the start path creates
+    /// the subject through its ordinary validated service (currently the
+    /// client create path for new-client onboarding).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_new_subject: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The duplicate-start policy for one workflow document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePolicy {
+    /// Several active runs for the same subject are allowed (historical).
+    #[default]
+    Allow,
+    /// At most one active (running or waiting) run per subject; a second
+    /// start is refused with a typed conflict.
+    RefuseActive,
+}
+
+impl DuplicatePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::RefuseActive => "refuse_active",
+        }
+    }
+
+    pub const fn is_allow(&self) -> bool {
+        matches!(self, Self::Allow)
+    }
 }
 
 /// The two execution postures of a workflow, explicit in the document and
@@ -340,6 +386,8 @@ pub enum WorkflowDocError {
     },
     #[error("node {id:?} human.task params are invalid: {detail}")]
     InvalidHumanTask { id: String, detail: String },
+    #[error("subject_kinds repeats a kind")]
+    DuplicateSubjectKind,
 }
 
 impl From<WorkflowDocError> for crate::error::DomainError {
@@ -362,6 +410,25 @@ impl WorkflowDocument {
         Ok(doc)
     }
 
+    /// The subject kinds this document accepts. An empty `subject_kinds`
+    /// falls back to the rule row's declared primary kind.
+    pub fn accepts_subject_kind(
+        &self,
+        primary: AutomationSubjectKind,
+        requested: AutomationSubjectKind,
+    ) -> bool {
+        if self.subject_kinds.is_empty() {
+            primary == requested
+        } else {
+            self.subject_kinds.contains(&requested)
+        }
+    }
+
+    /// Whether a second active run for the same subject is refused.
+    pub fn refuses_duplicate_active(&self) -> bool {
+        matches!(self.duplicate_policy, DuplicatePolicy::RefuseActive)
+    }
+
     /// Every author-time refusal, in one place. Called by [`Self::parse`]
     /// and by the authoring boundary (lane 17) before a document saves.
     pub fn validate(&self) -> Result<(), WorkflowDocError> {
@@ -370,6 +437,13 @@ impl WorkflowDocument {
         }
         if self.nodes.is_empty() {
             return Err(WorkflowDocError::NoNodes);
+        }
+        let mut seen_subjects: Vec<AutomationSubjectKind> = Vec::new();
+        for kind in &self.subject_kinds {
+            if seen_subjects.contains(kind) {
+                return Err(WorkflowDocError::DuplicateSubjectKind);
+            }
+            seen_subjects.push(*kind);
         }
 
         // (1) Node identity and registry conformance.
@@ -1652,6 +1726,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         }
     }
 
@@ -1675,10 +1752,17 @@ mod tests {
 
     #[test]
     fn a_node_the_executor_cannot_run_is_refused_at_author_time() {
-        // Item C: `ticket.setTags` is declared in the catalogue but has no
+        // Item C: `ticket.create` is declared in the catalogue but has no
         // executor arm, so a document that places it must not save.
         let mut doc = minimal();
-        doc.nodes[0] = node("a", "ticket.setTags", json!({ "tags": [] }));
+        doc.nodes[0] = node(
+            "a",
+            "ticket.create",
+            json!({
+                "boardId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+                "title": "Device offline"
+            }),
+        );
         assert!(matches!(
             doc.validate(),
             Err(WorkflowDocError::NodeNotExecutable { .. })
@@ -1698,6 +1782,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         }
     }
 
@@ -1841,6 +1928,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         assert!(matches!(
             with_key.validate(),
@@ -1861,6 +1951,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         assert!(matches!(
             with_expr.validate(),
@@ -1886,6 +1979,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         doc.validate().expect("a template is not code");
     }
@@ -1915,6 +2011,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         match doc.validate() {
             Err(WorkflowDocError::LoopRefusal(_)) => {}
@@ -1938,6 +2037,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         doc.validate()
             .expect("nobody in this document emits quote.accepted");
@@ -1965,6 +2067,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         doc.validate().expect("a diamond is legal");
         let mut cursor = WorkflowCursor::start();
@@ -1998,6 +2103,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         doc.validate().expect("a fan-out is legal");
         let mut cursor = WorkflowCursor::start();
@@ -2034,6 +2142,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         doc.validate().expect("a capped foreach is legal");
         let body = doc.foreach_body("f");
@@ -2061,6 +2172,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         // The declared input schema caps `maxItems` at the ceiling and the
         // engine keeps its own copy; either refusal is the ceiling doing its
@@ -2090,6 +2204,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         match doc.validate() {
             Err(WorkflowDocError::Cycle(_)) => {}
@@ -2113,6 +2230,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         match doc.validate() {
             Err(WorkflowDocError::RouteWithoutErrorEdge(_)) => {}
@@ -2141,6 +2261,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         };
         assert!(matches!(
             doc.validate(),
@@ -2228,6 +2351,9 @@ mod tests {
             loop_max_depth: 1,
             inputs: Vec::new(),
             execution_mode: None,
+            subject_kinds: Vec::new(),
+            duplicate_policy: Default::default(),
+            allow_new_subject: false,
         }
     }
 
@@ -2634,5 +2760,41 @@ mod tests {
         bad["nodes"][0]["params"]["assignee"] = json!({ "kind": "role" });
         let err = WorkflowDocument::parse(&bad).expect_err("missing role");
         assert!(err.to_string().contains("task"), "{err}");
+    }
+
+    #[test]
+    fn subject_kinds_and_duplicate_policy_round_trip_and_validate() {
+        let mut doc = minimal();
+        doc.subject_kinds = vec![
+            AutomationSubjectKind::User,
+            AutomationSubjectKind::Client,
+        ];
+        doc.duplicate_policy = DuplicatePolicy::RefuseActive;
+        doc.allow_new_subject = true;
+        doc.validate().expect("multi-subject policy validates");
+        assert!(doc.accepts_subject_kind(
+            AutomationSubjectKind::User,
+            AutomationSubjectKind::Client
+        ));
+        assert!(!doc.accepts_subject_kind(
+            AutomationSubjectKind::User,
+            AutomationSubjectKind::Ticket
+        ));
+        assert!(doc.refuses_duplicate_active());
+        let json = serde_json::to_value(&doc).expect("serialises");
+        assert_eq!(json["duplicate_policy"], "refuse_active");
+        assert_eq!(json["allow_new_subject"], true);
+        let parsed = WorkflowDocument::parse(&json).expect("parses back");
+        assert_eq!(parsed.subject_kinds.len(), 2);
+
+        let mut dup = minimal();
+        dup.subject_kinds = vec![
+            AutomationSubjectKind::User,
+            AutomationSubjectKind::User,
+        ];
+        assert!(matches!(
+            dup.validate(),
+            Err(WorkflowDocError::DuplicateSubjectKind)
+        ));
     }
 }

@@ -2455,3 +2455,24 @@ where
         })
         .collect())
 }
+
+/// Open project tasks assigned to one staff user, for offboarding handover.
+pub async fn open_tasks_for_assignee(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> DbResult<Vec<ProjectTask>> {
+    let sql = format!(
+        "SELECT {TASK_COLS} FROM project_tasks
+          WHERE org_id = $1 AND assignee_id = $2 AND status <> 'completed'
+          ORDER BY due_at NULLS LAST, created_at LIMIT 200"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    rows.into_iter()
+        .map(|row| row_to_task(row).map_err(DbError::from))
+        .collect()
+}

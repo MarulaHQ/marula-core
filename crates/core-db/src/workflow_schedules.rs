@@ -219,6 +219,45 @@ pub async fn update(
     Ok(row)
 }
 
+/// Typed per-schedule inputs added by migration 0288. Read/written with
+/// runtime SQL so the existing checked schedule queries stay valid until the
+/// next sanctioned `.sqlx` regeneration.
+pub async fn get_inputs(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<Value> {
+    let raw: Option<Value> = sqlx::query_scalar(
+        "SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    raw.ok_or(DbError::NotFound)
+}
+
+pub async fn set_inputs(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    inputs: &Value,
+) -> DbResult<()> {
+    let res = sqlx::query(
+        "UPDATE workflow_schedules SET inputs = $3, updated_at = now()
+          WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .bind(inputs)
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
 pub async fn delete(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
     let res = sqlx::query!(
         "DELETE FROM workflow_schedules WHERE org_id = $1 AND id = $2",
@@ -327,6 +366,7 @@ pub async fn claim_due(
 
         let mut job_id = None;
         if inserted.is_some() && fires {
+            let schedule_inputs = get_inputs(&mut *conn, schedule.org_id, schedule.id).await?;
             let payload = json!({
                 "op": "start",
                 "rule_id": schedule.workflow_id,
@@ -335,6 +375,7 @@ pub async fn claim_due(
                 "schedule_slot": slot.to_rfc3339(),
                 "subject_kind": schedule.subject_kind.as_deref().unwrap_or("organization"),
                 "subject_id": schedule.subject_id,
+                "inputs": schedule_inputs,
             });
             let dedupe_key = format!("workflow.schedule:{}:{}", schedule.id, slot.timestamp());
             let new_job = crate::queue::NewJob {

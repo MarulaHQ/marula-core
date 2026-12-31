@@ -271,3 +271,23 @@ pub async fn claim_due_rotation(
     }
     Ok(claims)
 }
+
+/// Live share links created by one staff user, for offboarding revocation.
+pub async fn list_active_created_by(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> DbResult<Vec<SecretShareLink>> {
+    let sql = format!(
+        "SELECT {SHARE_COLS} FROM secret_share_links
+          WHERE org_id = $1 AND created_by = $2
+            AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > now()
+          ORDER BY created_at DESC LIMIT 200"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    Ok(rows.into_iter().map(share_link_row).collect())
+}

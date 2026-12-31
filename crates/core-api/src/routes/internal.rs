@@ -2692,18 +2692,37 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 11] = [
+const SEAM_NODE_IDS: [&str; 30] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
     "ticket.update",
     "ticket.comment",
     "ticket.internalNote",
+    "ticket.setTags",
+    "ticket.moveToBoard",
+    "ticket.applySla",
+    "ticket.verifyFirstResponse",
     "notification.send",
     "plugin.action",
     "decision.ask",
     "ai.completion",
     "ai.transcription",
+    "client.create",
+    "contact.create",
+    "site.create",
+    "email.send",
+    "project.create",
+    "projectTask.create",
+    "projectTask.assign",
+    "user.disable",
+    "portalUser.disable",
+    "apiKey.revokeOwned",
+    "user.offboardingInventory",
+    "user.reassignOpenWork",
+    "secret.revokeOwnedShares",
+    "backupVerification.open",
+    "backupVerification.record",
 ];
 
 /// The authority one node requires. `None` means the seam does not know the
@@ -2741,11 +2760,76 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
         | "ticket.setPriority"
         | "ticket.update"
         | "ticket.comment"
-        | "ticket.internalNote" => NodeAuthority::Matrix {
+        | "ticket.internalNote"
+        | "ticket.setTags"
+        | "ticket.moveToBoard"
+        | "ticket.applySla"
+        | "ticket.verifyFirstResponse" => NodeAuthority::Matrix {
             permission: tickets_edit,
             board_op: Some(BoardOp::WorkTicket),
         },
+        "client.create" | "contact.create" | "site.create" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Clients,
+                action: Action::Create,
+            },
+            board_op: None,
+        },
+        "project.create" | "projectTask.create" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Projects,
+                action: Action::Create,
+            },
+            board_op: None,
+        },
+        "projectTask.assign" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Projects,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
+        "user.disable" => NodeAuthority::Matrix {
+            permission: Permission::ManageUsers,
+            board_op: None,
+        },
+        "portalUser.disable" => NodeAuthority::Matrix {
+            permission: Permission::PortalAdmin,
+            board_op: None,
+        },
+        "apiKey.revokeOwned" => NodeAuthority::Matrix {
+            permission: Permission::ManageApiKeys,
+            board_op: None,
+        },
+        "secret.revokeOwnedShares" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Secrets,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
+        "user.reassignOpenWork" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
+        "backupVerification.open" | "backupVerification.record" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
         "notification.send" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
+        "email.send" | "user.offboardingInventory" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Admin,
                 action: Action::Edit,
@@ -3019,12 +3103,10 @@ async fn execute_workflow_node(
         "ticket.update" => {
             let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
             let fields = params.get("fields").and_then(Value::as_object);
-            let title = fields.and_then(|f| f.get("title")).and_then(Value::as_str);
-            let body = fields.and_then(|f| f.get("body")).and_then(Value::as_str);
-            let priority = match fields
-                .and_then(|f| f.get("priority"))
-                .and_then(Value::as_str)
-            {
+            let field = |key: &str| fields.and_then(|f| f.get(key));
+            let title = field("title").and_then(Value::as_str);
+            let body = field("body").and_then(Value::as_str);
+            let priority = match field("priority").and_then(Value::as_str) {
                 Some(p) => Some(
                     core_db::tickets::parse_priority_or_err(p)
                         .await
@@ -3034,9 +3116,116 @@ async fn execute_workflow_node(
                 ),
                 None => None,
             };
-            if title.is_none() && body.is_none() && priority.is_none() {
+            let tri_uuid = |key: &str| -> ApiResult<Option<Option<Uuid>>> {
+                match field(key) {
+                    None => Ok(None),
+                    Some(Value::Null) => Ok(Some(None)),
+                    Some(Value::String(raw)) => Uuid::parse_str(raw)
+                        .map(|id| Some(Some(id)))
+                        .map_err(|_| {
+                            ApiError::Validation(format!(
+                                "ticket.update: {key} is not a UUID"
+                            ))
+                        }),
+                    Some(_) => Err(ApiError::Validation(format!(
+                        "ticket.update: {key} must be a UUID or null"
+                    ))),
+                }
+            };
+            let pick = |a: Option<Option<Uuid>>, b: Option<Option<Uuid>>| {
+                if a.is_some() { a } else { b }
+            };
+            let type_id = pick(tri_uuid("typeId")?, tri_uuid("type_id")?);
+            let category_id = pick(tri_uuid("categoryId")?, tri_uuid("category_id")?);
+            let assignee_id = pick(tri_uuid("assigneeId")?, tri_uuid("assignee_id")?);
+            let client_id = pick(tri_uuid("clientId")?, tri_uuid("client_id")?);
+            let site_id = pick(tri_uuid("siteId")?, tri_uuid("site_id")?);
+            let contact_id = pick(tri_uuid("contactId")?, tri_uuid("contact_id")?);
+            let due_at = match field("dueAt").or_else(|| field("due_at")) {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(raw)) => Some(Some(
+                    chrono::DateTime::parse_from_rfc3339(raw)
+                        .map_err(|_| {
+                            ApiError::Validation("ticket.update: dueAt is not RFC 3339".into())
+                        })?
+                        .with_timezone(&chrono::Utc),
+                )),
+                Some(_) => {
+                    return Err(ApiError::Validation(
+                        "ticket.update: dueAt must be an RFC 3339 string or null".into(),
+                    ))
+                }
+            };
+            if let Some(Some(node_id)) = type_id {
+                let node = core_db::taxonomy::get_node(
+                    &mut ctx.tx,
+                    org_id,
+                    core_db::taxonomy::TaxonomyTable::Type,
+                    node_id,
+                )
+                .await
+                .map_err(|_| ApiError::Validation("ticket.update: unknown typeId".into()))?;
+                if node.is_retired {
+                    return Err(ApiError::Validation(
+                        "ticket.update: typeId refers to a retired taxonomy node".into(),
+                    ));
+                }
+            }
+            if let Some(Some(node_id)) = category_id {
+                let node = core_db::taxonomy::get_node(
+                    &mut ctx.tx,
+                    org_id,
+                    core_db::taxonomy::TaxonomyTable::Category,
+                    node_id,
+                )
+                .await
+                .map_err(|_| {
+                    ApiError::Validation("ticket.update: unknown categoryId".into())
+                })?;
+                if node.is_retired {
+                    return Err(ApiError::Validation(
+                        "ticket.update: categoryId refers to a retired taxonomy node".into(),
+                    ));
+                }
+            }
+            if let Some(Some(user_id)) = assignee_id {
+                match core_db::users::get_user(&mut *ctx.tx, org_id, user_id).await {
+                    Ok(u) if u.is_active => {}
+                    _ => {
+                        return Err(ApiError::Validation(
+                            "ticket.update: the assignee is unknown or inactive".into(),
+                        ))
+                    }
+                }
+            }
+            if let Some(Some(client_id)) = client_id {
+                crate::routes::clients::require_client_visible(
+                    &mut ctx.tx,
+                    org_id,
+                    client_id,
+                    &principal,
+                )
+                .await?;
+            }
+            let changed = [
+                title.is_some().then_some("title"),
+                body.is_some().then_some("body"),
+                priority.is_some().then_some("priority"),
+                type_id.is_some().then_some("type_id"),
+                category_id.is_some().then_some("category_id"),
+                assignee_id.is_some().then_some("assignee_id"),
+                client_id.is_some().then_some("client_id"),
+                site_id.is_some().then_some("site_id"),
+                contact_id.is_some().then_some("contact_id"),
+                due_at.is_some().then_some("due_at"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            if changed.is_empty() {
                 return Err(ApiError::Validation(
-                    "ticket.update: fields must carry title, body or priority".into(),
+                    "ticket.update: fields must carry at least one supported field".into(),
                 ));
             }
             core_db::tickets::update_ticket(
@@ -3047,18 +3236,20 @@ async fn execute_workflow_node(
                     title,
                     body: body.map(Some),
                     priority,
-                    assignee_id: None,
-                    client_id: None,
-                    site_id: None,
-                    contact_id: None,
-                    due_at: None,
-                    type_id: None,
-                    category_id: None,
+                    assignee_id,
+                    client_id,
+                    site_id,
+                    contact_id,
+                    due_at,
+                    type_id,
+                    category_id,
                 },
             )
             .await?;
             let mut payload = marker.clone();
             payload["ticket_id"] = json!(ticket.id);
+            payload["board_id"] = json!(ticket.board_id);
+            payload["changed"] = json!(changed);
             ctx.emit(
                 types::TICKET_UPDATED,
                 "ticket",
@@ -3066,7 +3257,22 @@ async fn execute_workflow_node(
                 &payload,
             )
             .await?;
-            Ok(json!({ "ticketId": ticket.id }))
+            core_db::audit::insert(
+                &mut *ctx.tx,
+                &core_domain::entities::AuditEvent {
+                    id: Uuid::now_v7(),
+                    org_id,
+                    actor: core_domain::entities::Actor::Human(principal.user.id),
+                    action: "ticket.updated".into(),
+                    entity_type: Some("ticket".into()),
+                    entity_id: Some(ticket.id.to_string()),
+                    detail: json!({ "changed": changed, "via_workflow": true }),
+                    ip: None,
+                    occurred_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            Ok(json!({ "ticketId": ticket.id, "changed": changed }))
         }
         "ticket.comment" | "ticket.internalNote" => {
             let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
@@ -3248,9 +3454,21 @@ async fn execute_workflow_node(
         "ai.transcription" => {
             ai_transcription(state, ctx, store, org_id, params, context).await
         }
-        other => Err(ApiError::Validation(format!(
-            "unsupported workflow operation {other:?}: the executor has no org-scoped path for this node yet"
-        ))),
+        other => {
+            if let Some(declared) = core_domain::node_registry::get(other) {
+                if let core_domain::node_registry::ExecutorPath::DomainWrapper(op) =
+                    declared.executor
+                {
+                    return crate::services::workflow_actions::execute(
+                        ctx, state, org_id, &principal, op, params, context,
+                    )
+                    .await;
+                }
+            }
+            Err(ApiError::Validation(format!(
+                "unsupported workflow operation {other:?}: the executor has no org-scoped path for this node yet"
+            )))
+        }
     }
 }
 

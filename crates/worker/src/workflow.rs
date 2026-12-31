@@ -533,7 +533,78 @@ async fn process_start<E: EffectApi>(
         .and_then(Value::as_str)
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .or(Some(owner));
-    let run = match runs_db::insert_run(
+    // Duplicate-start policy: refuse_active serialises starts for the same
+    // workflow + subject with a session advisory lock, re-checks the ledger
+    // and inserts under the lock. A concurrent/replayed start is suppressed
+    // with an audit row instead of creating a second active run.
+    let duplicate_lock_key = if doc.refuses_duplicate_active() {
+        subject_id.map(|id| {
+            format!(
+                "workflow-active:{}:{}:{}:{}",
+                job.org_id,
+                rule.id,
+                subject_kind.as_str(),
+                id
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(key) = duplicate_lock_key.as_deref() {
+        if let Err(error) = sqlx::query("SELECT pg_advisory_lock(hashtext($1)::bigint)")
+            .bind(key)
+            .execute(&mut *conn)
+            .await
+        {
+            return JobResult::retry(format!("duplicate-start lock failed: {error}"));
+        }
+        let active = core_db::workflow_runs::has_active_for_subject(
+            &mut conn,
+            job.org_id,
+            rule.id,
+            subject_kind.as_str(),
+            subject_id.unwrap_or_default(),
+        )
+        .await;
+        match active {
+            Ok(true) => {
+                let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
+                    .bind(key)
+                    .execute(&mut *conn)
+                    .await;
+                let _ = core_db::audit::insert(
+                    &mut *conn,
+                    &core_domain::entities::AuditEvent {
+                        id: uuid::Uuid::now_v7(),
+                        org_id: job.org_id,
+                        actor: core_domain::entities::Actor::System,
+                        action: "workflow.duplicate_start_suppressed".into(),
+                        entity_type: Some("workflow_run".into()),
+                        entity_id: subject_id.map(|id| id.to_string()),
+                        detail: json!({
+                            "rule_id": rule.id,
+                            "subject_kind": subject_kind.as_str(),
+                            "subject_id": subject_id,
+                            "trigger": trigger.as_str(),
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await;
+                return JobResult::done();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
+                    .bind(key)
+                    .execute(&mut *conn)
+                    .await;
+                return JobResult::retry(format!("duplicate-start check failed: {error}"));
+            }
+        }
+    }
+    let run_result = runs_db::insert_run(
         &mut conn,
         job.org_id,
         &runs_db::NewRun {
@@ -557,8 +628,14 @@ async fn process_start<E: EffectApi>(
         },
         RunStatus::Running,
     )
-    .await
-    {
+    .await;
+    if let Some(key) = duplicate_lock_key.as_deref() {
+        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
+            .bind(key)
+            .execute(&mut *conn)
+            .await;
+    }
+    let run = match run_result {
         Ok(run) => run,
         Err(error) => return JobResult::retry(format!("insert_run failed: {error}")),
     };
@@ -2632,6 +2709,9 @@ fn body_document(
         loop_max_depth: 1,
         inputs: doc.inputs.clone(),
         execution_mode: None,
+        subject_kinds: Vec::new(),
+        duplicate_policy: Default::default(),
+        allow_new_subject: false,
     }
 }
 
@@ -4179,11 +4259,30 @@ mod tests {
             "ticket.update",
             "ticket.comment",
             "ticket.internalNote",
+            "ticket.setTags",
+            "ticket.moveToBoard",
+            "ticket.applySla",
+            "ticket.verifyFirstResponse",
             "notification.send",
             "plugin.action",
             "decision.ask",
             "ai.completion",
             "ai.transcription",
+            "client.create",
+            "contact.create",
+            "site.create",
+            "email.send",
+            "project.create",
+            "projectTask.create",
+            "projectTask.assign",
+            "user.disable",
+            "portalUser.disable",
+            "apiKey.revokeOwned",
+            "user.offboardingInventory",
+            "user.reassignOpenWork",
+            "secret.revokeOwnedShares",
+            "backupVerification.open",
+            "backupVerification.record",
         ];
         const VALUE: &[&str] = &[
             "value.literal",

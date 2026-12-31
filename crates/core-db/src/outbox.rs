@@ -41,6 +41,33 @@ pub async fn insert(
     Ok(())
 }
 
+/// Same insert as [`insert`], on a plain connection inside the caller's
+/// already-open transaction (runtime query so no `.sqlx` cache entry is
+/// needed for this additive helper).
+pub async fn insert_with_conn(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    org_id: Uuid,
+    event_type: &str,
+    entity: &str,
+    entity_id: Option<&str>,
+    payload: &Value,
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO outbox_events (id, org_id, event_type, entity, entity_id, payload)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(event_type)
+    .bind(entity)
+    .bind(entity_id)
+    .bind(payload)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Fetches up to `limit` unpublished events in occurrence order.
 /// `FOR UPDATE SKIP LOCKED` lets multiple workers relay safely — call this
 /// inside an explicit transaction and hold it until `mark_published`.

@@ -58,6 +58,9 @@ pub struct ScheduleView {
     pub scope_key: String,
     pub subject_kind: Option<String>,
     pub subject_id: Option<Uuid>,
+    /// Typed per-schedule inputs handed to every run of this schedule.
+    #[serde(default)]
+    pub inputs: Value,
     pub enabled: bool,
     pub next_run_at: DateTime<Utc>,
     pub last_run_at: Option<DateTime<Utc>>,
@@ -82,6 +85,7 @@ impl From<core_db::workflow_schedules::ScheduleRow> for ScheduleView {
             scope_key: row.scope_key,
             subject_kind: row.subject_kind,
             subject_id: row.subject_id,
+            inputs: json!({}),
             enabled: row.enabled,
             next_run_at: row.next_run_at,
             last_run_at: row.last_run_at,
@@ -138,6 +142,9 @@ pub struct WorkflowScheduleCreateRequest {
     pub subject_id: Option<Uuid>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Typed inputs matching the workflow document's declared inputs.
+    #[serde(default)]
+    pub inputs: Option<Value>,
     #[serde(flatten)]
     pub instant: MutationParams,
 }
@@ -166,6 +173,8 @@ pub struct WorkflowScheduleUpdateRequest {
     pub subject_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub inputs: Option<Value>,
     #[serde(flatten)]
     pub instant: MutationParams,
 }
@@ -308,6 +317,22 @@ fn validate_scheduled_inputs(
     validate_scheduled_document(&doc)
 }
 
+fn validate_scheduled_inputs_value(
+    workflow: &core_db::automations::WorkflowDocumentRecord,
+    inputs: &Value,
+) -> ApiResult<()> {
+    let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
+        .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
+    if !inputs.is_object() {
+        return Err(ApiError::Validation(
+            "schedule inputs must be a JSON object".into(),
+        ));
+    }
+    core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(inputs))
+        .map_err(|e| ApiError::Validation(format!("schedule inputs are invalid: {e}")))?;
+    Ok(())
+}
+
 /// Encodes omitted vs explicitly-null for a double-option field in an
 /// idempotency fingerprint, so reusing a key with a different payload is a
 /// conflict instead of a silent replay.
@@ -389,7 +414,11 @@ pub async fn list(
                 continue;
             }
         }
-        visible.push(schedule_view(row));
+        let mut view = schedule_view(row);
+        view.inputs = core_db::workflow_schedules::get_inputs(&mut tx.tx, org_id, view.id)
+            .await
+            .unwrap_or_else(|_| json!({}));
+        visible.push(view);
     }
     tx.commit().await?;
     Ok(Json(ScheduleListView { schedules: visible }))
@@ -414,8 +443,12 @@ pub async fn get(
         .spec()
         .map_err(|e| ApiError::Internal(anyhow::anyhow!(e)))?;
     validate_subject_scope(&mut tx.tx, &authed.principal, org_id, &spec, true).await?;
+    let mut view = schedule_view(row);
+    view.inputs = core_db::workflow_schedules::get_inputs(&mut tx.tx, org_id, view.id)
+        .await
+        .unwrap_or_else(|_| json!({}));
     tx.commit().await?;
-    Ok(Json(schedule_view(row)))
+    Ok(Json(view))
 }
 
 /// POST /api/workflows/schedules — create one schedule for a scheduled
@@ -477,6 +510,7 @@ pub async fn create(
         "subject_kind": req.subject_kind,
         "subject_id": req.subject_id,
         "enabled": enabled,
+        "inputs": req.inputs,
     });
     let outcome = org_tx::with_org_tx(
         &state,
@@ -501,7 +535,8 @@ pub async fn create(
             }
             let workflow = require_scheduled_workflow(&mut ctx.tx, org_id, req.workflow_id).await?;
             scope_matches_workflow(workflow.subject_kind, &spec)?;
-            validate_scheduled_inputs(&workflow)?;
+            let inputs = req.inputs.clone().unwrap_or_else(|| json!({}));
+            validate_scheduled_inputs_value(&workflow, &inputs)?;
             validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec, false).await?;
             let now = Utc::now();
             let next_run_at =
@@ -525,7 +560,11 @@ pub async fn create(
             let row =
                 core_db::workflow_schedules::insert(&mut ctx.tx, id, org_id, user_id, &fields)
                     .await?;
-            let view = schedule_view(row);
+            if inputs.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+                core_db::workflow_schedules::set_inputs(&mut ctx.tx, org_id, id, &inputs).await?;
+            }
+            let mut view = schedule_view(row);
+            view.inputs = inputs;
             core_db::audit::insert(
                 &mut *ctx.tx,
                 &AuditEvent {
@@ -642,6 +681,7 @@ pub async fn update(
         "subject_kind": fingerprint_double_option(&req.subject_kind),
         "subject_id": fingerprint_double_option(&req.subject_id),
         "enabled": req.enabled,
+        "inputs": req.inputs,
     });
     let outcome = org_tx::with_org_tx(
         &state,
@@ -678,6 +718,15 @@ pub async fn update(
                 current.workflow_id,
             )
             .await?;
+            let current_inputs = core_db::workflow_schedules::get_inputs(
+                &mut ctx.tx,
+                org_id,
+                current.id,
+            )
+            .await
+            .unwrap_or_else(|_| json!({}));
+            let inputs = req.inputs.clone().unwrap_or_else(|| current_inputs.clone());
+            validate_scheduled_inputs_value(&workflow, &inputs)?;
 
             let name = req
                 .name
@@ -767,7 +816,11 @@ pub async fn update(
             };
             let before = serde_json::to_value(ScheduleView::from(current.clone())).ok();
             let row = core_db::workflow_schedules::update(&mut ctx.tx, org_id, id, &fields).await?;
-            let view = schedule_view(row);
+            if req.inputs.is_some() {
+                core_db::workflow_schedules::set_inputs(&mut ctx.tx, org_id, id, &inputs).await?;
+            }
+            let mut view = schedule_view(row);
+            view.inputs = inputs;
             let action = if enabled != current.enabled {
                 if enabled {
                     "workflow_schedule.enabled"
