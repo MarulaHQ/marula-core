@@ -550,7 +550,7 @@ mod tests {
         let mut changed_rate = a.clone();
         changed_rate.rates[0].rate_e8 = 14_000_000;
         assert_ne!(
-            release_content_hash(&[a.clone()]),
+            release_content_hash(std::slice::from_ref(&a)),
             release_content_hash(&[changed_rate])
         );
         let mut changed_date = a.clone();
@@ -559,5 +559,381 @@ mod tests {
             release_content_hash(&[a]),
             release_content_hash(&[changed_date])
         );
+    }
+
+    #[test]
+    fn inclusive_compound_recovers_net_from_ordered_factors() {
+        let rules = vec![rule(
+            60,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 10_000_000),
+                comp(2, TaxBaseKind::NetPlusPrior, 5_000_000),
+            ],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        let mut incl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Inclusive,
+        );
+        incl.unit_amount_minor = 11_550;
+        let assessment = provider
+            .calculate(&request(seller("CA"), customer, vec![incl]))
+            .unwrap();
+        assert_eq!(assessment.subtotal_net.minor, 10_000);
+        assert_eq!(assessment.tax_total.minor, 1_550);
+        assert_eq!(assessment.lines[0].components[0].tax.minor, 1_000);
+        assert_eq!(assessment.lines[0].components[1].tax.minor, 550);
+    }
+
+    #[test]
+    fn inclusive_component_totals_are_proportional() {
+        let rules = vec![rule(
+            61,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 5_000_000),
+                comp(2, TaxBaseKind::Net, 7_000_000),
+            ],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        let mut incl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Inclusive,
+        );
+        incl.unit_amount_minor = 11_200;
+        let assessment = provider
+            .calculate(&request(seller("CA"), customer, vec![incl]))
+            .unwrap();
+        assert_eq!(assessment.subtotal_net.minor, 10_000);
+        assert_eq!(assessment.tax_total.minor, 1_200);
+        let comp_sum: i64 = assessment.lines[0]
+            .components
+            .iter()
+            .map(|c| c.tax.minor)
+            .sum();
+        assert_eq!(comp_sum, 1_200);
+    }
+
+    #[test]
+    fn group_rounding_records_adjustment_and_separates_pricing_modes() {
+        let rules = vec![rule(
+            62,
+            "DE",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![comp(1, TaxBaseKind::Net, 20_000_000)],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("DE".into()),
+            ..Default::default()
+        });
+        let mk = |id: &str, pricing: TaxPricingBehavior, amount: i64| TaxRequestLine {
+            id: id.into(),
+            description: id.into(),
+            quantity_milli: 1000,
+            unit_amount_minor: amount,
+            tax_code: TaxCodeRef {
+                id: None,
+                code: "standard".into(),
+                category: "services".into(),
+                default_treatment: TaxTreatment::Standard,
+                default_pricing_behavior: pricing,
+            },
+            pricing_behavior: pricing,
+            discount_minor: 0,
+        };
+        let mut req = request(
+            seller("DE"),
+            customer.clone(),
+            vec![
+                mk("a", TaxPricingBehavior::Exclusive, 1),
+                mk("b", TaxPricingBehavior::Exclusive, 1),
+                mk("c", TaxPricingBehavior::Exclusive, 1),
+            ],
+        );
+        req.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let grouped = provider.calculate(&req).unwrap();
+        assert_eq!(grouped.tax_total.minor, 1);
+        assert_eq!(grouped.rounding_adjustment.minor, 1);
+        assert_eq!(
+            grouped
+                .lines
+                .iter()
+                .map(|l| l.rounding_adjustment.minor)
+                .sum::<i64>(),
+            1
+        );
+
+        let mut mixed = request(
+            seller("DE"),
+            customer,
+            vec![
+                mk("excl", TaxPricingBehavior::Exclusive, 10_000),
+                mk("incl", TaxPricingBehavior::Inclusive, 12_000),
+            ],
+        );
+        mixed.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let mixed_assessment = provider.calculate(&mixed).unwrap();
+        assert_eq!(mixed_assessment.subtotal_net.minor, 20_000);
+        assert_eq!(mixed_assessment.tax_total.minor, 4_000);
+
+        let mut per_doc = req.clone();
+        per_doc.rounding_policy = TaxRoundingPolicy::PerDocument;
+        assert!(provider.calculate(&per_doc).is_err());
+    }
+
+    #[test]
+    fn place_of_supply_never_guesses_from_seller_or_customer_region() {
+        let rules = vec![
+            rule(
+                63,
+                "CA",
+                TaxTreatment::Standard,
+                Some(TaxTreatment::Standard),
+                CustomerType::Any,
+                10,
+                false,
+                vec![comp(1, TaxBaseKind::Net, 5_000_000)],
+            ),
+            TaxRule {
+                id: Uuid::from_u128(64),
+                jurisdiction: TaxJurisdiction {
+                    country: "CA".into(),
+                    region: Some("ON".into()),
+                    county: None,
+                    city: None,
+                    district: None,
+                },
+                customer_type: CustomerType::Any,
+                requested_treatment: Some(TaxTreatment::Standard),
+                treatment: TaxTreatment::Standard,
+                priority: 20,
+                effective_from: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+                effective_to: None,
+                requires_cross_border: false,
+                code_category: None,
+                legal_mention: None,
+                rates: vec![comp(1, TaxBaseKind::Net, 13_000_000)],
+            },
+        ];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            region: Some("ON".into()),
+            ..Default::default()
+        });
+        // No customer country and no ship_to: seller country must not be used.
+        let seller_only = request(
+            seller("CA"),
+            None,
+            vec![line(
+                "standard",
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Exclusive,
+            )],
+        );
+        let missing = provider.calculate(&seller_only).unwrap();
+        assert_eq!(missing.status, TaxStatus::NeedsReview);
+        assert!(missing
+            .missing_facts
+            .iter()
+            .any(|f| f.code == "place_of_supply_missing"));
+
+        // ship_to with CA but no region must not borrow the customer's ON region.
+        let mut ship_req = request(
+            seller("CA"),
+            customer,
+            vec![line(
+                "standard",
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Exclusive,
+            )],
+        );
+        ship_req.ship_to = Some(TaxLocation {
+            country: "CA".into(),
+            region: None,
+            postal_code: None,
+        });
+        let shipped = provider.calculate(&ship_req).unwrap();
+        assert_eq!(shipped.tax_total.minor, 500);
+        assert_eq!(shipped.status, TaxStatus::NeedsReview);
+        assert!(shipped
+            .missing_facts
+            .iter()
+            .any(|f| f.code == "place_of_supply_region_missing"));
+    }
+
+    #[test]
+    fn locality_rules_are_not_applied_from_country_or_region_alone() {
+        let rules = vec![TaxRule {
+            id: Uuid::from_u128(65),
+            jurisdiction: TaxJurisdiction {
+                country: "DE".into(),
+                region: None,
+                county: None,
+                city: Some("Berlin".into()),
+                district: None,
+            },
+            customer_type: CustomerType::Any,
+            requested_treatment: Some(TaxTreatment::Standard),
+            treatment: TaxTreatment::Standard,
+            priority: 10,
+            effective_from: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+            effective_to: None,
+            requires_cross_border: false,
+            code_category: None,
+            legal_mention: None,
+            rates: vec![comp(1, TaxBaseKind::Net, 19_000_000)],
+        }];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("DE".into()),
+            ..Default::default()
+        });
+        let assessment = provider
+            .calculate(&request(
+                seller("DE"),
+                customer,
+                vec![line(
+                    "standard",
+                    TaxTreatment::Standard,
+                    TaxPricingBehavior::Exclusive,
+                )],
+            ))
+            .unwrap();
+        assert_eq!(assessment.status, TaxStatus::NeedsReview);
+        assert_eq!(assessment.tax_total.minor, 0);
+        assert!(assessment
+            .missing_facts
+            .iter()
+            .any(|f| f.code == "locality_unsupported"));
+    }
+
+    #[test]
+    fn starter_release_carries_dated_ca_hst_and_eu_rates() {
+        let release = starter_releases()
+            .into_iter()
+            .next()
+            .expect("starter release");
+        let find = |country: &str, region: Option<&str>, treatment: TaxTreatment| {
+            release.snapshot.rules.iter().find(|rule| {
+                rule.jurisdiction.country == country
+                    && rule.jurisdiction.region.as_deref() == region
+                    && rule.treatment == treatment
+                    && rule.requested_treatment == Some(treatment)
+            })
+        };
+        for region in ["NB", "NL", "PE"] {
+            let rule = find("CA", Some(region), TaxTreatment::Standard).expect("HST province rule");
+            assert_eq!(rule.rates[0].rate_e8, 15_000_000, "{region} HST");
+        }
+        let ns = find("CA", Some("NS"), TaxTreatment::Standard).expect("Nova Scotia rule");
+        let ns_rates: Vec<(i64, Option<NaiveDate>, Option<NaiveDate>)> = ns
+            .rates
+            .iter()
+            .map(|r| (r.rate_e8, r.effective_from, r.effective_to))
+            .collect();
+        assert!(ns_rates.contains(&(
+            15_000_000,
+            Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+            Some(NaiveDate::from_ymd_opt(2025, 3, 31).unwrap())
+        )));
+        assert!(ns_rates.contains(&(
+            14_000_000,
+            Some(NaiveDate::from_ymd_opt(2025, 4, 1).unwrap()),
+            None
+        )));
+
+        let ee = find("EE", None, TaxTreatment::Standard).expect("Estonia standard");
+        assert_eq!(ee.rates[0].rate_e8, 24_000_000);
+        assert_eq!(
+            ee.rates[0].effective_from,
+            Some(NaiveDate::from_ymd_opt(2025, 7, 1).unwrap())
+        );
+        let fi = find("FI", None, TaxTreatment::Reduced).expect("Finland reduced");
+        assert!(fi.rates.iter().any(|r| r.rate_e8 == 13_500_000
+            && r.effective_from == Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())));
+        let ro = find("RO", None, TaxTreatment::Standard).expect("Romania standard");
+        assert_eq!(
+            ro.rates[0].effective_from,
+            Some(NaiveDate::from_ymd_opt(2025, 8, 1).unwrap())
+        );
+        assert!(find("SK", None, TaxTreatment::Reduced).is_none());
+        assert!(find("LT", None, TaxTreatment::Reduced).is_none());
+    }
+
+    #[test]
+    fn credit_preserves_source_provenance_and_status() {
+        let rules = vec![rule(
+            66,
+            "DE",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![comp(1, TaxBaseKind::Net, 20_000_000)],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("DE".into()),
+            ..Default::default()
+        });
+        let source = provider
+            .calculate(&request(
+                seller("DE"),
+                customer,
+                vec![line(
+                    "standard",
+                    TaxTreatment::Standard,
+                    TaxPricingBehavior::Exclusive,
+                )],
+            ))
+            .unwrap();
+        let mut estimated = source.clone();
+        estimated.status = TaxStatus::Estimated;
+        estimated.release_id = Some(Uuid::from_u128(999));
+        estimated.release_hash = Some("source-hash".into());
+        estimated.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let mut credit_req = request(
+            seller("DE"),
+            Some(TaxCustomerProfile {
+                country: Some("DE".into()),
+                ..Default::default()
+            }),
+            vec![],
+        );
+        credit_req.document_kind = TaxDocumentKind::CreditNote;
+        credit_req.source_assessment = Some(Box::new(estimated));
+        let credit = provider.calculate(&credit_req).unwrap();
+        assert_eq!(credit.status, TaxStatus::Estimated);
+        assert_eq!(credit.release_id, Some(Uuid::from_u128(999)));
+        assert_eq!(credit.release_hash.as_deref(), Some("source-hash"));
+        assert_eq!(credit.rounding_policy, TaxRoundingPolicy::PerGroup);
     }
 }

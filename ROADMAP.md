@@ -9,7 +9,7 @@ the [changelog](CHANGELOG.md) records what changed. The capability breakdown
 behind this page is in the [feature matrix](docs/feature-matrix.md). The live
 board is the [public roadmap](https://github.com/orgs/MarulaHQ/projects/3).
 
-Last updated 2026-11-20.
+Last updated 2026-12-30.
 
 ## Shipped
 
@@ -30,6 +30,15 @@ Last updated 2026-11-20.
   speech or an uploaded document and the agent drafts it from your catalogue,
   past quotes, budget and terms, shows what it understood, and hands the draft
   to the ordinary builder. Nothing is saved until a person saves it.
+- **Business analytics.** Four reports over one shared mart layer: utilisation
+  trends by user or team (and logged/billable minutes by client); forecast-vs-actual MRR with expected,
+  invoiced and collected amounts plus movement classes; profitability by
+  client, contract or service type with uncosted and unconverted facts surfaced
+  and fact-level drill-down; and churn cohorts with lifecycle retention and
+  retained or churned recurring revenue. External BI tools pull the same marts
+  through a paged JSON, CSV or NDJSON dataset API with scoped read-only keys,
+  and admins manage Metabase, Superset, Power BI and generic connections
+  without storing vendor secrets.
 - **AI assistance, gated.** AI help switched off, to shadow, or live for each
   decision surface, with role grants deciding who can use each assist (ticket
   notes, document drafts, email replies), your own keys in a sealed credential

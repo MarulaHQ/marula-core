@@ -553,7 +553,7 @@ export default function CatalogPage(): ReactNode {
                   onChange={(e) => setForm({ ...form, defaultSaleTaxCodeId: e.target.value })}
                   data-testid="catalog-tax-code"
                 />
-                <FieldHint>Optional. The legacy taxable checkbox remains readable until migrated.</FieldHint>
+                <FieldHint>Optional. The new fields configure the tax foundation; the legacy taxable checkbox still controls existing quote behavior.</FieldHint>
               </div>
               <div className="grid gap-1">
                 <Label htmlFor="catalog-pricing-behavior">Pricing behavior</Label>
@@ -578,7 +578,7 @@ export default function CatalogPage(): ReactNode {
                 checked={form.taxable}
                 onChange={(e) => setForm({ ...form, taxable: e.target.checked })}
               />
-              Legacy taxable flag (kept readable; new tax code above takes precedence)
+              Legacy taxable flag (still controls existing quote behavior; the new fields configure the tax foundation)
             </label>
             {formError !== null && (
               <p className="text-xs" style={{ color: "var(--m-status-danger-fg)" }} role="alert" data-testid="catalog-form-error">

@@ -141,6 +141,12 @@ pub fn validate_tax_id(country: &str, kind: TaxIdType, value: &str) -> TaxIdVali
         TaxIdType::AuAbn => validate_stdnum("au/abn", &trimmed, "au_abn"),
         TaxIdType::NzGst => validate_stdnum("nz/ird", &trimmed, "nz_gst"),
         TaxIdType::Nzbn => {
+            if !trimmed
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+            {
+                return invalid("nzbn", "NZBN must be 13 digits");
+            }
             let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
             if digits.len() == 13 {
                 TaxIdValidation {
@@ -181,6 +187,9 @@ mod tests {
 
         let nzbn = validate_tax_id("NZ", TaxIdType::Nzbn, "9429 0000 0000 0");
         assert!(nzbn.valid, "{nzbn:?}");
+
+        let nzbn_letters = validate_tax_id("NZ", TaxIdType::Nzbn, "INVALID-9429000000000");
+        assert!(!nzbn_letters.valid, "{nzbn_letters:?}");
 
         let bad = validate_tax_id("AU", TaxIdType::AuAbn, "12345");
         assert!(!bad.valid);

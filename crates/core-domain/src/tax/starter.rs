@@ -28,12 +28,14 @@ fn pct_tenths(tenths: i64) -> i64 {
     tenths * 100_000
 }
 
-fn rate(
+fn rate_dated(
     authority: &str,
     level: TaxJurisdictionLevel,
     order: i32,
     base_kind: TaxBaseKind,
     rate_e8: i64,
+    effective_from: NaiveDate,
+    effective_to: Option<NaiveDate>,
 ) -> TaxRateComponent {
     TaxRateComponent {
         authority: authority.to_string(),
@@ -41,10 +43,28 @@ fn rate(
         component_order: order,
         base_kind,
         rate_e8,
-        effective_from: Some(date(2020, 1, 1)),
-        effective_to: None,
+        effective_from: Some(effective_from),
+        effective_to,
         rounding_policy: TaxRoundingPolicy::PerLine,
     }
+}
+
+fn rate(
+    authority: &str,
+    level: TaxJurisdictionLevel,
+    order: i32,
+    base_kind: TaxBaseKind,
+    rate_e8: i64,
+) -> TaxRateComponent {
+    rate_dated(
+        authority,
+        level,
+        order,
+        base_kind,
+        rate_e8,
+        date(2020, 1, 1),
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -93,23 +113,42 @@ fn standard_rules(
     extra_pst: Option<(&str, i64)>,
     cross_border: bool,
 ) -> Vec<TaxRule> {
+    let level = if region.is_some() {
+        TaxJurisdictionLevel::Region
+    } else {
+        TaxJurisdictionLevel::Country
+    };
+    let standard_rates = vec![rate(authority, level, 1, TaxBaseKind::Net, standard)];
+    let reduced_rates = reduced.map(|red| vec![rate(authority, level, 1, TaxBaseKind::Net, red)]);
+    standard_rules_with_rates(
+        seq,
+        country,
+        authority,
+        standard_rates,
+        reduced_rates,
+        region,
+        extra_pst,
+        cross_border,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn standard_rules_with_rates(
+    seq: &mut u128,
+    country: &str,
+    _authority: &str,
+    mut rates: Vec<TaxRateComponent>,
+    reduced_rates: Option<Vec<TaxRateComponent>>,
+    region: Option<&str>,
+    extra_pst: Option<(&str, i64)>,
+    cross_border: bool,
+) -> Vec<TaxRule> {
     let mut out = Vec::new();
     let base_priority = if region.is_some() { 20 } else { 10 };
     let mut next = || {
         *seq += 1;
         0x9000_0000_0000_0000_0000_0000_0000_0000_u128 + *seq
     };
-    let mut rates = vec![rate(
-        authority,
-        if region.is_some() {
-            TaxJurisdictionLevel::Region
-        } else {
-            TaxJurisdictionLevel::Country
-        },
-        1,
-        TaxBaseKind::Net,
-        standard,
-    )];
     if let Some((pst_authority, pst)) = extra_pst {
         rates.push(rate(
             pst_authority,
@@ -131,7 +170,7 @@ fn standard_rules(
         None,
         rates,
     ));
-    if let Some(red) = reduced {
+    if let Some(reduced_rates) = reduced_rates {
         out.push(rule(
             next(),
             country,
@@ -142,17 +181,7 @@ fn standard_rules(
             base_priority,
             false,
             None,
-            vec![rate(
-                authority,
-                if region.is_some() {
-                    TaxJurisdictionLevel::Region
-                } else {
-                    TaxJurisdictionLevel::Country
-                },
-                1,
-                TaxBaseKind::Net,
-                red,
-            )],
+            reduced_rates,
         ));
     }
     out.push(rule(
@@ -243,14 +272,100 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
         ("SE", 250, Some(120)),
     ];
     for (country, standard, reduced) in eu {
-        let std_e8 = pct_tenths(*standard);
-        let red_e8 = reduced.map(pct_tenths);
-        rules.extend(standard_rules(
+        let (std_e8, std_from, reduced_rates) = match *country {
+            "EE" => (
+                pct_tenths(240),
+                date(2025, 7, 1),
+                reduced.map(|r| {
+                    vec![rate(
+                        "Tax authority",
+                        TaxJurisdictionLevel::Country,
+                        1,
+                        TaxBaseKind::Net,
+                        pct_tenths(r),
+                    )]
+                }),
+            ),
+            "SK" => (
+                pct_tenths(230),
+                date(2025, 1, 1),
+                // 19% and 5% reduced rates coexist and cannot be selected
+                // without a line-level selector; omit Reduced so it needs review.
+                None,
+            ),
+            "FI" => (
+                pct_tenths(*standard),
+                date(2020, 1, 1),
+                Some(vec![
+                    rate_dated(
+                        "Tax authority",
+                        TaxJurisdictionLevel::Country,
+                        1,
+                        TaxBaseKind::Net,
+                        pct_tenths(140),
+                        date(2020, 1, 1),
+                        Some(date(2025, 12, 31)),
+                    ),
+                    rate_dated(
+                        "Tax authority",
+                        TaxJurisdictionLevel::Country,
+                        1,
+                        TaxBaseKind::Net,
+                        pct_tenths(135),
+                        date(2026, 1, 1),
+                        None,
+                    ),
+                ]),
+            ),
+            "LT" => (
+                pct_tenths(*standard),
+                date(2020, 1, 1),
+                // 12% and 5% reduced rates coexist from 2026; omit Reduced so
+                // it needs review rather than guessing.
+                None,
+            ),
+            "RO" => (
+                pct_tenths(*standard),
+                date(2025, 8, 1),
+                reduced.map(|r| {
+                    vec![rate(
+                        "Tax authority",
+                        TaxJurisdictionLevel::Country,
+                        1,
+                        TaxBaseKind::Net,
+                        pct_tenths(r),
+                    )]
+                }),
+            ),
+            _ => (
+                pct_tenths(*standard),
+                date(2020, 1, 1),
+                reduced.map(|r| {
+                    vec![rate(
+                        "Tax authority",
+                        TaxJurisdictionLevel::Country,
+                        1,
+                        TaxBaseKind::Net,
+                        pct_tenths(r),
+                    )]
+                }),
+            ),
+        };
+        let std_rate = rate_dated(
+            "Tax authority",
+            TaxJurisdictionLevel::Country,
+            1,
+            TaxBaseKind::Net,
+            std_e8,
+            std_from,
+            None,
+        );
+        rules.extend(standard_rules_with_rates(
             &mut seq,
             country,
             "Tax authority",
-            std_e8,
-            red_e8,
+            vec![std_rate],
+            reduced_rates,
             None,
             None,
             true,
@@ -326,6 +441,52 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
         None,
         Some("BC"),
         Some(("BC Provincial Sales Tax", pct(7))),
+        false,
+    ));
+    for (region, authority) in [
+        ("NB", "New Brunswick Department of Finance"),
+        ("NL", "Newfoundland and Labrador Department of Finance"),
+        ("PE", "Prince Edward Island Department of Finance"),
+    ] {
+        rules.extend(standard_rules(
+            &mut seq,
+            "CA",
+            authority,
+            pct(15),
+            None,
+            Some(region),
+            None,
+            false,
+        ));
+    }
+    // Nova Scotia: 15% HST until 2025-03-31, 14% from 2025-04-01.
+    rules.extend(standard_rules_with_rates(
+        &mut seq,
+        "CA",
+        "Nova Scotia Department of Finance",
+        vec![
+            rate_dated(
+                "Nova Scotia Department of Finance",
+                TaxJurisdictionLevel::Region,
+                1,
+                TaxBaseKind::Net,
+                pct(15),
+                date(2020, 1, 1),
+                Some(date(2025, 3, 31)),
+            ),
+            rate_dated(
+                "Nova Scotia Department of Finance",
+                TaxJurisdictionLevel::Region,
+                1,
+                TaxBaseKind::Net,
+                pct(14),
+                date(2025, 4, 1),
+                None,
+            ),
+        ],
+        None,
+        Some("NS"),
+        None,
         false,
     ));
     rules.extend(standard_rules(

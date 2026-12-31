@@ -134,4 +134,62 @@ describe("/settings/tax", () => {
     expect(result).toHaveTextContent("needs_review");
     expect(result).toHaveTextContent("no_tax_rule");
   });
+
+  it("shows a failed codes read as an error and recovers on retry", async () => {
+    baseRoutes(OWNER_ME);
+    let failCodes = true;
+    mock.on("GET", "/api/v1/tax/codes", () =>
+      failCodes
+        ? { status: 503, json: { error: { message: "tax codes unavailable" } } }
+        : { json: { items: [] } },
+    );
+    renderPage();
+    fireEvent.click(await screen.findByTestId("tax-tab-codes"));
+    expect(await screen.findByTestId("tax-read-error-codes")).toHaveTextContent(
+      "tax codes unavailable",
+    );
+    expect(screen.queryByText("No tax codes.")).toBeNull();
+    failCodes = false;
+    fireEvent.click(screen.getByTestId("tax-retry"));
+    expect(await screen.findByText("No tax codes.")).toBeDefined();
+    expect(screen.queryByTestId("tax-read-error-codes")).toBeNull();
+  });
+
+  it("shows empty codes and releases without presenting a failure as empty", async () => {
+    baseRoutes(OWNER_ME);
+    mock
+      .on("GET", "/api/v1/tax/codes", () => ({ json: { items: [] } }))
+      .on("GET", "/api/v1/tax/releases", () => ({
+        json: { items: [], selected_release_id: null },
+      }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId("tax-tab-codes"));
+    expect(await screen.findByText("No tax codes.")).toBeDefined();
+    fireEvent.click(screen.getByTestId("tax-tab-releases"));
+    expect(
+      await screen.findByText("No tax releases yet. Copy a starter release to begin."),
+    ).toBeDefined();
+    expect(screen.queryByTestId("tax-read-error-releases")).toBeNull();
+  });
+
+  it("keeps a rejected save visible and reports invalid preview amounts without calling the API", async () => {
+    baseRoutes(OWNER_ME, RELEASE_ID);
+    mock.on("PATCH", "/api/v1/tax/org-profile", () => ({
+      status: 422,
+      json: { error: { message: "legal country must be a two-letter ISO code" } },
+    }));
+    renderPage();
+    expect(await screen.findByTestId("tax-settings-page")).toBeDefined();
+    fireEvent.click(screen.getByTestId("tax-profile-save"));
+    expect(await screen.findByTestId("tax-action-error")).toHaveTextContent(
+      "legal country must be a two-letter ISO code",
+    );
+    expect(screen.queryByTestId("tax-action-notice")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tax-tab-preview"));
+    fireEvent.change(screen.getByTestId("tax-calc-amount"), { target: { value: "10,000" } });
+    fireEvent.click(screen.getByTestId("tax-calc-run"));
+    expect(await screen.findByTestId("tax-action-error")).toHaveTextContent(/whole number/i);
+    expect(mock.callsTo("POST", "/api/v1/tax/calculate")).toHaveLength(0);
+  });
 });

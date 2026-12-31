@@ -16,9 +16,10 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [API reference](api.md) — Every endpoint in `core-api`, generated directly from the committed OpenAPI specification.
 - [The OpenAPI pin](openapi.md) — How `packages/sdk/openapi.json` and `fixtures/openapi/v1/openapi.json` stay locked in sync.
 - [Read model view catalog](read-model.md) — The stable `ops.v1_*` SQL views for custom reports and external BI tools (with per-view column definitions in `docs/reference/read-model/`).
-- [Analytics metric definitions](analytics-metrics.md) — The shared currency, rounding, time-bucket, utilisation, revenue, cost, MRR and cohort rules behind the analytics marts.
-- [Billing schema reference](billing-schemas.md)
-- [Tax foundation reference](tax-schemas.md) — Tables, assessments, offline tax IDs, endpoints and the provider contract for tax configuration and calculation. — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
+- [Analytics metric definitions](analytics-metrics.md) — The shared currency, rounding, time-bucket, utilisation, revenue, cost, MRR and cohort rules behind the analytics marts and the four report endpoints.
+- [BI dataset API and connection reference](analytics-datasets.md) — Endpoints, filters, pagination, formats, checksum headers, API-key scopes and the BI connection lifecycle.
+- [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
+- [Tax foundation reference](tax-schemas.md) — Tables, assessments, offline tax IDs, endpoints and the provider contract for tax configuration and calculation.
 - [Payroll export reference](payroll-exports.md) — Dataset fields, period boundary and timezone rules, statuses, mapping rules, provider adapter contract, and the approved-time-only security posture.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.

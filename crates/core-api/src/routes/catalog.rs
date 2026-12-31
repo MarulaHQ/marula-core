@@ -100,7 +100,7 @@ pub struct CreateCatalogItemRequest {
     pub cost_minor: i64,
     #[serde(default = "default_true")]
     pub taxable: bool,
-    /// Nullable default sale tax code (issue #426).
+    /// Nullable default sale tax code (issue 426).
     pub default_sale_tax_code_id: Option<Uuid>,
     /// `exclusive` | `inclusive`; absent/null inherits the org default.
     pub pricing_behavior: Option<String>,
@@ -144,9 +144,9 @@ pub struct UpdateCatalogItemRequest {
     #[schema(minimum = 0)]
     pub cost_minor: Option<i64>,
     pub taxable: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub default_sale_tax_code_id: Option<Option<Uuid>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub pricing_behavior: Option<Option<String>>,
     #[serde(default)]
     pub category: Option<Option<String>>,
@@ -156,6 +156,16 @@ pub struct UpdateCatalogItemRequest {
     pub active: Option<bool>,
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,
+}
+
+/// Distinguishes an omitted field (`None`) from an explicit JSON `null`
+/// (`Some(None)`), which standard `Option<Option<T>>` serde collapses.
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -398,9 +408,15 @@ pub async fn create(
             .to_string();
         item.validate().map_err(ApiError::from)?;
         if let Some(code_id) = item.default_sale_tax_code_id {
-            core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
+            let code = core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
                 .await
                 .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+            if !code.active {
+                return Err(ApiError::Validation(format!(
+                    "tax code {} is retired",
+                    code.code
+                )));
+            }
         }
         core_db::catalog::insert_catalog_item(&mut *ctx.tx, &item)
             .await
@@ -567,9 +583,17 @@ pub async fn update(
         }
         item.validate().map_err(ApiError::from)?;
         if let Some(code_id) = item.default_sale_tax_code_id {
-            core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
-                .await
-                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+            if before.default_sale_tax_code_id != Some(code_id) {
+                let code = core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
+                    .await
+                    .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                if !code.active {
+                    return Err(ApiError::Validation(format!(
+                        "tax code {} is retired",
+                        code.code
+                    )));
+                }
+            }
         }
         let after = core_db::catalog::update_catalog_item(&mut *ctx.tx, &item)
             .await

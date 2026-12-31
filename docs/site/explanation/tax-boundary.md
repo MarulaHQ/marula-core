@@ -12,7 +12,8 @@ a filing service or a tax adviser.
 
 - The organisation's legal profile, tax registrations and nexus records.
 - Client and vendor tax profiles, tax IDs (validated offline by format and
-  checksum), default treatments and exemption certificates.
+  checksum; NZBN by format only), default treatments and exemption
+  certificates.
 - Org-owned tax codes, mappings and versioned, effective-dated rule and rate
   releases. Published releases are immutable. Corrections create a new release
   or effective-dated row.

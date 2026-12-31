@@ -44,7 +44,10 @@ const ADMIN_MODULE = [
   "/settings/dead-work",
   "/settings/object-integrity",
 ];
-const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll", "/settings/tax"];
+const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll"];
+// Tax settings read `tax:read`. Bookkeeper and Auditor hold it; Dispatcher,
+// Technician, Senior Tech and Read-only do not.
+const TAX_SETTINGS = ["/settings/tax"];
 // The run ledger reads `admin:view`, so every role without the Admin module
 // gets its typed refusal while the authoring list above it still opens.
 const AUTOMATION_RUNS = ["/automations/runs"];
@@ -72,13 +75,17 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     "/settings/export",
     "/settings/self-host",
+    "/settings/reporting",
     "/settings/payroll",
+    ...TAX_SETTINGS,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],
   technician: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
+    ...TAX_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -86,6 +93,8 @@ export const DENIED_ROUTES: Record<string, string[]> = {
   senior_tech: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
+    ...TAX_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -95,14 +104,30 @@ export const DENIED_ROUTES: Record<string, string[]> = {
   bookkeeper: [
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
+    "/settings/reporting",
     ...AUTOMATION_RUNS,
     "/kb",
     "/kb/domains",
     "/kb/expirations",
     ...REPORTS_AUTHOR,
   ],
-  auditor: ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll", ...REPORTS_AUTHOR],
-  read_only: ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll", "/settings/tax", ...REPORTS_AUTHOR],
+  auditor: [
+    "/settings/export",
+    "/settings/team",
+    "/settings/self-host",
+    "/settings/reporting",
+    "/settings/payroll",
+    ...REPORTS_AUTHOR,
+  ],
+  read_only: [
+    "/settings/export",
+    "/settings/team",
+    "/settings/self-host",
+    "/settings/reporting",
+    "/settings/payroll",
+    ...TAX_SETTINGS,
+    ...REPORTS_AUTHOR,
+  ],
 };
 
 /** A typed refusal, in the copy the app actually renders. The last two

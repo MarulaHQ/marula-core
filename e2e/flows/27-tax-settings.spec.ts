@@ -55,6 +55,7 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
   const originalSelected = originalReleases.selected_release_id;
   let createdReleaseId: string | null = null;
   let createdCodeId: string | null = null;
+  let createdRegistrationId: string | null = null;
 
   try {
     await authedPage.goto("/settings/tax");
@@ -82,6 +83,12 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
       timeout: 20_000,
     });
     await expect(authedPage.getByTestId("tax-registrations-panel")).toContainText(registrationNumber);
+    const registrationsNow = await get<{
+      items: { id: string; registration_number: string }[];
+    }>("/tax/registrations");
+    createdRegistrationId =
+      registrationsNow.items.find((row) => row.registration_number === registrationNumber)?.id ??
+      null;
 
     // --- tax code ------------------------------------------------------------
     await authedPage.getByTestId("tax-tab-codes").click();
@@ -93,6 +100,8 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
       timeout: 20_000,
     });
     await expect(authedPage.getByTestId("tax-codes-panel")).toContainText(codeValue);
+    const codesNow = await get<{ items: TaxCodeRow[] }>("/tax/codes");
+    createdCodeId = codesNow.items.find((code) => code.code === codeValue)?.id ?? null;
 
     // --- starter release copy -> publish -> activate -------------------------
     await authedPage.getByTestId("tax-tab-releases").click();
@@ -103,6 +112,10 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
       "Starter release copied to draft.",
       { timeout: 20_000 },
     );
+    const copiedReleases = await get<TaxReleasesResponse>("/tax/releases");
+    createdReleaseId =
+      copiedReleases.items.find((release) => release.label === releaseLabel)?.id ?? null;
+    expect(createdReleaseId, "the copied release is listed").toBeTruthy();
 
     const releaseRow = () =>
       authedPage.locator('[data-testid^="tax-release-"]').filter({ hasText: releaseLabel });
@@ -118,15 +131,9 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
     });
     await expect(releaseRow()).toContainText("selected", { timeout: 20_000 });
 
-    const releasesNow = await get<TaxReleasesResponse>("/tax/releases");
-    createdReleaseId =
-      releasesNow.items.find((release) => release.label === releaseLabel)?.id ?? null;
-    expect(createdReleaseId, "the copied release is listed").toBeTruthy();
-
-    const codesNow = await get<{ items: TaxCodeRow[] }>("/tax/codes");
-    const standardCode = codesNow.items.find((code) => code.code === "standard");
+    const codesForPreview = await get<{ items: TaxCodeRow[] }>("/tax/codes");
+    const standardCode = codesForPreview.items.find((code) => code.code === "standard");
     expect(standardCode, "the org has a seeded standard tax code").toBeTruthy();
-    createdCodeId = codesNow.items.find((code) => code.code === codeValue)?.id ?? null;
 
     // --- preview calculation (ZA standard 15% on ZAR 100.00) ------------------
     await authedPage.getByTestId("tax-tab-preview").click();
@@ -144,19 +151,66 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
     await expect(authedPage.getByTestId("tax-calc-result")).toContainText("Tax: 1500");
     await expect(authedPage.getByTestId("tax-calc-result")).toContainText("Gross: 11500");
   } finally {
-    // Restore the previous selected release and retire the scratch release.
+    // Recover identifiers created before an assertion failed.
+    try {
+      if (!createdReleaseId) {
+        const rows = await get<TaxReleasesResponse>("/tax/releases");
+        createdReleaseId = rows.items.find((release) => release.label === releaseLabel)?.id ?? null;
+      }
+    } catch {
+      // Best-effort recovery.
+    }
+    try {
+      if (!createdCodeId) {
+        const rows = await get<{ items: TaxCodeRow[] }>("/tax/codes");
+        createdCodeId = rows.items.find((code) => code.code === codeValue)?.id ?? null;
+      }
+    } catch {
+      // Best-effort recovery.
+    }
+    try {
+      if (!createdRegistrationId) {
+        const rows = await get<{
+          items: { id: string; registration_number: string }[];
+        }>("/tax/registrations");
+        createdRegistrationId =
+          rows.items.find((row) => row.registration_number === registrationNumber)?.id ?? null;
+      }
+    } catch {
+      // Best-effort recovery.
+    }
+    // Restore the previous selected release (including an initially unset
+    // selection) and retire the scratch release.
     if (createdReleaseId) {
       try {
         if (originalSelected && originalSelected !== createdReleaseId) {
           await post(`/tax/releases/${originalSelected}/activate`, {
             idempotency_key: uniqueKey("restore-release"),
           });
-          await post(`/tax/releases/${createdReleaseId}/retire`, {
-            idempotency_key: uniqueKey("retire-release"),
+        } else if (!originalSelected) {
+          await post(`/tax/releases/${createdReleaseId}/deactivate`, {
+            idempotency_key: uniqueKey("clear-selection"),
           });
         }
+        await post(`/tax/releases/${createdReleaseId}/retire`, {
+          idempotency_key: uniqueKey("retire-release"),
+        });
       } catch {
         // Best-effort cleanup; the scratch label keeps reruns unique.
+      }
+    }
+    if (createdRegistrationId) {
+      try {
+        await post("/tax/registrations", {
+          id: createdRegistrationId,
+          kind: "vat",
+          country: "ZA",
+          registration_number: registrationNumber,
+          status: "inactive",
+          idempotency_key: uniqueKey("deactivate-registration"),
+        });
+      } catch {
+        // Best-effort cleanup.
       }
     }
     if (createdCodeId) {

@@ -1,4 +1,4 @@
-// Tax foundation wire types and fetch helpers for /settings/tax (issue #426).
+// Tax foundation wire types and fetch helpers for /settings/tax (issue 426).
 // Keeps auth/refresh/error handling in one place while the generated SDK
 // catches up with the new OpenAPI surface.
 
@@ -133,7 +133,9 @@ export const taxApi = {
       const headers = new Headers();
       for (const [k, v] of Object.entries(authHeaders())) headers.set(k, v);
       headers.set("content-type", file.type || "application/octet-stream");
-      headers.set("x-filename", file.name);
+      const asciiName =
+        file.name.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_") || "certificate";
+      headers.set("x-filename", asciiName);
       return fetch(
         `${apiBaseUrl()}/api/v1/tax/exemptions/${encodeURIComponent(id)}/attachment`,
         { method: "POST", headers, body: file },

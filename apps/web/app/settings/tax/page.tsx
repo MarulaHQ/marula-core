@@ -17,7 +17,16 @@ import {
   Label,
   Spinner,
 } from "@marula-core/ui";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   NotAvailable,
   SettingsHeader,
@@ -43,13 +52,26 @@ function errorText(message: string): string {
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }): ReactNode {
+  const id = useId();
+  const control = isValidElement<{ id?: string }>(children)
+    ? cloneElement(children, { id: children.props.id ?? id })
+    : children;
   return (
     <div className="grid gap-1">
-      <Label>{label}</Label>
-      {children}
+      <Label htmlFor={id}>{label}</Label>
+      {control}
     </div>
   );
 }
+
+type ReadSection =
+  | "orgProfile"
+  | "registrations"
+  | "nexus"
+  | "codes"
+  | "starterCodes"
+  | "releases"
+  | "starterReleases";
 
 export default function TaxSettingsPage(): ReactNode {
   const auth = useRequireAuth();
@@ -59,6 +81,7 @@ export default function TaxSettingsPage(): ReactNode {
   const [tab, setTab] = useState<Tab>("profile");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [readFailures, setReadFailures] = useState<Partial<Record<ReadSection, string>>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,9 +98,13 @@ export default function TaxSettingsPage(): ReactNode {
   const [rulesJson, setRulesJson] = useState("[]");
 
   const [clientId, setClientId] = useState("");
+  const clientIdRef = useRef("");
   const [clientProfile, setClientProfile] = useState<Record<string, unknown> | null>(null);
+  const [clientLoadedId, setClientLoadedId] = useState<string | null>(null);
   const [vendorId, setVendorId] = useState("");
+  const vendorIdRef = useRef("");
   const [vendorProfile, setVendorProfile] = useState<Record<string, unknown> | null>(null);
+  const [vendorLoadedId, setVendorLoadedId] = useState<string | null>(null);
   const [exemptions, setExemptions] = useState<Record<string, unknown>[]>([]);
 
   const [regKind, setRegKind] = useState("vat");
@@ -105,6 +132,7 @@ export default function TaxSettingsPage(): ReactNode {
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    setReadFailures({});
     const [org, regs, nx, cds, starters, rels, startersRel] = await Promise.all([
       taxApi.orgProfile(),
       taxApi.registrations(),
@@ -114,22 +142,30 @@ export default function TaxSettingsPage(): ReactNode {
       taxApi.releases(),
       taxApi.starterReleases(),
     ]);
-    if (!org.ok) {
-      setLoadError(errorText(org.message));
-      setLoading(false);
-      return;
+    const failures: Partial<Record<ReadSection, string>> = {};
+    if (!org.ok) failures.orgProfile = errorText(org.message);
+    if (!regs.ok) failures.registrations = errorText(regs.message);
+    if (!nx.ok) failures.nexus = errorText(nx.message);
+    if (!cds.ok) failures.codes = errorText(cds.message);
+    if (!starters.ok) failures.starterCodes = errorText(starters.message);
+    if (!rels.ok) failures.releases = errorText(rels.message);
+    if (!startersRel.ok) failures.starterReleases = errorText(startersRel.message);
+    setReadFailures(failures);
+    if (org.ok) setProfile(org.data ?? {});
+    else setLoadError(failures.orgProfile ?? null);
+    if (regs.ok) setRegistrations(asRecordArray(regs.data?.items));
+    if (nx.ok) setNexus(asRecordArray(nx.data?.items));
+    if (cds.ok) {
+      const codeItems = asRecordArray(cds.data?.items);
+      setCodes(codeItems);
+      if (codeItems.length > 0) setCalcCodeId(str(codeItems[0]?.id));
     }
-    setProfile(org.data ?? {});
-    setRegistrations(regs.ok ? asRecordArray(regs.data?.items) : []);
-    setNexus(nx.ok ? asRecordArray(nx.data?.items) : []);
-    const codeItems = cds.ok ? asRecordArray(cds.data?.items) : [];
-    setCodes(codeItems);
-    setStarterCodes(starters.ok ? asRecordArray(starters.data?.items) : []);
-    const relItems = rels.ok ? asRecordArray(rels.data?.items) : [];
-    setReleases(relItems);
-    setSelectedReleaseId(rels.ok ? (rels.data?.selected_release_id ?? null) : null);
-    setStarterReleases(startersRel.ok ? asRecordArray(startersRel.data?.items) : []);
-    if (codeItems.length > 0) setCalcCodeId(str(codeItems[0]?.id));
+    if (starters.ok) setStarterCodes(asRecordArray(starters.data?.items));
+    if (rels.ok) {
+      setReleases(asRecordArray(rels.data?.items));
+      setSelectedReleaseId(rels.data?.selected_release_id ?? null);
+    }
+    if (startersRel.ok) setStarterReleases(asRecordArray(startersRel.data?.items));
     setLoading(false);
   }, []);
 
@@ -161,7 +197,20 @@ export default function TaxSettingsPage(): ReactNode {
     );
   }
   if (loading) return <Spinner />;
-  if (loadError !== null) return <EmptyState message={loadError} />;
+  if (loadError !== null) {
+    return (
+      <div className="grid gap-3">
+        <EmptyState message={loadError} />
+        <div>
+          <Button size="sm" variant="secondary" data-testid="tax-retry" onClick={() => void loadAll()}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  const readFailure = (section: ReadSection): string | null => readFailures[section] ?? null;
+  const anyReadFailure = Object.keys(readFailures).length > 0;
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "profile", label: "Organisation" },
@@ -200,6 +249,14 @@ export default function TaxSettingsPage(): ReactNode {
         <p className="mb-3 text-xs" data-testid="tax-readonly-note" style={{ color: "var(--m-text-muted)" }}>
           Read-only view. A role with tax:manage can change these settings.
         </p>
+      )}
+      {anyReadFailure && (
+        <div role="alert" data-testid="tax-read-error" className="mb-3 flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--m-status-danger-fg)" }}>
+          <span>Some tax configuration could not be loaded. Retry before editing.</span>
+          <Button size="sm" variant="secondary" data-testid="tax-retry" onClick={() => void loadAll()}>
+            Retry
+          </Button>
+        </div>
       )}
       {actionError && (
         <p role="alert" data-testid="tax-action-error" className="mb-3 text-xs" style={{ color: "var(--m-status-danger-fg)" }}>
@@ -296,7 +353,9 @@ export default function TaxSettingsPage(): ReactNode {
                 return { ok: true, message: "" };
               }, "Registration recorded.")}>Add registration</Button>
             </div>
-            {registrations.length === 0 ? <EmptyState message="No registrations recorded." /> : (
+            {readFailure("registrations") ? (
+              <p role="alert" data-testid="tax-read-error-registrations" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("registrations")}</p>
+            ) : registrations.length === 0 ? <EmptyState message="No registrations recorded." /> : (
               <ul className="grid gap-1 text-sm">{registrations.map((r) => (
                 <li key={str(r.id)} data-testid={`tax-reg-${str(r.id)}`}>{str(r.kind)} · {str(r.country)} · {str(r.registration_number)} · {str(r.status)}</li>
               ))}</ul>
@@ -321,7 +380,9 @@ export default function TaxSettingsPage(): ReactNode {
                 return { ok: true, message: "" };
               }, "Nexus recorded.")}>Add nexus</Button>
             </div>
-            {nexus.length === 0 ? <EmptyState message="No nexus records." /> : (
+            {readFailure("nexus") ? (
+              <p role="alert" data-testid="tax-read-error-nexus" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("nexus")}</p>
+            ) : nexus.length === 0 ? <EmptyState message="No nexus records." /> : (
               <ul className="grid gap-1 text-sm">{nexus.map((n) => <li key={str(n.id)}>{str(n.kind)} · {str(n.country)}</li>)}</ul>
             )}
           </Card>
@@ -346,7 +407,9 @@ export default function TaxSettingsPage(): ReactNode {
                 return { ok: true, message: "" };
               }, "Tax code saved.")}>Add tax code</Button>
             </div>
-            {codes.length === 0 ? <EmptyState message="No tax codes." /> : (
+            {readFailure("codes") ? (
+              <p role="alert" data-testid="tax-read-error-codes" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("codes")}</p>
+            ) : codes.length === 0 ? <EmptyState message="No tax codes." /> : (
               <ul className="grid gap-1 text-sm">{codes.map((c) => (
                 <li key={str(c.id)} data-testid={`tax-code-${str(c.id)}`} className="flex flex-wrap items-center gap-2">
                   <Badge>{str(c.code)}</Badge><span>{str(c.label)}</span><span>{str(c.default_treatment)} · {str(c.default_pricing_behavior)}</span>
@@ -363,6 +426,9 @@ export default function TaxSettingsPage(): ReactNode {
           </Card>
           <Card className="grid gap-2 p-4">
             <h2 className="text-base font-semibold">Starter codes</h2>
+            {readFailure("starterCodes") && (
+              <p role="alert" data-testid="tax-read-error-starter-codes" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("starterCodes")}</p>
+            )}
             <ul className="grid gap-1 text-sm">{starterCodes.map((c) => (
               <li key={str(c.code)} className="flex flex-wrap items-center gap-2">
                 <span>{str(c.code)} — {str(c.label)}</span>
@@ -383,6 +449,9 @@ export default function TaxSettingsPage(): ReactNode {
         <div className="grid gap-4" data-testid="tax-releases-panel">
           <Card className="grid gap-2 p-4">
             <h2 className="text-base font-semibold">Starter releases</h2>
+            {readFailure("starterReleases") && (
+              <p role="alert" data-testid="tax-read-error-starter-releases" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("starterReleases")}</p>
+            )}
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Copy label (optional)"><Input value={newLabel} onChange={(e) => setNewLabel(e.target.value)} data-testid="tax-release-label" /></Field>
               <div className="flex items-end gap-2">
@@ -401,7 +470,9 @@ export default function TaxSettingsPage(): ReactNode {
           </Card>
           <Card className="grid gap-2 p-4">
             <h2 className="text-base font-semibold">Releases</h2>
-            {releases.length === 0 ? <EmptyState message="No tax releases yet. Copy a starter release to begin." /> : (
+            {readFailure("releases") ? (
+              <p role="alert" data-testid="tax-read-error-releases" className="text-xs" style={{ color: "var(--m-status-danger-fg)" }}>{readFailure("releases")}</p>
+            ) : releases.length === 0 ? <EmptyState message="No tax releases yet. Copy a starter release to begin." /> : (
               <ul className="grid gap-2 text-sm">{releases.map((r) => {
                 const id = str(r.id);
                 return (
@@ -412,7 +483,39 @@ export default function TaxSettingsPage(): ReactNode {
                       const detail = await taxApi.release(id);
                       if (detail.ok && detail.data) {
                         setReleaseDetail(detail.data as unknown as Record<string, unknown>);
-                        setRulesJson(JSON.stringify((detail.data.rules ?? []).map((rule) => ({ ...rule })), null, 2));
+                        const rates = asRecordArray(detail.data.rates);
+                        const editableRules = asRecordArray(detail.data.rules).map((rule) => ({
+                          id: rule.id,
+                          jurisdiction: {
+                            country: str(rule.country),
+                            region: rule.region ?? null,
+                            county: rule.county ?? null,
+                            city: rule.city ?? null,
+                            district: rule.district ?? null,
+                          },
+                          customer_type: rule.customer_type,
+                          requested_treatment: rule.requested_treatment ?? null,
+                          treatment: rule.treatment,
+                          priority: rule.priority,
+                          effective_from: rule.effective_from ?? null,
+                          effective_to: rule.effective_to ?? null,
+                          requires_cross_border: rule.requires_cross_border === true,
+                          code_category: rule.code_category ?? null,
+                          legal_mention: rule.legal_mention ?? null,
+                          rates: rates
+                            .filter((rate) => str(rate.rule_id) === str(rule.id))
+                            .map((rate) => ({
+                              authority: str(rate.authority),
+                              level: rate.level,
+                              component_order: rate.component_order,
+                              base_kind: rate.base_kind,
+                              rate_e8: rate.rate_e8,
+                              effective_from: rate.effective_from ?? null,
+                              effective_to: rate.effective_to ?? null,
+                              rounding_policy: rate.rounding_policy,
+                            })),
+                        }));
+                        setRulesJson(JSON.stringify(editableRules, null, 2));
                       }
                     })()}>Open</Button>
                     {r.status === "draft" && <Button size="sm" variant="secondary" disabled={!canManage || busy} data-testid={`tax-publish-${id}`} onClick={() => void run(async () => {
@@ -480,18 +583,41 @@ export default function TaxSettingsPage(): ReactNode {
           <Card className="grid gap-3 p-4">
             <h2 className="text-base font-semibold">Client tax profile</h2>
             <div className="grid gap-2 sm:grid-cols-3">
-              <Field label="Client ID"><Input value={clientId} onChange={(e) => setClientId(e.target.value)} data-testid="tax-client-id" /></Field>
+              <Field label="Client ID">
+                <Input
+                  value={clientId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setClientId(next);
+                    clientIdRef.current = next;
+                    setClientProfile(null);
+                    setClientLoadedId(null);
+                  }}
+                  data-testid="tax-client-id"
+                />
+              </Field>
               <div className="flex items-end"><Button size="sm" variant="secondary" disabled={!clientId} data-testid="tax-client-load" onClick={() => void (async () => {
-                const res = await taxApi.clientProfile(clientId);
-                if (res.ok) setClientProfile(res.data?.profile ?? {});
-                else setActionError(res.message);
+                const requestedId = clientId;
+                const res = await taxApi.clientProfile(requestedId);
+                if (clientIdRef.current !== requestedId) return;
+                if (res.ok) {
+                  setClientProfile(res.data?.profile ?? {});
+                  setClientLoadedId(requestedId);
+                } else setActionError(res.message);
               })()}>Load</Button></div>
-              <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !clientId} data-testid="tax-client-save" onClick={() => void run(async () => {
+              <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !clientId || clientLoadedId !== clientId || clientProfile === null} data-testid="tax-client-save" onClick={() => void run(async () => {
                 const res = await taxApi.saveClientProfile(clientId, {
                   legal_name: str(clientProfile?.legal_name) || null,
+                  address_line1: str(clientProfile?.address_line1) || null,
+                  address_line2: str(clientProfile?.address_line2) || null,
+                  city: str(clientProfile?.city) || null,
+                  region: str(clientProfile?.region) || null,
+                  postal_code: str(clientProfile?.postal_code) || null,
                   country: str(clientProfile?.country) || null,
                   tax_id_type: str(clientProfile?.tax_id_type) || null,
                   tax_id_value: str(clientProfile?.tax_id_value) || null,
+                  default_tax_code_id: str(clientProfile?.default_tax_code_id) || null,
+                  notes: str(clientProfile?.notes) || null,
                   idempotency_key: newTaxKey(),
                 });
                 if (!res.ok) return { ok: false, message: res.message };
@@ -511,19 +637,41 @@ export default function TaxSettingsPage(): ReactNode {
           <Card className="grid gap-3 p-4">
             <h2 className="text-base font-semibold">Vendor tax profile</h2>
             <div className="grid gap-2 sm:grid-cols-3">
-              <Field label="Vendor ID"><Input value={vendorId} onChange={(e) => setVendorId(e.target.value)} /></Field>
-              <div className="flex items-end"><Button size="sm" variant="secondary" disabled={!vendorId} onClick={() => void (async () => {
-                const res = await taxApi.vendorProfile(vendorId);
-                if (res.ok) setVendorProfile(res.data?.profile ?? {});
-                else setActionError(res.message);
+              <Field label="Vendor ID">
+                <Input
+                  value={vendorId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setVendorId(next);
+                    vendorIdRef.current = next;
+                    setVendorProfile(null);
+                    setVendorLoadedId(null);
+                  }}
+                  data-testid="tax-vendor-id"
+                />
+              </Field>
+              <div className="flex items-end"><Button size="sm" variant="secondary" disabled={!vendorId} data-testid="tax-vendor-load" onClick={() => void (async () => {
+                const requestedId = vendorId;
+                const res = await taxApi.vendorProfile(requestedId);
+                if (vendorIdRef.current !== requestedId) return;
+                if (res.ok) {
+                  setVendorProfile(res.data?.profile ?? {});
+                  setVendorLoadedId(requestedId);
+                } else setActionError(res.message);
               })()}>Load</Button></div>
-              <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !vendorId} onClick={() => void run(async () => {
+              <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !vendorId || vendorLoadedId !== vendorId || vendorProfile === null} onClick={() => void run(async () => {
                 const res = await taxApi.saveVendorProfile(vendorId, {
                   legal_name: str(vendorProfile?.legal_name) || null,
+                  address_line1: str(vendorProfile?.address_line1) || null,
+                  address_line2: str(vendorProfile?.address_line2) || null,
+                  city: str(vendorProfile?.city) || null,
+                  region: str(vendorProfile?.region) || null,
+                  postal_code: str(vendorProfile?.postal_code) || null,
                   country: str(vendorProfile?.country) || null,
                   tax_id_type: str(vendorProfile?.tax_id_type) || null,
                   tax_id_value: str(vendorProfile?.tax_id_value) || null,
                   default_tax_treatment: str(vendorProfile?.default_tax_treatment) || null,
+                  notes: str(vendorProfile?.notes) || null,
                   idempotency_key: newTaxKey(),
                 });
                 if (!res.ok) return { ok: false, message: res.message };
@@ -561,7 +709,8 @@ export default function TaxSettingsPage(): ReactNode {
               }, "Exemption recorded.")}>Record exemption</Button>
               <Button size="sm" variant="secondary" disabled={busy} data-testid="tax-ex-refresh" onClick={() => void (async () => {
                 const fresh = await taxApi.exemptions(exClientId || undefined);
-                setExemptions(fresh.ok ? asRecordArray(fresh.data?.items) : []);
+                if (fresh.ok) setExemptions(asRecordArray(fresh.data?.items));
+                else setActionError(errorText(fresh.message));
               })()}>Refresh list</Button>
             </div>
             <Field label="Void reason"><Input value={voidReason} onChange={(e) => setVoidReason(e.target.value)} /></Field>
@@ -622,12 +771,20 @@ export default function TaxSettingsPage(): ReactNode {
           </div>
           <div>
             <Button size="sm" disabled={busy || !calcCodeId} data-testid="tax-calc-run" onClick={() => void run(async () => {
+              const trimmed = calcAmount.trim();
+              if (!/^-?\d+$/.test(trimmed)) {
+                return { ok: false, message: "Unit amount must be a whole number of minor units." };
+              }
+              const amount = Number(trimmed);
+              if (!Number.isSafeInteger(amount)) {
+                return { ok: false, message: "Unit amount is out of range." };
+              }
               const res = await taxApi.calculate({
                 client_id: calcClientId || null,
                 document_kind: "preview",
                 currency: calcCurrency,
                 tax_point: calcTaxPoint,
-                lines: [{ id: "preview-1", description: "Preview line", quantity_milli: 1000, unit_amount_minor: Number(calcAmount) || 0, tax_code_id: calcCodeId, discount_minor: 0 }],
+                lines: [{ id: "preview-1", description: "Preview line", quantity_milli: 1000, unit_amount_minor: amount, tax_code_id: calcCodeId, discount_minor: 0 }],
                 rounding_policy: "per_line",
               });
               if (!res.ok) return { ok: false, message: res.message };

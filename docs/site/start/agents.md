@@ -30,6 +30,11 @@ from the symptom.
   stable `ops.v1_*` views instead of the write tables.
 - [Read model view catalogue](../reference/read-model.md) — each view and its
   columns.
+- [BI dataset API reference](../reference/analytics-datasets.md) — paged
+  JSON/CSV/NDJSON dataset exports with a read-only `analytics:read` or
+  `analytics:financial:read` key.
+- [Connect a BI tool to analytics datasets](../how-to/admin-bi-export.md) — the
+  connection lifecycle, scoped keys and pull recipes.
 
 ## "What is the agent allowed to touch"
 

@@ -28,7 +28,7 @@ pub struct CatalogItem {
     pub unit_price_minor: i64,
     pub cost_minor: i64,
     pub taxable: bool,
-    /// Nullable default sale tax code (issue #426). `taxable` stays readable
+    /// Nullable default sale tax code (issue 426). `taxable` stays readable
     /// as the legacy compatibility flag.
     pub default_sale_tax_code_id: Option<uuid::Uuid>,
     /// `exclusive` | `inclusive`; NULL inherits the org/client default.

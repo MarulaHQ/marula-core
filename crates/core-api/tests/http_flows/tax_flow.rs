@@ -12,17 +12,16 @@ async fn tax_foundation_configures_publishes_and_calculates() {
     let org = register_org(&app, "Tax Co", &format!("tax-{}", Uuid::now_v7().simple())).await;
     let token = org["access_token"].as_str().expect("token").to_string();
 
-    let profile = body_json(
-        send(
-            &app,
-            Method::GET,
-            "/api/v1/tax/org-profile",
-            Some(&token),
-            None,
-        )
-        .await,
+    let profile_response = send(
+        &app,
+        Method::GET,
+        "/api/v1/tax/org-profile",
+        Some(&token),
+        None,
     )
     .await;
+    assert_eq!(profile_response.status(), 200, "GET org tax profile");
+    let profile = body_json(profile_response).await;
     assert_eq!(profile["legal_country"], Value::Null);
 
     let updated = send(

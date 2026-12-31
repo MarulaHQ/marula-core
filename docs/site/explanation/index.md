@@ -10,6 +10,7 @@ If you want a step-by-step lesson, start in [Tutorials](../tutorials/index.md). 
 
 - [Why we're building Marula](why-marula.md) — Our product manifesto, quoted word for word from `MANIFESTO.md`. Audience: both.
 - [Client lifecycle and recurring revenue](client-lifecycle-and-mrr.md) — How Marula records explicit churn and reactivation, defines MRR, normalises contract amounts with half-even integer math, handles FX snapshots, and marks the upgrade cutover. Audience: both.
+- [How analytics reports and marts fit together](analytics-reports-and-marts.md) — Why the analytics reports, saved reports, dashboards and BI exports read the same `ops.v1_*` marts, and why blanks and warnings replace guesses. Audience: both.
 - [Instant-first interaction](instant-first.md) — Why there is no Save button to chase, how optimistic updates and `Ctrl/Cmd+Z` undo work, and why assistant suggestions wait for human approval. Audience: both.
 - [Customizations are data](customizations-are-data.md) — Why custom fields, board workflows, and automation rules are stored as structured data rows so software updates never break your setup. Audience: both.
 - [Contract relationship types](contract-relationship-types.md) — How Marula models the six MSP agreement types (recurring, retainer, time & materials, fixed fee, per unit, and per incident), plus prepaid blocks, caps, minimums, escalators, change orders, and SLA credits. Audience: both.

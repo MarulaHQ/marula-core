@@ -70,17 +70,26 @@ fn mask_id(value: Option<&str>, manage: bool) -> Option<String> {
     Some(format!("••••{suffix}"))
 }
 
-fn masked_profile(mut value: Value, manage: bool) -> Value {
-    if !manage {
-        if let Some(obj) = value.as_object_mut() {
-            for key in ["tax_id_value", "tax_id_normalized"] {
-                if let Some(raw) = obj.get(key).and_then(|v| v.as_str()) {
-                    obj.insert(key.to_string(), json!(mask_id(Some(raw), false)));
-                }
+fn mask_fields(mut value: Value, keys: &[&str]) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        for key in keys {
+            if let Some(raw) = obj.get(*key).and_then(|v| v.as_str()) {
+                obj.insert((*key).to_string(), json!(mask_id(Some(raw), false)));
             }
         }
     }
     value
+}
+
+fn masked_profile(value: Value, manage: bool) -> Value {
+    if manage {
+        return value;
+    }
+    mask_fields(value, &["tax_id_value", "tax_id_normalized"])
+}
+
+fn masked_exemption(value: Value) -> Value {
+    mask_fields(value, &["certificate_number"])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,6 +331,7 @@ pub async fn list_registrations(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, read_permission())?;
     let org_id = authed.principal.user.org_id;
+    let manage = can_manage(&authed.principal.permissions);
     let rows = org_tx::with_org_tx(
         &state,
         org_id,
@@ -332,7 +342,18 @@ pub async fn list_registrations(
         },
     )
     .await?;
-    Ok(Json(json!({ "items": rows })))
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let value = serde_json::to_value(row).unwrap_or(Value::Null);
+            if manage {
+                value
+            } else {
+                mask_fields(value, &["registration_number"])
+            }
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
 }
 
 #[utoipa::path(operation_id = "tax_registrations_upsert", post, path = "/api/v1/tax/registrations", tag = "tax", security(("bearer" = [])), request_body = RegistrationRequest, responses((status = 200, body = serde_json::Value)))]
@@ -359,7 +380,7 @@ pub async fn upsert_registration(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_registration",
-                entity_id: Some(id),
+                entity_id: req.id,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -375,7 +396,12 @@ pub async fn upsert_registration(
             db::get_registration(&mut ctx.tx, org_id, id)
                 .await
                 .ok()
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                .map(|r| {
+                    mask_fields(
+                        serde_json::to_value(r).unwrap_or(Value::Null),
+                        &["registration_number"],
+                    )
+                })
         } else {
             None
         };
@@ -400,6 +426,7 @@ pub async fn upsert_registration(
         .await
         .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        let after_snapshot = mask_fields(after.clone(), &["registration_number"]);
         ctx.emit(
             types::TAX_PROFILE_UPDATED,
             "tax_profile",
@@ -427,7 +454,7 @@ pub async fn upsert_registration(
             if before.is_some() { "update" } else { "create" },
             req.instant.version,
             before,
-            after,
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -498,7 +525,7 @@ pub async fn upsert_nexus(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_nexus",
-                entity_id: Some(id),
+                entity_id: req.id,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -588,7 +615,7 @@ pub struct ClientTaxProfileRequest {
     pub instant: MutationParams,
 }
 
-#[utoipa::path(operation_id = "tax_client_profile_get", get, path = "/api/v1/tax/clients/{client_id}/profile", tag = "tax", security(("bearer" = [])), params(("client_id" = Uuid, Path)), responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_client_profile_get", get, path = "/api/v1/tax/clients/{client_id}/profile", tag = "tax", security(("bearer" = [])), params(("client_id" = Uuid, Path)), responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn get_client_profile(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -607,12 +634,13 @@ pub async fn get_client_profile(
             Ok((ctx, row))
         },
     )
-    .await?;
+    .await?
+    .ok_or(ApiError::NotFound)?;
     let value = serde_json::to_value(row).unwrap_or(Value::Null);
     Ok(Json(json!({ "profile": masked_profile(value, manage) })))
 }
 
-#[utoipa::path(operation_id = "tax_client_profile_put", put, path = "/api/v1/tax/clients/{client_id}/profile", tag = "tax", security(("bearer" = [])), params(("client_id" = Uuid, Path)), request_body = ClientTaxProfileRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_client_profile_put", put, path = "/api/v1/tax/clients/{client_id}/profile", tag = "tax", security(("bearer" = [])), params(("client_id" = Uuid, Path)), request_body = ClientTaxProfileRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn put_client_profile(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -648,7 +676,7 @@ pub async fn put_client_profile(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let before = db::get_client_profile(&mut ctx.tx, org_id, client_id)
             .await?
-            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            .map(|r| masked_profile(serde_json::to_value(r).unwrap_or(Value::Null), false));
         let validation = match (req.tax_id_type.as_deref(), req.tax_id_value.as_deref()) {
             (Some(kind), Some(value)) => {
                 let kind = kind.parse::<TaxIdType>().map_err(ApiError::from)?;
@@ -687,6 +715,7 @@ pub async fn put_client_profile(
         .await
         .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let after = masked_profile(serde_json::to_value(&row).unwrap_or(Value::Null), manage);
+        let after_snapshot = masked_profile(after.clone(), false);
         ctx.emit(
             types::TAX_PROFILE_UPDATED,
             "tax_profile",
@@ -714,7 +743,7 @@ pub async fn put_client_profile(
             if before.is_some() { "update" } else { "create" },
             req.instant.version,
             before,
-            after,
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -743,7 +772,7 @@ pub struct VendorTaxProfileRequest {
     pub instant: MutationParams,
 }
 
-#[utoipa::path(operation_id = "tax_vendor_profile_get", get, path = "/api/v1/tax/vendors/{vendor_id}/profile", tag = "tax", security(("bearer" = [])), params(("vendor_id" = Uuid, Path)), responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_vendor_profile_get", get, path = "/api/v1/tax/vendors/{vendor_id}/profile", tag = "tax", security(("bearer" = [])), params(("vendor_id" = Uuid, Path)), responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn get_vendor_profile(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -762,13 +791,14 @@ pub async fn get_vendor_profile(
             Ok((ctx, row))
         },
     )
-    .await?;
+    .await?
+    .ok_or(ApiError::NotFound)?;
     Ok(Json(
         json!({ "profile": masked_profile(serde_json::to_value(row).unwrap_or(Value::Null), manage) }),
     ))
 }
 
-#[utoipa::path(operation_id = "tax_vendor_profile_put", put, path = "/api/v1/tax/vendors/{vendor_id}/profile", tag = "tax", security(("bearer" = [])), params(("vendor_id" = Uuid, Path)), request_body = VendorTaxProfileRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_vendor_profile_put", put, path = "/api/v1/tax/vendors/{vendor_id}/profile", tag = "tax", security(("bearer" = [])), params(("vendor_id" = Uuid, Path)), request_body = VendorTaxProfileRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn put_vendor_profile(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -803,7 +833,7 @@ pub async fn put_vendor_profile(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let before = db::get_vendor_profile(&mut ctx.tx, org_id, vendor_id)
             .await?
-            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            .map(|r| masked_profile(serde_json::to_value(r).unwrap_or(Value::Null), false));
         let validation = match (req.tax_id_type.as_deref(), req.tax_id_value.as_deref()) {
             (Some(kind), Some(value)) => {
                 let kind = kind.parse::<TaxIdType>().map_err(ApiError::from)?;
@@ -844,7 +874,8 @@ pub async fn put_vendor_profile(
         )
         .await
         .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
-        let after = masked_profile(serde_json::to_value(&row).unwrap_or(Value::Null), true);
+        let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        let after_snapshot = masked_profile(after.clone(), false);
         ctx.emit(
             types::TAX_PROFILE_UPDATED,
             "tax_profile",
@@ -872,7 +903,7 @@ pub async fn put_vendor_profile(
             if before.is_some() { "update" } else { "create" },
             req.instant.version,
             before,
-            after,
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -980,7 +1011,7 @@ pub async fn create_exemption(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_exemption",
-                entity_id: Some(id),
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -996,6 +1027,16 @@ pub async fn create_exemption(
         let _ = core_db::clients::get_client(&mut *ctx.tx, org_id, req.client_id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        if let Some(supersedes_id) = req.supersedes_id {
+            let prior = db::get_exemption(&mut ctx.tx, org_id, supersedes_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+            if prior.client_id != req.client_id {
+                return Err(bad_request(
+                    "supersedes_id must reference an exemption for the same client",
+                ));
+            }
+        }
         let row = db::insert_exemption(
             &mut ctx.tx,
             org_id,
@@ -1017,6 +1058,7 @@ pub async fn create_exemption(
         .await
         .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        let after_snapshot = masked_exemption(after.clone());
         ctx.emit(
             types::TAX_EXEMPTION_CHANGED,
             "tax_exemption",
@@ -1045,7 +1087,7 @@ pub async fn create_exemption(
             "create",
             req.instant.version,
             None,
-            after,
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -1057,7 +1099,7 @@ pub async fn create_exemption(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_exemptions_verify", post, path = "/api/v1/tax/exemptions/{id}/verify", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_exemptions_verify", post, path = "/api/v1/tax/exemptions/{id}/verify", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn verify_exemption(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1094,6 +1136,7 @@ pub async fn verify_exemption(
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        let after_snapshot = masked_exemption(after.clone());
         ctx.emit(
             types::TAX_EXEMPTION_CHANGED,
             "tax_exemption",
@@ -1121,8 +1164,10 @@ pub async fn verify_exemption(
             id,
             "verify",
             req.instant.version,
-            Some(serde_json::to_value(before).unwrap_or(Value::Null)),
-            after,
+            Some(masked_exemption(
+                serde_json::to_value(before).unwrap_or(Value::Null),
+            )),
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -1134,7 +1179,7 @@ pub async fn verify_exemption(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_exemptions_void", post, path = "/api/v1/tax/exemptions/{id}/void", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_exemptions_void", post, path = "/api/v1/tax/exemptions/{id}/void", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn void_exemption(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1178,6 +1223,7 @@ pub async fn void_exemption(
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        let after_snapshot = masked_exemption(after.clone());
         ctx.emit(
             types::TAX_EXEMPTION_CHANGED,
             "tax_exemption",
@@ -1205,8 +1251,10 @@ pub async fn void_exemption(
             id,
             "void",
             req.instant.version,
-            Some(serde_json::to_value(before).unwrap_or(Value::Null)),
-            after,
+            Some(masked_exemption(
+                serde_json::to_value(before).unwrap_or(Value::Null),
+            )),
+            after_snapshot,
             Utc::now(),
             key.as_deref(),
             data,
@@ -1228,7 +1276,7 @@ fn clean_filename(raw: &str) -> String {
     }
 }
 
-#[utoipa::path(operation_id = "tax_exemption_attachment_upload", post, path = "/api/v1/tax/exemptions/{id}/attachment", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_exemption_attachment_upload", post, path = "/api/v1/tax/exemptions/{id}/attachment", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn upload_exemption_attachment(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1336,7 +1384,7 @@ pub async fn upload_exemption_attachment(
     Ok(Json(json!({ "attachment": row })))
 }
 
-#[utoipa::path(operation_id = "tax_exemption_attachment_get", get, path = "/api/v1/tax/exemptions/{id}/attachment", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), responses((status = 200, description = "certificate bytes")))]
+#[utoipa::path(operation_id = "tax_exemption_attachment_get", get, path = "/api/v1/tax/exemptions/{id}/attachment", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), responses((status = 200, description = "certificate bytes"), (status = 404, description = "not found")))]
 pub async fn download_exemption_attachment(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1479,7 +1527,7 @@ pub async fn upsert_tax_code(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_code",
-                entity_id: Some(id),
+                entity_id: req.id,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -1576,7 +1624,7 @@ pub async fn copy_starter_code(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_code",
-                entity_id: Some(id),
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -1643,7 +1691,7 @@ pub async fn copy_starter_code(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_codes_retire", post, path = "/api/v1/tax/codes/{id}/retire", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_codes_retire", post, path = "/api/v1/tax/codes/{id}/retire", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn retire_tax_code(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1719,7 +1767,7 @@ pub async fn retire_tax_code(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_code_mappings_list", get, path = "/api/v1/tax/codes/{id}/mappings", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_code_mappings_list", get, path = "/api/v1/tax/codes/{id}/mappings", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn list_code_mappings(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1733,6 +1781,9 @@ pub async fn list_code_mappings(
         org_id,
         authed.principal.user.id,
         |mut ctx| async move {
+            db::get_tax_code(&mut ctx.tx, org_id, id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
             let rows = db::list_code_mappings(&mut ctx.tx, org_id, id).await?;
             Ok((ctx, rows))
         },
@@ -1741,7 +1792,7 @@ pub async fn list_code_mappings(
     Ok(Json(json!({ "items": rows })))
 }
 
-#[utoipa::path(operation_id = "tax_code_mappings_put", put, path = "/api/v1/tax/codes/{id}/mappings", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CodeMappingRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_code_mappings_put", put, path = "/api/v1/tax/codes/{id}/mappings", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CodeMappingRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn put_code_mapping(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1759,7 +1810,11 @@ pub async fn put_code_mapping(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "tax_code_mapping_put",
+        "tax_code_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -1934,7 +1989,10 @@ pub async fn create_release(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "create_release",
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let snapshot = TaxTableSnapshot {
         release_id: None,
         label: req.label.trim().to_string(),
@@ -1960,6 +2018,7 @@ pub async fn create_release(
                 MutationOutcome::<Value>::Replayed(stored).into_response()?,
             ));
         }
+        validate_release_rules(&snapshot)?;
         let row = db::create_draft_release(
             &mut ctx.tx,
             org_id,
@@ -2001,7 +2060,7 @@ pub async fn create_release(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_release_update_draft", patch, path = "/api/v1/tax/releases/{id}", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ReleaseRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_release_update_draft", patch, path = "/api/v1/tax/releases/{id}", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ReleaseRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn update_release_draft(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2019,7 +2078,11 @@ pub async fn update_release_draft(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "update_release_draft",
+        "release_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let snapshot = TaxTableSnapshot {
         release_id: Some(id),
         label: req.label.trim().to_string(),
@@ -2045,7 +2108,7 @@ pub async fn update_release_draft(
                 MutationOutcome::<Value>::Replayed(stored).into_response()?,
             ));
         }
-        let before = db::get_release(&mut ctx.tx, org_id, id)
+        let before = db::lock_release(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         if before.status != "draft" {
@@ -2054,6 +2117,7 @@ pub async fn update_release_draft(
                     .into(),
             ));
         }
+        validate_release_rules(&snapshot)?;
         let row = db::replace_draft_release(
             &mut ctx.tx,
             org_id,
@@ -2108,7 +2172,10 @@ pub async fn copy_starter_release(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "copy_starter_release",
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let label = req
         .label
         .clone()
@@ -2174,7 +2241,7 @@ pub async fn copy_starter_release(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_release_publish", post, path = "/api/v1/tax/releases/{id}/publish", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_release_publish", post, path = "/api/v1/tax/releases/{id}/publish", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn publish_release(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2186,7 +2253,11 @@ pub async fn publish_release(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "publish_release",
+        "release_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -2204,7 +2275,7 @@ pub async fn publish_release(
                 MutationOutcome::<Value>::Replayed(stored).into_response()?,
             ));
         }
-        let before = db::get_release(&mut ctx.tx, org_id, id)
+        let before = db::lock_release(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         if before.status != "draft" {
@@ -2261,6 +2332,63 @@ pub async fn publish_release(
     Ok(Json(response))
 }
 
+fn effective_intervals_overlap(a: &TaxRule, b: &TaxRule) -> bool {
+    let from = match (a.effective_from, b.effective_from) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    };
+    let to = match (a.effective_to, b.effective_to) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    };
+    match (from, to) {
+        (Some(f), Some(t)) => f <= t,
+        _ => true,
+    }
+}
+
+fn optional_selector_overlap(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+        _ => true,
+    }
+}
+
+fn rules_overlap(a: &TaxRule, b: &TaxRule) -> bool {
+    a.priority == b.priority
+        && a.jurisdiction
+            .country
+            .eq_ignore_ascii_case(&b.jurisdiction.country)
+        && optional_selector_overlap(
+            a.jurisdiction.region.as_deref(),
+            b.jurisdiction.region.as_deref(),
+        )
+        && optional_selector_overlap(
+            a.jurisdiction.county.as_deref(),
+            b.jurisdiction.county.as_deref(),
+        )
+        && optional_selector_overlap(
+            a.jurisdiction.city.as_deref(),
+            b.jurisdiction.city.as_deref(),
+        )
+        && optional_selector_overlap(
+            a.jurisdiction.district.as_deref(),
+            b.jurisdiction.district.as_deref(),
+        )
+        && (a.customer_type == b.customer_type
+            || a.customer_type == core_domain::tax::CustomerType::Any
+            || b.customer_type == core_domain::tax::CustomerType::Any)
+        && (a.requested_treatment.is_none()
+            || b.requested_treatment.is_none()
+            || a.requested_treatment == b.requested_treatment)
+        && optional_selector_overlap(a.code_category.as_deref(), b.code_category.as_deref())
+        && effective_intervals_overlap(a, b)
+}
+
 fn validate_release_rules(snapshot: &TaxTableSnapshot) -> ApiResult<()> {
     // Reject equal-priority overlapping rules at publish time so the engine
     // never has to choose by insertion order.
@@ -2276,14 +2404,15 @@ fn validate_release_rules(snapshot: &TaxTableSnapshot) -> ApiResult<()> {
                     "rate_e8 must be between 0 and 100000000".into(),
                 ));
             }
+            if r.rounding_policy == TaxRoundingPolicy::PerDocument {
+                return Err(ApiError::Validation(format!(
+                    "rule {} uses unsupported per_document rounding",
+                    a.id
+                )));
+            }
         }
         for b in snapshot.rules.iter().skip(i + 1) {
-            if a.priority == b.priority
-                && a.jurisdiction == b.jurisdiction
-                && a.customer_type == b.customer_type
-                && a.requested_treatment == b.requested_treatment
-                && a.code_category == b.code_category
-            {
+            if rules_overlap(a, b) {
                 return Err(ApiError::Validation(
                     "two tax rules overlap at the same priority".into(),
                 ));
@@ -2293,7 +2422,7 @@ fn validate_release_rules(snapshot: &TaxTableSnapshot) -> ApiResult<()> {
     Ok(())
 }
 
-#[utoipa::path(operation_id = "tax_release_activate", post, path = "/api/v1/tax/releases/{id}/activate", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_release_activate", post, path = "/api/v1/tax/releases/{id}/activate", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn activate_release(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2305,7 +2434,11 @@ pub async fn activate_release(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "activate_release",
+        "release_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -2323,6 +2456,9 @@ pub async fn activate_release(
                 MutationOutcome::<Value>::Replayed(stored).into_response()?,
             ));
         }
+        db::lock_release_selection(&mut ctx.tx, org_id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let before = db::get_release(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -2375,7 +2511,7 @@ pub async fn activate_release(
     Ok(Json(response))
 }
 
-#[utoipa::path(operation_id = "tax_release_retire", post, path = "/api/v1/tax/releases/{id}/retire", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value)))]
+#[utoipa::path(operation_id = "tax_release_retire", post, path = "/api/v1/tax/releases/{id}/retire", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
 pub async fn retire_release(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2387,7 +2523,11 @@ pub async fn retire_release(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "retire_release",
+        "release_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -2405,6 +2545,9 @@ pub async fn retire_release(
                 MutationOutcome::<Value>::Replayed(stored).into_response()?,
             ));
         }
+        db::lock_release_selection(&mut ctx.tx, org_id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let before = db::get_release(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -2451,6 +2594,88 @@ pub async fn retire_release(
             "retire",
             req.instant.version,
             Some(serde_json::to_value(before).unwrap_or(Value::Null)),
+            after,
+            Utc::now(),
+            key.as_deref(),
+            data,
+        )
+        .await?;
+        Ok((ctx, out))
+    })
+    .await?;
+    Ok(Json(response))
+}
+
+#[utoipa::path(operation_id = "tax_release_deactivate", post, path = "/api/v1/tax/releases/{id}/deactivate", tag = "tax", security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = ExemptionActionRequest, responses((status = 200, body = serde_json::Value), (status = 404, description = "not found")))]
+pub async fn deactivate_release(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ExemptionActionRequest>,
+) -> ApiResult<Json<Value>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, manage_permission())?;
+    let org_id = authed.principal.user.org_id;
+    let user_id = authed.principal.user.id;
+    let key = req.instant.idempotency_key.clone();
+    let fingerprint = json!({
+        "operation": "deactivate_release",
+        "release_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
+    let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        if let InstantClaim::Replay(stored) = instant::claim(
+            &mut ctx,
+            ClaimSpec {
+                entity: "tax_release",
+                entity_id: Some(id),
+                key: key.as_deref(),
+                fingerprint: &fingerprint,
+            },
+        )
+        .await?
+        {
+            return Ok((
+                ctx,
+                MutationOutcome::<Value>::Replayed(stored).into_response()?,
+            ));
+        }
+        let release = db::get_release(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        let before = db::get_org_settings(&mut ctx.tx, org_id).await?;
+        let row = db::deactivate_release(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        let after = serde_json::to_value(&row).unwrap_or(Value::Null);
+        ctx.emit(
+            types::TAX_RELEASE_CHANGED,
+            "tax_release",
+            Some(&id.to_string()),
+            &emit_value(&TaxReleaseChanged {
+                release_id: id,
+                label: release.label.clone(),
+                status: "unselected".into(),
+                content_hash: release.content_hash.clone(),
+            }),
+        )
+        .await?;
+        write_audit(
+            &mut ctx,
+            "tax.release_deactivated",
+            "tax_release",
+            id.to_string(),
+            json!({ "label": release.label }),
+        )
+        .await?;
+        let data = json!({ "settings": after });
+        let out = finish_mutation(
+            &mut ctx,
+            "tax_release",
+            id,
+            "deactivate",
+            req.instant.version,
+            before.map(|s| serde_json::to_value(s).unwrap_or(Value::Null)),
             after,
             Utc::now(),
             key.as_deref(),
@@ -2515,6 +2740,11 @@ pub async fn calculate(
     let user_id = authed.principal.user.id;
     let doc_kind: TaxDocumentKind = req.document_kind.parse().map_err(ApiError::from)?;
     let rounding: TaxRoundingPolicy = req.rounding_policy.parse().map_err(ApiError::from)?;
+    if rounding == TaxRoundingPolicy::PerDocument {
+        return Err(bad_request(
+            "per_document rounding is not supported; use per_line or per_group",
+        ));
+    }
     let currency =
         core_domain::money::CurrencyCode::new_document(&req.currency).map_err(ApiError::from)?;
     let assessment = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {

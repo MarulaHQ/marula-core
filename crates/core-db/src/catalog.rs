@@ -179,6 +179,8 @@ where
         .bind(item.unit_price_minor)
         .bind(item.cost_minor)
         .bind(item.taxable)
+        .bind(item.default_sale_tax_code_id)
+        .bind(item.pricing_behavior.as_deref())
         .bind(item.category.as_deref())
         .bind(item.group_name.as_deref())
         .bind(item.active)

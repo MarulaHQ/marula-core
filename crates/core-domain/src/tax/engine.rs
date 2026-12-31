@@ -63,73 +63,77 @@ impl TableTaxProvider {
                 "credit note currency must match the source assessment".into(),
             ));
         }
-        let neg = |m: &Money| Money::new(-m.minor, m.currency.clone());
-        let lines = source
-            .lines
-            .iter()
-            .map(|line| TaxLineAssessment {
+        let neg = |m: &Money| -> Result<Money, TaxError> {
+            m.minor
+                .checked_neg()
+                .map(|v| Money::new(v, m.currency.clone()))
+                .ok_or_else(|| TaxError::Calculation("source amount cannot be negated".into()))
+        };
+        let mut lines = Vec::with_capacity(source.lines.len());
+        for line in &source.lines {
+            let mut components = Vec::with_capacity(line.components.len());
+            for c in &line.components {
+                components.push(TaxLineComponent {
+                    authority: c.authority.clone(),
+                    level: c.level,
+                    treatment: c.treatment,
+                    base_kind: c.base_kind,
+                    rate_e8: c.rate_e8,
+                    base: neg(&c.base)?,
+                    tax: neg(&c.tax)?,
+                });
+            }
+            lines.push(TaxLineAssessment {
                 line_id: line.line_id.clone(),
                 description: line.description.clone(),
                 treatment: line.treatment,
                 pricing_behavior: line.pricing_behavior,
                 included_in_price: line.included_in_price,
-                base: neg(&line.base),
-                tax: neg(&line.tax),
-                gross: neg(&line.gross),
-                rounding_adjustment: neg(&line.rounding_adjustment),
+                base: neg(&line.base)?,
+                tax: neg(&line.tax)?,
+                gross: neg(&line.gross)?,
+                rounding_adjustment: neg(&line.rounding_adjustment)?,
                 rate_e8: line.rate_e8,
                 exemption_id: line.exemption_id,
                 legal_mention: line.legal_mention.clone(),
-                components: line
-                    .components
-                    .iter()
-                    .map(|c| TaxLineComponent {
-                        authority: c.authority.clone(),
-                        level: c.level,
-                        treatment: c.treatment,
-                        base_kind: c.base_kind,
-                        rate_e8: c.rate_e8,
-                        base: neg(&c.base),
-                        tax: neg(&c.tax),
-                    })
-                    .collect(),
-            })
-            .collect();
-        let jurisdictions = source
-            .jurisdictions
-            .iter()
-            .map(|j| TaxJurisdictionTotal {
+                components,
+            });
+        }
+        let mut jurisdictions = Vec::with_capacity(source.jurisdictions.len());
+        for j in &source.jurisdictions {
+            jurisdictions.push(TaxJurisdictionTotal {
                 authority: j.authority.clone(),
                 level: j.level,
                 treatment: j.treatment,
-                base: neg(&j.base),
-                tax: neg(&j.tax),
-            })
-            .collect();
+                base: neg(&j.base)?,
+                tax: neg(&j.tax)?,
+            });
+        }
         Ok(TaxAssessment {
-            status: if source.missing_facts.is_empty() {
-                TaxStatus::Final
-            } else {
-                TaxStatus::NeedsReview
-            },
+            status: source.status,
             currency: source.currency.clone(),
             lines,
             jurisdictions,
             missing_facts: source.missing_facts.clone(),
             legal_mentions: source.legal_mentions.clone(),
-            subtotal_net: neg(&source.subtotal_net),
-            tax_total: neg(&source.tax_total),
-            gross_total: neg(&source.gross_total),
-            rounding_adjustment: neg(&source.rounding_adjustment),
-            rounding_policy: request.rounding_policy,
-            provider: "table".into(),
-            release_id: self.snapshot.release_id,
-            release_hash: Some(self.snapshot.content_hash.clone()),
+            subtotal_net: neg(&source.subtotal_net)?,
+            tax_total: neg(&source.tax_total)?,
+            gross_total: neg(&source.gross_total)?,
+            rounding_adjustment: neg(&source.rounding_adjustment)?,
+            rounding_policy: source.rounding_policy,
+            provider: source.provider.clone(),
+            release_id: source.release_id,
+            release_hash: source.release_hash.clone(),
             is_credit: true,
         })
     }
 
     fn assess_request(&self, request: &TaxRequest) -> Result<TaxAssessment, TaxError> {
+        if request.rounding_policy == TaxRoundingPolicy::PerDocument {
+            return Err(TaxError::InvalidRequest(
+                "per_document rounding is not supported; use per_line or per_group".into(),
+            ));
+        }
         let currency = request.currency.clone();
         let zero = Money::zero(currency.clone());
         let customer = request.customer.as_ref();
@@ -141,19 +145,14 @@ impl TableTaxProvider {
                 customer
                     .and_then(|c| c.country.as_ref())
                     .map(|c| c.trim().to_ascii_uppercase())
-            })
-            .or_else(|| {
-                request
-                    .seller
-                    .country
-                    .as_ref()
-                    .map(|c| c.trim().to_ascii_uppercase())
             });
-        let place_region = request
-            .ship_to
-            .as_ref()
-            .and_then(|l| l.region.clone())
-            .or_else(|| customer.and_then(|c| c.region.clone()));
+        // The region comes from the same location as the country: a ship_to
+        // without a region must not borrow the customer's billing region.
+        let place_region = if let Some(ship_to) = request.ship_to.as_ref() {
+            ship_to.region.clone()
+        } else {
+            customer.and_then(|c| c.region.clone())
+        };
         let customer_type = if customer.is_some_and(|c| c.is_business) {
             CustomerType::B2b
         } else {
@@ -166,6 +165,21 @@ impl TableTaxProvider {
                 line_id: None,
                 detail: "customer/ship-to country is required".into(),
             });
+        }
+        if let Some(country) = place_country.as_deref() {
+            if place_region.is_none()
+                && self.snapshot.rules.iter().any(|rule| {
+                    rule.jurisdiction.country.eq_ignore_ascii_case(country)
+                        && rule.jurisdiction.region.is_some()
+                        && effective_date(request.tax_point, rule.effective_from, rule.effective_to)
+                })
+            {
+                missing_facts.push(TaxMissingFact {
+                    code: "place_of_supply_region_missing".into(),
+                    line_id: None,
+                    detail: "place of supply has no region but region-specific rules exist".into(),
+                });
+            }
         }
         let cross_border = match (
             place_country.as_deref(),
@@ -223,15 +237,30 @@ impl TableTaxProvider {
             let mut exemption_id = None;
             let mut line_rate_e8 = 0_i64;
 
+            let mut locality_missing = false;
             let resolved_rule = match place_country.as_deref() {
-                Some(place) => self.match_rule(
+                Some(place) => match self.match_rule(
                     request,
                     line,
                     &place.to_ascii_uppercase(),
                     place_region.as_deref(),
                     customer_type,
                     cross_border,
-                ),
+                ) {
+                    RuleMatch::Matched(rule) => Some(rule),
+                    RuleMatch::LocalityUnsupported => {
+                        missing_facts.push(TaxMissingFact {
+                            code: "locality_unsupported".into(),
+                            line_id: Some(line.id.clone()),
+                            detail:
+                                "rule requires a county, city or district the request cannot supply"
+                                    .into(),
+                        });
+                        locality_missing = true;
+                        None
+                    }
+                    RuleMatch::None => None,
+                },
                 None => None,
             };
             if let Some(rule) = resolved_rule.as_ref() {
@@ -341,7 +370,7 @@ impl TableTaxProvider {
                     components.clear();
                     line_rate_e8 = 0;
                 }
-            } else if place_country.is_some() {
+            } else if place_country.is_some() && !locality_missing {
                 missing_facts.push(TaxMissingFact {
                     code: "no_tax_rule".into(),
                     line_id: Some(line.id.clone()),
@@ -391,7 +420,9 @@ impl TableTaxProvider {
             let gross_minor = if w.inclusive {
                 w.gross
             } else {
-                w.base.saturating_add(w.tax)
+                w.base
+                    .checked_add(w.tax)
+                    .ok_or_else(|| TaxError::Calculation("gross amount out of range".into()))?
             };
             let gross_m = Money::new(gross_minor, currency.clone());
             subtotal_net = add_money(&subtotal_net, &base_m)?;
@@ -503,7 +534,7 @@ impl TableTaxProvider {
         place_region: Option<&str>,
         customer_type: CustomerType,
         cross_border: bool,
-    ) -> Option<TaxRule> {
+    ) -> RuleMatch {
         let mut matches: Vec<&TaxRule> = self
             .snapshot
             .rules
@@ -542,11 +573,20 @@ impl TableTaxProvider {
             })
             .collect();
         matches.sort_by_key(|r| std::cmp::Reverse(r.priority));
-        let first = *matches.first()?;
+        let Some(first) = matches.first() else {
+            return RuleMatch::None;
+        };
         if matches.len() > 1 && matches[1].priority == first.priority {
-            return None;
+            return RuleMatch::None;
         }
-        Some(first.clone())
+        let jurisdiction = &first.jurisdiction;
+        if jurisdiction.county.is_some()
+            || jurisdiction.city.is_some()
+            || jurisdiction.district.is_some()
+        {
+            return RuleMatch::LocalityUnsupported;
+        }
+        RuleMatch::Matched((*first).clone())
     }
 }
 
@@ -562,6 +602,12 @@ impl TaxProvider for TableTaxProvider {
         let result = self.calculate(request);
         std::future::ready(result)
     }
+}
+
+enum RuleMatch {
+    Matched(TaxRule),
+    LocalityUnsupported,
+    None,
 }
 
 #[derive(Clone)]
@@ -591,6 +637,7 @@ struct WorkingLine<'a> {
 }
 
 fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy) {
+    debug_assert!(policy == TaxRoundingPolicy::PerGroup);
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, line) in lines.iter().enumerate() {
         let Some(rule) = line.rule.as_ref() else {
@@ -606,8 +653,7 @@ fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy
         {
             continue;
         }
-        let _ = policy;
-        let key = format!("{}:{:?}", rule.id, line.treatment);
+        let key = format!("{}:{:?}:{}", rule.id, line.treatment, line.inclusive);
         groups.entry(key).or_default().push(idx);
     }
     for indices in groups.values() {
@@ -630,20 +676,21 @@ fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy
             ) as i64;
             let gross_weights: Vec<i128> =
                 indices.iter().map(|i| lines[*i].gross as i128).collect();
-            let allocated = allocate_exact(total_tax, &gross_weights, 1);
+            let allocated = allocate_proportional(total_tax, &gross_weights);
             for (pos, &idx) in indices.iter().enumerate() {
+                let old_tax = lines[idx].tax;
                 let line_tax = allocated[pos];
                 let gross = lines[idx].gross;
                 let net = gross - line_tax;
                 lines[idx].base = net;
                 lines[idx].tax = line_tax;
                 let comp_weights: Vec<i128> = rates.iter().map(|r| *r as i128).collect();
-                let comp_taxes = allocate_exact(line_tax, &comp_weights, 1);
+                let comp_taxes = allocate_proportional(line_tax, &comp_weights);
                 for (ci, c) in lines[idx].components.iter_mut().enumerate() {
                     c.base = net;
                     c.tax = comp_taxes.get(ci).copied().unwrap_or(0);
                 }
-                lines[idx].rounding_adjustment = 0;
+                lines[idx].rounding_adjustment = line_tax.saturating_sub(old_tax);
             }
         } else {
             let mut comp_totals: Vec<Vec<i64>> = Vec::with_capacity(rate_count);
@@ -657,18 +704,19 @@ fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy
                 comp_totals.push(allocate_exact(rounded, &nums, RATE_SCALE));
             }
             for (pos, &idx) in indices.iter().enumerate() {
+                let old_tax = lines[idx].tax;
                 let net = lines[idx].base;
                 let mut line_tax = 0_i64;
                 for (ci, totals) in comp_totals.iter().enumerate() {
                     let t = totals.get(pos).copied().unwrap_or(0);
-                    line_tax += t;
+                    line_tax = line_tax.saturating_add(t);
                     if let Some(c) = lines[idx].components.get_mut(ci) {
                         c.base = net;
                         c.tax = t;
                     }
                 }
                 lines[idx].tax = line_tax;
-                lines[idx].rounding_adjustment = 0;
+                lines[idx].rounding_adjustment = line_tax.saturating_sub(old_tax);
             }
         }
     }
@@ -696,7 +744,7 @@ fn calculate_line(
             let net = div_half_even(gross as i128 * RATE_SCALE, RATE_SCALE + total_rate) as i64;
             let tax = gross - net;
             let weights: Vec<i128> = sorted.iter().map(|r| r.rate_e8 as i128).collect();
-            let comp_taxes = allocate_exact(tax, &weights, 1);
+            let comp_taxes = allocate_proportional(tax, &weights);
             for (idx, r) in sorted.iter().enumerate() {
                 components.push(ComponentWorking {
                     authority: r.authority.clone(),
@@ -713,8 +761,24 @@ fn calculate_line(
                 components,
             });
         }
-        let net = if total_rate > -RATE_SCALE {
-            div_half_even(gross as i128 * RATE_SCALE, RATE_SCALE + total_rate) as i64
+        // Compound components: each rate applies to net (or net plus the prior
+        // components' tax), so the total factor is ordered, not a sum of rates.
+        let mut prior_scaled: i128 = 0;
+        let mut total_factor_scaled: i128 = 0;
+        for r in &sorted {
+            let rate = r.rate_e8 as i128;
+            let factor = match r.base_kind {
+                TaxBaseKind::Net => rate,
+                TaxBaseKind::NetPlusPrior => {
+                    div_half_even(rate * (RATE_SCALE + prior_scaled), RATE_SCALE)
+                }
+            };
+            prior_scaled = prior_scaled.saturating_add(factor);
+            total_factor_scaled = total_factor_scaled.saturating_add(factor);
+        }
+        let net_denom = RATE_SCALE + total_factor_scaled;
+        let net = if net_denom > 0 {
+            div_half_even(gross as i128 * RATE_SCALE, net_denom) as i64
         } else {
             gross
         };
@@ -866,6 +930,24 @@ fn div_half_even(numer: i128, denom: i128) -> i128 {
     } else {
         q as i128
     }
+}
+
+/// Distribute `total` over non-negative weights proportionally, using the
+/// same floor/remainder ordering as [`allocate_exact`].
+fn allocate_proportional(total: i64, weights: &[i128]) -> Vec<i64> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let sum: i128 = weights.iter().map(|w| w.abs()).sum();
+    if sum == 0 {
+        return vec![0; weights.len()];
+    }
+    let factor = total.unsigned_abs() as i128;
+    let scaled: Vec<i128> = weights
+        .iter()
+        .map(|w| w.abs().saturating_mul(factor))
+        .collect();
+    allocate_exact(total, &scaled, sum)
 }
 
 fn allocate_exact(total: i64, numerators: &[i128], denom: i128) -> Vec<i64> {

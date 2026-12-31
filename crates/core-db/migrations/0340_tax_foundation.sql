@@ -115,7 +115,7 @@ CREATE TABLE tax_rates (
   rate_e8 bigint NOT NULL CHECK (rate_e8 >= 0 AND rate_e8 <= 100000000),
   effective_from date,
   effective_to date,
-  rounding_policy text NOT NULL DEFAULT 'per_line' CHECK (rounding_policy IN ('per_line', 'per_group', 'per_document')),
+  rounding_policy text NOT NULL DEFAULT 'per_line' CHECK (rounding_policy IN ('per_line', 'per_group')),
   source text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -257,7 +257,7 @@ CREATE TABLE tax_exemptions (
 CREATE INDEX idx_tax_exemptions_client ON tax_exemptions (org_id, client_id, status);
 
 ALTER TABLE attachments
-  ADD COLUMN tax_exemption_id uuid REFERENCES tax_exemptions(id) ON DELETE RESTRICT;
+  ADD COLUMN tax_exemption_id uuid REFERENCES tax_exemptions(id) ON DELETE CASCADE;
 
 ALTER TABLE attachments DROP CONSTRAINT attachments_owner_shape;
 ALTER TABLE attachments DROP CONSTRAINT attachments_link_shape;
@@ -286,6 +286,12 @@ CREATE UNIQUE INDEX uq_tax_exemptions_attachment
 -- --- immutability and append/void triggers ----------------------------------
 CREATE OR REPLACE FUNCTION tax_release_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('app.dev_reset_bypass', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
   IF TG_OP = 'DELETE' THEN
     IF OLD.status <> 'draft' THEN
       RAISE EXCEPTION 'published or retired tax releases cannot be deleted';
@@ -314,21 +320,37 @@ DECLARE
   rel_status text;
   target_id uuid;
   target_org uuid;
+  old_status text;
 BEGIN
+  IF current_setting('app.dev_reset_bypass', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
   IF TG_OP = 'DELETE' THEN
     target_id := OLD.release_id;
     target_org := OLD.org_id;
-  ELSE
-    target_id := NEW.release_id;
-    target_org := NEW.org_id;
+    SELECT status INTO rel_status FROM tax_table_releases
+     WHERE id = target_id AND org_id = target_org;
+    IF rel_status IS NOT NULL AND rel_status <> 'draft' THEN
+      RAISE EXCEPTION 'rules and rates can only change while their release is a draft';
+    END IF;
+    RETURN OLD;
   END IF;
+  target_id := NEW.release_id;
+  target_org := NEW.org_id;
   SELECT status INTO rel_status FROM tax_table_releases
    WHERE id = target_id AND org_id = target_org;
   IF rel_status IS NOT NULL AND rel_status <> 'draft' THEN
     RAISE EXCEPTION 'rules and rates can only change while their release is a draft';
   END IF;
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
+  IF TG_OP = 'UPDATE' THEN
+    SELECT status INTO old_status FROM tax_table_releases
+     WHERE id = OLD.release_id AND org_id = OLD.org_id;
+    IF old_status IS NOT NULL AND old_status <> 'draft' THEN
+      RAISE EXCEPTION 'rules and rates can only change while their release is a draft';
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -342,6 +364,12 @@ CREATE TRIGGER trg_tax_rates_guard
 
 CREATE OR REPLACE FUNCTION tax_exemption_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF current_setting('app.dev_reset_bypass', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'tax exemption certificates are append/void only';
   END IF;

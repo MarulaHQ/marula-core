@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin) VALUES ($1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 'live') ON CONFLICT (org_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f68d2b58fa584106d6e3703f820c57d96f6ee11b5e6bd9aa95dd3bc20f9bed2"
+}

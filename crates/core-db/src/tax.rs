@@ -753,7 +753,7 @@ pub async fn verify_exemption(
     id: Uuid,
     actor: Uuid,
 ) -> DbResult<TaxExemptionRow> {
-    sqlx::query(
+    let res = sqlx::query(
         "UPDATE tax_exemptions SET status = 'verified', verified_by = $3,
                 verified_at = now(), updated_at = now()
           WHERE org_id = $1 AND id = $2 AND status = 'recorded' AND voided_at IS NULL",
@@ -763,7 +763,18 @@ pub async fn verify_exemption(
     .bind(actor)
     .execute(&mut *conn)
     .await?;
-    get_exemption(conn, org_id, id).await
+    let row = get_exemption(conn, org_id, id).await?;
+    if res.rows_affected() == 0 {
+        // Deliberate idempotence for an already-verified certificate; a
+        // revoked or otherwise invalid transition is a conflict.
+        if row.status == "verified" && row.voided_at.is_none() {
+            return Ok(row);
+        }
+        return Err(DbError::Conflict(
+            "only a recorded exemption certificate can be verified".into(),
+        ));
+    }
+    Ok(row)
 }
 
 pub async fn void_exemption(
@@ -773,7 +784,7 @@ pub async fn void_exemption(
     actor: Uuid,
     reason: &str,
 ) -> DbResult<TaxExemptionRow> {
-    sqlx::query(
+    let res = sqlx::query(
         "UPDATE tax_exemptions SET status = 'revoked', voided_at = now(),
                 voided_by = $3, void_reason = $4, updated_at = now()
           WHERE org_id = $1 AND id = $2 AND voided_at IS NULL",
@@ -784,7 +795,13 @@ pub async fn void_exemption(
     .bind(reason)
     .execute(&mut *conn)
     .await?;
-    get_exemption(conn, org_id, id).await
+    let row = get_exemption(conn, org_id, id).await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::Conflict(
+            "only a live exemption certificate can be voided".into(),
+        ));
+    }
+    Ok(row)
 }
 
 pub async fn get_exemption_attachment(
@@ -1245,6 +1262,37 @@ async fn write_release_children(
     Ok(())
 }
 
+/// Transaction-scoped org lock that serializes release selection changes
+/// (activate and retire) so they cannot interleave under READ COMMITTED.
+pub async fn lock_release_selection(conn: &mut PgConnection, org_id: Uuid) -> DbResult<()> {
+    let key = format!("org.tax_release_selection:{org_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 42))")
+        .bind(key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Locks a release row for update so publish validates and hashes the exact
+/// rules it stores.
+pub async fn lock_release(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<TaxReleaseRow> {
+    sqlx::query_as(
+        "SELECT id, org_id, label, status, published_at, content_hash,
+                source_notes, starter_key, copied_from_release_id,
+                operator_verify_required, created_by, created_at, updated_at
+           FROM tax_table_releases WHERE org_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)
+}
+
 pub async fn publish_release(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -1273,6 +1321,7 @@ pub async fn retire_release(
     org_id: Uuid,
     release_id: Uuid,
 ) -> DbResult<TaxReleaseRow> {
+    lock_release_selection(conn, org_id).await?;
     let selected: Option<(Option<Uuid>,)> =
         sqlx::query_as("SELECT selected_release_id FROM tax_org_settings WHERE org_id = $1")
             .bind(org_id)
@@ -1316,6 +1365,7 @@ pub async fn activate_release(
     release_id: Uuid,
     actor: Uuid,
 ) -> DbResult<TaxOrgSettingsRow> {
+    lock_release_selection(conn, org_id).await?;
     let release = get_release(conn, org_id, release_id).await?;
     if release.status != "published" {
         return Err(DbError::Sql(sqlx::Error::Protocol(
@@ -1336,6 +1386,32 @@ pub async fn activate_release(
     .fetch_one(&mut *conn)
     .await
     .map_err(DbError::from)
+}
+
+/// Clears the selected release when it matches `release_id`. Idempotent when
+/// another release (or none) is selected.
+pub async fn deactivate_release(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    release_id: Uuid,
+) -> DbResult<Option<TaxOrgSettingsRow>> {
+    lock_release_selection(conn, org_id).await?;
+    let current = get_org_settings(conn, org_id).await?;
+    if current.as_ref().and_then(|s| s.selected_release_id) != Some(release_id) {
+        return Ok(current);
+    }
+    Ok(Some(
+        sqlx::query_as(
+            "UPDATE tax_org_settings
+                SET selected_release_id = NULL, updated_at = now()
+              WHERE org_id = $1 AND selected_release_id = $2
+              RETURNING org_id, selected_release_id, provider_key, updated_by, updated_at",
+        )
+        .bind(org_id)
+        .bind(release_id)
+        .fetch_one(&mut *conn)
+        .await?,
+    ))
 }
 
 pub async fn ensure_default_tax_codes(
@@ -1400,6 +1476,10 @@ pub async fn selected_snapshot(
     let Some(release_id) = settings.and_then(|s| s.selected_release_id) else {
         return Ok(None);
     };
+    let release = get_release(conn, org_id, release_id).await?;
+    if release.status != "published" {
+        return Ok(None);
+    }
     Ok(Some(load_release_snapshot(conn, org_id, release_id).await?))
 }
 
@@ -1445,17 +1525,9 @@ pub async fn tax_assessment_facts(
     };
     let customer = if let Some(client_id) = client_id {
         let profile = get_client_profile(conn, org_id, client_id).await?;
-        let exemptions = list_exemptions(conn, org_id, Some(client_id)).await?;
-        profile.map(|p| core_domain::tax::TaxCustomerProfile {
-            legal_name: p.legal_name,
-            country: p.country,
-            region: p.region,
-            postal_code: p.postal_code,
-            is_business: p.tax_id_value.is_some(),
-            tax_id: p.tax_id_normalized.or(p.tax_id_value),
-            tax_id_type: p.tax_id_type,
-            tax_id_valid: p.tax_id_validation_status.as_deref() == Some("valid"),
-            exemptions: exemptions
+        let exemptions: Vec<core_domain::tax::TaxExemption> =
+            list_exemptions(conn, org_id, Some(client_id))
+                .await?
                 .into_iter()
                 .map(|e| core_domain::tax::TaxExemption {
                     id: e.id,
@@ -1468,8 +1540,25 @@ pub async fn tax_assessment_facts(
                     expires_on: e.expires_on,
                     voided: e.voided_at.is_some(),
                 })
-                .collect(),
-        })
+                .collect();
+        match profile {
+            Some(p) => Some(core_domain::tax::TaxCustomerProfile {
+                legal_name: p.legal_name,
+                country: p.country,
+                region: p.region,
+                postal_code: p.postal_code,
+                is_business: p.tax_id_value.is_some(),
+                tax_id: p.tax_id_normalized.or(p.tax_id_value),
+                tax_id_type: p.tax_id_type,
+                tax_id_valid: p.tax_id_validation_status.as_deref() == Some("valid"),
+                exemptions,
+            }),
+            None if !exemptions.is_empty() => Some(core_domain::tax::TaxCustomerProfile {
+                exemptions,
+                ..Default::default()
+            }),
+            None => None,
+        }
     } else {
         None
     };

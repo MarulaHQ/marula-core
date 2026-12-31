@@ -10,8 +10,9 @@ description: "Tables, fields, endpoints and provider contract for the Marula Cor
 
 - `orgs`: legal profile fields (`legal_name`, address lines and locality,
   `legal_country`, `tax_contact_email`).
-- `tax_registrations`, `tax_nexus`: org-scoped, effective-dated registration
-  and obligation records.
+- `tax_registrations`: org-scoped, effective-dated registrations.
+- `tax_nexus`: org-scoped nexus records with review dates (`review_on`,
+  `next_review_on`) and no effective-date fields.
 - `client_tax_profiles`, `vendor_tax_profiles`: legal name, address, tax ID
   type/value/normalized/validation status/source/timestamp and default sale
   tax code or vendor treatment.
@@ -62,5 +63,5 @@ and a no-mutation `POST /api/v1/tax/calculate`. Mutations use the instant-first
 idempotency/version envelope, audit rows and `tax.*` events.
 
 `core_domain::tax::TaxProvider` is the async trait seam. `TableTaxProvider` is
-the built-in deterministic implementation. A later commercial provider plugin
-rides the same request/assessment contract.
+the built-in deterministic implementation. Provider implementations use the
+same request and assessment contract.
