@@ -128,9 +128,10 @@ fn edges() -> Value {
         { "from": "create_contact_basic", "to": "site_name_missing" },
         { "from": "create_contact_with_email", "to": "site_name_missing" },
         { "from": "site_name_missing", "to": "site_branch" },
-        { "from": "site_branch", "to": "create_project", "label": "true" },
+        { "from": "site_branch", "to": "project_name", "label": "true" },
         { "from": "site_branch", "to": "create_site", "label": "false" },
-        { "from": "create_site", "to": "create_project" },
+        { "from": "create_site", "to": "project_name" },
+        { "from": "project_name", "to": "create_project" },
         { "from": "create_project", "to": "account_manager_missing" },
         { "from": "account_manager_missing", "to": "account_manager_branch" },
         { "from": "account_manager_branch", "to": "start_date_missing_unassigned", "label": "true" },
@@ -203,11 +204,19 @@ pub fn template() -> WorkflowTemplate {
             }
         }),
         json!({
+            "id": "project_name",
+            "node_type": "value.template",
+            "params": {
+                "template": "New client onboarding — {client.name}",
+                "fields": { "client.name": { "$ref": { "from": "subject", "path": "name" } } }
+            }
+        }),
+        json!({
             "id": "create_project",
             "node_type": "project.create",
             "params": {
                 "clientId": client_ref(),
-                "name": "New client onboarding",
+                "name": { "$ref": { "node": "project_name", "path": "text" } },
                 "description": "Onboarding work for the new client, created by the new-client onboarding workflow."
             }
         }),
