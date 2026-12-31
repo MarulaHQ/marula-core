@@ -77,6 +77,10 @@ jump to the section that matches the failure.
 
 - [Build dashboards and report schedules](../how-to/admin-dashboards-reports.md) —
   widgets over the read model and recurring email digests.
+- [Read the business analytics reports](../how-to/analytics-reports.md) —
+  utilisation trends and MRR variance, plus profitability and churn cohorts.
+- [Connect a BI tool to analytics datasets](../how-to/admin-bi-export.md) — a
+  scoped, read-only BI key and the dataset pull recipes.
 - [Report against the read model](../how-to/read-model.md) — the stable `ops.v1_*`
   views for a BI tool or SQL client.
 - [Billing schema reference](../reference/billing-schemas.md) — the tables behind

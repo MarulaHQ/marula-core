@@ -44,6 +44,9 @@ pub mod acquisition_costs;
 pub mod agent_platform;
 pub mod ai_policy;
 pub mod alerts;
+pub mod analytics_common;
+pub mod analytics_datasets;
+pub mod analytics_reports;
 pub mod api_keys;
 pub mod appointment_requests;
 pub mod approvals;
@@ -52,6 +55,7 @@ pub mod attachments;
 pub mod audit;
 pub mod automation_authoring;
 pub mod availability;
+pub mod bi_connections;
 pub mod billing;
 pub mod billing_provider;
 pub mod board_access;
@@ -2618,6 +2622,10 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // report definitions: stored specs as data, RBAC-
         // scoped, instant-first write path; module owns its own router.
         .merge(report_defs::routes(gen))
+        // business-analytics reports over the #423 marts (#419-#422)
+        .merge(analytics_reports::routes(gen))
+        .merge(analytics_datasets::routes(gen))
+        .merge(bi_connections::routes(gen))
         // report authoring (Wave 46 lane 3): "describe it" → a validated report
         // DRAFT. NOT a write: it returns the spec, its card, the typed issues,
         // the plain-English read-back and the diff, and persists nothing. Rides

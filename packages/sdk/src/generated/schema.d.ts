@@ -841,6 +841,183 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/churn-cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/churn-cohorts — retention/churn cohort matrix and
+         *     per-period lifecycle/revenue summary.
+         */
+        get: operations["analytics_churn_cohorts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/datasets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/datasets — the dataset manifest filtered to the
+         *     caller's gates.
+         */
+        get: operations["analytics_datasets_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/datasets/{view}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/analytics/datasets/{view} — one dataset schema and metadata. */
+        get: operations["analytics_dataset_schema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/datasets/{view}/data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/datasets/{view}/data — paged rows/export for one
+         *     registered dataset.
+         */
+        get: operations["analytics_dataset_data"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/mrr-variance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/mrr-variance — expected (effective-dated contract
+         *     versions) vs actual invoiced recurring revenue and collected payments.
+         */
+        get: operations["analytics_mrr_variance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/profitability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/profitability — revenue, cost, margin and minutes by
+         *     client, contract or service type.
+         */
+        get: operations["analytics_profitability"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/profitability/facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/profitability/facts — drill-down to the underlying
+         *     revenue and cost facts for a profitability group.
+         */
+        get: operations["analytics_profitability_facts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/utilization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/utilization — utilization trends over the capacity and
+         *     activity marts. Non-managers are forced onto their own rows.
+         */
+        get: operations["analytics_utilization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/utilization/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/analytics/utilization/entries — drill-down list of time entries
+         *     behind the utilization trend, same scope filters.
+         */
+        get: operations["analytics_utilization_entries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/api-keys": {
         parameters: {
             query?: never;
@@ -2147,6 +2324,79 @@ export interface paths {
         post?: never;
         /** DELETE /api/availability/{id}?user_id= — remove one template. */
         delete: operations["availability_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bi-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/bi-connections — list configured BI targets without secrets. */
+        get: operations["bi_connections_list"];
+        put?: never;
+        /** POST /api/bi-connections — create a BI target and mint its read-only key. */
+        post: operations["bi_connections_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bi-connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** DELETE /api/bi-connections/{id} — remove the connection and revoke its key. */
+        delete: operations["bi_connections_delete"];
+        options?: never;
+        head?: never;
+        /** PATCH /api/bi-connections/{id} — update label, config or enabled state. */
+        patch: operations["bi_connections_update"];
+        trace?: never;
+    };
+    "/api/v1/bi-connections/{id}/credential": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /api/bi-connections/{id}/credential — rotate the read-only key. */
+        post: operations["bi_connections_rotate_credential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bi-connections/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/bi-connections/{id}/test — non-destructive configuration and
+         *     credential check; records the typed result and audits the test.
+         */
+        post: operations["bi_connections_test"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -19186,6 +19436,12 @@ export interface components {
              */
             user_id?: string | null;
         };
+        AvailabilityWarning: {
+            label: string;
+            status: string;
+            /** Format: uuid */
+            user_id: string;
+        };
         /**
          * @description One recurring weekly availability template: `weekday` (0 = Monday …
          *     6 = Sunday), local wall-clock `[start_local, end_local)` in `timezone`,
@@ -19302,6 +19558,47 @@ export interface components {
             staged_chunks: number;
             /** Format: date-time */
             started_at: string;
+        };
+        BiConnectionCreatedResponse: components["schemas"]["BiConnectionView"] & {
+            /** @description Raw bearer material, shown once at create/rotation and never stored. */
+            raw_key: string;
+        };
+        BiConnectionList: {
+            connections: components["schemas"]["BiConnectionView"][];
+        };
+        BiConnectionTestResult: {
+            checks: components["schemas"]["BiTestCheck"][];
+            ok: boolean;
+            tested_at: string;
+        };
+        BiConnectionView: {
+            config: unknown;
+            created_at: string;
+            /** Format: uuid */
+            created_by?: string | null;
+            /** @description False when the linked key is absent or revoked. */
+            credential_active: boolean;
+            /** Format: uuid */
+            credential_key_id?: string | null;
+            /** @description Display prefix of the minted API key; never the raw token. */
+            credential_prefix?: string | null;
+            credential_scopes: string[];
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            last_test_detail?: unknown;
+            last_test_ok?: boolean | null;
+            last_tested_at?: string | null;
+            target_kind: components["schemas"]["BiTargetKind"];
+            updated_at: string;
+        };
+        /** @enum {string} */
+        BiTargetKind: "metabase" | "superset" | "power_bi" | "generic_http" | "generic_csv";
+        BiTestCheck: {
+            detail?: string | null;
+            name: string;
+            passed: boolean;
         };
         /** @description What to bill, and under which contract. */
         BillCandidatesRequest: components["schemas"]["MutationParams"] & {
@@ -20935,6 +21232,50 @@ export interface components {
             /** Format: int32 */
             would_update: number;
         };
+        ChurnCohortQuery: {
+            /**
+             * Format: date
+             * @description Optional cohort-start lower bound (YYYY-MM-DD).
+             */
+            cohort_from?: string | null;
+            /** @description `month` (default) or `quarter`. */
+            cohort_grain?: string | null;
+            /**
+             * Format: date
+             * @description Optional cohort-start upper bound (YYYY-MM-DD).
+             */
+            cohort_to?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive cell-month start (YYYY-MM-DD). Default: trailing 12 months.
+             */
+            from?: string | null;
+            /**
+             * Format: int32
+             * @description Maximum column index + 1 (default 12, max 24).
+             */
+            max_periods?: number | null;
+            /**
+             * Format: date
+             * @description Inclusive cell-month end (YYYY-MM-DD). Default: current UTC month.
+             */
+            to?: string | null;
+        };
+        ChurnCohortReport: {
+            cohort_grain: string;
+            cohorts: components["schemas"]["CohortRow"][];
+            /** Format: date */
+            from: string;
+            kind: string;
+            periods: components["schemas"]["CohortPeriodSummary"][];
+            /** Format: date */
+            revenue_coverage_starts_on?: string | null;
+            summary: components["schemas"]["CohortSummary"];
+            /** Format: date */
+            to: string;
+            view: string;
+            warnings: string[];
+        };
         /** @description A per-type/per-source precedence override (CI5). */
         CiFieldPrecedence: {
             /** Format: date-time */
@@ -21403,6 +21744,63 @@ export interface components {
         /** @enum {string} */
         CloseKind: "full" | "short";
         CloseOrderRequest: components["schemas"]["MutationParams"];
+        CohortCell: {
+            /** Format: int64 */
+            churned_clients: number;
+            /** Format: int64 */
+            inactive_unconverted_revenue_count: number;
+            /** Format: date */
+            period: string;
+            /** Format: int32 */
+            period_index: number;
+            /** Format: int64 */
+            retained_clients: number;
+            /** Format: double */
+            retention_pct?: number | null;
+            /** Format: int64 */
+            revenue_churned_base_minor: number;
+            /** Format: int64 */
+            revenue_retained_base_minor: number;
+            /** Format: int64 */
+            unconverted_revenue_count: number;
+        };
+        CohortPeriodSummary: {
+            /** Format: int64 */
+            active_clients: number;
+            /** Format: int64 */
+            churned_clients: number;
+            /** Format: int64 */
+            inactive_unconverted_revenue_count: number;
+            /** Format: int64 */
+            new_clients: number;
+            /** Format: date */
+            period: string;
+            /** Format: int64 */
+            revenue_base_minor: number;
+            /** Format: int64 */
+            unconverted_revenue_count: number;
+        };
+        CohortRow: {
+            cells: components["schemas"]["CohortCell"][];
+            /** Format: date */
+            cohort: string;
+            /** Format: int64 */
+            cohort_size: number;
+        };
+        CohortSummary: {
+            /** Format: int64 */
+            active_clients: number;
+            /** Format: int64 */
+            churned_clients: number;
+            /** Format: int64 */
+            clients: number;
+            /** Format: int64 */
+            new_clients: number;
+            /** Format: int64 */
+            revenue_base_minor: number;
+            /** Format: int64 */
+            unconverted_revenue_count: number;
+        };
         CommentListQuery: {
             kind?: components["schemas"]["NoteKind"] | null;
         };
@@ -22543,7 +22941,7 @@ export interface components {
              *     conditional, so the schema states neither and the operation
              *     documents the 422 both produce.
              */
-            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write" | "certificates:read" | "certificates:manage")[];
+            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write" | "certificates:read" | "certificates:manage" | "analytics:read" | "analytics:financial:read")[];
             /** @description Bind the key to a service account, making it that agent. */
             service_account_id?: string | null;
         } & (unknown & unknown);
@@ -22659,6 +23057,22 @@ export interface components {
             entity_kind: components["schemas"]["EntityKind"];
             label?: string | null;
             source_note?: string | null;
+        };
+        CreateBiConnectionRequest: {
+            /**
+             * @description Non-secret target settings. Allowed keys: `base_url`, `workspace`,
+             *     `project`, `sync_mode`, `notes` (string values only, <= 500 chars).
+             */
+            config?: unknown;
+            enabled?: boolean;
+            /**
+             * @description When true, the minted credential also carries `analytics:financial:read`
+             *     and can read financial datasets (explicit admin choice).
+             */
+            include_financial?: boolean;
+            /** @description Trimmed display name, 1..=120 characters; unique per organization. */
+            label: string;
+            target_kind: components["schemas"]["BiTargetKind"];
         };
         CreateBindingRequest: {
             /** @description `slack_channel` | `teams_conversation` | `rewst_workflow` | `voip_route`. */
@@ -24299,6 +24713,44 @@ export interface components {
             filterable: boolean;
             name: string;
             value_type: string;
+        };
+        DatasetDataQuery: {
+            /** @description Comma-separated subset of the dataset columns to return; unknown names refuse. */
+            columns?: string | null;
+            /** @description Opaque keyset cursor from the previous page's `next_cursor`. */
+            cursor?: string | null;
+            /** @description JSON object of equality filters on filterable columns, e.g. `{"client_id":"<uuid>"}`. */
+            filters?: string | null;
+            /** @description `json` (default), `csv` or `ndjson`. */
+            format?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive lower bound on the dataset's documented time anchor.
+             */
+            from?: string | null;
+            /**
+             * Format: int64
+             * @description Page size, 1..=500 (default 100).
+             */
+            limit?: number | null;
+            /**
+             * Format: date
+             * @description Inclusive upper bound on the dataset's documented time anchor.
+             */
+            to?: string | null;
+        };
+        DatasetDataResponse: {
+            columns: string[];
+            dataset: string;
+            next_cursor?: string | null;
+            /** @description SHA-256 over the canonical JSON array of this page's rows. */
+            page_sha256: string;
+            /** Format: int64 */
+            row_count: number;
+            rows: unknown[];
+            /** Format: int64 */
+            total_rows: number;
+            view: string;
         };
         DatasetDiffView: {
             /** Format: int64 */
@@ -30382,6 +30834,77 @@ export interface components {
             movement: components["schemas"]["StockMovementView"];
             mutation: components["schemas"]["MutationMeta"];
         };
+        MrrMovementBreakdown: {
+            /** Format: int64 */
+            base_minor: number;
+            /** Format: int64 */
+            count: number;
+            movement: string;
+            /** Format: int64 */
+            unconverted_count: number;
+        };
+        MrrVarianceMonth: {
+            /** Format: int64 */
+            actual_base_minor: number;
+            actual_complete: boolean;
+            /** Format: int64 */
+            actual_unconverted_count: number;
+            /** Format: int64 */
+            collected_base_minor: number;
+            /** Format: int64 */
+            collected_unconverted_count: number;
+            /** Format: int64 */
+            expected_base_minor: number;
+            expected_complete: boolean;
+            /** Format: int64 */
+            expected_unconverted_count: number;
+            /** Format: date */
+            month: string;
+            movements: components["schemas"]["MrrMovementBreakdown"][];
+            partial_coverage: boolean;
+            pre_coverage: boolean;
+            /** Format: int64 */
+            variance_base_minor?: number | null;
+        };
+        MrrVarianceQuery: {
+            /** Format: uuid */
+            client_id?: string | null;
+            contract_type?: string | null;
+            currency?: string | null;
+            /** Format: date */
+            from?: string | null;
+            /** Format: date */
+            to?: string | null;
+        };
+        MrrVarianceReport: {
+            /** Format: date */
+            coverage_starts_on?: string | null;
+            /** Format: date */
+            from: string;
+            kind: string;
+            rows: components["schemas"]["MrrVarianceMonth"][];
+            summary: components["schemas"]["MrrVarianceSummary"];
+            /** Format: date */
+            to: string;
+            view: string;
+            warnings: string[];
+        };
+        MrrVarianceSummary: {
+            /** Format: int64 */
+            actual_base_minor: number;
+            /** Format: int64 */
+            actual_unconverted_count: number;
+            /** Format: int64 */
+            collected_base_minor: number;
+            /** Format: int64 */
+            collected_unconverted_count: number;
+            /** Format: int64 */
+            expected_base_minor: number;
+            /** Format: int64 */
+            expected_unconverted_count: number;
+            /** Format: int64 */
+            variance_base_minor?: number | null;
+        };
         /**
          * @description Read-your-write metadata every mutation response carries (IF2), merged
          *     as the additive `mutation` object alongside the entity fields.
@@ -33249,6 +33772,137 @@ export interface components {
             procedure_id: string;
             required: boolean;
             title: string;
+        };
+        ProfitabilityFactRow: {
+            /** Format: int64 */
+            base_amount_minor?: number | null;
+            /** Format: uuid */
+            client_id?: string | null;
+            client_name?: string | null;
+            /** Format: uuid */
+            contract_id?: string | null;
+            contract_name?: string | null;
+            cost_status?: string | null;
+            currency: string;
+            description?: string | null;
+            /** Format: uuid */
+            document_id?: string | null;
+            document_number?: string | null;
+            /** Format: uuid */
+            fact_id: string;
+            fact_kind: string;
+            fact_type: string;
+            fx_status: string;
+            is_credit: boolean;
+            /** Format: date */
+            occurred_on: string;
+            /**
+             * Format: int64
+             * @description Original-currency amount in minor units; null when the source amount is
+             *     unknown (uncosted labour with no resolvable cost rate).
+             */
+            original_amount_minor?: number | null;
+            service_type?: string | null;
+        };
+        ProfitabilityFactsQuery: {
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: uuid */
+            contract_id?: string | null;
+            /** Format: date */
+            from?: string | null;
+            /** @description `revenue` or `cost`; absent returns both. */
+            kind?: string | null;
+            /** Format: int64 */
+            limit?: number | null;
+            service_type?: string | null;
+            /** Format: date */
+            to?: string | null;
+        };
+        ProfitabilityFactsReport: {
+            /** Format: date */
+            from: string;
+            kind: string;
+            rows: components["schemas"]["ProfitabilityFactRow"][];
+            /** Format: date */
+            to: string;
+            truncated: boolean;
+        };
+        ProfitabilityQuery: {
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: uuid */
+            contract_id?: string | null;
+            /** @description `asc` (default) or `desc`. */
+            direction?: string | null;
+            /** Format: date */
+            from?: string | null;
+            /** @description `client` (default), `contract` or `service_type`. */
+            group_by?: string | null;
+            /** Format: int64 */
+            limit?: number | null;
+            service_type?: string | null;
+            /**
+             * @description Sort column: `label`, `revenue_base_minor`, `cost_base_minor`, `margin_base_minor`,
+             *     `costed_minutes` or `uncosted_minutes`.
+             */
+            sort?: string | null;
+            /** Format: date */
+            to?: string | null;
+        };
+        ProfitabilityReport: {
+            /** Format: date */
+            from: string;
+            group_by: string;
+            kind: string;
+            rows: components["schemas"]["ProfitabilityRow"][];
+            summary: components["schemas"]["ProfitabilitySummary"];
+            /** Format: date */
+            to: string;
+            view: string;
+            warnings: string[];
+        };
+        ProfitabilityRow: {
+            /** Format: int64 */
+            cost_base_minor: number;
+            /** Format: int64 */
+            costed_minutes: number;
+            /** Format: uuid */
+            group_id?: string | null;
+            group_key: string;
+            label: string;
+            /** Format: int64 */
+            margin_base_minor?: number | null;
+            /** Format: double */
+            margin_pct?: number | null;
+            /** Format: int64 */
+            revenue_base_minor: number;
+            /** Format: int64 */
+            unconverted_revenue_count: number;
+            /** Format: int64 */
+            uncosted_minutes: number;
+            /** Format: int64 */
+            unknown_cost_count: number;
+        };
+        ProfitabilitySummary: {
+            /** Format: int64 */
+            cost_base_minor: number;
+            /** Format: int64 */
+            costed_minutes: number;
+            /** Format: int64 */
+            groups: number;
+            /** Format: int64 */
+            margin_base_minor?: number | null;
+            /** Format: double */
+            margin_pct?: number | null;
+            /** Format: int64 */
+            revenue_base_minor: number;
+            /** Format: int64 */
+            unconverted_revenue_count: number;
+            /** Format: int64 */
+            uncosted_minutes: number;
+            /** Format: int64 */
+            unknown_cost_count: number;
         };
         /**
          * @description A project engagement under a client (or internal when `client_id` is
@@ -36548,6 +37202,10 @@ export interface components {
          */
         RosterTemplateMutationResponse: components["schemas"]["TemplateView"] & {
             mutation: components["schemas"]["MutationMeta"];
+        };
+        RotateBiCredentialRequest: {
+            /** @description Optional scope override; omitted keeps the connection's existing scope. */
+            include_financial?: boolean | null;
         };
         RoutingDayQuery: {
             /**
@@ -41095,6 +41753,11 @@ export interface components {
             site_id?: string | null;
             status?: string | null;
         };
+        UpdateBiConnectionRequest: {
+            config?: unknown;
+            enabled?: boolean | null;
+            label?: string | null;
+        };
         UpdateBindingRequest: {
             enabled?: boolean | null;
             /** @description `null` clears the workspace/tenant id; absent leaves it alone. */
@@ -41736,6 +42399,144 @@ export interface components {
             skills: components["schemas"]["SkillView"][];
             /** Format: uuid */
             user_id: string;
+        };
+        UtilizationEntriesQuery: {
+            billable?: boolean | null;
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: date */
+            from?: string | null;
+            /** Format: int64 */
+            limit?: number | null;
+            service_type?: string | null;
+            /** Format: date */
+            to?: string | null;
+            /** Format: uuid */
+            user_id?: string | null;
+        };
+        UtilizationEntriesReport: {
+            /** Format: date */
+            from: string;
+            kind: string;
+            rows: components["schemas"]["UtilizationEntryRow"][];
+            /** Format: date */
+            to: string;
+            truncated: boolean;
+        };
+        UtilizationEntryRow: {
+            billable: boolean;
+            /** Format: uuid */
+            client_id?: string | null;
+            client_name?: string | null;
+            /** Format: date */
+            day_utc: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            minutes: number;
+            started_at: string;
+            /** Format: uuid */
+            ticket_id?: string | null;
+            ticket_number?: string | null;
+            user_display_name: string;
+            /** Format: uuid */
+            user_id: string;
+            work_type?: string | null;
+        };
+        /** @description Query for `GET /api/analytics/utilization`. */
+        UtilizationQuery: {
+            /** @description Billable flag filter on logged time: true = billable minutes, false = non-billable minutes. */
+            billable?: boolean | null;
+            /** @description Bucket granularity: `day` (default), `week` (ISO Monday) or `month`. */
+            bucket?: string | null;
+            /**
+             * Format: uuid
+             * @description Narrow to one client (including the unnamed no-client bucket via `unassigned`).
+             */
+            client_id?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive local-day start (YYYY-MM-DD). Default: trailing 30 days.
+             */
+            from?: string | null;
+            /** @description Grouping dimension: `user` (default), `team` or `client`. */
+            group_by?: string | null;
+            /** @description Narrow to one service-type bucket (time-category slug or raw work type). */
+            service_type?: string | null;
+            /**
+             * Format: uuid
+             * @description Narrow to one scheduling-group (team).
+             */
+            team_id?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive local-day end (YYYY-MM-DD).
+             */
+            to?: string | null;
+            /**
+             * Format: uuid
+             * @description Manager-only narrowing to one user; non-managers are always self-scoped.
+             */
+            user_id?: string | null;
+        };
+        UtilizationReport: {
+            bucket: string;
+            coverage: string;
+            /** Format: date */
+            from: string;
+            group_by: string;
+            kind: string;
+            rows: components["schemas"]["UtilizationRow"][];
+            summary: components["schemas"]["UtilizationSummary"];
+            /** Format: date */
+            to: string;
+            view: string;
+            warnings: components["schemas"]["AvailabilityWarning"][];
+        };
+        UtilizationRow: {
+            /** Format: int64 */
+            billable_minutes: number;
+            /** Format: int64 */
+            entry_count: number;
+            /**
+             * Format: int64
+             * @description Available expected minutes; null for client grouping because capacity is per user, not per client.
+             */
+            expected_minutes?: number | null;
+            /**
+             * Format: uuid
+             * @description Group identifier (user, team or client); null for the unassigned bucket.
+             */
+            group_id?: string | null;
+            label: string;
+            /** Format: int64 */
+            logged_minutes: number;
+            /** Format: int64 */
+            non_billable_minutes: number;
+            /**
+             * Format: date
+             * @description Bucket start date (ISO date).
+             */
+            period: string;
+            /**
+             * Format: double
+             * @description Billable minutes / expected minutes * 100, rounded to two decimals.
+             */
+            utilization_pct?: number | null;
+        };
+        UtilizationSummary: {
+            /** Format: int64 */
+            billable_minutes: number;
+            /** Format: int64 */
+            entry_count: number;
+            /** Format: int64 */
+            expected_minutes: number;
+            /** Format: int64 */
+            logged_minutes: number;
+            /** Format: int64 */
+            non_billable_minutes: number;
+            /** Format: double */
+            utilization_pct?: number | null;
         };
         ValidationIssue: {
             /**
@@ -44458,6 +45259,378 @@ export interface operations {
             };
         };
     };
+    analytics_churn_cohorts: {
+        parameters: {
+            query?: {
+                /** @description Inclusive cell-month start (YYYY-MM-DD). Default: trailing 12 months. */
+                from?: string;
+                /** @description Inclusive cell-month end (YYYY-MM-DD). Default: current UTC month. */
+                to?: string;
+                /** @description Optional cohort-start lower bound (YYYY-MM-DD). */
+                cohort_from?: string;
+                /** @description Optional cohort-start upper bound (YYYY-MM-DD). */
+                cohort_to?: string;
+                /** @description `month` (default) or `quarter`. */
+                cohort_grain?: string;
+                /** @description Maximum column index + 1 (default 12, max 24). */
+                max_periods?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChurnCohortReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing clients/financial gate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_datasets_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetManifest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description missing reporting view */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    analytics_dataset_schema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                view: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dataset"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description dataset gate not held */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unknown dataset */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_dataset_data: {
+        parameters: {
+            query?: {
+                /** @description Inclusive lower bound on the dataset's documented time anchor. */
+                from?: string;
+                /** @description Inclusive upper bound on the dataset's documented time anchor. */
+                to?: string;
+                /** @description Opaque keyset cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Page size, 1..=500 (default 100). */
+                limit?: number;
+                /** @description `json` (default), `csv` or `ndjson`. */
+                format?: string;
+                /** @description Comma-separated subset of the dataset columns to return; unknown names refuse. */
+                columns?: string;
+                /** @description JSON object of equality filters on filterable columns, e.g. `{"client_id":"<uuid>"}`. */
+                filters?: string;
+            };
+            header?: never;
+            path: {
+                view: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description JSON page, or CSV/NDJSON stream with page metadata headers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetDataResponse"];
+                    "application/x-ndjson": string;
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description dataset gate not held */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unknown dataset */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unknown column/filter, invalid cursor or format */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    analytics_mrr_variance: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                client_id?: string;
+                contract_type?: string;
+                currency?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MrrVarianceReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing financial gate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_profitability: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                /** @description `client` (default), `contract` or `service_type`. */
+                group_by?: string;
+                client_id?: string;
+                contract_id?: string;
+                service_type?: string;
+                /**
+                 * @description Sort column: `label`, `revenue_base_minor`, `cost_base_minor`, `margin_base_minor`,
+                 *     `costed_minutes` or `uncosted_minutes`.
+                 */
+                sort?: string;
+                /** @description `asc` (default) or `desc`. */
+                direction?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfitabilityReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing financial gate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_profitability_facts: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                client_id?: string;
+                contract_id?: string;
+                service_type?: string;
+                /** @description `revenue` or `cost`; absent returns both. */
+                kind?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfitabilityFactsReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing financial gate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_utilization: {
+        parameters: {
+            query?: {
+                /** @description Inclusive local-day start (YYYY-MM-DD). Default: trailing 30 days. */
+                from?: string;
+                /** @description Inclusive local-day end (YYYY-MM-DD). */
+                to?: string;
+                /** @description Bucket granularity: `day` (default), `week` (ISO Monday) or `month`. */
+                bucket?: string;
+                /** @description Grouping dimension: `user` (default), `team` or `client`. */
+                group_by?: string;
+                /** @description Manager-only narrowing to one user; non-managers are always self-scoped. */
+                user_id?: string;
+                /** @description Narrow to one scheduling-group (team). */
+                team_id?: string;
+                /** @description Narrow to one client (including the unnamed no-client bucket via `unassigned`). */
+                client_id?: string;
+                /** @description Narrow to one service-type bucket (time-category slug or raw work type). */
+                service_type?: string;
+                /** @description Billable flag filter on logged time: true = billable minutes, false = non-billable minutes. */
+                billable?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UtilizationReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing reporting:view */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    analytics_utilization_entries: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                user_id?: string;
+                client_id?: string;
+                service_type?: string;
+                billable?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UtilizationEntriesReport"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing reporting:view */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
     api_keys_list: {
         parameters: {
             query?: never;
@@ -46832,6 +48005,219 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    bi_connections_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiConnectionList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description missing manage_api_keys */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bi_connections_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBiConnectionRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiConnectionCreatedResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description missing manage_api_keys */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description label already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid label or config */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bi_connections_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description connection not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    bi_connections_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBiConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description connection not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid label or config */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bi_connections_rotate_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateBiCredentialRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiConnectionCreatedResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description connection not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    bi_connections_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BiConnectionTestResult"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description connection not visible in scope */
             404: {
                 headers: {
                     [name: string]: unknown;

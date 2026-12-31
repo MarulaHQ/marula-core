@@ -135,6 +135,27 @@ pub async fn require_auth(
         }
         let row = row.ok_or_else(|| ApiError::Unauthorized("invalid api key".into()))?;
 
+        // Enforce the scope-to-route boundary for operations with a published
+        // machine rule. A handler's permission check alone is not enough: an
+        // analytics scope grants Clients View internally, and the general
+        // `/api/clients` allowance must not turn that into contact access.
+        let canonical = if let Some(rest) = path.strip_prefix("/api/v1") {
+            format!("/api/v1{rest}")
+        } else if let Some(rest) = path.strip_prefix("/api") {
+            format!("/api/v1{rest}")
+        } else {
+            path.to_string()
+        };
+        // Service-account keys carry no `scopes` row: their authority is the
+        // account's grants, checked after this point.
+        if row.service_account_id.is_none()
+            && !crate::api_scopes::scopes_permit(&row.scopes, &canonical, request.method().as_str())
+        {
+            return Err(ApiError::Forbidden(
+                "api key scope does not allow this endpoint".into(),
+            ));
+        }
+
         // Throttled last-used stamp: at most one write per minute per key.
         if let Err(error) =
             core_db::webhooks::touch_api_key_last_used(&state.pool, row.id, 60).await
@@ -357,6 +378,11 @@ const API_KEY_PATHS: &[&str] = &[
     // are operator acts, and a machine key that could install a connector
     // could install one to exfiltrate through.
     "/api/connectors/voip",
+    // Business-analytics dataset feed (#424): read-only scoped machine access
+    // to the #423 marts (`analytics:read` / `analytics:financial:read`). The
+    // prefix is the dataset feed only, not the interactive report surfaces;
+    // the handler still enforces the dataset's view gate.
+    "/api/analytics/datasets",
 ];
 
 /// The docs connector's article surface: list, create, update — and nothing
@@ -509,6 +535,45 @@ fn permissions_from_scopes(scopes: &[String]) -> Vec<core_domain::policy::Permis
         && !out.contains(&Permission::ManageDirectoryGroups)
     {
         out.push(Permission::ManageDirectoryGroups);
+    }
+    // Curated analytics dataset feed (#424): read-only. `analytics:read`
+    // covers non-financial marts (reporting + clients view); the financial
+    // scope adds the invoicing view + financial:read pair the financial gate
+    // checks. Kept before the loop so the array shape matches `api_scopes`.
+    if scopes
+        .iter()
+        .any(|s| matches!(s.as_str(), "analytics:read" | "analytics:financial:read"))
+    {
+        for p in [
+            Permission::Matrix {
+                module: Module::Reporting,
+                action: Action::View,
+            },
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        ] {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    if scopes
+        .iter()
+        .any(|s| s.as_str() == "analytics:financial:read")
+    {
+        for p in [
+            Permission::Matrix {
+                module: Module::Invoicing,
+                action: Action::View,
+            },
+            Permission::ViewFinancials,
+        ] {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
     }
     let mut push = |module: Module, actions: &[Action]| {
         for a in actions {

@@ -200,6 +200,284 @@ Current-state snapshots (`ops.v1_team_membership` (`added_at`),
 by that implicit window: their anchor is a record date, not a period. Filter
 explicitly on the anchor if a date subset is wanted.
 
+## Business analytics reports
+
+Four report endpoints read the marts above. Each is mounted at the canonical
+`/api/v1/analytics/...` path, with the legacy `/api/analytics/...` alias mapped
+to the same handler. Every route requires `reporting:view`. The MRR, financial
+and cohort routes add the view gates named below.
+
+### Shared rules
+
+- **Restricted clients.** An owner or admin sees every client. Every other
+  staff caller excludes clients whose `restricted_to` list is non-empty and
+  does not contain the caller's user id. A `client_id` filter naming a hidden
+  client returns `404`. The dataset API applies the same exclusion to every
+  machine key, since a key id is nobody's `restricted_to` member.
+- **Date windows.** Day-windowed reports take inclusive `from` and `to` dates.
+  With both omitted the window is the trailing 30 days ending today in UTC.
+  With one bound omitted the other collapses the window to that single day.
+  Spans over 366 days are rejected with `422`, not clamped.
+- **Month windows.** Month-bucketed reports take `from` and `to` dates that are
+  normalised to the first of the month. Both omitted means the trailing 12
+  months ending in the current UTC month. Only `from` runs through the current
+  month. Only `to` selects that one month. The inclusive span is capped at 36
+  months. `to` before `from` is a `422`.
+- **Drill-down limits.** Drill-down endpoints default to 200 rows and accept
+  `limit` up to 500. Values above 500 clamp to 500 and non-positive values are
+  rejected with `422`. A drill-down that has more rows sets `truncated = true`.
+- **Percentages** are rounded to two decimals and are `null` when the
+  denominator is zero or negative.
+
+### Utilisation trends
+
+`GET /api/v1/analytics/utilization`
+
+| Parameter | Values | Default / behaviour |
+|---|---|---|
+| `from`, `to` | ISO dates | Trailing 30 days. One bound collapses to a single day. Max 366 days |
+| `bucket` | `day`, `week`, `month` | `day`. Week starts on ISO Monday (`date_trunc('week')`) |
+| `group_by` | `user`, `team`, `client` | `user` |
+| `user_id` | uuid | Managers narrow to one user. Non-managers are always forced to their own `user_id` |
+| `team_id` | uuid | Narrows to one scheduling group |
+| `client_id` | uuid | Narrows activity to one client. A restricted client is `404` |
+| `service_type` | text | Narrows activity to one service-type bucket |
+| `billable` | `true`, `false` | Narrows logged minutes to billable or non-billable time |
+
+- **Expected minutes** come from `ops.v1_utilisation_capacity_daily`
+  (`sum(expected_minutes)`), bucketed on the user's local `day`. **Logged,
+  billable and non-billable minutes** come from
+  `ops.v1_utilisation_activity_daily`. Each period and group is a full outer
+  join so a day with capacity and no time still reports its expected minutes
+  with zero logged minutes.
+- **`billable` filter:** when true, `logged_minutes` is billable minutes and
+  `non_billable_minutes` is zero. When false, `logged_minutes` is non-billable
+  minutes and `billable_minutes` is zero. With no filter, `logged_minutes` is
+  all logged minutes. `entry_count` counts the activity rows' entries in the
+  slice regardless of the `billable` filter.
+- **`utilization_pct`** is `billable_minutes / expected_minutes * 100` rounded
+  to two decimals. It is `null` when expected minutes are missing or not
+  positive, and on every `client` row because capacity belongs to a user, not
+  a client.
+- **Client grouping:** `expected_minutes` and `utilization_pct` are `null` on
+  every row. The summary still requests the total expected minutes of the
+  users and team in the window from the capacity mart.
+- **Expected minutes ignore activity filters:** `client_id`, `service_type`
+  and `billable` narrow the activity numbers only. Expected minutes are
+  narrowed by date, `user_id` and `team_id` only. A `utilization_pct` beside a
+  client or service-type slice therefore compares that slice's billable
+  minutes with the users' full capacity for the window.
+- **Team grouping** picks one membership per user: the earliest by
+  `added_at`, then `group_id`. Users with no scheduling group appear as
+  `Unassigned` with `group_id = null`. With `team_id`, only that group's
+  members are included. In `user` and `client` grouping, `team_id` filters
+  with an `EXISTS` membership check.
+- **Warnings:** `warnings` lists each user with at least one non-`available`
+  day in the window, carrying `availability_status` (`no_calendar` or
+  `timezone_missing`). `coverage` carries the capacity mart's coverage text.
+- **Summary:** `expected_minutes` is the sum of row expected minutes for
+  `user`/`team` grouping and the separate capacity total for `client`
+  grouping. `logged_minutes`, `billable_minutes`, `non_billable_minutes` and
+  `entry_count` sum the returned rows. `utilization_pct` is computed from the
+  summed billable and expected minutes.
+
+`GET /api/v1/analytics/utilization/entries` returns the underlying time entries
+for the same `from`, `to`, `user_id`, `client_id`, `service_type`, `billable`
+and `limit` filters. Like the activity mart, it resolves the entry's local day
+in the user's effective timezone (UTC when blank/invalid) and applies the
+inclusive `from`/`to` window to that local day, ordered newest first. Its
+`service_type` filter compares the entry's raw `work_type` (trimmed, blank or
+null becomes `uncategorized`), so a category slug mapped from a different
+legacy work type may not match the trend rows. Non-managers are self-scoped,
+restricted clients are excluded, and `truncated` reports whether another row
+exists past the limit.
+
+### Forecast-vs-actual MRR
+
+`GET /api/v1/analytics/mrr-variance`
+
+Parameters: `from`, `to` (month window), `client_id`, `contract_type`,
+`currency`. The route requires `reporting:view` plus the financial gate for
+`ops.v1_contract_revenue_versions`: `invoicing:view` and `financial:read`.
+The response carries `coverage_starts_on`, monthly `rows`, `summary` and
+`warnings`.
+
+- **Expected MRR** for a month is the month-end snapshot. For each contract,
+  the query selects the latest version with
+  `version_effective_on <= month_end` (`DISTINCT ON (contract_id)` ordered by
+  `version_no DESC`). It then applies the included flag and the contract term:
+  `contract_effective_from <= month_end` and `contract_effective_until IS NULL
+  OR contract_effective_until >= month_end`. Only versions with
+  `fx_status <> 'unconverted'` contribute `base_mrr_amount_minor`.
+  `expected_unconverted_count` counts included, in-term versions whose
+  `fx_status` is `unconverted`. The term check is applied after selecting the
+  latest version, so an older version cannot replace a superseded term.
+- **Actual recurring revenue** comes from `ops.v1_profitability_revenue_facts`
+  rows with `occurred_on` in the month and a non-null `contract_id`. For each
+  fact the query selects the latest `ops.v1_contract_revenue_versions` row for
+  the same contract and client with `version_effective_on <= occurred_on`
+  (`version_no DESC`); the fact counts only when that version is `included`
+  and has an MRR contract type (`recurring`, `retainer` or `per_unit`), and
+  matches the requested `contract_type` when given. Invoices issued after a
+  contract changes to a non-recurring type, or before it changes to a
+  recurring type, therefore do not count. It includes invoices positive and
+  credit notes negative, sums converted/base amounts and counts unconverted
+  rows. It is invoiced revenue for contracts in force as recurring at the fact
+  date, net of credits, not cash.
+- **Collected** comes from `ops.v1_invoice_payment_facts` with
+  `fact_kind = 'payment'`, an `occurred_on` in the month and a non-null
+  `contract_id`; it applies the same latest-version-on-the-fact-date rule
+  (`included` and an MRR contract type). It sums converted/base payment
+  amounts and counts unconverted rows.
+- **Movements** come from `ops.v1_contract_revenue_movements`: rows with
+  `NOT is_opening` and `version_effective_on` in the month, grouped by
+  `movement`. `base_minor` sums `delta_base_mrr_amount_minor` (NULL deltas
+  contribute zero), `unconverted_count` counts NULL base deltas, and `count`
+  is the number of movement rows. Classes are the #527 vocabulary: `new`,
+  `expansion`, `contraction`, `paused`, `resumed`, `churned` and `other`.
+  Opening backfill baselines are excluded.
+- **Completeness and variance per month:** `pre_coverage` is true when the
+  month starts before the first of `coverage_starts_on`, or when no coverage
+  row exists. `partial_coverage` is true for the cutover month when
+  `coverage_starts_on` falls after the first of that month: facts earlier in
+  that month predate the recorded history and cannot be classified by a
+  later version. `expected_complete` is `not pre_coverage`, `not
+  partial_coverage`, and zero expected unconverted rows. `actual_complete` is
+  not `partial_coverage` and zero actual unconverted rows.
+  `variance_base_minor` is `actual - expected` only when both are complete,
+  otherwise `null`. A pre-coverage month has expected `0` and must not be read
+  as a zero forecast; a partial cutover month keeps its snapshot values but
+  withholds the variance.
+- **Summary:** expected, actual and collected totals and their unconverted
+  counts sum the rows. `variance_base_minor` is `actual - expected` only when
+  no month is pre-coverage, no month is partial-coverage, and no month has
+  expected or actual unconverted rows. Collected unconverted rows do not
+  suppress the variance but do raise a warning.
+- **Warnings:** one warning when any month is pre-coverage (naming the
+  coverage date, or saying no coverage is recorded), one when a mid-month
+  cutover makes the cutover month partial, and one when any expected, actual
+  or collected row is unconverted.
+
+### Profitability
+
+`GET /api/v1/analytics/profitability`
+
+Parameters: `from`, `to` (day window), `group_by` (`client` default,
+`contract`, `service_type`), `client_id`, `contract_id`, `service_type`,
+`sort` (`label` default, `revenue_base_minor`, `cost_base_minor`,
+`margin_base_minor`, `costed_minutes`, `uncosted_minutes`), `direction`
+(`asc` default, `desc`), `limit` (default 200, max 500 on `ops.v1_profitability_daily`).
+The route requires the financial gate: `reporting:view`, `invoicing:view` and
+`financial:read`.
+
+- **Group keys and labels:** `client` uses the client id or `unassigned` with
+  the client name or `Unassigned / internal`. `contract` uses the contract id
+  or `non_contract` with the contract name from revenue facts, `Contract
+  <id>`, or `Non-contract`. The `service_type` group uses the service-type
+  bucket as both key and label with `group_id = null`.
+- **Row values:** `revenue_base_minor = sum(pd.revenue_base_minor)`,
+  `cost_base_minor = sum(pd.cost_base_minor)`, unknown counters are the summed
+  `unconverted_revenue_count` and `unknown_cost_count`, and minutes are the
+  summed `costed_minutes` and `uncosted_minutes`.
+- **Margin:** `margin_base_minor = sum(revenue_base_minor) -
+  sum(cost_base_minor)` only when both summed unknown counters are zero.
+  Otherwise `null`. `margin_pct` is `margin_base_minor / revenue_base_minor *
+  100` rounded to two decimals, null with the margin or when revenue is not
+  positive. Never sum row margins: a SQL `sum` skips the NULL rows that mark
+  unknown facts.
+- **Ordering:** rows sort by the requested column in the requested direction
+  with `NULLS LAST`, then `group_key`. `limit` applies after sorting.
+- **Summary:** the summary is computed over every filtered fact, not over the
+  limited row page: same revenue, cost, margin, margin percentage and unknown
+  counters, plus `groups` (distinct contract, service-type or client keys in
+  the filter).
+- **Warnings:** three independent warnings name the summed count of
+  unconverted revenue rows, unknown cost rows and uncosted labour minutes when
+  non-zero.
+
+`GET /api/v1/analytics/profitability/facts` is the drill-down. It accepts the
+same `from`, `to`, `client_id`, `contract_id` and `service_type` filters plus
+`kind` (`revenue`, `cost`, or absent for both) and `limit`. It unions
+`ops.v1_profitability_revenue_facts` (revenue rows: `fact_kind` invoice or
+credit, document id and number, `is_credit`) with
+`ops.v1_profitability_cost_facts` (cost rows: `fact_kind` labour, expense or
+cost line, `cost_status`, description, no document). Rows carry
+`fact_type`, original currency and amount, base amount (NULL when
+unconverted), `fx_status`, `occurred_on` and contract metadata, are ordered by
+`occurred_on DESC, fact_type, fact_id`, and set `truncated = true` when more
+than `limit` rows exist. It requires the same financial gate and excludes
+restricted clients.
+
+### Churn cohorts
+
+`GET /api/v1/analytics/churn-cohorts`
+
+Parameters: `from`, `to` (month window for the cell months), `cohort_from`,
+`cohort_to` (optional bounds on `cohort_month`, normalised to first of month.
+`cohort_to < cohort_from` is `422`), `cohort_grain` (`month` default,
+`quarter`), `max_periods` (default 12, allowed 1–24. Outside that is `422`).
+The route requires `reporting:view`, the `ops.v1_client_cohort_facts` gate
+`clients:view`, and the financial gate for `ops.v1_contract_revenue_versions`
+(`invoicing:view` and `financial:read`) because cells and periods carry MRR.
+Restricted clients are excluded.
+
+- **Cohort and cell periods:** `cohort_month` and cell `month` are truncated to
+  the first of the month, or to the quarter's first month when `cohort_grain =
+  quarter`. `period_index` is the month difference from cohort to cell (or
+  month difference divided by three for quarters). Cells with a negative index
+  or an index of `max_periods` or more are omitted.
+- **Client state in a cell:** for each client in a cohort and cell, the latest
+  month row in that cell supplies `active = is_active_in_month` (state at month
+  end). `churned_in_cell` is true when any month in the cell has
+  `churned_in_month`, so a reactivation later in the same cell does not erase
+  the churn. `churn_lost` sums the magnitude of negative
+  `delta_base_mrr_amount_minor` movements in the cell's months whose
+  `movement` is `churned`, `contraction` or `paused` (opening rows are
+  excluded and NULL unconverted deltas contribute zero).
+- **Monthly MRR in a cell:** the latest version per contract with
+  `version_effective_on <= month_end`, then the term check at month end
+  (`contract_effective_from <= month_end` and `contract_effective_until IS NULL
+  OR >= month_end`). `base_mrr_amount_minor` is zero for a version that is not
+  included. `unconverted_count` counts included versions with
+  `fx_status = 'unconverted'` in that cell.
+- **Cell values:** `size` is the number of distinct clients in the cell.
+  `retained_clients` counts active clients, `churned_clients` counts clients
+  with `churned_in_cell`, `retention_pct = retained_clients / size * 100`
+  rounded to two decimals (null when `size = 0`).
+  `revenue_retained_base_minor` sums the latest `base_mrr` of the **active**
+  clients in the cell, and `unconverted_revenue_count` sums those active
+  clients' unconverted counts. `revenue_churned_base_minor` sums the clients'
+  `churn_lost` contract-movement losses plus the remaining `base_mrr` of
+  clients inactive at cell end (lifecycle churn does not end their contracts,
+  so that still-billed MRR is churned rather than retained).
+  `inactive_unconverted_revenue_count` separately counts the unconverted MRR
+  facts carried by those inactive clients in the cell.
+  `cohort_size` is the largest cell size seen for that cohort in the returned
+  window, so a `from` that cuts off the first cell reports the largest
+  observed size rather than the original cohort size.
+- **`periods`:** one row per cell across all cohorts. `new_clients` counts
+  `is_new_in_month` rows in the cell months. `churned_clients` counts distinct
+  clients with `churned_in_month` in the cell. `active_clients`,
+  `revenue_base_minor` and `unconverted_revenue_count` come from each active
+  client's latest month in the cell (inactive clients do not contribute
+  retained revenue). `inactive_unconverted_revenue_count` counts the
+  unconverted MRR facts of inactive clients separately.
+- **`summary`:** `clients` is distinct clients in the returned rows.
+  `new_clients` totals all new-client rows. `churned_clients` sums the
+  distinct churned clients per period (a client churned in two periods is
+  counted twice). `active_clients`, `revenue_base_minor` and
+  `unconverted_revenue_count` are copied from the **last** period cell, not
+  summed across the window.
+- **Coverage:** `revenue_coverage_starts_on` is the minimum coverage start seen
+  in the rows. A warning appears when `from` is before the first month of that
+  date and names the date the history starts, or when no coverage is recorded.
+  A second warning appears when any period or cohort cell carries unconverted
+  recurring revenue, including the separate inactive-client count that is
+  excluded from reported retained and revenue totals. Lifecycle
+  coverage carries the same backfill caveat as `ops.v1_client_cohort_facts`:
+  existing clients start at their UTC creation date and no pre-upgrade end
+  date is invented.
+
 ## View map
 
 | View | Grain | Primary key / grain columns | Time anchor |
