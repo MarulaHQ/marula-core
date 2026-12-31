@@ -42,7 +42,11 @@ export function minorToMajorString(minor: number, currency: string): string {
   return (minor / 10 ** exponent).toFixed(exponent);
 }
 
-/** Decimal text a person typed to minor units for this currency (USD 12.34 -> 1234, JPY 1234 -> 1234). */
+/**
+ * Decimal text a person typed to minor units for this currency (USD 12.34 ->
+ * 1234, JPY 1234 -> 1234, KWD 1.234 -> 1234). Write paths pass the document
+ * currency so the stored minor unit matches its display exponent.
+ */
 export function parseMajorToMinor(major: string | number, currency: string): number {
   const exponent = currencyExponent(currency);
   return Math.round(Number(major) * 10 ** exponent);
