@@ -8,6 +8,7 @@ import {
   listApplicableWorkflows,
   listWorkflowTasks,
   runWorkflowDocument,
+  type ApplicableWorkflowInput,
   type ApplicableWorkflowView,
   type WorkflowTaskView,
 } from "../../lib/workflow-canvas/api";
@@ -34,6 +35,8 @@ export function RecordWorkflowPanel({
   const [error, setError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [ranId, setRanId] = useState<string | null>(null);
+  const [inputOpenId, setInputOpenId] = useState<string | null>(null);
+  const [inputValues, setInputValues] = useState<Record<string, Record<string, string>>>({});
   const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -67,20 +70,30 @@ export function RecordWorkflowPanel({
     setTasks([]);
     setError(null);
     setRanId(null);
+    setInputOpenId(null);
+    setInputValues({});
     void load();
   }, [load]);
 
   if (workflows === null && tasks.length === 0 && !error) return null;
 
-  const run = async (workflow: ApplicableWorkflowView) => {
+  const missingRequiredInputs = (workflow: ApplicableWorkflowView) =>
+    (workflow.inputs ?? []).filter((input) => input.required && input.default == null);
+
+  const run = async (workflow: ApplicableWorkflowView, inputs?: Record<string, unknown>) => {
     if (busyIds.has(workflow.id)) return;
     const seq = requestSeq.current;
     setBusyIds((current) => new Set(current).add(workflow.id));
     setError(null);
     try {
-      await runWorkflowDocument(workflow.id, { subject_kind: subjectKind, subject_id: subjectId });
+      await runWorkflowDocument(workflow.id, {
+        subject_kind: subjectKind,
+        subject_id: subjectId,
+        ...(inputs && Object.keys(inputs).length > 0 ? { inputs } : {}),
+      });
       if (seq !== requestSeq.current) return;
       setRanId(workflow.id);
+      setInputOpenId(null);
       await load();
     } catch (e) {
       if (seq !== requestSeq.current) return;
@@ -93,6 +106,35 @@ export function RecordWorkflowPanel({
         return next;
       });
     }
+  };
+
+  const startWithInputs = (workflow: ApplicableWorkflowView, required: ApplicableWorkflowInput[]) => {
+    const raw = inputValues[workflow.id] ?? {};
+    const values: Record<string, unknown> = {};
+    for (const input of required) {
+      const text = (raw[input.key] ?? "").trim();
+      if (text === "") {
+        setError(`Input "${input.label ?? input.key}" is required.`);
+        return;
+      }
+      if (input.type === "number") {
+        const parsed = Number(text);
+        if (!Number.isFinite(parsed)) {
+          setError(`Input "${input.label ?? input.key}" must be a number.`);
+          return;
+        }
+        values[input.key] = parsed;
+      } else if (input.type === "boolean") {
+        if (text !== "true" && text !== "false") {
+          setError(`Input "${input.label ?? input.key}" must be true or false.`);
+          return;
+        }
+        values[input.key] = text === "true";
+      } else {
+        values[input.key] = text;
+      }
+    }
+    void run(workflow, values);
   };
 
   const applicable = workflows ?? [];
@@ -125,7 +167,7 @@ export function RecordWorkflowPanel({
         </span>
       ) : null}
       {applicable.length > 0 ? (
-        <div style={{ display: "grid", gap: 6, maxHeight: 180, overflowY: "auto", paddingRight: 4 }}>
+        <div style={{ display: "grid", gap: 6, maxHeight: "min(180px, 24vh)", overflowY: "auto", paddingRight: 4 }}>
           {applicable.map((w) => (
             <div key={w.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <Link href={`/automations/canvas?rule=${encodeURIComponent(w.id)}`} style={{ color: "var(--m-text)", fontWeight: 500 }}>
@@ -141,7 +183,17 @@ export function RecordWorkflowPanel({
                     variant="secondary"
                     size="sm"
                     disabled={busyIds.has(w.id)}
-                    onClick={() => void run(w)}
+                    aria-expanded={
+                      missingRequiredInputs(w).length > 0 ? inputOpenId === w.id : undefined
+                    }
+                    onClick={() => {
+                      if (missingRequiredInputs(w).length > 0) {
+                        setError(null);
+                        setInputOpenId((current) => (current === w.id ? null : w.id));
+                        return;
+                      }
+                      void run(w);
+                    }}
                   >
                     {busyIds.has(w.id) ? "Starting…" : ranId === w.id ? "Started" : "Run now"}
                   </Button>
@@ -151,12 +203,120 @@ export function RecordWorkflowPanel({
                   </span>
                 )
               ) : null}
+              {w.trigger_event === "trigger.manual" &&
+              canRun &&
+              inputOpenId === w.id &&
+              missingRequiredInputs(w).length > 0 ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gap: 6,
+                    flexBasis: "100%",
+                    padding: "6px 8px",
+                    border: "1px solid var(--m-border)",
+                    borderRadius: 8,
+                    background: "var(--m-surface-2)",
+                  }}
+                >
+                  {missingRequiredInputs(w).map((input) => {
+                    const fieldId = `wf-run-input-${w.id}-${input.key}`;
+                    const raw = inputValues[w.id]?.[input.key] ?? "";
+                    const setRaw = (value: string) =>
+                      setInputValues((prev) => ({
+                        ...prev,
+                        [w.id]: { ...(prev[w.id] ?? {}), [input.key]: value },
+                      }));
+                    const common = {
+                      id: fieldId,
+                      "aria-required": true,
+                      style: {
+                        height: 30,
+                        border: "1px solid var(--m-input)",
+                        borderRadius: 6,
+                        background: "var(--m-surface)",
+                        color: "var(--m-text)",
+                        padding: "0 8px",
+                      } as const,
+                    };
+                    return (
+                      <label key={input.key} htmlFor={fieldId} style={{ display: "grid", gap: 2, fontSize: 12 }}>
+                        {input.label ?? input.key} *
+                        {input.description ? (
+                          <span style={{ color: "var(--m-text-muted)" }}>{input.description}</span>
+                        ) : null}
+                        {input.type === "select" || input.type === "boolean" ? (
+                          <select
+                            {...common}
+                            value={raw}
+                            onChange={(e) => setRaw(e.target.value)}
+                          >
+                            <option value="">Choose…</option>
+                            {(input.type === "boolean"
+                              ? [
+                                  { value: "true", label: "Yes" },
+                                  { value: "false", label: "No" },
+                                ]
+                              : (input.options ?? []).map((option) => ({
+                                  value: option,
+                                  label: option,
+                                }))
+                            ).map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : input.type === "long_text" ? (
+                          <textarea
+                            {...common}
+                            rows={2}
+                            value={raw}
+                            onChange={(e) => setRaw(e.target.value)}
+                          />
+                        ) : (
+                          <input
+                            {...common}
+                            type={
+                              input.type === "number"
+                                ? "number"
+                                : input.type === "date"
+                                  ? "date"
+                                  : "text"
+                            }
+                            value={raw}
+                            onChange={(e) => setRaw(e.target.value)}
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busyIds.has(w.id)}
+                      data-testid={`workflow-run-submit-${w.id}`}
+                      onClick={() => startWithInputs(w, missingRequiredInputs(w))}
+                    >
+                      {busyIds.has(w.id) ? "Starting…" : "Start run"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busyIds.has(w.id)}
+                      onClick={() => setInputOpenId(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
       ) : null}
       {tasks.length > 0 ? (
-        <div style={{ display: "grid", gap: 4, maxHeight: 170, overflowY: "auto", paddingRight: 4 }}>
+        <div style={{ display: "grid", gap: 4, maxHeight: "min(170px, 22vh)", overflowY: "auto", paddingRight: 4 }}>
           {tasks.slice(0, 5).map((t) => (
             <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span style={{ fontWeight: 500 }}>{t.title}</span>

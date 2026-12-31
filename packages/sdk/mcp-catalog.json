@@ -38,12 +38,6 @@
           "summary": "GET /accounting/package — the period's package, ready to hand an accountant."
         },
         {
-          "name": "accounting_package_csv",
-          "path": "/api/accounting/package.csv",
-          "capability": "accounting:read",
-          "summary": "GET /accounting/package.csv — the same period and the same rows, as CSV."
-        },
-        {
           "name": "accounting_tax_mappings_list",
           "path": "/api/accounting/tax-mappings",
           "capability": "accounting:read",

@@ -334,6 +334,35 @@ describe("human-task inbox", () => {
     cleanup();
   });
 
+  it("marks evidence-required fields and the note control as required", async () => {
+    const evidenceTask = {
+      ...task,
+      id: "task-evidence",
+      evidence: { requireNote: true, requiredFields: ["outcome"] },
+      form: [{ key: "outcome", label: "Outcome", type: "text", required: false }],
+    };
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workflow-tasks", () => ({
+      json: { tasks: [evidenceTask], overdue_count: 0 },
+    }));
+    mock.install();
+    render(
+      <AuthProvider>
+        <WorkflowTasksPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Review the AI suggestion");
+    const outcome = screen.getByLabelText(/Outcome/);
+    expect(outcome).toHaveAttribute("aria-required", "true");
+    expect(screen.getByText(/Outcome \*/)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("What did you do, check or find?")).toHaveAttribute(
+      "aria-required",
+      "true",
+    );
+    cleanup();
+  });
+
   function setupMockForTasks(): MockApi {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
@@ -416,6 +445,58 @@ describe("record workflow panel", () => {
     );
     expect(await screen.findByText("Needs Admin edit permission")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+    cleanup();
+  });
+
+  it("collects required inputs before starting a manual run", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workflows/applicable", () => ({
+      json: {
+        workflows: [
+          {
+            id: "wf-inputs",
+            name: "Close the month",
+            trigger_event: "trigger.manual",
+            subject_kind: "ticket",
+            trigger_filter: {},
+            execution_mode: "deterministic",
+            uses_ai: false,
+            ai_nodes: [],
+            inputs: [
+              { key: "period", label: "Period", type: "text", required: true },
+              { key: "count", label: "Count", type: "number", required: false },
+            ],
+          },
+        ],
+      },
+    }));
+    mock.on("GET", "/api/v1/workflow-tasks", () => ({ json: { tasks: [], overdue_count: 0 } }));
+    mock.on("POST", "/api/v1/workflows/documents/wf-inputs/run", () => ({
+      json: { workflow_id: "wf-inputs", status: "queued" },
+    }));
+    mock.install();
+    render(
+      <AuthProvider>
+        <RecordWorkflowPanel subjectKind="ticket" subjectId="ticket-9" />
+      </AuthProvider>,
+    );
+    await screen.findByText("Close the month");
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    expect(screen.getByLabelText(/Period/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    expect(screen.getByRole("alert")).toHaveTextContent('Input "Period" is required.');
+    expect(mock.callsTo("POST", "/api/v1/workflows/documents/wf-inputs/run").length).toBe(0);
+    fireEvent.change(screen.getByLabelText(/Period/), { target: { value: "2026-12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/workflows/documents/wf-inputs/run").length).toBe(1);
+    });
+    expect(mock.lastBody("POST", "/api/v1/workflows/documents/wf-inputs/run")).toMatchObject({
+      subject_kind: "ticket",
+      subject_id: "ticket-9",
+      inputs: { period: "2026-12" },
+    });
     cleanup();
   });
 });

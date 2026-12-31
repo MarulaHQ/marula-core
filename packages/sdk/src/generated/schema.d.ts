@@ -18350,11 +18350,26 @@ export interface components {
             subject_id?: string | null;
             subject_kind: string;
         };
+        ApplicableWorkflowInputView: {
+            default?: unknown;
+            description?: string | null;
+            key: string;
+            label?: string | null;
+            options?: string[];
+            required: boolean;
+            type: string;
+        };
         ApplicableWorkflowView: {
             ai_nodes: unknown[];
             execution_mode: string;
             /** Format: uuid */
             id: string;
+            /**
+             * @description Declared run inputs so a record panel can collect required values
+             *     before invoking POST /run instead of submitting a request the handler
+             *     must refuse.
+             */
+            inputs: components["schemas"]["ApplicableWorkflowInputView"][];
             name: string;
             subject_kind: string;
             trigger_event: string;

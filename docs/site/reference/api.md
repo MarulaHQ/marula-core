@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**852 paths · 1122 operations · 1807 schemas.**
+**852 paths · 1122 operations · 1808 schemas.**
 
 ## accounting
 
@@ -1854,6 +1854,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-appendpluginversionrequest"></a>`AppendPluginVersionRequest` | object |  |
 | <a id="schema-appendversionrequest"></a>`AppendVersionRequest` | object |  |
 | <a id="schema-applicablequery"></a>`ApplicableQuery` | object |  |
+| <a id="schema-applicableworkflowinputview"></a>`ApplicableWorkflowInputView` | object |  |
 | <a id="schema-applicableworkflowsresponse"></a>`ApplicableWorkflowsResponse` | object |  |
 | <a id="schema-applicableworkflowview"></a>`ApplicableWorkflowView` | object |  |
 | <a id="schema-applycreditnoterequest"></a>`ApplyCreditNoteRequest` | composite | POST /api/credit-notes/{id}/apply body. |
@@ -3598,4 +3599,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1807 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1808 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

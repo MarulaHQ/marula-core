@@ -5,7 +5,7 @@
 //! upgraded orgs, install snapshots used by update previews, dismissal,
 //! setup confirmation and fork lineage.
 //!
-//! Query style: runtime `sqlx::query` statements, because migration 0286 added
+//! Query style: runtime `sqlx::query` statements, because migration 0287 added
 //! the install/state tables and new nullable lineage columns to
 //! `automation_rules`; converting all statements to checked macros requires a
 //! migrated database and a regenerated workspace `.sqlx` offline cache. Every

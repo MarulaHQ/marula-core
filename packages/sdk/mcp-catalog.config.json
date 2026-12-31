@@ -12,6 +12,7 @@
     "secrets"
   ],
   "exclude_paths": {
+    "accounting": ["/api/accounting/package.csv"],
     "admin": ["/api/admin/quarantine", "/api/admin/quarantine/{sha256}"],
     "ai": ["/api/ai/me/credentials"],
     "assets": ["/api/assets/{id}/vault"],

@@ -228,10 +228,6 @@ pub const TOOL_GATES: &[(&str, Gate)] = &[
         Gate::All(&["commercial:view", "financial:read"]),
     ),
     (
-        "accounting_package_csv",
-        Gate::All(&["commercial:view", "financial:read"]),
-    ),
-    (
         "billing_preview",
         Gate::All(&["commercial:view", "financial:read"]),
     ),

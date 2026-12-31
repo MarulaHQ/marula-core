@@ -494,6 +494,16 @@ export async function simulateWorkflow(
 }
 
 
+export interface ApplicableWorkflowInput {
+  key: string;
+  label?: string | null;
+  type: "text" | "long_text" | "number" | "boolean" | "date" | "select" | "user" | string;
+  required: boolean;
+  description?: string | null;
+  options?: string[];
+  default?: unknown;
+}
+
 export interface ApplicableWorkflowView {
   id: string;
   name: string;
@@ -503,6 +513,7 @@ export interface ApplicableWorkflowView {
   execution_mode: string;
   uses_ai: boolean;
   ai_nodes: unknown[];
+  inputs?: ApplicableWorkflowInput[];
 }
 
 export async function listApplicableWorkflows(subjectKind: string, subjectId: string): Promise<ApplicableWorkflowView[]> {

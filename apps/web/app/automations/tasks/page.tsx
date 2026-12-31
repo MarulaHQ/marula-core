@@ -183,7 +183,14 @@ export default function WorkflowTasksPage() {
           }
           actions={
             <label className="wf-check" style={{ fontSize: 13 }}>
-              <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={history}
+                onChange={(e) => {
+                  historyRef.current = e.target.checked;
+                  setHistory(e.target.checked);
+                }}
+              />
               Show completed history
             </label>
           }
@@ -207,7 +214,7 @@ export default function WorkflowTasksPage() {
         {!loading && !error && tasks.length === 0 ? (
           <EmptyState message="Nothing is assigned to you right now." />
         ) : null}
-        <div style={{ display: "grid", gap: 12 }}>
+        <div data-testid="workflow-task-list" style={{ display: "grid", gap: 12 }}>
           {!loading && tasks.map((task) => {
             const href = subjectHref(task);
             const overdueTask = task.status === "open" && task.overdue;
@@ -271,6 +278,9 @@ export default function WorkflowTasksPage() {
                       <div style={{ display: "grid", gap: 6 }}>
                         {task.form.map((f) => {
                           const raw = fields[task.id]?.[f.key] ?? "";
+                          const required =
+                            Boolean(f.required) ||
+                            (task.evidence.requiredFields ?? []).includes(f.key);
                           const setRaw = (value: string) =>
                             setFields((prev) => ({
                               ...prev,
@@ -287,10 +297,11 @@ export default function WorkflowTasksPage() {
                           return (
                             <label key={f.key} style={{ fontSize: 12, display: "grid", gap: 2 }}>
                               {f.label ?? f.key}
-                              {f.required ? " *" : ""}
+                              {required ? " *" : ""}
                               {f.options && f.options.length > 0 ? (
                                 <select
                                   value={raw}
+                                  aria-required={required}
                                   onChange={(e) => setRaw(e.target.value)}
                                   style={inputStyle}
                                 >
@@ -304,12 +315,14 @@ export default function WorkflowTasksPage() {
                               ) : f.type === "checkbox" || f.type === "boolean" ? (
                                 <input
                                   type="checkbox"
+                                  aria-required={required}
                                   checked={raw === "true"}
                                   onChange={(e) => setRaw(e.target.checked ? "true" : "false")}
                                 />
                               ) : f.type === "long_text" ? (
                                 <textarea
                                   className="wf-fi wf-fi-area"
+                                  aria-required={required}
                                   placeholder={f.description ?? ""}
                                   value={raw}
                                   onChange={(e) => setRaw(e.target.value)}
@@ -317,6 +330,7 @@ export default function WorkflowTasksPage() {
                               ) : (
                                 <input
                                   className="wf-fi"
+                                  aria-required={required}
                                   type={f.type === "number" ? "number" : f.type === "date" ? "date" : "text"}
                                   placeholder={
                                     f.description ??
@@ -343,6 +357,7 @@ export default function WorkflowTasksPage() {
                       {task.evidence.requireNote ? " *" : ""}
                       <textarea
                         className="wf-fi wf-fi-area"
+                        aria-required={Boolean(task.evidence.requireNote)}
                         placeholder="What did you do, check or find?"
                         value={notes[task.id] ?? ""}
                         onChange={(e) => setNotes((prev) => ({ ...prev, [task.id]: e.target.value }))}

@@ -992,7 +992,11 @@ async function changeStatus(statusId: string): Promise<void> {
         />
 
         {/* Header */}
-        <div className="shrink-0 border-b px-5 pb-3 pt-3" style={{ borderColor: "var(--m-border)", background: "var(--m-surface)" }}>
+        <div
+          className="m-wb-ticket-header shrink-0 border-b px-5 pb-3 pt-3"
+          data-testid="wb-ticket-header"
+          style={{ borderColor: "var(--m-border)", background: "var(--m-surface)" }}
+        >
           <div className="flex items-center gap-3">
             <div
               className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px]"

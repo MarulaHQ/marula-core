@@ -327,7 +327,7 @@ test.describe("workflow studio", { tag: "@surface:sweep" }, () => {
     });
     authedPage.on("request", (req) => {
       if (
-        req.method() === "POST" &&
+        (req.method() === "POST" || req.method() === "PATCH") &&
         /\/api\/v1\/workflows\/documents(\/[^/]+)?$/.test(new URL(req.url()).pathname)
       ) {
         saved += 1;
@@ -514,4 +514,88 @@ test.describe("workflow studio", { tag: "@surface:sweep" }, () => {
       if (workflowId) await archive(api, workflowId);
     }
   });
+
+test("ticket header stays bounded on a short viewport with populated workflow and task lists", async ({
+  authedPage,
+  ownerTokens,
+}) => {
+  const api = authedFetch(ownerTokens.access_token);
+  const ticket = await createDemoTicket(
+    ownerTokens.access_token,
+    `Workflow studio short layout ${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`,
+  );
+  const run = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+  const workflowIds: string[] = [];
+  const taskTitle = `E2E short layout task ${run}`;
+  try {
+    for (let index = 0; index < 6; index += 1) {
+      const created = await createWorkflow(api, `E2E short workflow ${run} ${index}`, "trigger.manual", {
+        version: "1",
+        loop_max_depth: 1,
+        execution_mode: "deterministic",
+        nodes: [{ id: "stop", node_type: "flow.stop", params: {} }],
+        edges: [],
+      });
+      workflowIds.push(created.id);
+      await enableWorkflow(api, created.id);
+    }
+    const taskWorkflow = await createWorkflow(api, `E2E short task workflow ${run}`, "trigger.manual", {
+      version: "1",
+      loop_max_depth: 1,
+      execution_mode: "deterministic",
+      nodes: [
+        {
+          id: "review",
+          node_type: "human.task",
+          params: {
+            title: taskTitle,
+            instructions: "Check the ticket for the layout test.",
+            assignee: { kind: "any" },
+            expiresIn: "24h",
+            onExpiry: "fail",
+          },
+        },
+        { id: "stop", node_type: "flow.stop", params: {} },
+      ],
+      edges: [{ from: "review", to: "stop" }],
+    });
+    workflowIds.push(taskWorkflow.id);
+    await enableWorkflow(api, taskWorkflow.id);
+    for (let index = 0; index < 5; index += 1) {
+      await api(`/workflows/documents/${taskWorkflow.id}/run`, {
+        method: "POST",
+        body: { subject_kind: "ticket", subject_id: ticket.id },
+      });
+    }
+    await poll(
+      async () => {
+        const inbox = await api<{ tasks: TaskView[] }>(
+          `/workflow-tasks?subject_kind=ticket&subject_id=${ticket.id}&history=true`,
+        );
+        return inbox.tasks.filter((t) => t.title === taskTitle).length;
+      },
+      (count) => count >= 5,
+      "five tasks for the short layout check",
+      60_000,
+    );
+
+    await authedPage.setViewportSize({ width: 1024, height: 480 });
+    await authedPage.goto(`/tickets/${ticket.id}`);
+    const panel = authedPage.getByRole("region", { name: "Workflows and tasks" });
+    await expect(panel).toBeVisible({ timeout: 30_000 });
+    await expect(panel).toContainText(taskTitle);
+    const header = authedPage.getByTestId("wb-ticket-header");
+    const headerBox = await header.boundingBox();
+    expect(headerBox?.height ?? 0).toBeLessThanOrEqual(480 * 0.38 + 2);
+    const scrolls = await header.evaluate((el) => el.scrollHeight > el.clientHeight);
+    expect(scrolls, "the populated header scrolls inside its viewport share").toBe(true);
+    await expect(authedPage.getByRole("tablist", { name: "Ticket sections" })).toBeVisible();
+    const composer = authedPage.getByTestId("notes-composer");
+    await expect(composer).toBeVisible();
+    const composerBox = await composer.boundingBox();
+    expect((composerBox?.y ?? 0) + (composerBox?.height ?? 0)).toBeLessThanOrEqual(484);
+  } finally {
+    for (const id of workflowIds) await archive(api, id);
+  }
+});
 });

@@ -491,9 +491,9 @@ export const TOURS: readonly Tour[] = [
         body: "Turn on completed history to review tasks you already finished or waived. The default view shows only open work.",
       },
       {
-        target: "article",
+        target: '[data-testid="workflow-task-list"]',
         title: "Complete with evidence",
-        body: "Open the task card, fill the fields, add a note and complete it. Or waive with a recorded reason. The workflow run advances when you finish.",
+        body: "Open a task card, add a note, and complete it. Or waive with a reason. If the queue is empty, use history for finished work or find more workflows.",
       },
       {
         target: 'a[href="/automations/templates"]',
