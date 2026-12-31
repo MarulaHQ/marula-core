@@ -708,7 +708,14 @@ pub async fn applicable(
     let rows = core_db::automations::list_workflow_documents(&mut *tx.tx, org_id).await?;
     let mut workflows = Vec::new();
     for row in rows {
-        if !row.enabled || row.subject_kind != kind {
+        if !row.enabled {
+            continue;
+        }
+        let doc = match WorkflowDocument::parse(&row.definition) {
+            Ok(doc) => doc,
+            Err(_) => continue,
+        };
+        if !doc.accepts_subject_kind(row.subject_kind, kind) {
             continue;
         }
         let filter = match WorkflowTriggerFilter::from_value(Some(&row.trigger_filter)) {
@@ -718,10 +725,6 @@ pub async fn applicable(
         if !filter.matches(kind, &resolved.snapshot) {
             continue;
         }
-        let doc = match WorkflowDocument::parse(&row.definition) {
-            Ok(doc) => doc,
-            Err(_) => continue,
-        };
         let meta = doc.execution_metadata();
         workflows.push(ApplicableWorkflowView {
             id: row.id,

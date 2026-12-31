@@ -79,8 +79,7 @@ export function RecordWorkflowPanel({
 
   if (workflows === null && tasks.length === 0 && !error) return null;
 
-  const missingRequiredInputs = (workflow: ApplicableWorkflowView) =>
-    (workflow.inputs ?? []).filter((input) => input.required && input.default == null);
+  const workflowInputs = (workflow: ApplicableWorkflowView) => workflow.inputs ?? [];
 
   const run = async (workflow: ApplicableWorkflowView, inputs?: Record<string, unknown>) => {
     if (busyIds.has(workflow.id)) return;
@@ -110,14 +109,17 @@ export function RecordWorkflowPanel({
     }
   };
 
-  const startWithInputs = (workflow: ApplicableWorkflowView, required: ApplicableWorkflowInput[]) => {
+  const startWithInputs = (workflow: ApplicableWorkflowView, inputs: ApplicableWorkflowInput[]) => {
     const raw = inputValues[workflow.id] ?? {};
     const values: Record<string, unknown> = {};
-    for (const input of required) {
+    for (const input of inputs) {
       const text = (raw[input.key] ?? "").trim();
       if (text === "") {
-        setError(`Input "${input.label ?? input.key}" is required.`);
-        return;
+        if (input.required) {
+          setError(`Input "${input.label ?? input.key}" is required.`);
+          return;
+        }
+        continue;
       }
       if (input.type === "number") {
         const parsed = Number(text);
@@ -185,10 +187,10 @@ export function RecordWorkflowPanel({
                   size="sm"
                   disabled={busyIds.has(w.id)}
                   aria-expanded={
-                    missingRequiredInputs(w).length > 0 ? inputOpenId === w.id : undefined
+                    workflowInputs(w).length > 0 ? inputOpenId === w.id : undefined
                   }
                   onClick={() => {
-                    if (missingRequiredInputs(w).length > 0) {
+                    if (workflowInputs(w).length > 0) {
                       setError(null);
                       setInputOpenId((current) => (current === w.id ? null : w.id));
                       return;
@@ -203,9 +205,10 @@ export function RecordWorkflowPanel({
                   Needs Admin edit permission
                 </span>
               ) : null}
+              {null && (
               {canRun &&
               inputOpenId === w.id &&
-              missingRequiredInputs(w).length > 0 ? (
+              workflowInputs(w).length > 0 ? (
                 <div
                   style={{
                     display: "grid",
@@ -217,7 +220,7 @@ export function RecordWorkflowPanel({
                     background: "var(--m-surface-2)",
                   }}
                 >
-                  {missingRequiredInputs(w).map((input) => {
+                  {workflowInputs(w).map((input) => {
                     const fieldId = `wf-run-input-${w.id}-${input.key}`;
                     const raw = inputValues[w.id]?.[input.key] ?? "";
                     const setRaw = (value: string) =>
@@ -227,7 +230,7 @@ export function RecordWorkflowPanel({
                       }));
                     const common = {
                       id: fieldId,
-                      "aria-required": true,
+                      "aria-required": input.required ? true : undefined,
                       style: {
                         height: 30,
                         border: "1px solid var(--m-input)",
@@ -239,7 +242,8 @@ export function RecordWorkflowPanel({
                     };
                     return (
                       <label key={input.key} htmlFor={fieldId} style={{ display: "grid", gap: 2, fontSize: 12 }}>
-                        {input.label ?? input.key} *
+                        {input.label ?? input.key}
+                        {input.required ? " *" : " (optional)"}
                         {input.description ? (
                           <span style={{ color: "var(--m-text-muted)" }}>{input.description}</span>
                         ) : null}
@@ -295,7 +299,7 @@ export function RecordWorkflowPanel({
                       size="sm"
                       disabled={busyIds.has(w.id)}
                       data-testid={`workflow-run-submit-${w.id}`}
-                      onClick={() => startWithInputs(w, missingRequiredInputs(w))}
+                      onClick={() => startWithInputs(w, workflowInputs(w))}
                     >
                       {busyIds.has(w.id) ? "Starting…" : "Start run"}
                     </Button>
