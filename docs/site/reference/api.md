@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**852 paths · 1122 operations · 1808 schemas.**
+**854 paths · 1124 operations · 1814 schemas.**
 
 ## accounting
 
@@ -1748,6 +1748,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/workflows/author` <a id="workflow_author"></a> | POST /api/workflows/author — author a workflow draft from a sentence. | `200`, `400`, `401`, `403`, `415`, `422` | [AuthorWorkflowRequest](#schema-authorworkflowrequest) |
 | `GET` | `/api/v1/workflows/authoring-skills` <a id="workflow_authoring_skills"></a> | GET /api/workflows/authoring-skills — the product-owned skill pack exposed for docs/MCP/integration agents. Code-owned, read-only. | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/authoring-skills/{topic}` <a id="workflow_authoring_skill_topic"></a> | GET /api/workflows/authoring-skills/{topic} | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/backup-verification/clients/{client_id}` <a id="backup_verification_client"></a> | GET /api/workflows/backup-verification/clients/{client_id} | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/workflows/backup-verification/queue` <a id="backup_verification_queue"></a> | GET /api/workflows/backup-verification/queue | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/capabilities` <a id="workflow_capabilities"></a> | GET /api/workflows/capabilities — non-secret org capability booleans the studio and authoring tools read (email/SMS/portal/AI readiness). | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/documents` <a id="workflow_documents_list"></a> | GET /api/workflows/documents | `200`, `401` | — |
 | `POST` | `/api/v1/workflows/documents` <a id="workflow_documents_create"></a> | POST /api/workflows/documents — the document is validated before storage (see [`validate_definition`]); the row is created as revision 1. | `200`, `400`, `401`, `415`, `422` | [CreateWorkflowDocumentRequest](#schema-createworkflowdocumentrequest) |
@@ -2075,6 +2077,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-clientsettingsrecord"></a>`ClientSettingsRecord` | object |  |
 | <a id="schema-clientsettingsrequest"></a>`ClientSettingsRequest` | object |  |
 | <a id="schema-clientupdateview"></a>`ClientUpdateView` | object |  |
+| <a id="schema-clientverificationquery"></a>`ClientVerificationQuery` | object |  |
+| <a id="schema-clientverificationview"></a>`ClientVerificationView` | object |  |
 | <a id="schema-clientworkflowresolution"></a>`ClientWorkflowResolution` | object | The client's full resolved workflow: one entry per registry declaration, registry order preserved. |
 | <a id="schema-closeintakerequest"></a>`CloseIntakeRequest` | composite | POST /api/ewaste/intakes/{id}/close. The body is optional: a caller that has not read a version may close without one, and a caller that has read the intake passes the version it saw. |
 | <a id="schema-closekind"></a>`CloseKind` | string |  |
@@ -3533,7 +3537,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-verificationattempt"></a>`VerificationAttempt` | object | One verification round: the findings the model's answer produced. |
 | <a id="schema-verificationcounters"></a>`VerificationCounters` | object | The workspace counters that gate the close checklist. |
 | <a id="schema-verificationentryview"></a>`VerificationEntryView` | object | One entry inside a ticket group: identity, cost cell, badge. |
+| <a id="schema-verificationfollowupview"></a>`VerificationFollowupView` | object |  |
 | <a id="schema-verificationgroupview"></a>`VerificationGroupView` | object | One ticket (or project phase) group with its running totals. |
+| <a id="schema-verificationperiodview"></a>`VerificationPeriodView` | object |  |
+| <a id="schema-verificationqueuerow"></a>`VerificationQueueRow` | object |  |
+| <a id="schema-verificationqueueview"></a>`VerificationQueueView` | object |  |
 | <a id="schema-verificationworkspace"></a>`VerificationWorkspace` | object | The full workspace response. |
 | <a id="schema-verifycustomdomainresponse"></a>`VerifyCustomDomainResponse` | object | POST `/verify` response: the raw evidence plus the resulting status. |
 | <a id="schema-verifypublisherrequest"></a>`VerifyPublisherRequest` | object |  |
@@ -3599,4 +3607,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1808 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1814 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

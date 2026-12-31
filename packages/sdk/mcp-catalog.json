@@ -2807,6 +2807,18 @@
           "summary": "GET /api/workflows/authoring-skills/{topic}"
         },
         {
+          "name": "backup_verification_client",
+          "path": "/api/workflows/backup-verification/clients/{client_id}",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/backup-verification/clients/{client_id}"
+        },
+        {
+          "name": "backup_verification_queue",
+          "path": "/api/workflows/backup-verification/queue",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/backup-verification/queue"
+        },
+        {
           "name": "workflow_capabilities",
           "path": "/api/workflows/capabilities",
           "capability": "workflows:read",

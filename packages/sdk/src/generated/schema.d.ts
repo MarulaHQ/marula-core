@@ -17101,6 +17101,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/backup-verification/clients/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/backup-verification/clients/{client_id} */
+        get: operations["backup_verification_client"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/backup-verification/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/backup-verification/queue */
+        get: operations["backup_verification_queue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/capabilities": {
         parameters: {
             query?: never;
@@ -21384,6 +21418,22 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             withheld_reason?: string | null;
+        };
+        ClientVerificationQuery: {
+            /** Format: int64 */
+            limit?: number | null;
+        };
+        ClientVerificationView: {
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            followups: components["schemas"]["VerificationFollowupView"][];
+            /** Format: date-time */
+            last_restore_at?: string | null;
+            last_verification?: components["schemas"]["VerificationPeriodView"] | null;
+            /** Format: int64 */
+            open_followups: number;
+            periods: components["schemas"]["VerificationPeriodView"][];
         };
         /**
          * @description The client's full resolved workflow: one entry per registry declaration,
@@ -37141,6 +37191,8 @@ export interface components {
             enabled: boolean;
             /** Format: uuid */
             id: string;
+            /** @description Typed per-schedule inputs handed to every run of this schedule. */
+            inputs?: unknown;
             last_error?: string | null;
             /** Format: date-time */
             last_run_at?: string | null;
@@ -42019,6 +42071,22 @@ export interface components {
             /** @description The category slug, or null (unclassified — a blocker, not a blank). */
             work_type?: string | null;
         };
+        VerificationFollowupView: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            failure_kind: string;
+            /** Format: uuid */
+            id: string;
+            period_key: string;
+            /** Format: date-time */
+            resolved_at?: string | null;
+            status: string;
+            summary: string;
+            /** Format: uuid */
+            ticket_id?: string | null;
+        };
         /** @description One ticket (or project phase) group with its running totals. */
         VerificationGroupView: {
             entries: components["schemas"]["VerificationEntryView"][];
@@ -42041,6 +42109,59 @@ export interface components {
              * @description Group minutes after adjustments.
              */
             total_minutes: number;
+        };
+        VerificationPeriodView: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: uuid */
+            id: string;
+            period_key: string;
+            restore_due: boolean;
+            restore_evidence?: string | null;
+            restore_notes?: string | null;
+            restore_result?: string | null;
+            /** Format: date-time */
+            restore_verified_at?: string | null;
+            /** Format: uuid */
+            restore_verified_by?: string | null;
+            /** Format: uuid */
+            run_id?: string | null;
+            /** Format: date-time */
+            slot?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            verification_evidence?: string | null;
+            verification_notes?: string | null;
+            verification_result?: string | null;
+            /** Format: date-time */
+            verified_at?: string | null;
+            /** Format: uuid */
+            verified_by?: string | null;
+            /** Format: uuid */
+            workflow_id?: string | null;
+        };
+        VerificationQueueRow: {
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: uuid */
+            period_id: string;
+            period_key: string;
+            restore_due: boolean;
+            restore_result?: string | null;
+            /** @description `failing`, `overdue` or `attention`. */
+            state: string;
+            verification_result?: string | null;
+        };
+        VerificationQueueView: {
+            rows: components["schemas"]["VerificationQueueRow"][];
+            total: number;
         };
         /** @description The full workspace response. */
         VerificationWorkspace: {
@@ -42509,6 +42630,8 @@ export interface components {
             day_of_month?: number | null;
             day_of_week?: number | null;
             enabled?: boolean | null;
+            /** @description Typed inputs matching the workflow document's declared inputs. */
+            inputs?: unknown;
             name: string;
             /** @description `organization` (default) or `subject`. */
             scope_kind?: string | null;
@@ -42545,6 +42668,7 @@ export interface components {
             /** @description Present-but-null clears the day; omit to keep the stored value. */
             day_of_week?: number | null;
             enabled?: boolean | null;
+            inputs?: unknown;
             name?: string | null;
             scope_kind?: string | null;
             subject_id?: string | null;
@@ -81120,6 +81244,59 @@ export interface operations {
                 content?: never;
             };
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    backup_verification_client: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientVerificationView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description client not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    backup_verification_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificationQueueView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     workflow_capabilities: {
