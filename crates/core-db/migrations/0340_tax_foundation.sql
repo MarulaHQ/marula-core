@@ -293,6 +293,9 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'DELETE' THEN
+    IF NOT EXISTS (SELECT 1 FROM orgs o WHERE o.id = OLD.org_id) THEN
+      RETURN OLD;
+    END IF;
     IF OLD.status <> 'draft' THEN
       RAISE EXCEPTION 'published or retired tax releases cannot be deleted';
     END IF;
@@ -304,6 +307,16 @@ BEGIN
        AND NEW.content_hash IS NOT DISTINCT FROM OLD.content_hash
        AND NEW.source_notes IS NOT DISTINCT FROM OLD.source_notes
        AND NEW.published_at IS NOT DISTINCT FROM OLD.published_at THEN
+      RETURN NEW;
+    END IF;
+    IF (NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+        OR (NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = OLD.created_by)))
+       AND (NEW.copied_from_release_id IS NOT DISTINCT FROM OLD.copied_from_release_id
+        OR (NEW.copied_from_release_id IS NULL AND OLD.copied_from_release_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM tax_table_releases r WHERE r.id = OLD.copied_from_release_id)))
+       AND (to_jsonb(NEW) - 'created_by' - 'copied_from_release_id')
+         = (to_jsonb(OLD) - 'created_by' - 'copied_from_release_id') THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'published or retired tax releases are immutable';
@@ -329,6 +342,9 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'DELETE' THEN
+    IF NOT EXISTS (SELECT 1 FROM orgs o WHERE o.id = OLD.org_id) THEN
+      RETURN OLD;
+    END IF;
     target_id := OLD.release_id;
     target_org := OLD.org_id;
     SELECT status INTO rel_status FROM tax_table_releases
@@ -371,6 +387,9 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'DELETE' THEN
+    IF NOT EXISTS (SELECT 1 FROM orgs o WHERE o.id = OLD.org_id) THEN
+      RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'tax exemption certificates are append/void only';
   END IF;
   IF NEW.client_id IS DISTINCT FROM OLD.client_id

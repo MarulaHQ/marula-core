@@ -144,9 +144,17 @@ pub struct UpdateCatalogItemRequest {
     #[schema(minimum = 0)]
     pub cost_minor: Option<i64>,
     pub taxable: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_sale_tax_code_id: Option<Option<Uuid>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pricing_behavior: Option<Option<String>>,
     #[serde(default)]
     pub category: Option<Option<String>>,

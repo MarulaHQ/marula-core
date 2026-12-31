@@ -111,6 +111,22 @@ pub fn validate_tax_id(country: &str, kind: TaxIdType, value: &str) -> TaxIdVali
     if trimmed.is_empty() {
         return invalid(kind.as_str(), "tax id is required");
     }
+    let expected_country = match kind {
+        TaxIdType::EuVat => None,
+        TaxIdType::GbVat => Some("GB"),
+        TaxIdType::AuAbn => Some("AU"),
+        TaxIdType::NzGst | TaxIdType::Nzbn => Some("NZ"),
+        TaxIdType::CaBn | TaxIdType::CaGst => Some("CA"),
+        TaxIdType::ZaVat => Some("ZA"),
+    };
+    if let Some(expected) = expected_country {
+        if cc != expected {
+            return invalid(
+                kind.as_str(),
+                &format!("{} does not belong to country {}", kind.as_str(), cc),
+            );
+        }
+    }
     match kind {
         TaxIdType::EuVat => {
             // `eu_vat` is keyed by ISO code (GR for Greece), while Greek
@@ -203,6 +219,10 @@ mod tests {
         let bad = validate_tax_id("AU", TaxIdType::AuAbn, "12345");
         assert!(!bad.valid);
         assert!(bad.normalized.is_none());
+
+        let wrong_country = validate_tax_id("FR", TaxIdType::Nzbn, "9429000000000");
+        assert!(!wrong_country.valid, "{wrong_country:?}");
+        assert!(wrong_country.reason.is_some());
     }
 
     #[test]

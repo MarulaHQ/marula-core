@@ -215,24 +215,30 @@ fn standard_rules_with_rates(
         CustomerType::Any,
         Some(TaxTreatment::OutsideScope),
         TaxTreatment::OutsideScope,
-        1,
+        base_priority,
         false,
         Some("Outside scope of tax"),
         Vec::new(),
     ));
     if cross_border {
-        out.push(rule(
-            next(),
-            country,
-            region,
-            CustomerType::B2b,
-            None,
+        for requested in [
+            TaxTreatment::Standard,
+            TaxTreatment::Reduced,
             TaxTreatment::ReverseCharge,
-            100,
-            true,
-            Some("Reverse charge"),
-            Vec::new(),
-        ));
+        ] {
+            out.push(rule(
+                next(),
+                country,
+                region,
+                CustomerType::B2b,
+                Some(requested),
+                TaxTreatment::ReverseCharge,
+                100,
+                true,
+                Some("Reverse charge"),
+                Vec::new(),
+            ));
+        }
     }
     out
 }
@@ -353,20 +359,43 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
                 }),
             ),
         };
-        let std_rate = rate_dated(
-            "Tax authority",
-            TaxJurisdictionLevel::Country,
-            1,
-            TaxBaseKind::Net,
-            std_e8,
-            std_from,
-            None,
-        );
+        let standard_rates = if *country == "FI" {
+            vec![
+                rate_dated(
+                    "Tax authority",
+                    TaxJurisdictionLevel::Country,
+                    1,
+                    TaxBaseKind::Net,
+                    pct_tenths(240),
+                    date(2020, 1, 1),
+                    Some(date(2024, 8, 31)),
+                ),
+                rate_dated(
+                    "Tax authority",
+                    TaxJurisdictionLevel::Country,
+                    1,
+                    TaxBaseKind::Net,
+                    std_e8,
+                    date(2024, 9, 1),
+                    None,
+                ),
+            ]
+        } else {
+            vec![rate_dated(
+                "Tax authority",
+                TaxJurisdictionLevel::Country,
+                1,
+                TaxBaseKind::Net,
+                std_e8,
+                std_from,
+                None,
+            )]
+        };
         rules.extend(standard_rules_with_rates(
             &mut seq,
             country,
             "Tax authority",
-            vec![std_rate],
+            standard_rates,
             reduced_rates,
             None,
             None,

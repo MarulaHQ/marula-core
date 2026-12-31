@@ -211,6 +211,14 @@ export default function TaxSettingsPage(): ReactNode {
   }
   const readFailure = (section: ReadSection): string | null => readFailures[section] ?? null;
   const anyReadFailure = Object.keys(readFailures).length > 0;
+  const clearReadFailure = (section: ReadSection) => {
+    setReadFailures((previous) => {
+      if (!(section in previous)) return previous;
+      const next = { ...previous };
+      delete next[section];
+      return next;
+    });
+  };
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "profile", label: "Organisation" },
@@ -349,7 +357,12 @@ export default function TaxSettingsPage(): ReactNode {
                 if (!res.ok) return { ok: false, message: res.message };
                 setRegNumber("");
                 const fresh = await taxApi.registrations();
-                setRegistrations(fresh.ok ? asRecordArray(fresh.data?.items) : registrations);
+                if (fresh.ok) {
+                  setRegistrations(asRecordArray(fresh.data?.items));
+                  clearReadFailure("registrations");
+                } else {
+                  setActionError(errorText(fresh.message));
+                }
                 return { ok: true, message: "" };
               }, "Registration recorded.")}>Add registration</Button>
             </div>
@@ -376,7 +389,12 @@ export default function TaxSettingsPage(): ReactNode {
                 const res = await taxApi.upsertNexus({ kind: nexusKind, country: nexusCountry, idempotency_key: newTaxKey() });
                 if (!res.ok) return { ok: false, message: res.message };
                 const fresh = await taxApi.nexus();
-                setNexus(fresh.ok ? asRecordArray(fresh.data?.items) : nexus);
+                if (fresh.ok) {
+                  setNexus(asRecordArray(fresh.data?.items));
+                  clearReadFailure("nexus");
+                } else {
+                  setActionError(errorText(fresh.message));
+                }
                 return { ok: true, message: "" };
               }, "Nexus recorded.")}>Add nexus</Button>
             </div>
@@ -403,7 +421,12 @@ export default function TaxSettingsPage(): ReactNode {
                 if (!res.ok) return { ok: false, message: res.message };
                 setCodeValue(""); setCodeLabel("");
                 const fresh = await taxApi.codes();
-                setCodes(fresh.ok ? asRecordArray(fresh.data?.items) : codes);
+                if (fresh.ok) {
+                  setCodes(asRecordArray(fresh.data?.items));
+                  clearReadFailure("codes");
+                } else {
+                  setActionError(errorText(fresh.message));
+                }
                 return { ok: true, message: "" };
               }, "Tax code saved.")}>Add tax code</Button>
             </div>
@@ -417,7 +440,12 @@ export default function TaxSettingsPage(): ReactNode {
                     const res = await taxApi.retireCode(str(c.id), newTaxKey());
                     if (!res.ok) return { ok: false, message: res.message };
                     const fresh = await taxApi.codes();
-                    setCodes(fresh.ok ? asRecordArray(fresh.data?.items) : codes);
+                    if (fresh.ok) {
+                      setCodes(asRecordArray(fresh.data?.items));
+                      clearReadFailure("codes");
+                    } else {
+                      setActionError(errorText(fresh.message));
+                    }
                     return { ok: true, message: "" };
                   }, "Tax code retired.")}>Retire</Button> : <Badge>retired</Badge>}
                 </li>
@@ -436,7 +464,12 @@ export default function TaxSettingsPage(): ReactNode {
                   const res = await taxApi.copyStarterCode(str(c.code), newTaxKey());
                   if (!res.ok) return { ok: false, message: res.message };
                   const fresh = await taxApi.codes();
-                  setCodes(fresh.ok ? asRecordArray(fresh.data?.items) : codes);
+                  if (fresh.ok) {
+                    setCodes(asRecordArray(fresh.data?.items));
+                    clearReadFailure("codes");
+                  } else {
+                    setActionError(errorText(fresh.message));
+                  }
                   return { ok: true, message: "" };
                 }, `Copied ${str(c.code)}.`)}>Copy</Button>
               </li>
@@ -460,7 +493,12 @@ export default function TaxSettingsPage(): ReactNode {
                     const res = await taxApi.copyStarterRelease(str(s.key), newLabel || null, newTaxKey());
                     if (!res.ok) return { ok: false, message: res.message };
                     const fresh = await taxApi.releases();
-                    setReleases(fresh.ok ? asRecordArray(fresh.data?.items) : releases);
+                    if (fresh.ok) {
+                      setReleases(asRecordArray(fresh.data?.items));
+                      clearReadFailure("releases");
+                    } else {
+                      setActionError(errorText(fresh.message));
+                    }
                     setNewLabel("");
                     return { ok: true, message: "" };
                   }, "Starter release copied to draft.")}>Copy {str(s.key)}</Button>
@@ -522,14 +560,24 @@ export default function TaxSettingsPage(): ReactNode {
                       const res = await taxApi.publishRelease(id, newTaxKey());
                       if (!res.ok) return { ok: false, message: res.message };
                       const fresh = await taxApi.releases();
-                      setReleases(fresh.ok ? asRecordArray(fresh.data?.items) : releases);
+                      if (fresh.ok) {
+                        setReleases(asRecordArray(fresh.data?.items));
+                        clearReadFailure("releases");
+                      } else {
+                        setActionError(errorText(fresh.message));
+                      }
                       return { ok: true, message: "" };
                     }, "Release published.")}>Publish</Button>}
                     {r.status === "published" && <Button size="sm" variant="secondary" disabled={!canManage || busy} data-testid={`tax-activate-${id}`} onClick={() => void run(async () => {
                       const res = await taxApi.activateRelease(id, newTaxKey());
                       if (!res.ok) return { ok: false, message: res.message };
                       const fresh = await taxApi.releases();
-                      setReleases(fresh.ok ? asRecordArray(fresh.data?.items) : releases);
+                      if (fresh.ok) {
+                        setReleases(asRecordArray(fresh.data?.items));
+                        clearReadFailure("releases");
+                      } else {
+                        setActionError(errorText(fresh.message));
+                      }
                       setSelectedReleaseId(id);
                       return { ok: true, message: "" };
                     }, "Release activated.")}>Activate</Button>}
@@ -537,7 +585,12 @@ export default function TaxSettingsPage(): ReactNode {
                       const res = await taxApi.retireRelease(id, newTaxKey());
                       if (!res.ok) return { ok: false, message: res.message };
                       const fresh = await taxApi.releases();
-                      setReleases(fresh.ok ? asRecordArray(fresh.data?.items) : releases);
+                      if (fresh.ok) {
+                        setReleases(asRecordArray(fresh.data?.items));
+                        clearReadFailure("releases");
+                      } else {
+                        setActionError(errorText(fresh.message));
+                      }
                       return { ok: true, message: "" };
                     }, "Release retired.")}>Retire</Button>}
                   </li>
@@ -568,7 +621,12 @@ export default function TaxSettingsPage(): ReactNode {
                     });
                     if (!res.ok) return { ok: false, message: res.message };
                     const fresh = await taxApi.releases();
-                    setReleases(fresh.ok ? asRecordArray(fresh.data?.items) : releases);
+                    if (fresh.ok) {
+                      setReleases(asRecordArray(fresh.data?.items));
+                      clearReadFailure("releases");
+                    } else {
+                      setActionError(errorText(fresh.message));
+                    }
                     return { ok: true, message: "" };
                   }, "Draft release saved.")}>Save draft</Button>
                 )}
@@ -602,6 +660,9 @@ export default function TaxSettingsPage(): ReactNode {
                 if (clientIdRef.current !== requestedId) return;
                 if (res.ok) {
                   setClientProfile(res.data?.profile ?? {});
+                  setClientLoadedId(requestedId);
+                } else if (res.status === 404) {
+                  setClientProfile({});
                   setClientLoadedId(requestedId);
                 } else setActionError(res.message);
               })()}>Load</Button></div>
@@ -659,6 +720,9 @@ export default function TaxSettingsPage(): ReactNode {
                 if (vendorIdRef.current !== requestedId) return;
                 if (res.ok) {
                   setVendorProfile(res.data?.profile ?? {});
+                  setVendorLoadedId(requestedId);
+                } else if (res.status === 404) {
+                  setVendorProfile({});
                   setVendorLoadedId(requestedId);
                 } else setActionError(res.message);
               })()}>Load</Button></div>

@@ -65,29 +65,29 @@ pub async fn insert_catalog_item<'e, E>(executor: E, item: &CatalogItem) -> DbRe
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO catalog_items (id, org_id, name, sku, description, unit, currency,
                                       unit_price_minor, cost_minor, taxable,
                                       default_sale_tax_code_id, pricing_behavior, category,
                                       group_name, active, created_by)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
+        item.id,
+        item.org_id,
+        item.name.trim(),
+        item.sku.as_deref().map(str::trim),
+        item.description.as_deref(),
+        item.unit.trim(),
+        &item.currency,
+        item.unit_price_minor,
+        item.cost_minor,
+        item.taxable,
+        item.default_sale_tax_code_id,
+        item.pricing_behavior.as_deref(),
+        item.category.as_deref(),
+        item.group_name.as_deref(),
+        item.active,
+        item.created_by,
     )
-    .bind(item.id)
-    .bind(item.org_id)
-    .bind(item.name.trim())
-    .bind(item.sku.as_deref().map(str::trim))
-    .bind(item.description.as_deref())
-    .bind(item.unit.trim())
-    .bind(&item.currency)
-    .bind(item.unit_price_minor)
-    .bind(item.cost_minor)
-    .bind(item.taxable)
-    .bind(item.default_sale_tax_code_id)
-    .bind(item.pricing_behavior.as_deref())
-    .bind(item.category.as_deref())
-    .bind(item.group_name.as_deref())
-    .bind(item.active)
-    .bind(item.created_by)
     .execute(executor)
     .await?;
     Ok(())

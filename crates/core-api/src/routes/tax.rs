@@ -175,16 +175,66 @@ use core_domain::events::{
 
 // --- org legal profile ------------------------------------------------------
 
+/// Distinguishes an omitted field (`None`) from an explicit JSON `null`
+/// (`Some(None)`), which standard `Option<Option<T>>` serde collapses.
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateOrgTaxProfileRequest {
-    pub legal_name: Option<String>,
-    pub legal_address_line1: Option<String>,
-    pub legal_address_line2: Option<String>,
-    pub legal_city: Option<String>,
-    pub legal_region: Option<String>,
-    pub legal_postal_code: Option<String>,
-    pub legal_country: Option<String>,
-    pub tax_contact_email: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_name: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_address_line1: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_address_line2: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_city: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_region: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_postal_code: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legal_country: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tax_contact_email: Option<Option<String>>,
     #[serde(flatten, default)]
     pub instant: MutationParams,
 }
@@ -220,15 +270,17 @@ pub async fn update_org_profile(
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
-    let legal_country = req
-        .legal_country
-        .as_ref()
-        .map(|c| c.trim().to_ascii_uppercase());
-    if let Some(c) = &legal_country {
-        if c.len() != 2 || !c.chars().all(|x| x.is_ascii_uppercase()) {
-            return Err(bad_request("legal country must be a two-letter ISO code"));
+    let legal_country = match &req.legal_country {
+        Some(Some(c)) => {
+            let normalized = c.trim().to_ascii_uppercase();
+            if normalized.len() != 2 || !normalized.chars().all(|x| x.is_ascii_uppercase()) {
+                return Err(bad_request("legal country must be a two-letter ISO code"));
+            }
+            Some(Some(normalized))
         }
-    }
+        Some(None) => Some(None),
+        None => None,
+    };
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -247,17 +299,32 @@ pub async fn update_org_profile(
             ));
         }
         let before = db::get_org_tax_profile(&mut ctx.tx, org_id).await?;
+        let resolve = |incoming: &Option<Option<String>>, current: &Option<String>| match incoming {
+            Some(value) => value.clone(),
+            None => current.clone(),
+        };
+        let legal_name = resolve(&req.legal_name, &before.legal_name);
+        let line1 = resolve(&req.legal_address_line1, &before.legal_address_line1);
+        let line2 = resolve(&req.legal_address_line2, &before.legal_address_line2);
+        let city = resolve(&req.legal_city, &before.legal_city);
+        let region = resolve(&req.legal_region, &before.legal_region);
+        let postal = resolve(&req.legal_postal_code, &before.legal_postal_code);
+        let country = match &legal_country {
+            Some(value) => value.clone(),
+            None => before.legal_country.clone(),
+        };
+        let email = resolve(&req.tax_contact_email, &before.tax_contact_email);
         let row = db::update_org_tax_profile(
             &mut ctx.tx,
             org_id,
-            req.legal_name.as_deref(),
-            req.legal_address_line1.as_deref(),
-            req.legal_address_line2.as_deref(),
-            req.legal_city.as_deref(),
-            req.legal_region.as_deref(),
-            req.legal_postal_code.as_deref(),
-            legal_country.as_deref(),
-            req.tax_contact_email.as_deref(),
+            legal_name.as_deref(),
+            line1.as_deref(),
+            line2.as_deref(),
+            city.as_deref(),
+            region.as_deref(),
+            postal.as_deref(),
+            country.as_deref(),
+            email.as_deref(),
         )
         .await?;
         let after = serde_json::to_value(&row).unwrap_or(Value::Null);
@@ -1119,7 +1186,11 @@ pub async fn verify_exemption(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "verify_exemption",
+        "exemption_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
@@ -1205,7 +1276,11 @@ pub async fn void_exemption(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "void_exemption",
+        "exemption_id": id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let reason = reason.to_string();
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
@@ -2756,6 +2831,11 @@ pub async fn calculate(
     let currency =
         core_domain::money::CurrencyCode::new_document(&req.currency).map_err(ApiError::from)?;
     let assessment = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        if let Some(client_id) = req.client_id {
+            core_db::clients::get_client(&mut *ctx.tx, org_id, client_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        }
         let (seller, customer, selected) =
             db::tax_assessment_facts(&mut ctx.tx, org_id, req.client_id).await?;
         let snapshot: TaxTableSnapshot = if let Some(release_id) = req.release_id {

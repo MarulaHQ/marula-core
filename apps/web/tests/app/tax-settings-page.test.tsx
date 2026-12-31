@@ -1,7 +1,7 @@
 // /settings/tax — permission gate, legal profile save, starter copy and
 // preview calculation coverage.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TaxSettingsPage from "../../app/settings/tax/page";
 import { AuthProvider } from "../../lib/api";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
@@ -191,5 +191,68 @@ describe("/settings/tax", () => {
     fireEvent.click(screen.getByTestId("tax-calc-run"));
     expect(await screen.findByTestId("tax-action-error")).toHaveTextContent(/whole number/i);
     expect(mock.callsTo("POST", "/api/v1/tax/calculate")).toHaveLength(0);
+  });
+
+  it("clears a section read error after a successful mutation refresh", async () => {
+    baseRoutes(OWNER_ME);
+    let failCodes = true;
+    mock
+      .on("GET", "/api/v1/tax/codes", () =>
+        failCodes
+          ? { status: 503, json: { error: { message: "codes unavailable" } } }
+          : {
+              json: {
+                items: [
+                  {
+                    id: CODE_ID,
+                    code: "standard",
+                    label: "Standard-rated",
+                    category: "services",
+                    default_treatment: "standard",
+                    default_pricing_behavior: "exclusive",
+                    active: true,
+                  },
+                ],
+              },
+            },
+      )
+      .on("POST", "/api/v1/tax/codes", () => ({
+        json: { tax_code: { id: CODE_ID, code: "new_code", active: true } },
+      }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId("tax-tab-codes"));
+    expect(await screen.findByTestId("tax-read-error-codes")).toBeDefined();
+    failCodes = false;
+    fireEvent.change(screen.getByTestId("tax-code-value"), { target: { value: "new_code" } });
+    fireEvent.change(screen.getByTestId("tax-code-label"), { target: { value: "New code" } });
+    fireEvent.click(screen.getByTestId("tax-code-add"));
+    expect(await screen.findByTestId("tax-action-notice")).toHaveTextContent("Tax code saved.");
+    await waitFor(() => expect(screen.queryByTestId("tax-read-error-codes")).toBeNull());
+    expect(screen.getByText("Standard-rated")).toBeDefined();
+  });
+
+  it("allows creating a tax profile for a client with no profile yet", async () => {
+    baseRoutes(OWNER_ME);
+    const clientId = "94000000-0000-4000-8000-000000000099";
+    mock
+      .on("GET", `/api/v1/tax/clients/${clientId}/profile`, () => ({
+        status: 404,
+        json: { error: { message: "not found" } },
+      }))
+      .on("PUT", `/api/v1/tax/clients/${clientId}/profile`, () => ({
+        json: { profile: { client_id: clientId, legal_name: "Fresh Client", country: "ZA" } },
+      }));
+    renderPage();
+    fireEvent.click(await screen.findByTestId("tax-tab-parties"));
+    fireEvent.change(screen.getByTestId("tax-client-id"), { target: { value: clientId } });
+    fireEvent.click(screen.getByTestId("tax-client-load"));
+    await waitFor(() =>
+      expect((screen.getByTestId("tax-client-save") as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(screen.getByTestId("tax-client-save"));
+    expect(await screen.findByTestId("tax-action-notice")).toHaveTextContent(
+      "Client tax profile saved.",
+    );
+    expect(mock.callsTo("PUT", `/api/v1/tax/clients/${clientId}/profile`)).toHaveLength(1);
   });
 });

@@ -39,6 +39,38 @@ async fn tax_foundation_configures_publishes_and_calculates() {
     assert_eq!(updated.status(), 200);
     let updated = body_json(updated).await;
     assert_eq!(updated["profile"]["legal_country"], json!("ZA"));
+    assert_eq!(updated["profile"]["legal_name"], json!("Tax Co Ltd"));
+
+    // An omitted field keeps its stored value; an explicit null clears it.
+    let partial = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/tax/org-profile",
+        Some(&token),
+        Some(json!({
+            "legal_country": "ZA",
+            "idempotency_key": "tax-org-profile-partial",
+        })),
+    )
+    .await;
+    assert_eq!(partial.status(), 200);
+    let partial = body_json(partial).await;
+    assert_eq!(partial["profile"]["legal_name"], json!("Tax Co Ltd"));
+    let cleared = send(
+        &app,
+        Method::PATCH,
+        "/api/v1/tax/org-profile",
+        Some(&token),
+        Some(json!({
+            "legal_name": null,
+            "idempotency_key": "tax-org-profile-clear",
+        })),
+    )
+    .await;
+    assert_eq!(cleared.status(), 200);
+    let cleared = body_json(cleared).await;
+    assert_eq!(cleared["profile"]["legal_name"], Value::Null);
+    assert_eq!(cleared["profile"]["legal_country"], json!("ZA"));
 
     let reg = send(
         &app,
@@ -156,6 +188,7 @@ async fn tax_foundation_configures_publishes_and_calculates() {
         Some(json!({
             "currency": "ZAR",
             "tax_point": "2026-12-31",
+            "ship_to": { "country": "ZA" },
             "lines": [{
                 "id": "l1",
                 "description": "Managed service",

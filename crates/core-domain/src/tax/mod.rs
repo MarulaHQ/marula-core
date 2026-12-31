@@ -879,10 +879,12 @@ mod tests {
         assert!(fi.rates.iter().any(|r| r.rate_e8 == 13_500_000
             && r.effective_from == Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())));
         let fi_std = find("FI", None, TaxTreatment::Standard).expect("Finland standard");
-        assert_eq!(
-            fi_std.rates[0].effective_from,
-            Some(NaiveDate::from_ymd_opt(2024, 9, 1).unwrap())
-        );
+        assert!(fi_std.rates.iter().any(|r| r.rate_e8 == 24_000_000
+            && r.effective_from == Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap())
+            && r.effective_to == Some(NaiveDate::from_ymd_opt(2024, 8, 31).unwrap())));
+        assert!(fi_std.rates.iter().any(|r| r.rate_e8 == 25_500_000
+            && r.effective_from == Some(NaiveDate::from_ymd_opt(2024, 9, 1).unwrap())
+            && r.effective_to.is_none()));
         let ro = find("RO", None, TaxTreatment::Standard).expect("Romania standard");
         assert_eq!(
             ro.rates[0].effective_from,
@@ -900,6 +902,176 @@ mod tests {
         }
         assert!(find("SK", None, TaxTreatment::Reduced).is_none());
         assert!(find("LT", None, TaxTreatment::Reduced).is_none());
+    }
+
+    #[test]
+    fn blank_and_unknown_regions_cannot_fall_back_to_final_country_tax() {
+        let rules = vec![
+            rule(
+                70,
+                "CA",
+                TaxTreatment::Standard,
+                Some(TaxTreatment::Standard),
+                CustomerType::Any,
+                10,
+                false,
+                vec![comp(1, TaxBaseKind::Net, 5_000_000)],
+            ),
+            TaxRule {
+                id: Uuid::from_u128(71),
+                jurisdiction: TaxJurisdiction {
+                    country: "CA".into(),
+                    region: Some("ON".into()),
+                    county: None,
+                    city: None,
+                    district: None,
+                },
+                customer_type: CustomerType::Any,
+                requested_treatment: Some(TaxTreatment::Standard),
+                treatment: TaxTreatment::Standard,
+                priority: 20,
+                effective_from: Some(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()),
+                effective_to: None,
+                requires_cross_border: false,
+                code_category: None,
+                legal_mention: None,
+                rates: vec![comp(1, TaxBaseKind::Net, 13_000_000)],
+            },
+        ];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        for (region, code, expected_tax) in [
+            ("   ", "place_of_supply_region_missing", 500),
+            ("Ontario", "place_of_supply_region_unknown", 500),
+            ("ON", "none", 1_300),
+        ] {
+            let customer = Some(TaxCustomerProfile {
+                country: Some("CA".into()),
+                region: Some(region.into()),
+                ..Default::default()
+            });
+            let assessment = provider
+                .calculate(&request(
+                    seller("CA"),
+                    customer,
+                    vec![line(
+                        "standard",
+                        TaxTreatment::Standard,
+                        TaxPricingBehavior::Exclusive,
+                    )],
+                ))
+                .unwrap();
+            assert_eq!(assessment.tax_total.minor, expected_tax, "{region:?}");
+            if code == "none" {
+                assert_eq!(assessment.status, TaxStatus::Final);
+            } else {
+                assert_eq!(assessment.status, TaxStatus::NeedsReview);
+                assert!(assessment.missing_facts.iter().any(|f| f.code == code));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_compound_inclusive_round_trip_and_rejections() {
+        let rules = vec![rule(
+            72,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 9_975_000),
+                comp(2, TaxBaseKind::NetPlusPrior, 9_975_000),
+            ],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        let mut excl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Exclusive,
+        );
+        excl.unit_amount_minor = 400_000_000;
+        let excl = provider
+            .calculate(&request(seller("CA"), customer.clone(), vec![excl]))
+            .unwrap();
+        assert_eq!(excl.tax_total.minor, 83_780_025);
+        assert_eq!(excl.gross_total.minor, 483_780_025);
+        let mut incl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Inclusive,
+        );
+        incl.unit_amount_minor = 483_780_025;
+        let incl = provider
+            .calculate(&request(seller("CA"), customer.clone(), vec![incl]))
+            .unwrap();
+        assert_eq!(incl.subtotal_net.minor, 400_000_000);
+        assert_eq!(incl.tax_total.minor, 83_780_025);
+
+        let mut grouped = request(
+            seller("CA"),
+            customer,
+            vec![line(
+                "standard",
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Exclusive,
+            )],
+        );
+        grouped.rounding_policy = TaxRoundingPolicy::PerGroup;
+        assert!(provider.calculate(&grouped).is_err());
+
+        let mut empty = request(seller("CA"), None, vec![]);
+        empty.source_assessment = Some(Box::new(excl));
+        assert!(provider.calculate(&empty).is_err());
+    }
+
+    #[test]
+    fn starter_reverse_charge_does_not_override_zero_or_exempt() {
+        let release = starter_releases()
+            .into_iter()
+            .next()
+            .expect("starter release");
+        let provider = TableTaxProvider::new(release.snapshot);
+        let customer = Some(TaxCustomerProfile {
+            country: Some("FR".into()),
+            is_business: true,
+            tax_id: Some("FR12345678901".into()),
+            tax_id_valid: true,
+            ..Default::default()
+        });
+        let zero = provider
+            .calculate(&request(
+                seller("DE"),
+                customer.clone(),
+                vec![line(
+                    "zero",
+                    TaxTreatment::Zero,
+                    TaxPricingBehavior::Exclusive,
+                )],
+            ))
+            .unwrap();
+        assert_eq!(zero.lines[0].treatment, TaxTreatment::Zero);
+        let exempt = provider
+            .calculate(&request(
+                seller("DE"),
+                customer,
+                vec![line(
+                    "exempt",
+                    TaxTreatment::Exempt,
+                    TaxPricingBehavior::Exclusive,
+                )],
+            ))
+            .unwrap();
+        assert_eq!(exempt.lines[0].treatment, TaxTreatment::Exempt);
+        assert!(exempt
+            .missing_facts
+            .iter()
+            .any(|f| f.code == "exemption_certificate_missing"));
     }
 
     #[test]

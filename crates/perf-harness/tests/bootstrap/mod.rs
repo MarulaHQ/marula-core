@@ -68,7 +68,11 @@ async fn container_db() -> TestDb {
     .with_reuse(testcontainers::core::ReuseDirective::Always)
     .with_env_var("POSTGRES_USER", "marula")
     .with_env_var("POSTGRES_PASSWORD", "marula")
-    .with_env_var("POSTGRES_DB", "marula_perf");
+    .with_env_var("POSTGRES_DB", "marula_perf")
+    .with_env_var(
+        "POSTGRES_INITDB_ARGS",
+        "--set max_locks_per_transaction=512",
+    );
     let container = request
         .start()
         .await

@@ -131,14 +131,24 @@ test("tax settings: profile, registration, code, release lifecycle and preview @
     });
     await expect(releaseRow()).toContainText("selected", { timeout: 20_000 });
 
-    const codesForPreview = await get<{ items: TaxCodeRow[] }>("/tax/codes");
-    const standardCode = codesForPreview.items.find((code) => code.code === "standard");
-    expect(standardCode, "the org has a seeded standard tax code").toBeTruthy();
+    expect(createdCodeId, "the copied code is listed").toBeTruthy();
+    const previewClient = await post<{ id: string }>("/clients", {
+      name: `E2E Tax Client ${suffix}`,
+    });
+    await call<unknown>(`/tax/clients/${previewClient.id}/profile`, {
+      method: "PUT",
+      body: {
+        legal_name: `E2E Tax Client ${suffix}`,
+        country: "ZA",
+        idempotency_key: uniqueKey("preview-client-profile"),
+      },
+    });
 
     // --- preview calculation (ZA standard 15% on ZAR 100.00) ------------------
     await authedPage.getByTestId("tax-tab-preview").click();
     await expect(authedPage.getByTestId("tax-preview-panel")).toBeVisible();
-    await authedPage.getByTestId("tax-calc-code").selectOption(standardCode!.id);
+    await authedPage.getByTestId("tax-calc-client").fill(previewClient.id);
+    await authedPage.getByTestId("tax-calc-code").selectOption(createdCodeId!);
     await authedPage.getByTestId("tax-calc-currency").fill("ZAR");
     await authedPage.getByTestId("tax-calc-tax-point").fill("2026-12-31");
     await authedPage.getByTestId("tax-calc-amount").fill("10000");

@@ -41,13 +41,13 @@ impl TableTaxProvider {
     }
 
     pub fn calculate(&self, request: &TaxRequest) -> Result<TaxAssessment, TaxError> {
-        if request.lines.is_empty() && request.source_assessment.is_none() {
+        if request.document_kind == TaxDocumentKind::CreditNote {
+            return self.credit_note(request);
+        }
+        if request.lines.is_empty() {
             return Err(TaxError::InvalidRequest(
                 "at least one line is required".into(),
             ));
-        }
-        if request.document_kind == TaxDocumentKind::CreditNote {
-            return self.credit_note(request);
         }
         self.assess_request(request)
     }
@@ -148,10 +148,20 @@ impl TableTaxProvider {
             });
         // The region comes from the same location as the country: a ship_to
         // without a region must not borrow the customer's billing region.
+        // Blank regions are missing, not a distinct unmatched region.
         let place_region = if let Some(ship_to) = request.ship_to.as_ref() {
-            ship_to.region.clone()
+            ship_to
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_string)
         } else {
-            customer.and_then(|c| c.region.clone())
+            customer
+                .and_then(|c| c.region.as_deref())
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_string)
         };
         let customer_type = if customer.is_some_and(|c| c.is_business) {
             CustomerType::B2b
@@ -182,18 +192,43 @@ impl TableTaxProvider {
             });
         }
         if let Some(country) = place_country.as_deref() {
-            if place_region.is_none()
-                && self.snapshot.rules.iter().any(|rule| {
-                    rule.jurisdiction.country.eq_ignore_ascii_case(country)
-                        && rule.jurisdiction.region.is_some()
-                        && effective_date(request.tax_point, rule.effective_from, rule.effective_to)
-                })
-            {
-                missing_facts.push(TaxMissingFact {
-                    code: "place_of_supply_region_missing".into(),
-                    line_id: None,
-                    detail: "place of supply has no region but region-specific rules exist".into(),
-                });
+            let region_rules_match = |rule: &TaxRule| {
+                rule.jurisdiction.country.eq_ignore_ascii_case(country)
+                    && rule.jurisdiction.region.is_some()
+                    && effective_date(request.tax_point, rule.effective_from, rule.effective_to)
+            };
+            if self.snapshot.rules.iter().any(region_rules_match) {
+                match place_region.as_deref() {
+                    None => missing_facts.push(TaxMissingFact {
+                        code: "place_of_supply_region_missing".into(),
+                        line_id: None,
+                        detail: "place of supply has no region but region-specific rules exist"
+                            .into(),
+                    }),
+                    Some(region) => {
+                        let known = self.snapshot.rules.iter().any(|rule| {
+                            rule.jurisdiction.country.eq_ignore_ascii_case(country)
+                                && effective_date(
+                                    request.tax_point,
+                                    rule.effective_from,
+                                    rule.effective_to,
+                                )
+                                && rule
+                                    .jurisdiction
+                                    .region
+                                    .as_deref()
+                                    .is_some_and(|r| r.eq_ignore_ascii_case(region))
+                        });
+                        if !known {
+                            missing_facts.push(TaxMissingFact {
+                                code: "place_of_supply_region_unknown".into(),
+                                line_id: None,
+                                detail: "place of supply region does not match a regional rule"
+                                    .into(),
+                            });
+                        }
+                    }
+                }
             }
         }
         let cross_border = match (
@@ -397,7 +432,7 @@ impl TableTaxProvider {
             }
             working.push(WorkingLine {
                 request_line: line,
-                rule: resolved_rule,
+                rule: resolved_rule.map(|rule| *rule),
                 pricing,
                 inclusive,
                 gross,
@@ -413,7 +448,7 @@ impl TableTaxProvider {
         }
 
         if request.rounding_policy != TaxRoundingPolicy::PerLine {
-            apply_group_rounding(&mut working, request.rounding_policy);
+            apply_group_rounding(&mut working, request.rounding_policy)?;
         }
 
         let mut lines = Vec::with_capacity(working.len());
@@ -601,7 +636,7 @@ impl TableTaxProvider {
         {
             return RuleMatch::LocalityUnsupported;
         }
-        RuleMatch::Matched((*first).clone())
+        RuleMatch::Matched(Box::new((*first).clone()))
     }
 }
 
@@ -620,7 +655,7 @@ impl TaxProvider for TableTaxProvider {
 }
 
 enum RuleMatch {
-    Matched(TaxRule),
+    Matched(Box<TaxRule>),
     LocalityUnsupported,
     None,
 }
@@ -651,7 +686,10 @@ struct WorkingLine<'a> {
     rounding_adjustment: i64,
 }
 
-fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy) {
+fn apply_group_rounding(
+    lines: &mut [WorkingLine<'_>],
+    policy: TaxRoundingPolicy,
+) -> Result<(), TaxError> {
     debug_assert!(policy == TaxRoundingPolicy::PerGroup);
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, line) in lines.iter().enumerate() {
@@ -666,7 +704,9 @@ fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy
             .iter()
             .any(|r| r.base_kind == TaxBaseKind::NetPlusPrior)
         {
-            continue;
+            return Err(TaxError::InvalidRequest(
+                "per_group rounding does not support net_plus_prior components".into(),
+            ));
         }
         let key = format!("{}:{:?}:{}", rule.id, line.treatment, line.inclusive);
         groups.entry(key).or_default().push(idx);
@@ -735,6 +775,7 @@ fn apply_group_rounding(lines: &mut [WorkingLine<'_>], policy: TaxRoundingPolicy
             }
         }
     }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -778,22 +819,40 @@ fn calculate_line(
         }
         // Compound components: each rate applies to net (or net plus the prior
         // components' tax), so the total factor is ordered, not a sum of rates.
-        let mut prior_scaled: i128 = 0;
-        let mut total_factor_scaled: i128 = 0;
+        // Keep the ordered factors exact as reduced rationals until the final
+        // net is rounded, so an exact-tax inclusive round trip returns the net.
+        let mut prior: (i128, i128) = (0, 1);
+        let mut total_factor: (i128, i128) = (0, 1);
         for r in &sorted {
             let rate = r.rate_e8 as i128;
             let factor = match r.base_kind {
-                TaxBaseKind::Net => rate,
+                TaxBaseKind::Net => reduce_fraction(rate, RATE_SCALE)?,
                 TaxBaseKind::NetPlusPrior => {
-                    div_half_even(rate * (RATE_SCALE + prior_scaled), RATE_SCALE)
+                    let one_plus_prior = prior
+                        .0
+                        .checked_add(prior.1)
+                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+                    let num = rate
+                        .checked_mul(one_plus_prior)
+                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+                    let den = RATE_SCALE
+                        .checked_mul(prior.1)
+                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+                    reduce_fraction(num, den)?
                 }
             };
-            prior_scaled = prior_scaled.saturating_add(factor);
-            total_factor_scaled = total_factor_scaled.saturating_add(factor);
+            total_factor = add_fractions(total_factor, factor)?;
+            prior = add_fractions(prior, factor)?;
         }
-        let net_denom = RATE_SCALE + total_factor_scaled;
+        let net_denom = total_factor
+            .1
+            .checked_add(total_factor.0)
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
         let net = if net_denom > 0 {
-            div_half_even(gross as i128 * RATE_SCALE, net_denom) as i64
+            let numer = (gross as i128)
+                .checked_mul(total_factor.1)
+                .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+            div_half_even(numer, net_denom) as i64
         } else {
             gross
         };
@@ -925,6 +984,47 @@ fn mul_div_half_even(a: i64, b: i64, denom: i64) -> Result<i64, TaxError> {
         .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
     let q = div_half_even(num, denom as i128);
     i64::try_from(q).map_err(|_| TaxError::Calculation("amount out of range".into()))
+}
+
+fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    if a == 0 {
+        1
+    } else {
+        a
+    }
+}
+
+fn reduce_fraction(num: i128, den: i128) -> Result<(i128, i128), TaxError> {
+    if den == 0 {
+        return Err(TaxError::Calculation("division by zero".into()));
+    }
+    let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
+    let gcd = gcd_i128(num, den);
+    Ok((num / gcd, den / gcd))
+}
+
+fn add_fractions(a: (i128, i128), b: (i128, i128)) -> Result<(i128, i128), TaxError> {
+    let gcd = gcd_i128(a.1, b.1);
+    let a_den_factor = a.1 / gcd;
+    let b_den_factor = b.1 / gcd;
+    let num =
+        a.0.checked_mul(b_den_factor)
+            .and_then(|left| {
+                b.0.checked_mul(a_den_factor)
+                    .and_then(|right| left.checked_add(right))
+            })
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    let den = a_den_factor
+        .checked_mul(b.1)
+        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    reduce_fraction(num, den)
 }
 
 fn div_half_even(numer: i128, denom: i128) -> i128 {
