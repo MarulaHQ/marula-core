@@ -176,7 +176,7 @@ async fn existing_client_start_refuses_duplicate_active_and_checks_permissions()
     assert_eq!(seeded["enabled"], json!(false));
 
     let client_id = create_client(&app, &owner, "Existing Onboarding Client").await;
-    let (workflow_id, _created) = use_onboarding_template(&app, &owner).await;
+    let (workflow_id, created) = use_onboarding_template(&app, &owner).await;
     assert_eq!(created["template_key"], json!("new-client-onboarding"));
     assert_eq!(created["subject_kind"], json!("client"));
     assert_eq!(created["lifecycle_state"], json!("draft"));
@@ -331,7 +331,7 @@ async fn new_client_start_creates_client_once_with_idempotency_replay() {
     let (state, app) = boot().await;
     let slug = format!("onboard-new-{}", Uuid::now_v7().simple());
     let (owner, org_id, user_id) = fresh_org(&app, &slug).await;
-    let (workflow_id, created) = use_onboarding_template(&app, &owner).await;
+    let (workflow_id, _created) = use_onboarding_template(&app, &owner).await;
     enable_workflow(&app, &owner, workflow_id).await;
 
     // Without an idempotency key or without new_client_name the start is
