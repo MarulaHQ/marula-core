@@ -155,6 +155,13 @@ describe("analytics dataset recipes", () => {
     expect(powerBi?.body).toContain("Record.HasFields");
     expect(powerBi?.body).toContain("List.Combine");
     expect(powerBi?.body).toContain("Table.FromRecords");
+    expect(powerBi?.body).toContain('BaseUrl = "https://api.example.com"');
+    expect(powerBi?.body).toContain(
+      'RelativePath = "api/v1/analytics/datasets/tickets/data"',
+    );
+    expect(powerBi?.body).toContain("Web.Contents(\n        BaseUrl,");
+    expect(powerBi?.body).toContain('Query = [format = "json"]');
+    expect(powerBi?.body).not.toContain("BaseUrl &");
   });
 
   it("uses relative paths when no origin is known", () => {

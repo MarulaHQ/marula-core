@@ -340,7 +340,11 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/tickets",
         methods: &["get"],
-        scopes: &["tickets:read", "tickets:write"],
+        scopes: &[
+            "tickets:read",
+            "tickets:write",
+            "tickets_correspondence:read",
+        ],
     },
     MachineRule {
         prefix: "/api/v1/tickets",
@@ -466,12 +470,17 @@ fn under(prefix: &str, path: &str) -> bool {
 /// may authenticate and will then be refused. That distinction is the point
 /// of publishing this at all.
 pub fn scopes_for(path: &str, method: &str) -> Option<&'static [&'static str]> {
-    let method = method.to_ascii_lowercase();
+    // Axum serves HEAD through the GET handler, so HEAD takes the GET rules.
+    let normalized = method.to_ascii_lowercase();
+    let method: &str = if normalized == "head" {
+        "get"
+    } else {
+        normalized.as_str()
+    };
     RULES
         .iter()
         .find(|rule| {
-            under(rule.prefix, path)
-                && (rule.methods.is_empty() || rule.methods.contains(&method.as_str()))
+            under(rule.prefix, path) && (rule.methods.is_empty() || rule.methods.contains(&method))
         })
         .map(|rule| rule.scopes)
 }
@@ -642,7 +651,21 @@ mod tests {
             "/api/v1/clients/abc/contacts",
             "GET"
         ));
+        assert!(scopes_permit(&clients, "/api/v1/clients", "HEAD"));
+        assert_eq!(
+            scopes_for("/api/v1/clients", "HEAD"),
+            Some(["clients:read", "clients:write"].as_slice())
+        );
+        assert!(!scopes_permit(&clients, "/api/v1/clients", "POST"));
         assert!(!scopes_permit(&clients, "/api/v1/tickets", "GET"));
+        let correspondence = vec!["tickets_correspondence:read".to_string()];
+        assert!(scopes_permit(&correspondence, "/api/v1/tickets", "GET"));
+        assert!(scopes_permit(
+            &correspondence,
+            "/api/v1/tickets/abc/emails",
+            "GET"
+        ));
+        assert!(!scopes_permit(&correspondence, "/api/v1/tickets", "POST"));
         // A path with no published rule keeps the existing allowance behavior.
         assert!(scopes_permit(&analytics, "/api/v1/me", "GET"));
     }

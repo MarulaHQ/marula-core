@@ -95,10 +95,13 @@ export default function AnalyticsReportsPage() {
     if (auth.status !== "authed") return;
     let cancelled = false;
     setUsersError(null);
+    // `/api/v1/org/users` needs manage_users or manage_boards, which only
+    // owners/admins have; read-only members skip the directory request.
+    if (!isOwnerOrAdmin) setUsers([]);
     void (async () => {
       const [orgRes, usersRes, clientsRes, teamsRes, contractsRes] = await Promise.allSettled([
         api.api.GET("/api/v1/org"),
-        loadAllOrgUsers(),
+        isOwnerOrAdmin ? loadAllOrgUsers() : Promise.resolve<AnalyticsUserOption[]>([]),
         getClients(),
         api.api.GET("/api/v1/scheduling-groups"),
         api.api.GET("/api/v1/contracts"),
@@ -107,7 +110,10 @@ export default function AnalyticsReportsPage() {
       if (orgRes.status === "fulfilled" && orgRes.value.data !== undefined) {
         setBaseCurrency(orgRes.value.data.base_currency ?? null);
       }
-      if (usersRes.status === "fulfilled") {
+      if (!isOwnerOrAdmin) {
+        setUsers([]);
+        setUsersError(null);
+      } else if (usersRes.status === "fulfilled") {
         setUsers(usersRes.value);
       } else {
         setUsers([]);
@@ -143,7 +149,7 @@ export default function AnalyticsReportsPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status, referenceReload]);
+  }, [auth.status, referenceReload, isOwnerOrAdmin]);
 
   if (auth.status !== "authed") return null;
 
@@ -177,7 +183,7 @@ export default function AnalyticsReportsPage() {
         }
       />
 
-      {usersError !== null ? (
+      {isOwnerOrAdmin && usersError !== null ? (
         <div
           role="alert"
           className="flex flex-wrap items-center gap-2 rounded-[var(--m-radius-control)] px-3 py-2 text-[13px] font-medium"

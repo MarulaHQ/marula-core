@@ -713,6 +713,12 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   const [apiOrigin, setApiOrigin] = useState("");
 
+  // A reload that started before a completed mutation must not overwrite the
+  // newer connection list when its response arrives late.
+  const loadSequence = useRef(0);
+  const mutationVersion = useRef(0);
+  const anyPending = pending !== null || creating || connectionsLoading;
+
   useEffect(() => {
     setApiOrigin(apiBaseUrl());
   }, []);
@@ -724,6 +730,8 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
   }, [issuedCredential]);
 
   const loadConnections = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    const mutationAtStart = mutationVersion.current;
     setConnectionsLoading(true);
     setConnectionsError(null);
     // A list load never carries a raw key; drop any one-time panel still open.
@@ -731,14 +739,22 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
     setCopiedKey(false);
     try {
       const data = await requestJson<BiConnectionList>(CONNECTIONS_PATH);
+      if (sequence !== loadSequence.current || mutationAtStart !== mutationVersion.current) {
+        return;
+      }
       if (data === null || typeof data !== "object" || !Array.isArray(data.connections)) {
         throw new Error("invalid BI connections response");
       }
       setConnections(data.connections);
     } catch (error) {
+      if (sequence !== loadSequence.current || mutationAtStart !== mutationVersion.current) {
+        return;
+      }
       setConnectionsError(friendlyMutationText(error, "Failed to load BI connections."));
     } finally {
-      setConnectionsLoading(false);
+      if (sequence === loadSequence.current) {
+        setConnectionsLoading(false);
+      }
     }
   }, []);
 
@@ -784,7 +800,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
   };
 
   const createConnection = async (): Promise<void> => {
-    if (creating || pending !== null) return;
+    if (anyPending) return;
     const validation = validateConfigDraft(draft);
     if (validation !== null) {
       setCreateError(validation);
@@ -805,6 +821,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
         }),
       });
       const connection = withoutRawKey(issued);
+      mutationVersion.current += 1;
       setConnections((current) => [connection, ...(current ?? [])]);
       setIssuedCredential({ label: connection.label, rawKey: issued.raw_key, kind: "created" });
       setCopiedKey(false);
@@ -820,7 +837,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
   };
 
   const testConnection = async (connection: BiConnectionView): Promise<void> => {
-    if (pending !== null) return;
+    if (anyPending) return;
     setPending({ id: connection.id, action: "test" });
     setActionError(null);
     try {
@@ -828,6 +845,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
         `${CONNECTIONS_PATH}/${encodeURIComponent(connection.id)}/test`,
         { method: "POST" },
       );
+      mutationVersion.current += 1;
       setTestResults((current) => ({ ...current, [connection.id]: result }));
       replaceConnection({
         ...connection,
@@ -843,7 +861,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
   };
 
   const toggleEnabled = async (connection: BiConnectionView): Promise<void> => {
-    if (pending !== null) return;
+    if (anyPending) return;
     setPending({ id: connection.id, action: "toggle" });
     setActionError(null);
     try {
@@ -854,6 +872,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
           body: JSON.stringify({ enabled: !connection.enabled }),
         },
       );
+      mutationVersion.current += 1;
       replaceConnection(updated);
     } catch (error) {
       setActionError(friendlyMutationText(error, "Could not update the connection."));
@@ -897,7 +916,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   const saveEdit = async (): Promise<void> => {
     const connection = editingConnection;
-    if (connection === null || pending !== null) return;
+    if (connection === null || anyPending) return;
     const validation = validateConfigDraft(editDraft);
     if (validation !== null) {
       setEditError(validation);
@@ -917,6 +936,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
           }),
         },
       );
+      mutationVersion.current += 1;
       replaceConnection(updated);
       setEditingId(null);
     } catch (error) {
@@ -937,7 +957,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   const rotateCredential = async (): Promise<void> => {
     const target = rotateTarget;
-    if (target === null || pending !== null || creating) return;
+    if (target === null || anyPending) return;
     setPending({ id: target.id, action: "rotate" });
     setRotateError(null);
     setActionError(null);
@@ -950,6 +970,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
         },
       );
       const updated = withoutRawKey(issued);
+      mutationVersion.current += 1;
       replaceConnection(updated);
       setIssuedCredential({ label: updated.label, rawKey: issued.raw_key, kind: "rotated" });
       setCopiedKey(false);
@@ -968,13 +989,14 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   const deleteConnection = async (): Promise<void> => {
     const target = deleteTarget;
-    if (target === null || pending !== null) return;
+    if (target === null || anyPending) return;
     setPending({ id: target.id, action: "delete" });
     setActionError(null);
     try {
       await requestJson<void>(`${CONNECTIONS_PATH}/${encodeURIComponent(target.id)}`, {
         method: "DELETE",
       });
+      mutationVersion.current += 1;
       setConnections((current) =>
         (current ?? []).filter((connection) => connection.id !== target.id),
       );
@@ -1009,8 +1031,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   if (auth.status !== "authed") return null;
 
-  const canCreate = draft.label.trim().length > 0 && !creating && pending === null;
-  const anyPending = pending !== null || creating;
+  const canCreate = draft.label.trim().length > 0 && !anyPending;
 
   return (
     <div className="grid gap-6 max-w-3xl">
@@ -1162,7 +1183,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
             variant="ghost"
             size="sm"
             onClick={() => void loadConnections()}
-            disabled={connectionsLoading}
+            disabled={anyPending}
           >
             Refresh
           </Button>
@@ -1178,7 +1199,12 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
             }}
           >
             <span className="flex-1">{connectionsError}</span>
-            <Button variant="secondary" size="sm" onClick={() => void loadConnections()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void loadConnections()}
+              disabled={anyPending}
+            >
               Try again
             </Button>
           </div>

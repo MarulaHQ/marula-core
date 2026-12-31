@@ -335,7 +335,9 @@ export function buildDatasetRecipes(
 ): DatasetRecipe[] {
   const jsonUrl = datasetDataUrl(dataset, "json", baseUrl);
   const csvUrl = datasetDataUrl(dataset, "csv", baseUrl);
-  const escapedJsonUrl = jsonUrl.replace(/"/g, '""');
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  const escapedBase = base.replace(/"/g, '""');
+  const relativePath = `api/v1/analytics/datasets/${encodeURIComponent(dataset.slug)}/data`;
   return [
     {
       id: "metabase",
@@ -360,12 +362,17 @@ export function buildDatasetRecipes(
       title: "Power BI — Power Query (Web)",
       body: [
         "let",
-        `  BaseUrl = "${escapedJsonUrl}",`,
+        `  BaseUrl = "${escapedBase}",`,
+        `  RelativePath = "${relativePath}",`,
         "  GetPage = (cursor as nullable text) as record =>",
         "    Json.Document(",
-        '      Web.Contents(',
-        '        BaseUrl & (if cursor = null then "" else "&cursor=" & Uri.EscapeDataString(cursor)),',
-        '        [Headers=[#"x-api-key"="<BI_CONNECTION_KEY>"]]',
+        "      Web.Contents(",
+        "        BaseUrl,",
+        "        [",
+        "          RelativePath = RelativePath,",
+        '          Query = [format = "json"] & (if cursor = null then [] else [cursor = cursor]),',
+        '          Headers = [#"x-api-key" = "<BI_CONNECTION_KEY>"]',
+        "        ]",
         "      )",
         "    ),",
         "  AllPages = List.Generate(",
