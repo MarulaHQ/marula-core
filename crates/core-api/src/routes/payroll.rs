@@ -111,20 +111,37 @@ fn builtin_provider(state: &AppState, key: &str) -> Option<Arc<dyn PayrollProvid
     }
 }
 
+struct ResolvedProvider {
+    provider: Arc<dyn PayrollProvider>,
+    plugin: Option<Arc<payroll_plugin::PluginPayrollProvider>>,
+}
+
 /// Resolves a provider for one org: a built-in when the key matches, else the
-/// org's enabled plugin install holding the `payroll.providers` grant.
+/// org's enabled plugin install holding the `payroll.providers` grant. The
+/// plugin handle is kept beside the trait object so callers inside a
+/// transaction can invoke it on that connection instead of acquiring a second
+/// pool connection.
 async fn resolve_provider(
     state: &AppState,
     tx: &mut sqlx::PgConnection,
     org_id: Uuid,
     key: &str,
-) -> ApiResult<Option<Arc<dyn PayrollProvider>>> {
+) -> ApiResult<Option<ResolvedProvider>> {
     if let Some(provider) = builtin_provider(state, key) {
-        return Ok(Some(provider));
+        return Ok(Some(ResolvedProvider {
+            provider,
+            plugin: None,
+        }));
     }
     let descriptor = payroll_plugin::resolve_plugin_descriptor(tx, org_id, key).await?;
     Ok(descriptor.and_then(|d| {
-        payroll_plugin::PluginPayrollProvider::from_descriptor(state.clone(), org_id, d)
+        let plugin =
+            payroll_plugin::PluginPayrollProvider::from_descriptor(state.clone(), org_id, d)?;
+        let provider: Arc<dyn PayrollProvider> = plugin.clone();
+        Some(ResolvedProvider {
+            provider,
+            plugin: Some(plugin),
+        })
     }))
 }
 
@@ -216,7 +233,7 @@ pub struct PayrollProviderView {
     /// Allowed provider pay types/columns (empty for providers that accept
     /// arbitrary pay codes).
     pub pay_types: Vec<PayrollPayTypeView>,
-    /// `text` | `digits`.
+    /// `text` | `digits` | `alphanumeric`.
     pub worker_identifier_format: String,
     /// True when the provider is shipped inside the Core binary.
     pub bundled: bool,
@@ -1496,7 +1513,7 @@ pub async fn test_connection(
         let row = core_db::payroll::get_connection(&mut tx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let provider = resolve_provider(&state, &mut tx.tx, org_id, &row.provider_key)
+        let resolved = resolve_provider(&state, &mut tx.tx, org_id, &row.provider_key)
             .await?
             .ok_or_else(|| {
                 ApiError::Conflict(format!(
@@ -1505,7 +1522,7 @@ pub async fn test_connection(
                 ))
             })?;
         tx.commit().await?;
-        (row, provider)
+        (row, resolved.provider)
     };
     let ctx = provider_context(&state, &row)?;
     let (ok, detail, account): (bool, String, Option<String>) =
@@ -2274,7 +2291,7 @@ async fn build_run(
     )
     .await
     .map_err(|e| instant::mutation_scope_err(e.into()))?;
-    let provider = resolve_provider(state, &mut ctx.tx, org_id, &conn.provider_key)
+    let resolved = resolve_provider(state, &mut ctx.tx, org_id, &conn.provider_key)
         .await?
         .ok_or_else(|| {
             ApiError::Conflict(format!(
@@ -2314,15 +2331,23 @@ async fn build_run(
         // Provider-side mapping validation, fail-closed when the sealed
         // credential cannot be opened.
         let pctx = provider_context(state, &conn)?;
-        let validation = provider
-            .validate_mappings(
-                &pctx,
-                &core_payroll::MappingValidationRequest {
-                    workers: snapshot.workers.clone(),
-                    pay_codes: snapshot.pay_codes.clone(),
-                },
-            )
-            .await;
+        let validation_request = core_payroll::MappingValidationRequest {
+            workers: snapshot.workers.clone(),
+            pay_codes: snapshot.pay_codes.clone(),
+        };
+        let validation = match &resolved.plugin {
+            Some(plugin) => {
+                plugin
+                    .validate_mappings_in_tx(&mut ctx.tx, &pctx, &validation_request)
+                    .await
+            }
+            None => {
+                resolved
+                    .provider
+                    .validate_mappings(&pctx, &validation_request)
+                    .await
+            }
+        };
         match validation {
             Ok(result) if !result.ok => {
                 status = "held".into();
@@ -2335,17 +2360,25 @@ async fn build_run(
                 error_detail = e.detail();
             }
             Ok(_) => {
-                match provider
-                    .generate_artifact(
-                        &pctx,
-                        &ArtifactRequest {
-                            dataset: &dataset,
-                            workers: &snapshot.workers,
-                            pay_codes: &snapshot.pay_codes,
-                        },
-                    )
-                    .await
-                {
+                let artifact_request = ArtifactRequest {
+                    dataset: &dataset,
+                    workers: &snapshot.workers,
+                    pay_codes: &snapshot.pay_codes,
+                };
+                let generated = match &resolved.plugin {
+                    Some(plugin) => {
+                        plugin
+                            .generate_artifact_in_tx(&mut ctx.tx, &pctx, &artifact_request)
+                            .await
+                    }
+                    None => {
+                        resolved
+                            .provider
+                            .generate_artifact(&pctx, &artifact_request)
+                            .await
+                    }
+                };
+                match generated {
                     Ok(generated) => {
                         content_hash = Some(generated.sha256.clone());
                         artifact_filename = Some(generated.filename.clone());
@@ -2802,7 +2835,7 @@ pub async fn submit_run(
 
     let (provider, conn_row) = {
         let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-        let provider = resolve_provider(&state, &mut tx.tx, org_id, &pre_run.provider_key)
+        let resolved = resolve_provider(&state, &mut tx.tx, org_id, &pre_run.provider_key)
             .await?
             .ok_or_else(|| {
                 ApiError::Conflict(format!(
@@ -2814,7 +2847,7 @@ pub async fn submit_run(
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
         tx.commit().await?;
-        (provider, row)
+        (resolved.provider, row)
     };
     let caps = provider.capabilities();
     if caps.handoff == HandoffMode::FileArtifact {

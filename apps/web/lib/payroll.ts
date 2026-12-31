@@ -34,7 +34,7 @@ export interface PayrollProviderView {
   supports_worker_refresh: boolean;
   secret_fields: string[];
   pay_types: PayrollPayTypeView[];
-  worker_identifier_format: "text" | "digits" | string;
+  worker_identifier_format: "text" | "digits" | "alphanumeric" | string;
   bundled: boolean;
 }
 

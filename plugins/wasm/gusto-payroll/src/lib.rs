@@ -34,9 +34,11 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// Hard ceiling on the generated CSV content so the JSON reply stays under the
-/// plugin ABI v1 1 MiB output cap.
+/// Hard ceiling on the generated CSV content before JSON wrapping.
 pub const MAX_CSV_BYTES: usize = 1_000_000;
+/// Plugin ABI v1 output cap: the complete JSON reply (including escaping) must
+/// fit in this many bytes.
+pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const MAX_EMPLOYEE_ID_LEN: usize = 32;
 
 // --- minimal JSON reader (no serde in the guest: keeps the WASM tiny) ----------
@@ -491,6 +493,13 @@ fn parse_pay_codes(root: &Json) -> Result<Vec<PayCodeInfo>, String> {
     Ok(out)
 }
 
+fn valid_worker_id(value: &str) -> bool {
+    let id = value.trim();
+    !id.is_empty()
+        && id.len() <= MAX_EMPLOYEE_ID_LEN
+        && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 fn validate_workers_and_codes(
     workers: &[WorkerInfo],
     pay_codes: &[PayCodeInfo],
@@ -501,13 +510,9 @@ fn validate_workers_and_codes(
         issues.push("no worker mappings are configured".to_string());
     }
     for worker in workers {
-        let id = worker.provider_worker_id.trim();
-        let valid = !id.is_empty()
-            && id.len() <= MAX_EMPLOYEE_ID_LEN
-            && id.chars().all(|c| c.is_ascii_digit());
-        if !valid {
+        if !valid_worker_id(&worker.provider_worker_id) {
             issues.push(format!(
-                "worker {}: Gusto employee ID must be 1-{MAX_EMPLOYEE_ID_LEN} digits",
+                "worker {}: Gusto employee ID must be 1-{MAX_EMPLOYEE_ID_LEN} letters or digits",
                 worker.user_id
             ));
         }
@@ -670,11 +675,7 @@ fn generate_csv(root: &Json) -> Result<String, String> {
                 &format!("approved time references unmapped worker {user_id}"),
             )
         })?;
-        if !worker
-            .provider_worker_id
-            .chars()
-            .all(|c| c.is_ascii_digit())
-        {
+        if !valid_worker_id(&worker.provider_worker_id) {
             return Err(err(
                 "validation_rejected",
                 &format!("worker {user_id} has an invalid Gusto employee ID"),
@@ -824,6 +825,16 @@ fn handle(input: &[u8]) -> Vec<u8> {
         Ok(root) => handle_value(&root),
         Err(()) => err("configuration_error", "request is not valid JSON"),
     };
+    if output.len() > MAX_REPLY_BYTES {
+        return err(
+            "validation_rejected",
+            &format!(
+                "generated Gusto reply is {} bytes, above the {MAX_REPLY_BYTES}-byte plugin reply limit; shorten the period or reduce the worker/pay-type set",
+                output.len()
+            ),
+        )
+        .into_bytes();
+    }
     output.into_bytes()
 }
 
@@ -927,17 +938,63 @@ mod tests {
     #[test]
     fn invalid_worker_id_is_refused_by_validation_and_generation() {
         let mut req = request("validate_mappings");
-        req["workers"][0]["provider_worker_id"] = json!("Maria");
+        req["workers"][0]["provider_worker_id"] = json!("Maria Lopez");
         let out = reply(&req);
         assert_eq!(out["ok"], true);
         let issues = out["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1);
-        assert!(issues[0].as_str().unwrap().contains("digits"));
+        assert!(issues[0].as_str().unwrap().contains("letters or digits"));
         let mut req = request("generate_artifact");
-        req["workers"][0]["provider_worker_id"] = json!("Maria");
+        req["workers"][0]["provider_worker_id"] = json!("Maria Lopez");
         let refused = reply(&req);
         assert_eq!(refused["ok"], false);
         assert_eq!(refused["error"]["code"], "validation_rejected");
+    }
+
+    #[test]
+    fn alphanumeric_worker_codes_are_accepted_and_preserved() {
+        let mut validate = request("validate_mappings");
+        validate["workers"][0]["provider_worker_id"] = json!("5G9934");
+        let out = reply(&validate);
+        assert_eq!(out["ok"], true, "reply: {out}");
+        assert_eq!(out["issues"], json!([]));
+        let mut generate = request("generate_artifact");
+        generate["workers"][0]["provider_worker_id"] = json!("5G9934");
+        let out = reply(&generate);
+        assert_eq!(out["ok"], true, "reply: {out}");
+        assert!(out["content"]
+            .as_str()
+            .unwrap()
+            .contains("Lopez,Maria,5G9934,0.5,6.5,,,,\n"));
+    }
+
+    #[test]
+    fn serialized_reply_above_the_abi_cap_is_refused() {
+        let mut req = request("generate_artifact");
+        let tricky = "\"".repeat(160);
+        let mut workers = Vec::new();
+        let mut totals = Vec::new();
+        for index in 0..1600 {
+            workers.push(json!({
+                "user_id": format!("u-{index}"),
+                "provider_worker_id": format!("W{index}"),
+                "display_name": format!("{tricky} Last{index}")
+            }));
+            totals.push(json!({
+                "user_id": format!("u-{index}"),
+                "pay_code_key": "support",
+                "minutes": 60
+            }));
+        }
+        req["workers"] = Value::Array(workers);
+        req["dataset"]["worker_pay_code_totals"] = Value::Array(totals);
+        let out = reply(&req);
+        assert_eq!(out["ok"], false, "reply: {out}");
+        assert_eq!(out["error"]["code"], "validation_rejected");
+        assert!(out["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("plugin reply limit"));
     }
 
     #[test]

@@ -24,7 +24,7 @@ Each exported row is one mapped worker with at least one positive approved-minut
 |---|---|
 | `Last Name` | Last whitespace-separated token of the worker display name (or the optional provider display name on the worker mapping) |
 | `First Name` | Remaining display-name text before the last token |
-| `Gusto Employee ID` | Worker mapping `provider_worker_id`: 1–32 digits, saved as validated on the **Mappings** screen |
+| `Gusto Employee ID` | Worker mapping `provider_worker_id`: 1–32 ASCII letters or digits (the Gusto worker code, for example `5G9934`, or a numeric employee ID), saved as validated on the **Mappings** screen |
 | `Regular Hours` | Minutes whose Marula pay code is mapped to Gusto pay type `regular` |
 | `Overtime Hours` | Minutes mapped to `overtime` |
 | `Double Overtime Hours` | Minutes mapped to `double_overtime` |
@@ -66,7 +66,7 @@ The golden fixture lives at `plugins/wasm/gusto-payroll/tests/golden/gusto-smart
 
 Select the Gusto connection under **Mappings**. The health line and guidance show the mapping version, unmapped workers, unmapped pay codes and the Gusto-specific hints.
 
-- **Workers:** enter the worker's numeric **Gusto employee ID** (the Payroll File Number shown in Gusto's employee record or on Gusto's downloaded CSV template). Letters or an empty id are refused on save. Names in the file come from the worker display name and Gusto matches rows by the employee ID.
+- **Workers:** enter the worker's **Gusto employee ID** or worker code shown in Gusto's employee record or on Gusto's downloaded CSV template (letters and digits, for example `5G9934`; numeric employee IDs also work). Spaces and other punctuation are refused on save, and an empty id is refused. Names in the file come from the worker display name and Gusto matches rows by the employee ID.
 - **Pay codes:** map every offered Marula work type, time category and standard key (`unclassified`, `non_billable`, `leave`) to a Gusto hours column: Regular hours, Overtime hours, Double overtime hours, Vacation hours, Sick hours or Holiday hours. Unknown values are refused on save.
 
 No default is substituted. Unmapped workers or pay codes hold the run with an itemised refusal naming the people, entries and minutes. Mapping changes never rewrite earlier runs.
@@ -97,7 +97,7 @@ Re-exporting the same period creates a new versioned run. An identical create re
 
 ## Live verification status
 
-Automated tests use the golden fixture, the Rust plugin unit tests and an in-process plugin-host invocation against a test database. No Gusto account, credential or network call is used in CI. Live Gusto import verification has **not** been performed by this automated lane. A maintainer with a Gusto sandbox or test company can verify it by running this flow with a two-employee test payroll, checking that the uploaded CSV matches the golden shape, confirming the imported hours and pay-type columns on Gusto's review screen, and recording the screenshot or payroll id as evidence.
+Live Gusto import verification has **not** been performed. Marula generates the CSV locally and stores no Gusto credential; no Gusto account or network call is used. Before relying on the adapter for a payroll, verify a two-employee test payroll in Gusto and compare the imported hours and pay-type columns with Marula's preview totals and the downloaded CSV rows.
 
 ## Related
 

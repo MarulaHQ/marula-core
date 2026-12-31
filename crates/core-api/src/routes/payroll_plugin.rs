@@ -35,7 +35,7 @@ use core_payroll::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -52,7 +52,7 @@ pub const BUNDLED_GUSTO_VERSION: &str = "1.0.0";
 /// against this digest before admission to the org's artifact store. A test
 /// fails if the checked-in bytes drift from the pin.
 pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
-    "d79e8572a23777b7225e036221d9f90a10eef223af02cbb18e02806b9df346ae";
+    "a971885a8b7a0d2b486f7478bbdcc7f484bf96cc8673a1b567bb6254fa62491e";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0002;
@@ -215,7 +215,21 @@ async fn plugin_descriptors(
     org_id: Uuid,
 ) -> core_db::DbResult<Vec<ProviderDescriptor>> {
     let entries = plugin_surface::list_entries(&mut *tx, org_id, "payroll_provider").await?;
-    Ok(entries.iter().filter_map(descriptor_from_entry).collect())
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let Some(descriptor) = descriptor_from_entry(entry) else {
+            continue;
+        };
+        if !seen.insert(descriptor.key.clone()) {
+            return Err(core_db::DbError::Conflict(format!(
+                "multiple enabled payroll provider plugins declare key {:?}",
+                descriptor.key
+            )));
+        }
+        out.push(descriptor);
+    }
+    Ok(out)
 }
 
 /// The full provider catalogue: built-ins, then plugin declarations, then the
@@ -296,18 +310,22 @@ pub fn validate_worker_id(descriptor: &ProviderDescriptor, value: &str) -> Resul
     if trimmed.is_empty() {
         return Err("provider_worker_id must not be empty".into());
     }
+    let label = if descriptor.worker_identifier_label.is_empty() {
+        "provider_worker_id"
+    } else {
+        descriptor.worker_identifier_label.as_str()
+    };
     match descriptor.worker_identifier_format {
         SurfacePayrollWorkerIdFormat::Text => Ok(()),
         SurfacePayrollWorkerIdFormat::Digits => {
             if trimmed.len() > 32 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-                return Err(format!(
-                    "{} must be 1-32 digits",
-                    if descriptor.worker_identifier_label.is_empty() {
-                        "provider_worker_id"
-                    } else {
-                        descriptor.worker_identifier_label.as_str()
-                    }
-                ));
+                return Err(format!("{label} must be 1-32 digits"));
+            }
+            Ok(())
+        }
+        SurfacePayrollWorkerIdFormat::Alphanumeric => {
+            if trimmed.len() > 32 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(format!("{label} must be 1-32 ASCII letters or digits"));
             }
             Ok(())
         }
@@ -402,10 +420,28 @@ pub async fn ensure_bundled_provider_install(
                     .into(),
             ));
         }
-        // Repair the derived surface row for an already-enabled install.
-        plugin_host::surface::sync_install_surface(&mut ctx.tx, &existing, &manifest)
+        // Repair the derived surface row from the install's PINNED version,
+        // not the compiled manifest: an enabled install may run a different
+        // version than the one bundled in this binary.
+        let pinned =
+            core_db::plugins::get_version(&mut ctx.tx, existing.catalog_id, &existing.version)
+                .await
+                .map_err(|e| match e.normalized() {
+                    core_db::DbError::NotFound => ApiError::Conflict(format!(
+                "the bundled Gusto install pins version {:?}, which is missing from the catalog",
+                existing.version
+            )),
+                    other => other.into(),
+                })?;
+        if pinned.module_digest != existing.module_digest {
+            return Err(ApiError::Conflict(
+                "the bundled Gusto install module digest does not match its pinned catalog version"
+                    .into(),
+            ));
+        }
+        plugin_host::surface::sync_install_surface(&mut ctx.tx, &existing, &pinned.manifest)
             .await
-            .map_err(|e| ApiError::Internal(anyhow::anyhow!(e.to_string())))?;
+            .map_err(map_surface_sync_error)?;
         return Ok(());
     }
 
@@ -488,31 +524,44 @@ pub async fn ensure_bundled_provider_install(
                 .map_err(|e| e.normalized())?
         }
     };
-    // Ensure the pinned version exists and names the verified digest.
-    match core_db::plugins::get_version(&mut ctx.tx, entry.id, BUNDLED_GUSTO_VERSION)
+    // Ensure the pinned version exists and names the verified digest. The
+    // insert is conflict-tolerant so two workspaces provisioning the same
+    // bundled plugin cannot race on the global catalog rows; always reload
+    // the winner and verify its digest before pinning the install.
+    let existing_version =
+        match core_db::plugins::get_version(&mut ctx.tx, entry.id, BUNDLED_GUSTO_VERSION)
+            .await
+            .map_err(|e| e.normalized())
+        {
+            Ok(existing) => Some(existing),
+            Err(core_db::DbError::NotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
+    if existing_version.is_none() {
+        let version = PluginVersion {
+            id: Uuid::now_v7(),
+            catalog_id: entry.id,
+            version: BUNDLED_GUSTO_VERSION.to_string(),
+            manifest: manifest.clone(),
+            module_digest: digest.clone(),
+            created_at: now,
+        };
+        core_db::plugins::ensure_catalog_entry_with_version(&mut ctx.tx, &entry, &version, false)
+            .await?;
+    }
+    let pinned = core_db::plugins::get_version(&mut ctx.tx, entry.id, BUNDLED_GUSTO_VERSION)
         .await
-        .map_err(|e| e.normalized())
-    {
-        Ok(existing) => {
-            if existing.module_digest != digest {
-                return Err(ApiError::Conflict(
-                    "the bundled Gusto catalog version pins a different module digest; an operator must reconcile the catalog entry"
-                        .into(),
-                ));
-            }
-        }
-        Err(core_db::DbError::NotFound) => {
-            let version = PluginVersion {
-                id: Uuid::now_v7(),
-                catalog_id: entry.id,
-                version: BUNDLED_GUSTO_VERSION.to_string(),
-                manifest: manifest.clone(),
-                module_digest: digest.clone(),
-                created_at: now,
-            };
-            core_db::plugins::insert_version(&mut ctx.tx, &version, false).await?;
-        }
-        Err(error) => return Err(error.into()),
+        .map_err(|e| match e.normalized() {
+            core_db::DbError::NotFound => ApiError::Conflict(
+                "the bundled Gusto catalog version is missing after provisioning".into(),
+            ),
+            other => other.into(),
+        })?;
+    if pinned.module_digest != digest {
+        return Err(ApiError::Conflict(
+            "the bundled Gusto catalog version pins a different module digest; an operator must reconcile the catalog entry"
+                .into(),
+        ));
     }
 
     let granted = vec![PluginCapability::PayrollProviders.as_str().to_string()];
@@ -550,7 +599,7 @@ pub async fn ensure_bundled_provider_install(
     enabled.updated_at = now;
     plugin_host::surface::sync_install_surface(&mut ctx.tx, &enabled, &manifest)
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!(e.to_string())))?;
+        .map_err(map_surface_sync_error)?;
     core_db::audit::insert(
         &mut *ctx.tx,
         &audit_event(
@@ -607,6 +656,13 @@ pub async fn ensure_bundled_provider_install(
     Ok(())
 }
 
+fn map_surface_sync_error(error: core_db::DbError) -> ApiError {
+    match error {
+        core_db::DbError::Conflict(message) => ApiError::Conflict(message),
+        other => ApiError::Internal(anyhow::anyhow!(other.to_string())),
+    }
+}
+
 fn audit_event(
     org_id: Uuid,
     actor: Actor,
@@ -643,7 +699,7 @@ impl PluginPayrollProvider {
         state: AppState,
         org_id: Uuid,
         descriptor: ProviderDescriptor,
-    ) -> Option<Arc<dyn PayrollProvider>> {
+    ) -> Option<Arc<Self>> {
         let entry_key = descriptor.plugin_entry_key.clone()?;
         Some(Arc::new(Self {
             state,
@@ -703,7 +759,7 @@ impl PluginPayrollProvider {
         Value::Object(out)
     }
 
-    async fn invoke(
+    fn request_params(
         &self,
         method: &str,
         ctx: &ProviderContext,
@@ -729,7 +785,45 @@ impl PluginPayrollProvider {
                 )),
             });
         }
+        Ok(params)
+    }
 
+    async fn invoke_on_connection(
+        &self,
+        tx: &mut PgConnection,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, ProviderError> {
+        let mut egress = plugin_host::egress::NoHttpEgress;
+        let call = plugin_host::exec::SurfaceCall {
+            org_id: self.org_id,
+            entry_key: &self.entry_key,
+            surface: plugin_host::surface::SurfaceKind::PayrollProvider,
+            params,
+            ticket_id: None,
+        };
+        let outcome = plugin_host::exec::invoke_surface_with(
+            tx,
+            &self.state.pool,
+            self.state.store.as_ref(),
+            &self.state.plugin_pool,
+            &mut egress,
+            &call,
+        )
+        .await
+        .map_err(|error| ProviderError::Unavailable {
+            detail: Some(format!("payroll plugin invocation failed: {error}")),
+        })?;
+        outcome_reply(method, outcome)
+    }
+
+    async fn invoke(
+        &self,
+        method: &str,
+        ctx: &ProviderContext,
+        extra: Map<String, Value>,
+    ) -> Result<Value, ProviderError> {
+        let params = self.request_params(method, ctx, extra)?;
         let mut tx = self
             .state
             .pool
@@ -773,26 +867,196 @@ impl PluginPayrollProvider {
         tx.commit().await.map_err(|e| ProviderError::Unavailable {
             detail: Some(format!("payroll plugin audit row did not commit: {e}")),
         })?;
-
-        if outcome.outcome != plugin_host::abi::InvocationOutcome::Ok {
-            return Err(map_refusal(outcome.reason, outcome.is_fault()));
-        }
-        let output = outcome.output.ok_or_else(|| ProviderError::Unavailable {
-            detail: Some(format!(
-                "payroll plugin `{method}` returned no reply payload"
-            )),
-        })?;
-        let reply: Value =
-            serde_json::from_slice(&output).map_err(|e| ProviderError::Unavailable {
-                detail: Some(format!(
-                    "payroll plugin `{method}` returned malformed JSON: {e}"
-                )),
-            })?;
-        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Err(map_guest_error(&reply));
-        }
-        Ok(reply)
+        outcome_reply(method, outcome)
     }
+
+    /// Mapping validation that runs inside the caller's transaction, so an
+    /// export build holding the connection lock never waits for a second pool
+    /// connection (which can starve the whole pool under concurrency).
+    pub async fn validate_mappings_in_tx(
+        &self,
+        tx: &mut PgConnection,
+        ctx: &ProviderContext,
+        req: &MappingValidationRequest,
+    ) -> Result<MappingValidationResult, ProviderError> {
+        let params = self.request_params("validate_mappings", ctx, validate_mappings_extra(req))?;
+        let reply = self
+            .invoke_on_connection(tx, "validate_mappings", &params)
+            .await?;
+        Ok(parse_validate_mappings_reply(&reply))
+    }
+
+    /// Artifact generation that runs inside the caller's transaction, with the
+    /// same pool-starvation guarantee as [`Self::validate_mappings_in_tx`].
+    pub async fn generate_artifact_in_tx(
+        &self,
+        tx: &mut PgConnection,
+        ctx: &ProviderContext,
+        req: &ArtifactRequest<'_>,
+    ) -> Result<GeneratedArtifact, ProviderError> {
+        let params = self.request_params("generate_artifact", ctx, generate_artifact_extra(req))?;
+        let reply = self
+            .invoke_on_connection(tx, "generate_artifact", &params)
+            .await?;
+        parse_generated_artifact_reply(&reply)
+    }
+}
+
+fn outcome_reply(
+    method: &str,
+    outcome: plugin_host::exec::SurfaceOutcome,
+) -> Result<Value, ProviderError> {
+    if outcome.outcome != plugin_host::abi::InvocationOutcome::Ok {
+        return Err(map_refusal(outcome.reason, outcome.is_fault()));
+    }
+    let output = outcome.output.ok_or_else(|| ProviderError::Unavailable {
+        detail: Some(format!(
+            "payroll plugin `{method}` returned no reply payload"
+        )),
+    })?;
+    let reply: Value = serde_json::from_slice(&output).map_err(|e| ProviderError::Unavailable {
+        detail: Some(format!(
+            "payroll plugin `{method}` returned malformed JSON: {e}"
+        )),
+    })?;
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(map_guest_error(&reply));
+    }
+    Ok(reply)
+}
+
+fn validate_mappings_extra(req: &MappingValidationRequest) -> Map<String, Value> {
+    let mut extra = Map::new();
+    extra.insert("workers".into(), workers_json(&req.workers));
+    extra.insert("pay_codes".into(), pay_codes_json(&req.pay_codes));
+    extra
+}
+
+fn parse_validate_mappings_reply(reply: &Value) -> MappingValidationResult {
+    let issues: Vec<String> = reply
+        .get("issues")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    MappingValidationResult {
+        ok: issues.is_empty(),
+        issues,
+    }
+}
+
+fn generate_artifact_extra(req: &ArtifactRequest<'_>) -> Map<String, Value> {
+    // Aggregate raw entries into per-worker/per-pay-code totals so the guest
+    // receives no notes, timestamps, ticket references or emails and the
+    // payload stays bounded well under the ABI 1 MiB input cap.
+    let mut totals: BTreeMap<(String, String), i64> = BTreeMap::new();
+    let mut display_names: BTreeMap<String, String> = BTreeMap::new();
+    for entry in &req.dataset.entries {
+        let user_id = entry.worker_id.to_string();
+        display_names
+            .entry(user_id.clone())
+            .or_insert_with(|| entry.display_name.clone());
+        let key = (user_id, entry.pay_code_key.clone());
+        *totals.entry(key).or_insert(0) += entry.minutes;
+    }
+    for worker in &req.dataset.worker_totals {
+        display_names
+            .entry(worker.worker_id.to_string())
+            .or_insert_with(|| worker.display_name.clone());
+    }
+    let workers: Vec<Value> = req
+        .workers
+        .iter()
+        .map(|w| {
+            let user_id = w.user_id.to_string();
+            let display_name = w
+                .provider_display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| display_names.get(&user_id).cloned())
+                .unwrap_or_default();
+            json!({
+                "user_id": user_id,
+                "provider_worker_id": w.provider_worker_id,
+                "display_name": display_name,
+            })
+        })
+        .collect();
+    let totals_json: Vec<Value> = totals
+        .into_iter()
+        .map(|((user_id, pay_code_key), minutes)| {
+            json!({
+                "user_id": user_id,
+                "pay_code_key": pay_code_key,
+                "minutes": minutes,
+            })
+        })
+        .collect();
+    let dataset = json!({
+        "period_from": req.dataset.period.from.to_string(),
+        "period_to": req.dataset.period.to.to_string(),
+        "timezone": req.dataset.period.timezone,
+        "total_minutes": req.dataset.total_minutes,
+        "worker_pay_code_totals": totals_json,
+    });
+    let mut extra = Map::new();
+    extra.insert("workers".into(), Value::Array(workers));
+    extra.insert("pay_codes".into(), pay_codes_json(req.pay_codes));
+    extra.insert("dataset".into(), dataset);
+    extra
+}
+
+fn parse_generated_artifact_reply(reply: &Value) -> Result<GeneratedArtifact, ProviderError> {
+    let filename = reply
+        .get("filename")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ProviderError::Validation {
+            detail: Some("payroll plugin returned no artifact filename".into()),
+        })?;
+    if filename.len() > 255
+        || filename.contains(['/', '\\'])
+        || filename.chars().any(char::is_control)
+    {
+        return Err(ProviderError::Validation {
+            detail: Some("payroll plugin returned an invalid artifact filename".into()),
+        });
+    }
+    let content = reply
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProviderError::Validation {
+            detail: Some("payroll plugin returned no artifact content".into()),
+        })?;
+    let content_type = reply
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("text/csv; charset=utf-8")
+        .to_string();
+    let bytes = content.as_bytes().to_vec();
+    if bytes.len() > plugin_host::abi::MAX_OUTPUT_BYTES {
+        return Err(ProviderError::Validation {
+            detail: Some(format!(
+                "generated payroll artifact is {} bytes, above the plugin output limit of {} bytes; nothing was generated",
+                bytes.len(),
+                plugin_host::abi::MAX_OUTPUT_BYTES
+            )),
+        });
+    }
+    let sha256 = core_payroll::artifact_sha256(&bytes);
+    Ok(GeneratedArtifact {
+        filename: filename.to_string(),
+        content_type,
+        bytes,
+        sha256,
+    })
 }
 
 fn map_refusal(reason: Option<&'static str>, is_fault: bool) -> ProviderError {
@@ -959,24 +1223,10 @@ impl PayrollProvider for PluginPayrollProvider {
         ctx: &ProviderContext,
         req: &MappingValidationRequest,
     ) -> Result<MappingValidationResult, ProviderError> {
-        let mut extra = Map::new();
-        extra.insert("workers".into(), workers_json(&req.workers));
-        extra.insert("pay_codes".into(), pay_codes_json(&req.pay_codes));
-        let reply = self.invoke("validate_mappings", ctx, extra).await?;
-        let issues: Vec<String> = reply
-            .get("issues")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(MappingValidationResult {
-            ok: issues.is_empty(),
-            issues,
-        })
+        let reply = self
+            .invoke("validate_mappings", ctx, validate_mappings_extra(req))
+            .await?;
+        Ok(parse_validate_mappings_reply(&reply))
     }
 
     async fn generate_artifact(
@@ -984,110 +1234,10 @@ impl PayrollProvider for PluginPayrollProvider {
         ctx: &ProviderContext,
         req: &ArtifactRequest<'_>,
     ) -> Result<GeneratedArtifact, ProviderError> {
-        // Aggregate raw entries into per-worker/per-pay-code totals so the
-        // guest receives no notes, timestamps, ticket references or emails and
-        // the payload stays bounded well under the ABI 1 MiB input cap.
-        let mut totals: BTreeMap<(String, String), i64> = BTreeMap::new();
-        let mut display_names: BTreeMap<String, String> = BTreeMap::new();
-        for entry in &req.dataset.entries {
-            let user_id = entry.worker_id.to_string();
-            display_names
-                .entry(user_id.clone())
-                .or_insert_with(|| entry.display_name.clone());
-            let key = (user_id, entry.pay_code_key.clone());
-            *totals.entry(key).or_insert(0) += entry.minutes;
-        }
-        for worker in &req.dataset.worker_totals {
-            display_names
-                .entry(worker.worker_id.to_string())
-                .or_insert_with(|| worker.display_name.clone());
-        }
-        let workers: Vec<Value> = req
-            .workers
-            .iter()
-            .map(|w| {
-                let user_id = w.user_id.to_string();
-                let display_name = w
-                    .provider_display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| display_names.get(&user_id).cloned())
-                    .unwrap_or_default();
-                json!({
-                    "user_id": user_id,
-                    "provider_worker_id": w.provider_worker_id,
-                    "display_name": display_name,
-                })
-            })
-            .collect();
-        let totals_json: Vec<Value> = totals
-            .into_iter()
-            .map(|((user_id, pay_code_key), minutes)| {
-                json!({
-                    "user_id": user_id,
-                    "pay_code_key": pay_code_key,
-                    "minutes": minutes,
-                })
-            })
-            .collect();
-        let dataset = json!({
-            "period_from": req.dataset.period.from.to_string(),
-            "period_to": req.dataset.period.to.to_string(),
-            "timezone": req.dataset.period.timezone,
-            "total_minutes": req.dataset.total_minutes,
-            "worker_pay_code_totals": totals_json,
-        });
-        let mut extra = Map::new();
-        extra.insert("workers".into(), Value::Array(workers));
-        extra.insert("pay_codes".into(), pay_codes_json(req.pay_codes));
-        extra.insert("dataset".into(), dataset);
-        let reply = self.invoke("generate_artifact", ctx, extra).await?;
-        let filename = reply
-            .get("filename")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ProviderError::Validation {
-                detail: Some("payroll plugin returned no artifact filename".into()),
-            })?;
-        if filename.len() > 255
-            || filename.contains(['/', '\\'])
-            || filename.chars().any(char::is_control)
-        {
-            return Err(ProviderError::Validation {
-                detail: Some("payroll plugin returned an invalid artifact filename".into()),
-            });
-        }
-        let content = reply
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ProviderError::Validation {
-                detail: Some("payroll plugin returned no artifact content".into()),
-            })?;
-        let content_type = reply
-            .get("content_type")
-            .and_then(Value::as_str)
-            .unwrap_or("text/csv; charset=utf-8")
-            .to_string();
-        let bytes = content.as_bytes().to_vec();
-        if bytes.len() > plugin_host::abi::MAX_OUTPUT_BYTES {
-            return Err(ProviderError::Validation {
-                detail: Some(format!(
-                    "generated payroll artifact is {} bytes, above the plugin output limit of {} bytes; nothing was generated",
-                    bytes.len(),
-                    plugin_host::abi::MAX_OUTPUT_BYTES
-                )),
-            });
-        }
-        let sha256 = core_payroll::artifact_sha256(&bytes);
-        Ok(GeneratedArtifact {
-            filename: filename.to_string(),
-            content_type,
-            bytes,
-            sha256,
-        })
+        let reply = self
+            .invoke("generate_artifact", ctx, generate_artifact_extra(req))
+            .await?;
+        parse_generated_artifact_reply(&reply)
     }
 
     async fn submit(
@@ -1167,7 +1317,7 @@ mod tests {
         assert!(descriptor.secret_fields.is_empty());
         assert_eq!(
             descriptor.worker_identifier_format,
-            SurfacePayrollWorkerIdFormat::Digits
+            SurfacePayrollWorkerIdFormat::Alphanumeric
         );
         assert_eq!(
             descriptor.plugin_entry_key.as_deref(),
@@ -1200,7 +1350,9 @@ mod tests {
         let manifest = bundled_gusto_manifest().expect("manifest");
         let descriptor = descriptor_from_manifest(&manifest, true).expect("descriptor");
         assert!(validate_worker_id(&descriptor, "7757869431").is_ok());
+        assert!(validate_worker_id(&descriptor, "5G9934").is_ok());
         assert!(validate_worker_id(&descriptor, "Maria Lopez").is_err());
+        assert!(validate_worker_id(&descriptor, "5G-9934").is_err());
         assert!(validate_worker_id(&descriptor, "").is_err());
         assert!(validate_pay_code(&descriptor, "regular").is_ok());
         let err = validate_pay_code(&descriptor, "tips").expect_err("unknown code refused");

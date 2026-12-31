@@ -1360,6 +1360,7 @@ export default function PayrollSettingsPage() {
                           {(health.pay_types ?? []).length > 0 ? (
                             <FieldSelect
                               className="ml-auto max-w-[240px]"
+                              aria-label={`Provider pay code for ${option.label}`}
                               data-testid={`payroll-paycode-input-${option.key}`}
                               disabled={!canManage}
                               value={payCodeDrafts[option.key] ?? ""}
@@ -1832,11 +1833,13 @@ function RunResultCard({
     (selectedConnection?.provider_key === run.provider_key
       ? selectedConnection.provider_name
       : run.provider_key);
-  const isFileProvider = provider?.handoff_mode === "file_artifact";
+  const handoffMode = provider?.handoff_mode ?? null;
+  const isFileProvider = handoffMode === "file_artifact";
+  const isApiProvider = handoffMode === "api_submission";
   const canSubmit =
     canManage &&
     (run.status === "ready" || run.status === "submitted") &&
-    !isFileProvider;
+    isApiProvider;
   const canRetry =
     canManage && (run.status === "held" || run.status === "failed");
   const canDownload = canManage && run.has_artifact;
@@ -2056,14 +2059,14 @@ function RunResultCard({
         )}
         {canDownload && (
           <Button
-            variant={run.status === "ready" && isFileProvider ? "primary" : "secondary"}
+            variant={run.status === "ready" && !isApiProvider ? "primary" : "secondary"}
             data-testid="payroll-run-download"
             onClick={onDownload}
           >
             {run.artifact_filename ? `Download ${run.artifact_filename}` : "Download file"}
           </Button>
         )}
-        {run.status === "ready" && !isFileProvider && (
+        {run.status === "ready" && isApiProvider && (
           <FieldHint>
             Nothing leaves the building until you press Submit to provider.
           </FieldHint>
@@ -2071,6 +2074,12 @@ function RunResultCard({
         {run.status === "ready" && isFileProvider && (
           <FieldHint>
             File artifact generated locally — download it to hand off to payroll.
+          </FieldHint>
+        )}
+        {run.status === "ready" && !isFileProvider && !isApiProvider && (
+          <FieldHint>
+            Provider handoff details are unavailable, so submission is disabled.
+            Download the generated file if the run has one.
           </FieldHint>
         )}
       </div>

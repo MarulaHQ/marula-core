@@ -32351,7 +32351,7 @@ export interface components {
             supports_mapping_validation: boolean;
             supports_status_reconciliation: boolean;
             supports_worker_refresh: boolean;
-            /** @description `text` | `digits`. */
+            /** @description `text` | `digits` | `alphanumeric`. */
             worker_identifier_format: string;
             worker_identifier_hint: string;
             worker_identifier_label: string;
@@ -39845,7 +39845,7 @@ export interface components {
          * @description The shape a mapped provider worker id must have when saved.
          * @enum {string}
          */
-        SurfacePayrollWorkerIdFormat: "text" | "digits";
+        SurfacePayrollWorkerIdFormat: "text" | "digits" | "alphanumeric";
         /**
          * @description One declared READ node (ADR 0017 §5).
          *

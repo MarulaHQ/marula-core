@@ -1562,20 +1562,25 @@ pub enum SurfacePayrollWorkerIdFormat {
     /// Any non-empty bounded text id.
     #[default]
     Text,
-    /// ASCII digits only (for example Gusto employee ids).
+    /// ASCII digits only (for example a numeric payroll file number).
     Digits,
+    /// ASCII letters and digits only (for example a Gusto worker code such as
+    /// `5G9934`, which also admits numeric employee ids).
+    Alphanumeric,
 }
 
 impl SurfacePayrollWorkerIdFormat {
-    pub const ALL: [SurfacePayrollWorkerIdFormat; 2] = [
+    pub const ALL: [SurfacePayrollWorkerIdFormat; 3] = [
         SurfacePayrollWorkerIdFormat::Text,
         SurfacePayrollWorkerIdFormat::Digits,
+        SurfacePayrollWorkerIdFormat::Alphanumeric,
     ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Digits => "digits",
+            Self::Alphanumeric => "alphanumeric",
         }
     }
 
@@ -1665,6 +1670,12 @@ impl PluginSurfaceProfile {
             if !seen_providers.insert(&p.id) {
                 return err(format!("payroll provider id {:?} is declared twice", p.id));
             }
+            if p.handoff_mode == SurfacePayrollHandoff::ApiSubmission {
+                return err(format!(
+                    "payroll provider {:?}: plugin payroll providers support file_artifact handoff only; api_submission is not implemented by the plugin bridge",
+                    p.id
+                ));
+            }
             Self::validate_label(&p.display_name, "payroll provider")?;
             Self::validate_description(&p.description, "payroll provider description")?;
             if p.setup_guidance.len() > MAX_SURFACE_SETUP_GUIDANCE_BYTES {
@@ -1730,10 +1741,9 @@ impl PluginSurfaceProfile {
             for pay_type in &p.pay_types {
                 Self::validate_id(&pay_type.code, "payroll pay type")?;
                 Self::validate_label(&pay_type.label, "payroll pay type")?;
-                let column = pay_type.column.trim();
-                if column.is_empty()
-                    || column.len() > MAX_SURFACE_LABEL_BYTES
-                    || column.chars().any(char::is_control)
+                if pay_type.column.trim().is_empty()
+                    || pay_type.column.len() > MAX_SURFACE_LABEL_BYTES
+                    || pay_type.column.chars().any(char::is_control)
                 {
                     return err(format!(
                         "payroll provider {:?} pay type {:?} column must be 1..={MAX_SURFACE_LABEL_BYTES} printable characters",

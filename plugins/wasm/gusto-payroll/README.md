@@ -8,7 +8,8 @@ First-party payroll provider plugin (issue #486), built with
 One Gusto surface: the documented **Gusto Smart Import** payroll-hours CSV
 (`file_artifact`). The manifest declares the `payroll.providers` capability and
 one `surface_profile.payroll_providers` entry (`id: gusto`) with setup guidance,
-digit-only Gusto employee ids and the six Gusto hour columns.
+alphanumeric Gusto employee ids / worker codes (numeric ids also work) and the
+six Gusto hour columns.
 
 The plugin is file-only: `test_connection`, `validate_mappings` and
 `generate_artifact` work without credentials or network access; `submit` and
@@ -30,8 +31,8 @@ blanks have no effect), whole minutes rounded half-up to 0.01 hour via
 `tests/golden/gusto-smart-import.csv`
 (SHA-256 `27eb621d7b6ba3419abb8476a44a09ae4b3fe32ff0ba2ad8d3724f746b811b22`).
 
-Replies above 1,000,000 bytes are refused with `validation_rejected` rather
-than truncated (the host ABI reply cap is 1 MiB).
+A serialized reply above the 1 MiB (1,048,576-byte) host ABI cap is refused with
+`validation_rejected` rather than truncated, including growth from JSON escaping.
 
 ## Reproducible build
 

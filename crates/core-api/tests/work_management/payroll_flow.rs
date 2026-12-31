@@ -2439,16 +2439,22 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .to_string();
     let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
     let (_sam_token, sam_user_id) = invite_with_role_and_id(&app, &owner, "technician").await;
-    sqlx::query("UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1")
-        .bind(owner_user_id)
-        .execute(&state.pool)
-        .await
-        .expect("rename owner");
-    sqlx::query("UPDATE users SET display_name = 'Sam O''Connor' WHERE id = $1")
-        .bind(sam_user_id)
-        .execute(&state.pool)
-        .await
-        .expect("rename technician");
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1 AND org_id = $2",
+        owner_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename owner");
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Sam O''Connor' WHERE id = $1 AND org_id = $2",
+        sam_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename technician");
 
     // Catalogue: bundled Gusto is listed before any marketplace install, with
     // its declared Smart Import metadata and no credential fields.
@@ -2473,7 +2479,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
     assert_eq!(gusto["handoff_mode"], json!("file_artifact"));
     assert_eq!(gusto["bundled"], json!(true));
     assert_eq!(gusto["secret_fields"], json!([]));
-    assert_eq!(gusto["worker_identifier_format"], json!("digits"));
+    assert_eq!(gusto["worker_identifier_format"], json!("alphanumeric"));
     assert_eq!(gusto["pay_types"][0]["code"], json!("regular"));
     assert_eq!(gusto["pay_types"][0]["column"], json!("Regular Hours"));
     assert!(gusto["setup_guidance"]
@@ -2516,38 +2522,37 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
     // lifecycle: catalog entry, pinned version, admitted module bytes, disabled
     // then enabled install with the payroll.providers grant, synced surface.
     let conn_id = create_gusto_connection(&app, &owner).await;
-    let install_row = sqlx::query(
-        "SELECT i.status::text AS status, i.granted_capabilities, i.module_digest
-         FROM plugin_installs i
-         JOIN plugin_catalog c ON c.id = i.catalog_id
-         WHERE i.org_id = $1 AND c.slug = 'gusto-payroll'",
+    let install_row = sqlx::query!(
+        r#"SELECT i.status::text AS "status!", i.granted_capabilities, i.module_digest
+           FROM plugin_installs i
+           JOIN plugin_catalog c ON c.id = i.catalog_id
+           WHERE i.org_id = $1 AND c.slug = 'gusto-payroll'"#,
+        org_id,
     )
-    .bind(org_id)
     .fetch_one(&state.pool)
     .await
     .expect("bundled install row");
-    use sqlx::Row as _;
-    assert_eq!(install_row.get::<String, _>("status"), "enabled");
-    let granted: serde_json::Value = install_row.get("granted_capabilities");
+    assert_eq!(install_row.status, "enabled");
+    let granted = install_row.granted_capabilities;
     assert!(granted
         .as_array()
         .expect("grants")
         .iter()
         .any(|g| g == "payroll.providers"));
     assert_eq!(
-        install_row.get::<String, _>("module_digest"),
-        "d79e8572a23777b7225e036221d9f90a10eef223af02cbb18e02806b9df346ae"
+        install_row.module_digest,
+        "a971885a8b7a0d2b486f7478bbdcc7f484bf96cc8673a1b567bb6254fa62491e"
     );
-    let surface_row = sqlx::query(
-        "SELECT surface, entry_key FROM plugin_surface_entries
-         WHERE org_id = $1 AND surface = 'payroll_provider' AND entry_key = $2",
+    let surface_row = sqlx::query!(
+        r#"SELECT surface, entry_key FROM plugin_surface_entries
+           WHERE org_id = $1 AND surface = 'payroll_provider' AND entry_key = $2"#,
+        org_id,
+        "plugin.gusto-payroll.gusto",
     )
-    .bind(org_id)
-    .bind("plugin.gusto-payroll.gusto")
     .fetch_one(&state.pool)
     .await
     .expect("derived payroll_provider surface row");
-    assert_eq!(surface_row.get::<String, _>("surface"), "payroll_provider");
+    assert_eq!(surface_row.surface, "payroll_provider");
     assert!(count_audit(&state, org_id, "plugin.installed").await >= 1);
     assert!(count_audit(&state, org_id, "plugin.install_updated").await >= 1);
 
@@ -2577,7 +2582,20 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         Some(json!({ "provider_worker_id": "Maria Lopez" })),
     )
     .await;
-    assert_eq!(bad_worker.status(), 422, "Gusto employee ID must be digits");
+    assert_eq!(bad_worker.status(), 422, "Gusto employee ID refuses spaces");
+    let alnum_worker = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "5G9934" })),
+    )
+    .await;
+    assert_eq!(
+        alnum_worker.status(),
+        200,
+        "Gusto alphanumeric worker code accepted"
+    );
     let bad_code = send(
         &app,
         axum::http::Method::PUT,
@@ -2781,16 +2799,16 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
     assert!(count_audit(&state, org_id, "payroll.export_downloaded").await >= 1);
 
     // Plugin invocations are audited without the worker payload/PII.
-    let invoke_row = sqlx::query(
-        "SELECT detail::text AS detail FROM audit_events
-         WHERE org_id = $1 AND action = 'plugin.invoke'
-         ORDER BY occurred_at DESC LIMIT 1",
+    let invoke_row = sqlx::query!(
+        r#"SELECT detail::text AS "detail!" FROM audit_events
+           WHERE org_id = $1 AND action = 'plugin.invoke'
+           ORDER BY occurred_at DESC LIMIT 1"#,
+        org_id,
     )
-    .bind(org_id)
     .fetch_one(&state.pool)
     .await
     .expect("plugin.invoke audit row");
-    let detail = invoke_row.get::<String, _>("detail");
+    let detail = invoke_row.detail;
     assert!(detail.contains("payroll.providers"), "detail: {detail}");
     assert!(!detail.contains("Maria"), "no worker name in plugin audit");
     assert!(
@@ -2923,18 +2941,21 @@ async fn payroll_gusto_export_obeys_period_and_dst_boundaries() {
         .expect("token")
         .to_string();
     let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
-    sqlx::query("UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1")
-        .bind(owner_user_id)
-        .execute(&state.pool)
-        .await
-        .expect("rename owner");
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1 AND org_id = $2",
+        owner_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename owner");
     let conn_id = create_gusto_connection(&app, &owner).await;
     put_worker_and_pay_code(
         &app,
         &owner,
         &conn_id,
         owner_user_id,
-        "7757869431",
+        "5G9934",
         "support",
         "regular",
     )
@@ -3150,8 +3171,5 @@ async fn payroll_gusto_export_obeys_period_and_dst_boundaries() {
         .await
         .expect("artifact bytes");
     let text = std::str::from_utf8(&bytes).expect("utf8");
-    assert!(
-        text.contains("Lopez,Maria,7757869431,1.25,,,,"),
-        "csv: {text}"
-    );
+    assert!(text.contains("Lopez,Maria,5G9934,1.25,,,,"), "csv: {text}");
 }

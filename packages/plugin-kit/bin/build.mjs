@@ -68,7 +68,7 @@ const fail = (msg) => {
 };
 
 const idOk = (id) =>
-  /^[a-z][a-z0-9_]{0,63}$/.test(id);
+  typeof id === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(id);
 
 const labelOk = (label) =>
   typeof label === "string" && label.trim().length > 0 && Buffer.byteLength(label) <= 120;
@@ -237,8 +237,8 @@ for (const v of profile.field_validators ?? []) {
 // Payroll provider surfaces (issue #486): the closed declaration the core
 // validates in `PluginSurfaceProfile::validate` and derives into
 // `plugin_surface_entries` under the `payroll.providers` grant.
-const HANDOFF_MODES = new Set(["file_artifact", "api_submission"]);
-const WORKER_ID_FORMATS = new Set(["text", "digits"]);
+const HANDOFF_MODES = new Set(["file_artifact"]);
+const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric"]);
 const SECRET_FIELD_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PAYROLL_PROVIDERS_MAX = 8;
 const PAY_TYPES_MAX = 32;
@@ -265,20 +265,20 @@ if (providers !== undefined) {
     for (const field of ["worker_identifier_label", "worker_identifier_hint", "pay_code_hint"]) {
       const value = p[field];
       if (value !== undefined) {
-        if (typeof value !== "string" || Buffer.byteLength(value) > 400 || /[\u0000-\u001f\u007f]/.test(value))
+        if (typeof value !== "string" || Buffer.byteLength(value) > 400 || /[\u0000-\u001f\u007f-\u009f]/.test(value))
           fail(`payroll provider ${p.id}: ${field} must be a string of at most 400 bytes without control characters`);
       }
     }
     if (!HANDOFF_MODES.has(p.handoff_mode))
-      fail(`payroll provider ${p.id}: handoff_mode must be file_artifact or api_submission`);
-    const format = p.worker_identifier_format ?? "text";
+      fail(`payroll provider ${p.id}: handoff_mode must be file_artifact (plugin API submission is not implemented)`);
+    const format = p.worker_identifier_format === undefined ? "text" : p.worker_identifier_format;
     if (!WORKER_ID_FORMATS.has(format))
-      fail(`payroll provider ${p.id}: worker_identifier_format must be text or digits`);
+      fail(`payroll provider ${p.id}: worker_identifier_format must be text, digits or alphanumeric`);
     for (const field of ["supports_connection_test", "supports_mapping_validation", "supports_status_reconciliation", "supports_worker_refresh"]) {
       if (p[field] !== undefined && typeof p[field] !== "boolean")
         fail(`payroll provider ${p.id}: ${field} must be a boolean`);
     }
-    const secrets = p.secret_fields ?? [];
+    const secrets = p.secret_fields === undefined ? [] : p.secret_fields;
     if (!Array.isArray(secrets) || secrets.length > 32)
       fail(`payroll provider ${p.id}: secret_fields must be an array of at most 32 entries`);
     const seenSecrets = new Set();
@@ -296,12 +296,19 @@ if (providers !== undefined) {
     const seenCodes = new Set();
     const seenColumns = new Set();
     for (const t of payTypes) {
-      if (!idOk(t.code)) fail(`payroll provider ${p.id}: pay type code ${JSON.stringify(t.code)} must match [a-z][a-z0-9_]{0,63}`);
+      if (typeof t !== "object" || t === null || Array.isArray(t))
+        fail(`payroll provider ${p.id}: pay type declaration must be an object`);
+      if (typeof t.code !== "string" || !idOk(t.code)) fail(`payroll provider ${p.id}: pay type code ${JSON.stringify(t.code)} must match [a-z][a-z0-9_]{0,63}`);
       if (seenCodes.has(t.code)) fail(`payroll provider ${p.id}: pay type code ${t.code} declared twice`);
       seenCodes.add(t.code);
       if (!labelOk(t.label)) fail(`payroll provider ${p.id}/${t.code}: label must be 1..120 bytes`);
-      const column = typeof t.column === "string" ? t.column.trim() : "";
-      if (column === "" || Buffer.byteLength(column) > 120 || /[\u0000-\u001f\u007f]/.test(column))
+      const column = t.column;
+      if (
+        typeof column !== "string" ||
+        column.trim() === "" ||
+        Buffer.byteLength(column) > 120 ||
+        /[\u0000-\u001f\u007f-\u009f]/.test(column)
+      )
         fail(`payroll provider ${p.id}/${t.code}: column must be 1..120 printable characters`);
       if (seenColumns.has(column)) fail(`payroll provider ${p.id}: pay type column ${JSON.stringify(column)} declared twice`);
       seenColumns.add(column);
