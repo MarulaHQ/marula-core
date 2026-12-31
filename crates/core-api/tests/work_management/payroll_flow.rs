@@ -2502,7 +2502,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         Some(json!({
             "provider_key": "gusto",
             "label": "Gusto payroll",
-            "secrets": { "api_key": "should-be-refused" }
+            "secrets": { "api_key": "not-a-secret" }
         })),
     )
     .await;
@@ -2536,7 +2536,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .any(|g| g == "payroll.providers"));
     assert_eq!(
         install_row.get::<String, _>("module_digest"),
-        "78e6750aae85d9c2315a1ee5593ba02516c847f383c70d5d16d4b1b84e30c9e0"
+        "d79e8572a23777b7225e036221d9f90a10eef223af02cbb18e02806b9df346ae"
     );
     let surface_row = sqlx::query(
         "SELECT surface, entry_key FROM plugin_surface_entries

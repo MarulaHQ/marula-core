@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO plugin_versions (id, catalog_id, version, manifest, module_digest,\n                                       manifest_authenticated)\n           VALUES ($1, $2, $3, $4, $5, $6)\n           ON CONFLICT (catalog_id, version) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bd5b6c4ebb4508cb664c1edd12dd77d7761ea42d6e77417d23f0e198679d1090"
+}

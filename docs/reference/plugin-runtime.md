@@ -22,7 +22,7 @@ answers the next question.
 
 ## What a plugin may be
 
-Seven surface kinds, each registering under exactly one capability (`crates/plugin-host/src/surface.rs:269`).
+Seven surface kinds, each registering under exactly one capability (`crates/plugin-host/src/surface.rs:289`).
 
 | Surface | Registers as | Capability |
 | --- | --- | --- |
@@ -42,8 +42,8 @@ guest decides whether the call is accepted. It does not choose the effect
 
 The execution path is live. Three call sites reach it:
 
-- the `plugin.action` workflow node (`crates/core-api/src/routes/internal.rs:3169`);
-- the automation runner's plugin action arm (`crates/core-api/src/routes/internal.rs:1259`);
+- the `plugin.action` workflow node (`crates/core-api/src/routes/internal.rs:3195`);
+- the automation runner's plugin action arm (`crates/core-api/src/routes/internal.rs:1274`);
 - the payroll provider bridge (`crates/core-api/src/routes/payroll_plugin.rs`) for declared `payroll_provider` surfaces under the `payroll.providers` capability.
 
 Each calls `exec::invoke_surface_with`, which resolves the registry row, the install, the pinned

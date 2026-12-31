@@ -1,7 +1,7 @@
 # Plugin capability catalogue
 
-**Source:** `crates/core-domain/src/entities/plugins.rs:184` (the closed vocabulary) and
-`:275` (the permission mapping)
+**Source:** `crates/core-domain/src/entities/plugins.rs:28` (the closed vocabulary) and
+`:197` (the permission mapping)
 **Related:** [plugin-host-functions.md](plugin-host-functions.md), [plugin-pdk.md](plugin-pdk.md)
 
 A plugin declares the capabilities it may be granted, and an admin grants a subset at install time. The
@@ -76,7 +76,7 @@ ADR 0006 names the scope that way and the vocabulary is a wire contract.
 ## Which capability a surface needs
 
 A surface registers under exactly one capability, and the mapping is closed in code
-(`crates/plugin-host/src/surface.rs:313`). A caller cannot ask for a different one, and the
+(`crates/plugin-host/src/surface.rs:341`). A caller cannot ask for a different one, and the
 invocation path checks the install holds that exact key.
 
 | Surface (`plugin_surface_entries.surface`) | Capability |

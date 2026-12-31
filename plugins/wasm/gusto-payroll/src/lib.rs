@@ -639,7 +639,13 @@ fn generate_csv(root: &Json) -> Result<String, String> {
         |user_id: &str| -> Option<&WorkerInfo> { workers.iter().find(|w| w.user_id == user_id) };
 
     // Accumulate minutes per (user_id, pay_type index).
-    let mut rows_by_worker: Vec<(String, Vec<i64>)> = Vec::new();
+    struct CsvRow {
+        user_id: String,
+        provider_worker_id: String,
+        display_name: String,
+        minutes: Vec<i64>,
+    }
+    let mut rows_by_worker: Vec<CsvRow> = Vec::new();
     for total in totals {
         let user_id = req_str(total, "user_id")
             .ok_or_else(|| err("validation_rejected", "total user_id is missing"))?;
@@ -684,24 +690,28 @@ fn generate_csv(root: &Json) -> Result<String, String> {
                     &format!("approved time references unmapped pay code `{pay_code_key}`"),
                 )
             })?;
-        let row = if let Some(existing) = rows_by_worker.iter_mut().find(|(id, _)| id == user_id) {
-            existing
-        } else {
-            rows_by_worker.push((user_id.to_string(), vec![0i64; pay_types.len()]));
-            rows_by_worker.last_mut().expect("just pushed")
+        let row_index = match rows_by_worker.iter().position(|row| row.user_id == user_id) {
+            Some(index) => index,
+            None => {
+                rows_by_worker.push(CsvRow {
+                    user_id: user_id.to_string(),
+                    provider_worker_id: worker.provider_worker_id.clone(),
+                    display_name: worker.display_name.clone(),
+                    minutes: vec![0i64; pay_types.len()],
+                });
+                rows_by_worker.len() - 1
+            }
         };
-        row.1[pay_idx] = row.1[pay_idx].saturating_add(minutes);
+        rows_by_worker[row_index].minutes[pay_idx] =
+            rows_by_worker[row_index].minutes[pay_idx].saturating_add(minutes);
     }
 
     // Sort by (provider_worker_id, user_id) byte order.
-    rows_by_worker.sort_by(|(a_id, a_mins), (b_id, b_mins)| {
-        let a_worker = worker_for(a_id).expect("validated");
-        let b_worker = worker_for(b_id).expect("validated");
-        a_worker
-            .provider_worker_id
-            .cmp(&b_worker.provider_worker_id)
-            .then_with(|| a_id.cmp(b_id))
-            .then_with(|| a_mins.cmp(b_mins))
+    rows_by_worker.sort_by(|a, b| {
+        a.provider_worker_id
+            .cmp(&b.provider_worker_id)
+            .then_with(|| a.user_id.cmp(&b.user_id))
+            .then_with(|| a.minutes.cmp(&b.minutes))
     });
 
     let mut header = String::from("Last Name,First Name,Gusto Employee ID");
@@ -713,15 +723,14 @@ fn generate_csv(root: &Json) -> Result<String, String> {
     content.push_str(&header);
     content.push('\n');
 
-    for (user_id, minutes_by_type) in &rows_by_worker {
-        let worker = worker_for(user_id).expect("validated");
-        let (first, last) = split_name(&worker.display_name);
+    for row in &rows_by_worker {
+        let (first, last) = split_name(&row.display_name);
         content.push_str(&csv_cell(&last));
         content.push(',');
         content.push_str(&csv_cell(&first));
         content.push(',');
-        content.push_str(&csv_cell(&worker.provider_worker_id));
-        for minutes in minutes_by_type {
+        content.push_str(&csv_cell(&row.provider_worker_id));
+        for minutes in &row.minutes {
             content.push(',');
             if *minutes > 0 {
                 content.push_str(&decimal_hours(*minutes));

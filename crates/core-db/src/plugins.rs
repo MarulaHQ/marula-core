@@ -169,40 +169,40 @@ pub async fn ensure_catalog_entry_with_version(
     version: &PluginVersion,
     manifest_authenticated: bool,
 ) -> DbResult<Uuid> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO plugin_catalog (id, slug, name, description, publisher,
                                        origin_org_id, latest_version, interface_version)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (slug) DO NOTHING"#,
+        entry.id,
+        &entry.slug,
+        &entry.name,
+        &entry.description,
+        &entry.publisher,
+        entry.origin_org_id,
+        entry.latest_version.as_deref(),
+        entry.interface_version as i32,
     )
-    .bind(entry.id)
-    .bind(&entry.slug)
-    .bind(&entry.name)
-    .bind(&entry.description)
-    .bind(&entry.publisher)
-    .bind(entry.origin_org_id)
-    .bind(&entry.latest_version)
-    .bind(entry.interface_version as i32)
     .execute(&mut *tx)
     .await?;
-    let catalog_id: Uuid = sqlx::query_scalar("SELECT id FROM plugin_catalog WHERE slug = $1")
-        .bind(&entry.slug)
-        .fetch_one(&mut *tx)
-        .await?;
+    let catalog_id: Uuid =
+        sqlx::query_scalar!("SELECT id FROM plugin_catalog WHERE slug = $1", &entry.slug)
+            .fetch_one(&mut *tx)
+            .await?;
     let manifest = serde_json::to_value(&version.manifest)
         .map_err(|e| DbError::Conflict(format!("manifest does not serialize: {e}")))?;
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO plugin_versions (id, catalog_id, version, manifest, module_digest,
                                        manifest_authenticated)
            VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (catalog_id, version) DO NOTHING"#,
+        version.id,
+        catalog_id,
+        &version.version,
+        manifest,
+        &version.module_digest,
+        manifest_authenticated,
     )
-    .bind(version.id)
-    .bind(catalog_id)
-    .bind(&version.version)
-    .bind(manifest)
-    .bind(&version.module_digest)
-    .bind(manifest_authenticated)
     .execute(&mut *tx)
     .await?;
     Ok(catalog_id)

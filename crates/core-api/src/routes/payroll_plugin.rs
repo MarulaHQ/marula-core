@@ -52,7 +52,7 @@ pub const BUNDLED_GUSTO_VERSION: &str = "1.0.0";
 /// against this digest before admission to the org's artifact store. A test
 /// fails if the checked-in bytes drift from the pin.
 pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
-    "78e6750aae85d9c2315a1ee5593ba02516c847f383c70d5d16d4b1b84e30c9e0";
+    "d79e8572a23777b7225e036221d9f90a10eef223af02cbb18e02806b9df346ae";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0002;
