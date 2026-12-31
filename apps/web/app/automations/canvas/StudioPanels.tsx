@@ -1,8 +1,9 @@
 "use client";
 
 import { Button, Spinner } from "@marula-core/ui";
+import { Icon, Segmented, SegmentedItem } from "@marula-core/ui/kit";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   authorWorkflowDraft,
   type AuthorDraft,
@@ -21,6 +22,11 @@ import {
   type TemplateUpdatePreview,
   type WorkflowDocumentView,
 } from "../../../lib/workflow-canvas/api";
+import { subjectLabel, triggerLabel } from "../../../lib/workflow-canvas/labels";
+import {
+  localSpeechRecognitionCtor,
+  type SpeechRecognitionCtor,
+} from "../../../lib/workflow-canvas/speech";
 import { validateAgainstSchema, type JsonSchema } from "../../../lib/workflow-canvas/schema";
 
 // --- Advanced code / "If this and that" editor -----------------------------
@@ -346,6 +352,14 @@ const EXAMPLE_PROMPTS = [
   "When a ticket is created, ask the AI triage surface for urgency, then ask a person to review it.",
 ];
 
+function clock(seconds: number): string {
+  const mins = Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, "0");
+  const secs = (seconds % 60).toString().padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
 export function BuildWithAiPanel({
   open,
   onClose,
@@ -365,11 +379,49 @@ export function BuildWithAiPanel({
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<AuthorOutcome | null>(null);
   const [refine, setRefine] = useState(false);
+  const [talking, setTalking] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+
+  const appendTranscript = useCallback(
+    (transcript: string) => {
+      setTalking(false);
+      const spoken = transcript.trim();
+      if (spoken === "") return;
+      setPrompt((current) => (current.trim() === "" ? spoken : `${current.trim()}\n\n${spoken}`));
+    },
+    [],
+  );
+
+  const addNotes = useCallback(async (files: FileList | File[]) => {
+    setUploadError(null);
+    setReading(true);
+    try {
+      let next = prompt;
+      const names: string[] = [];
+      for (const file of Array.from(files)) {
+        if (file.size > 256 * 1024) {
+          setUploadError(`${file.name} is larger than 256 KB. Paste the relevant notes instead.`);
+          continue;
+        }
+        const text = (await file.text()).trim();
+        if (text === "") continue;
+        next = next.trim() === "" ? text : `${next.trim()}\n\n${text}`;
+        names.push(file.name);
+      }
+      if (names.length > 0) setPrompt(next);
+    } catch {
+      setUploadError("The notes could not be read. Check the file and try again.");
+    } finally {
+      setReading(false);
+    }
+  }, [prompt]);
 
   if (!open) return null;
 
   const submit = async () => {
-    if (!prompt.trim()) return;
+    if (!prompt.trim() || busy) return;
     setBusy(true);
     setOutcome(null);
     try {
@@ -391,176 +443,275 @@ export function BuildWithAiPanel({
   };
 
   const draft = outcome?.ok ? outcome.result : null;
+  const failure = outcome && !outcome.ok ? outcome.message : null;
 
   return (
-    <section
+    <aside
+      className="wf-ai-panel"
       aria-label="Build a workflow with AI"
       data-testid="workflow-ai-panel"
-      style={{
-        position: "absolute",
-        zIndex: 20,
-        top: 12,
-        left: 12,
-        right: 12,
-        maxWidth: 760,
-        margin: "0 auto",
-        background: "var(--m-surface)",
-        border: "1px solid var(--m-border)",
-        borderRadius: 14,
-        boxShadow: "var(--m-shadow)",
-        padding: 16,
-        maxHeight: "calc(100% - 24px)",
-        overflow: "auto",
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Build with AI</h2>
-          <p className="wf-hint" style={{ margin: "2px 0 0" }}>
-            Describe the workflow in plain language. AI returns a reviewable draft; nothing is
-            saved or enabled automatically.
-          </p>
+      <div className="wf-ai-head">
+        <span className="wf-ai-mark" aria-hidden="true">
+          <Icon name="spark" size={17} />
+        </span>
+        <div className="wf-ai-head-copy">
+          <h2>{draft ? "Check the draft" : "Build with AI"}</h2>
+          <span className="wf-ai-head-sub">
+            {draft
+              ? "Review what I understood. Nothing is saved or enabled until you use the draft."
+              : "Describe the workflow in plain language. I show you what I understood before I build a draft."}
+          </span>
         </div>
-        <span style={{ flex: 1 }} />
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Close
+        <Button variant="ghost" size="sm" aria-label="Close panel" onClick={onClose}>
+          <Icon name="x" size={16} />
         </Button>
       </div>
 
-      <div style={{ marginTop: 12, display: "grid", gap: 8 }}>
-        <textarea
-          aria-label="Describe the workflow"
-          data-testid="workflow-ai-prompt"
-          className="wf-fi wf-fi-area"
-          style={{ minHeight: 90 }}
-          placeholder="When a new ticket arrives, notify the team and ask someone to review it…"
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-        />
-        <label className="wf-check">
-          <input
-            type="checkbox"
-            checked={refine}
-            onChange={(e) => setRefine(e.target.checked)}
-          />
-          <span className="wf-hint">Refine the workflow currently on the canvas</span>
-        </label>
-        <div aria-label="Example prompts" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {EXAMPLE_PROMPTS.map((example) => (
-            <button
-              key={example}
-              type="button"
-              className="wf-lib-it"
-              style={{ padding: "6px 8px", cursor: "pointer" }}
-              onClick={() => setPrompt(example)}
-            >
-              <span className="wf-hint">{example}</span>
-            </button>
-          ))}
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <Button
-            variant="primary"
-            size="sm"
-            data-testid="workflow-ai-generate"
-            onClick={submit}
-            disabled={busy || !prompt.trim()}
-          >
-            {busy ? "Building draft…" : "Generate draft"}
-          </Button>
-          {busy ? <Spinner /> : null}
-        </div>
+      <div className="wf-ai-body">
+        {draft ? (
+          <>
+            <div className="wf-ai-understanding">
+              <span className="wf-ai-lab">Here is what I understood</span>
+              <p className="wf-ai-sentence">
+                {draft.name?.trim() || "A workflow from the words you gave me"}
+              </p>
+              {draft.explanation ? <p>{draft.explanation}</p> : null}
+              <dl className="wf-ai-facts">
+                <dt>Trigger</dt>
+                <dd>{triggerLabel(draft.trigger_event ?? triggerEvent)}</dd>
+                <dt>Applies to</dt>
+                <dd>{subjectLabel(subjectKind)}</dd>
+                <dt>Status</dt>
+                <dd>{draft.valid ? "Checks out against the step catalogue" : "Needs fixes before use"}</dd>
+                {draft.people_channels && draft.people_channels.length > 0 ? (
+                  <>
+                    <dt>People</dt>
+                    <dd>{draft.people_channels.join(", ")}</dd>
+                  </>
+                ) : null}
+              </dl>
+            </div>
+
+            {draft.assumptions && draft.assumptions.length > 0 ? (
+              <div className="wf-ai-section">
+                <span className="wf-ai-lab">I assumed, {draft.assumptions.length}</span>
+                <div className="wf-ai-assumptions">
+                  {draft.assumptions.map((assumption, index) => (
+                    <div className="wf-ai-assumption" key={index}>
+                      <Icon name="alert" size={15} />
+                      <span>{assumption}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {draft.clarification_questions && draft.clarification_questions.length > 0 ? (
+              <div className="wf-ai-section" role="status">
+                <span className="wf-ai-lab">
+                  Needs your answer, {draft.clarification_questions.length}
+                </span>
+                <div className="wf-ai-questions">
+                  {draft.clarification_questions.map((question, index) => (
+                    <div className="wf-ai-question" key={index}>
+                      <span>{question}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {draft.setup_requirements && draft.setup_requirements.length > 0 ? (
+              <div className="wf-ai-section">
+                <span className="wf-ai-lab">Setup</span>
+                <div className="wf-ai-chips">
+                  {draft.setup_requirements.map((item, index) => (
+                    <span
+                      className={`wf-ai-chip ${item.available ? "ok" : "gold"}`}
+                      key={index}
+                    >
+                      <Icon name={item.available ? "check" : "alert"} size={13} />
+                      {item.capability}: {item.available ? "ready" : "needs setup"}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {draft.issues.length > 0 ? (
+              <div className="wf-ai-section">
+                <span className="wf-ai-lab">
+                  {draft.issues.length} thing{draft.issues.length === 1 ? "" : "s"} to fix
+                </span>
+                <ul className="wf-ai-issues" aria-label="Draft validation issues">
+                  {draft.issues.map((issue, index) => (
+                    <li key={index}>{issue.message}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {draft.diff.length > 0 ? (
+              <details className="wf-ai-diff">
+                <summary>Review changes ({draft.diff.length})</summary>
+                <ul>
+                  {draft.diff.map((d, index) => (
+                    <li key={index}>
+                      {d.op} {d.path}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+
+            {draft.skill_version ? (
+              <span className="wf-ai-hint">Authoring skill v{draft.skill_version}</span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {currentDoc ? (
+              <Segmented
+                type="single"
+                value={refine ? "refine" : "new"}
+                onValueChange={(value) => setRefine(value === "refine")}
+                aria-label="What to build"
+              >
+                <SegmentedItem value="new">New workflow</SegmentedItem>
+                <SegmentedItem value="refine">Refine current workflow</SegmentedItem>
+              </Segmented>
+            ) : null}
+
+            <div className="wf-ai-field">
+              <span className="wf-ai-lab">Using</span>
+              <div className="wf-ai-chips">
+                <span className="wf-ai-chip neutral">
+                  <Icon name="bolt" size={13} />
+                  {triggerLabel(triggerEvent)}
+                </span>
+                <span className="wf-ai-chip neutral">
+                  <Icon name="layers" size={13} />
+                  {subjectLabel(subjectKind)}
+                </span>
+                {refine && currentDoc ? (
+                  <span className="wf-ai-chip gold">
+                    <Icon name="spark" size={13} />
+                    Current canvas draft
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {talking ? (
+              <WorkflowTalkCard onStop={appendTranscript} onCancel={() => setTalking(false)} />
+            ) : (
+              <div className="wf-ai-composer">
+                <label className="sr-only" htmlFor="workflow-ai-prompt-input">
+                  Describe the workflow
+                </label>
+                <textarea
+                  id="workflow-ai-prompt-input"
+                  className="wf-ai-textarea"
+                  data-testid="workflow-ai-prompt"
+                  value={prompt}
+                  onChange={(event) => {
+                    setPrompt(event.target.value);
+                    if (failure !== null) setOutcome(null);
+                  }}
+                  placeholder="When a new ticket arrives, notify the team and ask someone to review it…"
+                />
+                <div className="wf-ai-composer-bar">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setTalking(true)}
+                    data-testid="workflow-ai-talk"
+                  >
+                    <Icon name="mic" size={15} /> Talk
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => fileInput.current?.click()}
+                    data-testid="workflow-ai-upload"
+                  >
+                    <Icon name="paperclip" size={15} /> Upload notes
+                  </Button>
+                  <span className="wf-ai-sp" />
+                  <span className="wf-ai-hint">Paste works too</span>
+                </div>
+              </div>
+            )}
+
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              accept=".txt,.md,.csv,.vtt,.srt,.json,.log,text/plain,text/csv,text/vtt,text/markdown"
+              className="sr-only"
+              aria-label="Upload notes"
+              onChange={(event) => {
+                if (event.target.files !== null && event.target.files.length > 0) {
+                  void addNotes(event.target.files);
+                }
+                event.target.value = "";
+              }}
+            />
+            {reading ? <p className="wf-ai-hint">Reading the notes…</p> : null}
+            {uploadError !== null ? (
+              <div className="wf-ai-failure" role="alert">
+                <Icon name="alert" size={16} />
+                <span>{uploadError}</span>
+              </div>
+            ) : null}
+
+            {failure !== null ? (
+              <div className="wf-ai-failure" role="alert">
+                <Icon name="alert" size={16} />
+                <div>
+                  <strong>AI could not build this draft</strong>
+                  <p>{failure}</p>
+                  <Link href="/settings/ai">Open Settings → AI</Link>
+                </div>
+              </div>
+            ) : null}
+
+            {prompt.trim() === "" && !talking ? (
+              <div className="wf-ai-section">
+                <span className="wf-ai-lab">Or start from</span>
+                <div className="wf-ai-examples">
+                  {EXAMPLE_PROMPTS.map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      className="wf-ai-example"
+                      onClick={() => setPrompt(example)}
+                    >
+                      <Icon name="spark" size={15} />
+                      <span>{example}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
 
-      {outcome && !outcome.ok ? (
-        <div
-          role="alert"
-          style={{
-            marginTop: 12,
-            padding: 12,
-            borderRadius: 10,
-            border: "1px solid var(--m-border)",
-            background: "var(--m-surface-2)",
-          }}
-        >
-          <strong style={{ fontSize: 13 }}>AI could not build this draft</strong>
-          <p className="wf-hint" style={{ margin: "4px 0 8px" }}>
-            {outcome.message}
-          </p>
-          <Link href="/settings/ai" style={{ fontSize: 13, color: "var(--m-primary)" }}>
-            Open Settings → AI
-          </Link>
-        </div>
-      ) : null}
-
-      {draft ? (
-        <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <strong style={{ fontSize: 14 }}>{draft.name ?? "Untitled draft"}</strong>
-            <span className="wf-hint">{draft.trigger_event ?? triggerEvent}</span>
-            <span className="wf-hint">· {draft.valid ? "checks out" : "needs fixes"}</span>
-          </div>
-          {draft.explanation ? (
-            <p className="wf-hint" style={{ margin: 0 }}>
-              {draft.explanation}
-            </p>
-          ) : null}
-          {draft.assumptions && draft.assumptions.length > 0 ? (
-            <div>
-              <strong style={{ fontSize: 12 }}>Assumptions</strong>
-              <ul className="wf-hint" style={{ margin: "4px 0 0 18px" }}>
-                {draft.assumptions.map((a, i) => (
-                  <li key={i}>{a}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {draft.clarification_questions && draft.clarification_questions.length > 0 ? (
-            <div role="status">
-              <strong style={{ fontSize: 12 }}>Questions to clarify</strong>
-              <ul className="wf-hint" style={{ margin: "4px 0 0 18px" }}>
-                {draft.clarification_questions.map((q, i) => (
-                  <li key={i}>{q}</li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {draft.people_channels && draft.people_channels.length > 0 ? (
-            <p className="wf-hint" style={{ margin: 0 }}>
-              People/channels: {draft.people_channels.join(", ")}
-            </p>
-          ) : null}
-          {draft.setup_requirements && draft.setup_requirements.length > 0 ? (
-            <ul className="wf-hint" style={{ margin: "0 0 0 18px" }}>
-              {draft.setup_requirements.map((s, i) => (
-                <li key={i}>
-                  {s.capability}: {s.available ? "ready" : "needs setup"}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {draft.issues.length > 0 ? (
-            <ul className="wf-hint wf-issues" aria-label="Draft validation issues">
-              {draft.issues.map((issue, i) => (
-                <li key={i}>{issue.message}</li>
-              ))}
-            </ul>
-          ) : null}
-          {draft.diff.length > 0 ? (
-            <details>
-              <summary className="wf-hint" style={{ cursor: "pointer" }}>
-                Review changes ({draft.diff.length})
-              </summary>
-              <ul className="wf-hint">
-                {draft.diff.map((d, i) => (
-                  <li key={i}>
-                    {d.op} {d.path}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-          <div style={{ display: "flex", gap: 8 }}>
+      <div className="wf-ai-foot">
+        {draft ? (
+          <>
+            <span className="wf-ai-foot-hint">Nothing is saved until you use the draft.</span>
+            <Button variant="secondary" size="sm" onClick={() => setOutcome(null)}>
+              Discard
+            </Button>
             <Button
               variant="primary"
               size="sm"
@@ -568,18 +719,234 @@ export function BuildWithAiPanel({
               disabled={!draft.draft || !draft.valid}
               onClick={() => onAccept(draft)}
             >
-              Use draft on canvas
+              <Icon name="spark" size={15} /> Use draft on canvas
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setOutcome(null)}>
-              Discard
+          </>
+        ) : (
+          <>
+            <span className="wf-ai-foot-hint">
+              {talking
+                ? "Stop and review to put the words in the box."
+                : "I show you what I understood before I build a draft."}
+            </span>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="workflow-ai-generate"
+              onClick={() => void submit()}
+              disabled={busy || !prompt.trim() || talking}
+            >
+              <Icon name="spark" size={15} /> {busy ? "Building draft…" : "Draft it"}
             </Button>
-          </div>
-          {draft.skill_version ? (
-            <span className="wf-hint">Authoring skill v{draft.skill_version}</span>
-          ) : null}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function WorkflowTalkCard({
+  onStop,
+  onCancel,
+}: {
+  onStop: (transcript: string) => void;
+  onCancel: () => void;
+}) {
+  const ctor = useMemo<SpeechRecognitionCtor | null>(() => localSpeechRecognitionCtor(), []);
+  const [finalText, setFinalText] = useState("");
+  const [interim, setInterim] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [failure, setFailure] = useState<string | null>(() =>
+    ctor === null
+      ? "Voice input needs a browser with on-device speech recognition. Type the workflow instead — nothing you said left this browser."
+      : null,
+  );
+  const finalRef = useRef("");
+  const finishRef = useRef(false);
+  const handedOverRef = useRef(false);
+  const cancelledRef = useRef(false);
+  const onStopRef = useRef(onStop);
+  const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
+
+  useEffect(() => {
+    onStopRef.current = onStop;
+  }, [onStop]);
+
+  const handOver = useCallback((transcript: string) => {
+    if (handedOverRef.current) return;
+    handedOverRef.current = true;
+    onStopRef.current(transcript);
+  }, []);
+
+  useEffect(() => {
+    if (failure !== null) return;
+    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [failure]);
+
+  useEffect(() => {
+    if (ctor === null) return;
+    const recognition = new ctor();
+    recognition.lang = typeof navigator === "undefined" ? "en-US" : navigator.language;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.processLocally = true;
+    recognition.onresult = (event) => {
+      let settled = finalRef.current;
+      let pending = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result === undefined) continue;
+        const words = result[0]?.transcript ?? "";
+        if (result.isFinal) settled += `${words.trim()} `;
+        else pending += words;
+      }
+      finalRef.current = settled;
+      setFinalText(settled);
+      setInterim(pending);
+    };
+    recognition.onerror = (event) => {
+      setInterim("");
+      setFailure(
+        event?.error === "language-not-supported" || event?.error === "language-unavailable"
+          ? "This browser has no on-device speech pack for your language yet. Type the workflow instead."
+          : "The microphone stopped. Type the workflow instead — nothing you said left this browser.",
+      );
+    };
+    recognition.onend = () => {
+      setInterim("");
+      if (finishRef.current) {
+        finishRef.current = false;
+        handOver(finalRef.current);
+      }
+    };
+    recognitionRef.current = recognition;
+    if (!paused) {
+      try {
+        recognition.start();
+      } catch {
+        // The failure path reports a refused microphone; typing stays available.
+      }
+    }
+    return () => {
+      recognition.abort();
+      recognitionRef.current = null;
+      const settled = finalRef.current.trim();
+      if (!cancelledRef.current && settled !== "") handOver(finalRef.current);
+    };
+    // The recogniser is created once; pause is handled by the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const recognition = recognitionRef.current;
+    if (recognition === null || failure !== null) return;
+    if (paused) {
+      recognition.stop();
+    } else {
+      try {
+        recognition.start();
+      } catch {
+        // Already running.
+      }
+    }
+  }, [paused, failure]);
+
+  const finish = useCallback(() => {
+    const recognition = recognitionRef.current;
+    if (recognition === null) {
+      handOver(finalRef.current);
+      return;
+    }
+    finishRef.current = true;
+    setStopping(true);
+    try {
+      recognition.stop();
+    } catch {
+      finishRef.current = false;
+      setStopping(false);
+      handOver(finalRef.current);
+    }
+  }, [handOver]);
+
+  return (
+    <div className="wf-ai-talk" data-testid="workflow-ai-talk-card">
+      <div className="wf-ai-talk-head">
+        <span className={`wf-ai-chip ${failure === null ? "gold" : "neutral"}`}>
+          <Icon name="mic" size={13} />{" "}
+          {failure !== null ? "Not listening" : paused ? "Paused" : "Listening"}
+        </span>
+        <span className="wf-ai-hint">Audio is turned into text, then discarded</span>
+        <span className="wf-ai-clock">{clock(seconds)}</span>
+      </div>
+      {failure === null ? (
+        <div className="wf-ai-wave" aria-hidden="true">
+          {Array.from({ length: 12 }, (_, index) => (
+            <i key={index} />
+          ))}
         </div>
       ) : null}
-    </section>
+      <p className="wf-ai-transcript" aria-live="polite" data-testid="workflow-ai-transcript">
+        {failure !== null ? (
+          <span className="wf-ai-hint">Nothing is recording. Your words stay on your device.</span>
+        ) : (
+          <>
+            {finalText}
+            <span className="wf-ai-dim">{interim}</span>
+            {finalText === "" && interim === "" ? (
+              <span className="wf-ai-dim">
+                Say the trigger, the people involved, and the steps.
+              </span>
+            ) : null}
+          </>
+        )}
+      </p>
+      {failure !== null ? (
+        <p className="wf-ai-hint" role="alert" data-testid="workflow-ai-talk-failure">
+          {failure}
+        </p>
+      ) : (
+        <p className="wf-ai-hint">
+          You can fix any word before I draft. Say the trigger, who is involved, and what should
+          happen.
+        </p>
+      )}
+      <div className="wf-ai-talk-actions">
+        {failure !== null ? (
+          <Button size="sm" variant="secondary" onClick={onCancel}>
+            Back to typing
+          </Button>
+        ) : (
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setPaused((value) => !value)}>
+              <Icon name={paused ? "play" : "pause"} size={15} /> {paused ? "Resume" : "Pause"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                cancelledRef.current = true;
+                onCancel();
+              }}
+            >
+              Cancel
+            </Button>
+            <span className="wf-ai-sp" />
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={finish}
+              disabled={stopping}
+              data-testid="workflow-ai-stop"
+            >
+              <Icon name="stop" size={15} /> {stopping ? "Finishing the words…" : "Stop and review"}
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 

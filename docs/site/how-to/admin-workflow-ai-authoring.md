@@ -16,7 +16,7 @@ AI authoring uses the organisation's existing AI admission settings: the AI mast
 
 1. Open a workflow on the canvas and press **Build with AI**.
 2. Optionally choose **Refine the workflow currently on the canvas** to edit the existing document instead of starting fresh.
-3. Type the description, or choose an example prompt. Mention the subject, trigger, people or channels, message content and whether AI should make a runtime decision.
+3. Type the description, choose an example prompt, or press **Talk** to dictate it. Voice input runs on your device, turns speech into text, then discards the audio; you can also upload a text note. Mention the subject, trigger, people or channels, message content and whether AI should make a runtime decision.
 4. Press **Generate draft**.
 
 The authoring agent uses workflow-specific tools and skill guidance: the template catalogue, node help, org capability status, data-template previews, workflow examples and the engine validator. It prefers a shipped template when one fits and checks the draft before returning it.

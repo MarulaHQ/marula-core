@@ -37,15 +37,17 @@ function elk(): InstanceType<typeof ELK> {
  */
 export async function layoutDocument(
   doc: WorkflowDocumentDoc,
+  direction: "RIGHT" | "DOWN" = "RIGHT",
 ): Promise<Record<string, NodePosition>> {
   if (doc.nodes.length === 0) return {};
+  const vertical = direction === "DOWN";
   const graph = {
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",
-      "elk.direction": "RIGHT",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "90",
-      "elk.spacing.nodeNode": "48",
+      "elk.direction": direction,
+      "elk.layered.spacing.nodeNodeBetweenLayers": vertical ? "36" : "90",
+      "elk.spacing.nodeNode": vertical ? "36" : "48",
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",

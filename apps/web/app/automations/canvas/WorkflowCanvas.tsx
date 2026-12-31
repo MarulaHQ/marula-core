@@ -124,6 +124,25 @@ const TRIGGER_OPTIONS: { id: string; label: string }[] = [
   { id: "trigger.manual", label: "Run manually from a record" },
 ];
 
+/** Narrow canvases read top-to-bottom; desktop keeps the left-to-right spine. */
+function layoutDirection(): "RIGHT" | "DOWN" {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "RIGHT";
+  return window.matchMedia("(max-width: 600px)").matches ? "DOWN" : "RIGHT";
+}
+
+/** Pixel padding for the two canvas shapes; the narrow shape leaves room for
+ * the floating toolbar above the first node. */
+function fitPadding() {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 600px)").matches
+  ) {
+    return { top: 72, right: 12, bottom: 12, left: 12 };
+  }
+  return { top: 16, right: 16, bottom: 16, left: 16 };
+}
+
 /** Every dotted output field an upstream node declares (shallow + nested). */
 function outputPaths(schema: Record<string, unknown> | undefined): string[] {
   const props = (schema as { properties?: Record<string, { properties?: Record<string, unknown> }> } | undefined)?.properties;
@@ -258,7 +277,7 @@ function FitViewOnReady() {
   useEffect(() => {
     if (!initialized || done.current) return;
     done.current = true;
-    void fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+    void fitView({ padding: fitPadding(), minZoom: 0.2, maxZoom: 1, duration: 0 });
   }, [initialized, fitView]);
   return null;
 }
@@ -387,7 +406,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     const run = () => {
       window.cancelAnimationFrame(frame);
       frame = window.requestAnimationFrame(() => {
-        void flowInstance.fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+        void flowInstance.fitView({ padding: fitPadding(), minZoom: 0.2, maxZoom: 1, duration: 0 });
       });
     };
     const observer = new ResizeObserver(run);
@@ -403,7 +422,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
   useEffect(() => {
     if (!flowInstance || fitNonce === 0) return;
     const timer = window.setTimeout(() => {
-      void flowInstance.fitView({ padding: 0.16, minZoom: 0.2, maxZoom: 1, duration: 0 });
+      void flowInstance.fitView({ padding: fitPadding(), minZoom: 0.2, maxZoom: 1, duration: 0 });
     }, 60);
     return () => window.clearTimeout(timer);
   }, [fitNonce, flowInstance]);
@@ -430,7 +449,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
     ) => {
       const localById = new Map<string, RegistryNodeView>();
       for (const n of cat.nodes) localById.set(n.id, n);
-      const positions = await layoutDocument(doc);
+      const positions = await layoutDocument(doc, layoutDirection());
       const issuesByNode = new Map<string, string[]>();
       for (const issue of initialIssues) {
         if (!issue.nodeId) continue;
@@ -760,7 +779,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         ...(doc.inputs !== undefined ? { inputs: doc.inputs } : {}),
         ...(doc.execution_mode !== undefined ? { execution_mode: doc.execution_mode } : {}),
       };
-      const positions = await layoutDocument(doc);
+      const positions = await layoutDocument(doc, layoutDirection());
       const flow = docToFlow(doc, byId, positionsLookup(positions), new Map());
       setNodes(flow.nodes);
       setEdges(flow.edges);
@@ -948,7 +967,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
   const autoLayout = useCallback(async () => {
     pushHistory();
     const doc = currentDoc();
-    const positions = await layoutDocument(doc);
+    const positions = await layoutDocument(doc, layoutDirection());
     const positionOf = positionsLookup(positions);
     setNodes((current) => current.map((n) => ({ ...n, position: positionOf(n.id) })));
   }, [currentDoc, pushHistory, setNodes]);
@@ -1127,184 +1146,188 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         Skip to the step settings
       </a>
       <header className="wf-h">
-        <div className="wf-head">
-          <div className="wf-crumb">
-            <Link href="/automations">Workflows</Link> ›{" "}
-            <Link href="/automations/templates">Templates</Link> ›{" "}
-            <Link href="/automations/runs">Runs</Link> ›{" "}
-            <Link href="/automations/tasks">My tasks</Link>
+        <div className="wf-title-bar">
+          <div className="wf-head">
+            <div className="wf-crumb">
+              <Link href="/automations">Workflows</Link> ›{" "}
+              <Link href="/automations/templates">Templates</Link> ›{" "}
+              <Link href="/automations/runs">Runs</Link> ›{" "}
+              <Link href="/automations/tasks">My tasks</Link>
+            </div>
+            <div className="wf-title-row">
+              <h1>{name || "Untitled workflow"}</h1>
+              <Badge tone={meta?.id ? "neutral" : "warning"}>{meta?.id ? `v${revision}` : "Draft"}</Badge>
+              {meta?.lifecycle_state ? <Badge tone="neutral">{meta.lifecycle_state.replace(/_/g, " ")}</Badge> : null}
+              {meta?.template_key ? <Badge tone="neutral">{meta.template_key}</Badge> : null}
+            </div>
           </div>
-          <div className="wf-title-row">
-            <h1>{name || "Untitled workflow"}</h1>
-            <Badge tone={meta?.id ? "neutral" : "warning"}>{meta?.id ? `v${revision}` : "Draft"}</Badge>
-            {meta?.lifecycle_state ? <Badge tone="neutral">{meta.lifecycle_state.replace(/_/g, " ")}</Badge> : null}
-            {meta?.template_key ? <Badge tone="neutral">{meta.template_key}</Badge> : null}
-          </div>
-        </div>
-        <div className="wf-actions">
-        <label className="wf-subject">
-          <span>When</span>
-          <select
-            aria-label="What starts this workflow"
-            value={trigger}
-            onChange={(e) => setTrigger(e.target.value)}
-          >
-            {!TRIGGER_OPTIONS.some((o) => o.id === trigger) ? (
-              <option value={trigger}>{trigger}</option>
-            ) : null}
-            {TRIGGER_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="wf-subject">
-          <span>Applies to</span>
-          <select
-            aria-label="What this workflow runs against"
-            value={subject}
-            onChange={(e) => {
-              const next = e.target.value;
-              setSubject(next);
-              setTestSubjectId("");
-              setDryRun(null);
-              setManualRunText(null);
-            }}
-          >
-            {!SUBJECT_OPTIONS.some((o) => o.id === subject) ? (
-              <option value={subject}>{subject}</option>
-            ) : null}
-            {SUBJECT_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {meta?.id && orgUsers.length > 0 ? (
-          <label className="wf-subject">
-            <span>Owner</span>
-            <select
-              aria-label="Workflow owner (runs as this person)"
-              value={ownerUserId}
-              disabled={lifecycleBusy}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (next) void transferOwner(next);
-              }}
-            >
-              {!orgUsers.some((u) => u.id === ownerUserId) ? (
-                <option value={ownerUserId}>{ownerUserId ? "Current owner (unavailable)" : "Choose an owner"}</option>
-              ) : null}
-              {orgUsers
-                .filter((u) => u.is_active)
-                .map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.display_name} ({u.email})
-                  </option>
-                ))}
-            </select>
-          </label>
-        ) : null}
-        <span className="wf-saved">
-          {saveState === "saving"
-            ? "Saving…"
-            : saveState === "saved"
-              ? "Saved just now"
-              : saveState === "error"
-                ? (saveError ?? "Not saved")
-                : meta?.id
-                  ? `Saved · v${revision}`
-                  : "Not saved yet"}
-        </span>
-        <div role="group" aria-label="View" className="wf-viewswitch">
-          <Button
-            variant={view === "canvas" ? "primary" : "ghost"}
-            size="sm"
-            data-testid="workflow-view-canvas"
-            onClick={() => setView("canvas")}
-          >
-            Canvas
-          </Button>
-          <Button
-            variant={view === "advanced" ? "primary" : "ghost"}
-            size="sm"
-            data-testid="workflow-view-advanced"
-            onClick={() => setView("advanced")}
-          >
-            Advanced
-          </Button>
-        </div>
-        <Button variant="primary" size="sm" data-testid="workflow-build-ai" onClick={() => setAiOpen(true)}>
-          Build with AI
-        </Button>
-        {meta?.id ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="workflow-fork"
-            disabled={lifecycleBusy}
-            onClick={() => runLifecycle(() => forkWorkflow(meta.id!))}
-          >
-            Fork
-          </Button>
-        ) : null}
-        {meta?.id && (meta.archived_at ? (
-          <Button variant="secondary" size="sm" disabled={lifecycleBusy} onClick={() => runLifecycle(() => restoreWorkflow(meta.id!))}>
-            Restore
-          </Button>
-        ) : (
-          <>
-            {meta.lifecycle_state === "active" ? (
+          <div className="wf-actions">
+            <div role="group" aria-label="View" className="wf-viewswitch">
+              <Button
+                variant={view === "canvas" ? "primary" : "ghost"}
+                size="sm"
+                data-testid="workflow-view-canvas"
+                onClick={() => setView("canvas")}
+              >
+                Canvas
+              </Button>
+              <Button
+                variant={view === "advanced" ? "primary" : "ghost"}
+                size="sm"
+                data-testid="workflow-view-advanced"
+                onClick={() => setView("advanced")}
+              >
+                Advanced
+              </Button>
+            </div>
+            <Button variant="primary" size="sm" data-testid="workflow-build-ai" onClick={() => setAiOpen(true)}>
+              Build with AI
+            </Button>
+            {meta?.id ? (
               <Button
                 variant="ghost"
                 size="sm"
-                data-testid="workflow-pause"
+                data-testid="workflow-fork"
                 disabled={lifecycleBusy}
-                onClick={() => void setEnabled(false)}
+                onClick={() => runLifecycle(() => forkWorkflow(meta.id!))}
               >
-                Pause
+                Fork
+              </Button>
+            ) : null}
+            {meta?.id && (meta.archived_at ? (
+              <Button variant="secondary" size="sm" disabled={lifecycleBusy} onClick={() => runLifecycle(() => restoreWorkflow(meta.id!))}>
+                Restore
               </Button>
             ) : (
+              <>
+                {meta.lifecycle_state === "active" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="workflow-pause"
+                    disabled={lifecycleBusy}
+                    onClick={() => void setEnabled(false)}
+                  >
+                    Pause
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="workflow-enable"
+                    disabled={lifecycleBusy}
+                    onClick={() => void setEnabled(true)}
+                  >
+                    Enable
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="workflow-archive"
+                  disabled={lifecycleBusy}
+                  onClick={() => runLifecycle(() => archiveWorkflow(meta.id!))}
+                >
+                  Archive
+                </Button>
+              </>
+            ))}
+            {meta?.id && !meta.archived_at && trigger === "trigger.manual" ? (
               <Button
                 variant="secondary"
                 size="sm"
-                data-testid="workflow-enable"
+                data-testid="workflow-run-now"
                 disabled={lifecycleBusy}
-                onClick={() => void setEnabled(true)}
+                onClick={() => void runManual()}
               >
-                Enable
+                Run now
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="workflow-archive"
-              disabled={lifecycleBusy}
-              onClick={() => runLifecycle(() => archiveWorkflow(meta.id!))}
-            >
-              Archive
+            ) : null}
+            <Button variant="secondary" size="sm" data-testid="workflow-test-run" onClick={runPreflight}>
+              Test run
             </Button>
-          </>
-        ))}
-        {meta?.id && !meta.archived_at && trigger === "trigger.manual" ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="workflow-run-now"
-            disabled={lifecycleBusy}
-            onClick={() => void runManual()}
-          >
-            Run now
-          </Button>
-        ) : null}
-        <Button variant="secondary" size="sm" data-testid="workflow-test-run" onClick={runPreflight}>
-          Test run
-        </Button>
-        <Button variant="primary" size="sm" data-testid="workflow-save" onClick={save} disabled={saveState === "saving"}>
-          {meta?.id ? "Save" : "Create workflow"}
-        </Button>
+            <Button variant="primary" size="sm" data-testid="workflow-save" onClick={save} disabled={saveState === "saving"}>
+              {meta?.id ? "Save" : "Create workflow"}
+            </Button>
+          </div>
+        </div>
+        <div className="wf-selectors">
+          <label className="wf-subject">
+            <span>When</span>
+            <select
+              aria-label="What starts this workflow"
+              value={trigger}
+              onChange={(e) => setTrigger(e.target.value)}
+            >
+              {!TRIGGER_OPTIONS.some((o) => o.id === trigger) ? (
+                <option value={trigger}>{trigger}</option>
+              ) : null}
+              {TRIGGER_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="wf-subject">
+            <span>Applies to</span>
+            <select
+              aria-label="What this workflow runs against"
+              value={subject}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSubject(next);
+                setTestSubjectId("");
+                setDryRun(null);
+                setManualRunText(null);
+              }}
+            >
+              {!SUBJECT_OPTIONS.some((o) => o.id === subject) ? (
+                <option value={subject}>{subject}</option>
+              ) : null}
+              {SUBJECT_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {meta?.id && orgUsers.length > 0 ? (
+            <label className="wf-subject">
+              <span>Owner</span>
+              <select
+                aria-label="Workflow owner (runs as this person)"
+                value={ownerUserId}
+                disabled={lifecycleBusy}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next) void transferOwner(next);
+                }}
+              >
+                {!orgUsers.some((u) => u.id === ownerUserId) ? (
+                  <option value={ownerUserId}>{ownerUserId ? "Current owner (unavailable)" : "Choose an owner"}</option>
+                ) : null}
+                {orgUsers
+                  .filter((u) => u.is_active)
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.display_name} ({u.email})
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ) : null}
+          <span className="wf-saved">
+            {saveState === "saving"
+              ? "Saving…"
+              : saveState === "saved"
+                ? "Saved just now"
+                : saveState === "error"
+                  ? (saveError ?? "Not saved")
+                  : meta?.id
+                    ? `Saved · v${revision}`
+                    : "Not saved yet"}
+          </span>
         </div>
       </header>
 
@@ -1376,16 +1399,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
         </div>
       ) : null}
 
-      {aiOpen ? (
-        <BuildWithAiPanel
-          open={aiOpen}
-          onClose={() => setAiOpen(false)}
-          currentDoc={meta?.id ? currentDoc() : null}
-          subjectKind={subject}
-          triggerEvent={trigger}
-          onAccept={acceptAiDraft}
-        />
-      ) : null}
+      <div className="wf-stage">
       {showUpdate && meta?.id ? (
         <TemplateUpdatePanel
           workflowId={meta.id}
@@ -1430,7 +1444,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
               elementsSelectable
               fitView
               minZoom={0.2}
-              fitViewOptions={{ padding: 0.16, minZoom: 0.2, maxZoom: 1 }}
+              fitViewOptions={{ padding: fitPadding(), minZoom: 0.2, maxZoom: 1 }}
               proOptions={{ hideAttribution: true }}
               ariaLabelConfig={{
                 "node.a11yDescription.default":
@@ -1464,7 +1478,7 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
                   Auto layout
                 </Button>
               </Panel>
-              <Panel position="bottom-center">
+              <Panel position="bottom-center" className="wf-validate-panel">
                 <div className={`wf-strip${errorCount === 0 && issues.length === 0 ? " clean" : ""}`} role="status" aria-live="polite">
                   {issues.length === 0 ? (
                     <>This workflow checks out. No embedded code, every field valid.</>
@@ -1543,6 +1557,17 @@ export default function WorkflowCanvas({ ruleId, openAi }: WorkflowCanvasProps) 
           </aside>
         </div>
       )}
+      {aiOpen ? (
+        <BuildWithAiPanel
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          currentDoc={meta?.id ? currentDoc() : null}
+          subjectKind={subject}
+          triggerEvent={trigger}
+          onAccept={acceptAiDraft}
+        />
+      ) : null}
+      </div>
     </div>
   );
 }

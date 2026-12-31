@@ -8,7 +8,7 @@ import { AuthProvider } from "../../lib/api";
 import WorkflowTemplatesPage from "../../app/automations/templates/page";
 import WorkflowTasksPage from "../../app/automations/tasks/page";
 import { RecordWorkflowPanel } from "../../components/workflow-studio/record-workflow-panel";
-import { AdvancedView, TemplateUpdatePanel } from "../../app/automations/canvas/StudioPanels";
+import { AdvancedView, BuildWithAiPanel, TemplateUpdatePanel } from "../../app/automations/canvas/StudioPanels";
 import type { WorkflowDocumentDoc } from "../../lib/workflow-canvas/document";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 
@@ -109,6 +109,8 @@ describe("template gallery", () => {
     expect(screen.getByText("AI triage with human review")).toBeInTheDocument();
     expect(screen.getAllByText("Deterministic").length).toBeGreaterThan(0);
     expect(screen.getByText("AI-assisted")).toBeInTheDocument();
+    expect(screen.getAllByText("Trigger:").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Ticket created").length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Search templates"), {
       target: { value: "triage" },
@@ -417,5 +419,158 @@ describe("advanced editor", () => {
       expect(onApplied).toHaveBeenCalled();
     });
     cleanup();
+  });
+});
+
+
+describe("build with AI panel", () => {
+  it("renders the docked panel with examples, Talk, and a reviewable draft", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("POST", "/api/v1/workflows/author", () => ({
+      json: {
+        valid: true,
+        saved: false,
+        draft: DOC,
+        name: "AI drafted workflow",
+        trigger_event: "ticket.created",
+        issues: [],
+        diff: [{ op: "add", path: "nodes/end", after: DOC.nodes[0] }],
+        tool_calls: [],
+        usage: { prompt_tokens: 10, completion_tokens: 20, steps: 1 },
+        model_info: { provider: "test", model: "scripted", resolution: "test" },
+        catalogue: { version: "1", digest: "digest", node_count: 1 },
+        explanation: "Leaves one internal note when a ticket arrives.",
+        assumptions: ["The ticket trigger is ticket.created."],
+        clarification_questions: ["Which team should see the note?"],
+        setup_requirements: [{ capability: "ai_decision_surface", available: false }],
+        people_channels: ["On-call team"],
+        skill_version: "1",
+      },
+    }));
+    mock.install();
+    const onAccept = vi.fn();
+    render(
+      <AuthProvider>
+        <BuildWithAiPanel
+          open
+          onClose={vi.fn()}
+          currentDoc={null}
+          subjectKind="ticket"
+          triggerEvent="ticket.created"
+          onAccept={onAccept}
+        />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByTestId("workflow-ai-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-ai-talk")).toBeInTheDocument();
+    expect(screen.getByText("Ticket created")).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: /When a new P1 ticket arrives/ }),
+    );
+    expect((screen.getByTestId("workflow-ai-prompt") as HTMLTextAreaElement).value).toContain(
+      "When a new P1 ticket arrives",
+    );
+    await userEvent.click(screen.getByTestId("workflow-ai-generate"));
+    await screen.findByText("Leaves one internal note when a ticket arrives.");
+    expect(screen.getByText("Which team should see the note?")).toBeInTheDocument();
+    expect(screen.getByText("The ticket trigger is ticket.created.")).toBeInTheDocument();
+    expect(screen.getByText("Review changes (1)")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("workflow-ai-accept"));
+    expect(onAccept).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it("explains when on-device speech is unavailable instead of opening a remote mic", async () => {
+    const original = window as unknown as Record<string, unknown>;
+    const speech = original.SpeechRecognition;
+    const webkit = original.webkitSpeechRecognition;
+    delete original.SpeechRecognition;
+    delete original.webkitSpeechRecognition;
+    try {
+      render(
+        <AuthProvider>
+          <BuildWithAiPanel
+            open
+            onClose={vi.fn()}
+            currentDoc={null}
+            subjectKind="ticket"
+            triggerEvent="ticket.created"
+            onAccept={vi.fn()}
+          />
+        </AuthProvider>,
+      );
+      await userEvent.click(screen.getByTestId("workflow-ai-talk"));
+      expect(screen.getByTestId("workflow-ai-talk-card")).toBeInTheDocument();
+      expect(screen.getByTestId("workflow-ai-talk-failure")).toHaveTextContent(
+        /on-device speech recognition/i,
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Back to typing" }));
+      expect(screen.getByTestId("workflow-ai-prompt")).toBeInTheDocument();
+    } finally {
+      if (speech !== undefined) original.SpeechRecognition = speech;
+      if (webkit !== undefined) original.webkitSpeechRecognition = webkit;
+      cleanup();
+    }
+  });
+
+  it("turns live speech into prompt text and discards the audio", async () => {
+    const original = window as unknown as Record<string, unknown>;
+    const speech = original.SpeechRecognition;
+    const webkit = original.webkitSpeechRecognition;
+    let instance: MockRecognition | null = null;
+    class MockRecognition {
+      lang = "";
+      continuous = false;
+      interimResults = false;
+      processLocally = true;
+      onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null = null;
+      onerror: ((event: { error?: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => {
+        this.onend?.();
+      });
+      abort = vi.fn();
+      constructor() {
+        instance = this;
+      }
+    }
+    (MockRecognition.prototype as unknown as { processLocally: boolean }).processLocally = true;
+    original.SpeechRecognition = MockRecognition;
+    try {
+      render(
+        <AuthProvider>
+          <BuildWithAiPanel
+            open
+            onClose={vi.fn()}
+            currentDoc={null}
+            subjectKind="ticket"
+            triggerEvent="ticket.created"
+            onAccept={vi.fn()}
+          />
+        </AuthProvider>,
+      );
+      await userEvent.click(screen.getByTestId("workflow-ai-talk"));
+      await waitFor(() => expect(instance).not.toBeNull());
+      const finalResult = Object.assign(
+        [{ transcript: "When a ticket is created, notify the team." }],
+        { isFinal: true },
+      );
+      instance!.onresult?.({ resultIndex: 0, results: [finalResult] });
+      await userEvent.click(screen.getByTestId("workflow-ai-stop"));
+      await waitFor(() => {
+        expect((screen.getByTestId("workflow-ai-prompt") as HTMLTextAreaElement).value).toContain(
+          "When a ticket is created, notify the team.",
+        );
+      });
+    } finally {
+      if (speech === undefined) delete original.SpeechRecognition;
+      else original.SpeechRecognition = speech;
+      if (webkit === undefined) delete original.webkitSpeechRecognition;
+      else original.webkitSpeechRecognition = webkit;
+      cleanup();
+    }
   });
 });

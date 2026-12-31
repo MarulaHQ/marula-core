@@ -8,6 +8,11 @@ import { PageFrame } from "../../../components/knowledge/ledger";
 import { WorkflowStudioNav } from "../../../components/workflow-studio/studio-nav";
 import { useRequireAuth } from "../../../lib/api";
 import {
+  categoryLabel,
+  subjectLabel,
+  triggerLabel,
+} from "../../../lib/workflow-canvas/labels";
+import {
   forkWorkflow,
   listWorkflowTemplates,
   useWorkflowTemplate,
@@ -141,7 +146,7 @@ export default function WorkflowTemplatesPage() {
             aria-label="Filter by category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            style={{ height: 34, border: "1px solid var(--m-input)", borderRadius: 8, background: "var(--m-surface)", color: "var(--m-text)" }}
+            style={{ height: 34, padding: "0 12px", border: "1px solid var(--m-input)", borderRadius: 8, background: "var(--m-surface)", color: "var(--m-text)" }}
           >
             {categories.map((c) => (
               <option key={c} value={c}>
@@ -153,7 +158,7 @@ export default function WorkflowTemplatesPage() {
             aria-label="Filter by mode"
             value={mode}
             onChange={(e) => setMode(e.target.value as (typeof MODES)[number])}
-            style={{ height: 34, border: "1px solid var(--m-input)", borderRadius: 8, background: "var(--m-surface)", color: "var(--m-text)" }}
+            style={{ height: 34, padding: "0 12px", border: "1px solid var(--m-input)", borderRadius: 8, background: "var(--m-surface)", color: "var(--m-text)" }}
           >
             <option value="all">Deterministic &amp; AI</option>
             <option value="deterministic">Deterministic</option>
@@ -189,12 +194,19 @@ export default function WorkflowTemplatesPage() {
                 {t.install_by_default ? <Badge tone="neutral">Default</Badge> : null}
               </div>
               <p style={{ margin: 0, fontSize: 13, color: "var(--m-text-secondary)" }}>{t.description}</p>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 12, color: "var(--m-text-muted)" }}>
-                <span>{t.category}</span>
-                <span>· {t.subject_kind}</span>
-                <span>· {t.trigger_event ?? t.trigger_kind}</span>
-                <span>· v{t.version}</span>
-              </div>
+              <dl style={{ margin: 0, display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 12 }}>
+                {[
+                  ["Category", categoryLabel(t.category)],
+                  ["Trigger", triggerLabel(t.trigger_event ?? t.trigger_kind)],
+                  ["Applies to", subjectLabel(t.subject_kind)],
+                  ["Version", `v${t.version}`],
+                ].map(([label, value]) => (
+                  <div key={label} style={{ display: "flex", gap: 4 }}>
+                    <dt style={{ color: "var(--m-text-muted)" }}>{label}:</dt>
+                    <dd style={{ margin: 0, color: "var(--m-text-secondary)" }}>{value}</dd>
+                  </div>
+                ))}
+              </dl>
               {t.required_setup.length > 0 ? (
                 <div style={{ fontSize: 12, color: "var(--m-text-muted)" }}>
                   Needs setup: {t.required_setup.join(", ")}
@@ -290,10 +302,19 @@ export default function WorkflowTemplatesPage() {
               </Button>
             </div>
             <p style={{ margin: 0, fontSize: 13 }}>{preview.description}</p>
-            <div style={{ fontSize: 12, color: "var(--m-text-muted)" }}>
-              {preview.execution_mode === "ai_augmented" ? "AI-augmented" : "Deterministic"} ·{" "}
-              {preview.subject_kind} · {preview.trigger_event ?? preview.trigger_kind} · v{preview.version}
-            </div>
+            <dl style={{ margin: 0, display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 12 }}>
+              {[
+                ["Mode", preview.execution_mode === "ai_augmented" ? "AI-augmented" : "Deterministic"],
+                ["Trigger", triggerLabel(preview.trigger_event ?? preview.trigger_kind)],
+                ["Applies to", subjectLabel(preview.subject_kind)],
+                ["Version", `v${preview.version}`],
+              ].map(([label, value]) => (
+                <div key={label} style={{ display: "flex", gap: 4 }}>
+                  <dt style={{ color: "var(--m-text-muted)" }}>{label}:</dt>
+                  <dd style={{ margin: 0, color: "var(--m-text-secondary)" }}>{value}</dd>
+                </div>
+              ))}
+            </dl>
             {preview.ai_requirements.length > 0 ? (
               <div style={{ fontSize: 12 }}>AI needs: {preview.ai_requirements.join(", ")}</div>
             ) : null}
