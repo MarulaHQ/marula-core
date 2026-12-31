@@ -40,9 +40,16 @@ date/rate pair, never an edit to an existing row.
 The reason the contract binds rate recording to history:
 
 - Invoices **snapshot the FX rate** used at conversion time, and once
-  issued, the invoice's lines fix. That means the rate itself is part of
-  the financial record — a corrected rate with a changed as-of, recorded
-  as a row, forever available to reconcile against the snapshot.
+  issued, the invoice's lines fix. Credit notes carry their own immutable
+  snapshot: a credit against a foreign invoice inherits that invoice's
+  locked rate, while a free-standing foreign credit requires an explicit
+  source rate. Applying a credit reuses the credit's locked snapshot and
+  never locks a fresh rate over an earlier document.
+- Payments must match the invoice's currency. A foreign payment with no
+  recorded rate fails closed rather than settling at 1:1.
+- Reports never invent a conversion. A foreign invoice or credit with no
+  snapshot contributes zero to revenue and is reported in an explicit
+  unconverted bucket.
 - Change base currency while snapshots exist? **Refused.** The same lock
   applies once recurring-revenue versions exist, because their base amounts
   are frozen at write time. The surface says "record rates first" for the

@@ -678,7 +678,11 @@ impl ViewId {
             ColumnDef::new("costed_minutes", ValueType::Int),
             ColumnDef::new("uncosted_minutes", ValueType::Int),
             ColumnDef::non_additive("margin_minor", ValueType::BigInt),
-            ColumnDef::new("unconverted_credit_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unconverted_credit_minor", ValueType::BigInt),
+            ColumnDef::non_additive("unconverted_invoice_minor", ValueType::BigInt),
+            ColumnDef::new("unconverted_currency", ValueType::Text),
+            ColumnDef::new("unconverted_invoice_count", ValueType::Int),
+            ColumnDef::new("unconverted_credit_count", ValueType::Int),
         ];
         const UTILISATION_CAPACITY_DAILY: &[ColumnDef] = &[
             ColumnDef::new("org_id", ValueType::Uuid),

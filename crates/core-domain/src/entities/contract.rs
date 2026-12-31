@@ -291,7 +291,7 @@ impl Contract {
         if self.name.trim().is_empty() {
             return Err(DomainError::Validation("contract name is required".into()));
         }
-        crate::money::CurrencyCode::new(&self.currency)?;
+        crate::money::CurrencyCode::parse_historical(&self.currency)?;
         if let Some(until) = self.effective_until {
             if until < self.effective_from {
                 return Err(DomainError::Validation(

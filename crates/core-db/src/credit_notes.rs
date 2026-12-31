@@ -28,6 +28,10 @@ struct CreditNoteRow {
     applied_minor: i64,
     refunded_minor: i64,
     reason: Option<String>,
+    fx_rate_used: Option<String>,
+    fx_rate_date: Option<chrono::NaiveDate>,
+    fx_source: Option<String>,
+    base_total_minor: Option<i64>,
     created_by: Option<Uuid>,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
@@ -46,6 +50,10 @@ fn credit_note_row(r: CreditNoteRow) -> CreditNote {
         applied_minor: r.applied_minor,
         refunded_minor: r.refunded_minor,
         reason: r.reason,
+        fx_rate_used: r.fx_rate_used,
+        fx_rate_date: r.fx_rate_date,
+        fx_source: r.fx_source,
+        base_total_minor: r.base_total_minor,
         created_by: r.created_by,
         created_at: r.created_at,
         updated_at: r.updated_at,
@@ -53,8 +61,58 @@ fn credit_note_row(r: CreditNoteRow) -> CreditNote {
 }
 
 const COLUMNS: &str = "id, org_id, number, client_id, issued_against_invoice_id, status, currency,
-                        total_minor, applied_minor, refunded_minor, reason, created_by,
-                        created_at, updated_at";
+                        total_minor, applied_minor, refunded_minor, reason,
+                        fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source,
+                        base_total_minor, created_by, created_at, updated_at";
+
+/// Serializes credit-issue and credit-application work for one credit row.
+pub async fn lock_credit_note(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
+    let _: Option<Uuid> = sqlx::query_scalar!(
+        r#"SELECT id FROM credit_notes WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(())
+}
+
+/// Total face value of issued credits already raised against one invoice.
+pub async fn issued_credit_total_for_invoice(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    invoice_id: Uuid,
+) -> DbResult<i64> {
+    let total = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(total_minor), 0)::bigint AS "total!"
+           FROM credit_notes
+           WHERE org_id = $1 AND issued_against_invoice_id = $2 AND status = 'issued'"#,
+        org_id,
+        invoice_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(total)
+}
+
+/// Total locked base already carried by issued credits against one invoice.
+/// Legacy rows with no base snapshot count as zero.
+pub async fn issued_credit_base_total_for_invoice(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    invoice_id: Uuid,
+) -> DbResult<i64> {
+    let total = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(COALESCE(base_total_minor, 0)), 0)::bigint AS "total!"
+           FROM credit_notes
+           WHERE org_id = $1 AND issued_against_invoice_id = $2 AND status = 'issued'"#,
+        org_id,
+        invoice_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(total)
+}
 
 pub async fn insert_credit_note<'e, E>(executor: E, note: &CreditNote) -> DbResult<()>
 where
@@ -63,8 +121,10 @@ where
     sqlx::query!(
         r#"INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,
                                      status, currency, total_minor, applied_minor,
-                                     refunded_minor, reason, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, $9, $10)"#,
+                                     refunded_minor, reason, fx_rate_used, fx_rate_date,
+                                     fx_source, base_total_minor, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, $9,
+                   $10::text::numeric, $11, $12, $13, $14)"#,
         note.id,
         note.org_id,
         note.number,
@@ -74,6 +134,10 @@ where
         note.currency,
         note.total_minor,
         note.reason,
+        note.fx_rate_used,
+        note.fx_rate_date,
+        note.fx_source,
+        note.base_total_minor,
         note.created_by,
     )
     .execute(executor)
@@ -266,8 +330,10 @@ pub async fn insert_lines(
             r#"INSERT INTO credit_note_lines
                  (id, org_id, credit_note_id, source_kind, source_id, invoice_line_id,
                   description, quantity_minutes, amount_minor, base_amount_minor,
+                  fx_rate_used, fx_rate_date, fx_source,
                   physical, disposition, position)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                       $11::text::numeric, $12, $13, $14, $15, $16)"#,
             line.id,
             org_id,
             credit_note_id,
@@ -278,6 +344,9 @@ pub async fn insert_lines(
             line.quantity_minutes,
             line.amount_minor,
             line.base_amount_minor,
+            line.fx_rate_used,
+            line.fx_rate_date,
+            line.fx_source,
             line.physical,
             line.disposition.as_deref(),
             line.position,
@@ -301,6 +370,7 @@ where
         CreditNoteLine,
         r#"SELECT id, org_id, credit_note_id, source_kind, source_id, invoice_line_id,
                   description, quantity_minutes, amount_minor, base_amount_minor,
+                  fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source,
                   physical, disposition, position, created_at
            FROM credit_note_lines
            WHERE org_id = $1 AND credit_note_id = $2

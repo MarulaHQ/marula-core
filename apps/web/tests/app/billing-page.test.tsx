@@ -5,11 +5,14 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { AuthProvider } from "../../lib/api";
 import BillingPage from "../../app/billing/page";
+import InvoiceDetailPage from "../../app/billing/[id]/page";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
+import { currentFetchRouter, setFetchRouter } from "../helpers/fetch-router";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
   usePathname: () => "/billing",
+  useParams: () => ({ id: "40000000-0000-4000-8000-000000000001" }),
 }));
 
 const INV_ID = "40000000-0000-4000-8000-000000000001";
@@ -254,6 +257,379 @@ describe("/billing integration", () => {
     await screen.findByText(/needs commercial visibility/);
     expect(screen.queryByText(/try reloading/i)).toBeNull();
     expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(1);
+    cleanup();
+  });
+
+  it("issues a draft invoice through the envelope and shows the issued status", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    const issued = {
+      ...draft,
+      status: "issued",
+      issued_at: "2026-09-02",
+      due_on: "2026-10-02",
+    };
+    let current = { ...draft, lines: [], payments: [] };
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({ json: current }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => {
+      current = { ...issued, lines: [], payments: [] };
+      return {
+        json: {
+          ...issued,
+          lines: [],
+          mutation: {
+            after: null,
+            before: null,
+            seq: 1,
+            updated_at: "2026-09-02T00:00:00Z",
+            version: 1,
+            idempotency_key: "k",
+          },
+        },
+      };
+    });
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    const issueButton = await screen.findByTestId("issue-invoice");
+    expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Draft");
+    expect(screen.getByRole("button", { name: "Void invoice" })).toBeInTheDocument();
+    await user.click(issueButton);
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/issue`).length).toBe(1),
+    );
+    const body = mock.lastBody<{ idempotency_key: string }>(
+      "POST",
+      `/api/v1/invoices/${INV_ID}/issue`,
+    );
+    expect(body.idempotency_key).toBeTruthy();
+    await screen.findByText("Invoice issued.");
+    await waitFor(() =>
+      expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Sent"),
+    );
+    expect(screen.queryByTestId("issue-invoice")).toBeNull();
+    cleanup();
+  });
+
+  it("merges the issue response into the detail even when the follow-up refresh fails", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    const issued = {
+      ...draft,
+      status: "issued",
+      issued_at: "2026-09-02",
+      due_on: "2026-10-02",
+    };
+    let reads = 0;
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => {
+      reads += 1;
+      if (reads > 1) return { status: 503, json: { error: { message: "refresh unavailable" } } };
+      return { json: { ...draft, lines: [], payments: [] } };
+    });
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => ({
+      json: {
+        ...issued,
+        lines: [
+          {
+            id: "line-issued",
+            invoice_id: INV_ID,
+            description: "Authoritative issued line",
+            quantity_minutes: 60,
+            unit_amount_minor: 15000,
+            amount_minor: 15000,
+          },
+        ],
+        mutation: {
+          after: null,
+          before: null,
+          seq: 1,
+          updated_at: "2026-09-02T00:00:00Z",
+          version: 1,
+          idempotency_key: "k",
+        },
+      },
+    }));
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    await user.click(await screen.findByTestId("issue-invoice"));
+    await screen.findByText("Invoice issued.");
+    await waitFor(() =>
+      expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Sent"),
+    );
+    expect(screen.getByText("Authoritative issued line")).toBeInTheDocument();
+    expect(screen.getAllByText("2026-09-02").length).toBeGreaterThan(0);
+    cleanup();
+  });
+
+  it("restores the draft and shows the rejection when issue is refused, then allows a retry", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    let issueCalls = 0;
+    let current = { ...draft, lines: [], payments: [] };
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({ json: current }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => {
+      issueCalls += 1;
+      if (issueCalls === 1) {
+        return {
+          status: 422,
+          json: { error: { reason: "validation_failed", message: "Invoice cannot be issued" } },
+        };
+      }
+      const issued = { ...draft, status: "issued", lines: [], payments: [] };
+      current = issued;
+      return {
+        json: {
+          ...issued,
+          mutation: {
+            after: null,
+            before: null,
+            seq: 1,
+            updated_at: "2026-09-02T00:00:00Z",
+            version: 1,
+            idempotency_key: "k",
+          },
+        },
+      };
+    });
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    await user.click(await screen.findByTestId("issue-invoice"));
+    await screen.findByText("Some details are missing or invalid. Check the form and try again.");
+    expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Draft");
+    expect(screen.getByTestId("issue-invoice")).toBeInTheDocument();
+    await user.click(screen.getByTestId("issue-invoice"));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/issue`).length).toBe(2),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Sent"),
+    );
+    expect(screen.queryByTestId("issue-invoice")).toBeNull();
+    cleanup();
+  });
+
+  it("restores the draft and shows the offline copy when issue hits a transport failure", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    let detailReads = 0;
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => {
+      detailReads += 1;
+      return { json: { ...draft, lines: [], payments: [] } };
+    });
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => ({ json: {} }));
+    mock.install();
+    const base = currentFetchRouter();
+    setFetchRouter(async (input, init) => {
+      const isRequest = typeof input !== "string" && !(input instanceof URL);
+      const url =
+        typeof input === "string"
+          ? new URL(input, "http://test")
+          : input instanceof URL
+            ? input
+            : new URL((input as Request).url);
+      const method = (isRequest ? (input as Request).method : (init?.method ?? "GET")).toUpperCase();
+      if (method === "POST" && url.pathname.endsWith(`/api/v1/invoices/${INV_ID}/issue`)) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (base === null) throw new TypeError("Failed to fetch");
+      return base(input, init);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    await user.click(await screen.findByTestId("issue-invoice"));
+    await screen.findByText("You're offline — check your connection and try again.");
+    await waitFor(() => expect(detailReads).toBeGreaterThanOrEqual(2));
+    expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Draft");
+    expect(screen.getByTestId("issue-invoice")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("lets a draft be voided from the detail surface and shows the void status", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    let current = { ...draft, lines: [], payments: [] };
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({ json: current }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/void`, () => {
+      current = { ...draft, status: "void", lines: [], payments: [] };
+      return {
+        json: {
+          ...draft,
+          status: "void",
+          mutation: {
+            after: null,
+            before: null,
+            seq: 1,
+            updated_at: "2026-09-02T00:00:00Z",
+            version: 1,
+            idempotency_key: "k",
+          },
+        },
+      };
+    });
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    const voidButton = await screen.findByRole("button", { name: "Void invoice" });
+    await user.click(voidButton);
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/void`).length).toBe(1),
+    );
+    await screen.findByText("Invoice voided.");
+    await waitFor(() =>
+      expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Void"),
+    );
+    expect(screen.queryByRole("button", { name: "Void invoice" })).toBeNull();
+    cleanup();
+  });
+
+  it("restores the draft and shows the rejection when void is refused, then allows a retry", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
+    let current = { ...draft, lines: [], payments: [] };
+    let voidCalls = 0;
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({ json: current }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/void`, () => {
+      voidCalls += 1;
+      if (voidCalls === 1) {
+        return {
+          status: 409,
+          json: { error: { reason: "conflict", message: "Draft cannot be voided right now" } },
+        };
+      }
+      current = { ...draft, status: "void", lines: [], payments: [] };
+      return {
+        json: {
+          ...draft,
+          status: "void",
+          mutation: {
+            after: null,
+            before: null,
+            seq: 1,
+            updated_at: "2026-09-02T00:00:00Z",
+            version: 1,
+            idempotency_key: "k",
+          },
+        },
+      };
+    });
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Void invoice" }));
+    await screen.findByText("This conflicts with an existing change. Refresh, then try again with an updated value.");
+    expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Draft");
+    const retry = screen.getByRole("button", { name: "Void invoice" });
+    expect(retry).toBeInTheDocument();
+    await user.click(retry);
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/void`).length).toBe(2),
+    );
+    await screen.findByText("Invoice voided.");
+    await waitFor(() =>
+      expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Void"),
+    );
+    cleanup();
+  });
+
+  it("records a JPY payment in whole-yen units and prefills the balance at its exponent", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
+    const yen = invoice({
+      status: "issued",
+      currency: "JPY",
+      total_minor: 500,
+      total_paid_minor: 0,
+      due_on: "2026-10-01",
+    });
+    let current = { ...yen, lines: [], payments: [] };
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({ json: current }));
+    mock.on("POST", `/api/v1/invoices/${INV_ID}/payments`, ({ body }) => {
+      const request = body as { amount_minor: number };
+      current = {
+        ...yen,
+        total_paid_minor: request.amount_minor,
+        lines: [],
+        payments: [],
+      };
+      return {
+        json: {
+          payment: {
+            id: "payment-1",
+            org_id: "org",
+            invoice_id: INV_ID,
+            amount_minor: request.amount_minor,
+            currency: "JPY",
+            provider: "none",
+            provider_ref: null,
+            received_at: "2026-09-02T00:00:00Z",
+            created_by: null,
+            notes: null,
+          },
+          invoice: current,
+          mutation: {
+            after: null,
+            before: null,
+            seq: 1,
+            updated_at: "2026-09-02T00:00:00Z",
+            version: 1,
+            idempotency_key: "k",
+          },
+        },
+      };
+    });
+    mock.install();
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <InvoiceDetailPage />
+      </AuthProvider>,
+    );
+    await user.click(await screen.findByTestId("record-payment"));
+    const input = screen.getByLabelText("Amount") as HTMLInputElement;
+    expect(input.value).toBe("500");
+    await user.clear(input);
+    await user.type(input, "100");
+    await user.click(screen.getByTestId("record-payment-save"));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", `/api/v1/invoices/${INV_ID}/payments`).length).toBe(1),
+    );
+    const body = mock.lastBody<{ amount_minor: number }>(
+      "POST",
+      `/api/v1/invoices/${INV_ID}/payments`,
+    );
+    expect(body.amount_minor).toBe(100);
     cleanup();
   });
 

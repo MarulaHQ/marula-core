@@ -156,6 +156,37 @@ describe("MovementDialog context embedding", () => {
   });
 });
 
+describe("MovementDialog currency exponent", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("stores a JPY receive cost in whole-yen minor units", async () => {
+    const mock = mockBackend();
+    const yenItem = {
+      ...ITEM,
+      id: "00000000-0000-4000-8000-000000000012",
+      name: "Yen fixture",
+      currency: "JPY",
+    } as unknown as components["schemas"]["StockItemView"];
+    mock.on("POST", "/api/v1/stock/receive", () => ({ json: {} }));
+    renderDialog({ initialKind: "receive", initialItemId: yenItem.id, items: [yenItem] });
+
+    fireEvent.click(screen.getByLabelText("Receive into"));
+    fireEvent.click(await screen.findByRole("option", { name: "Main shelf" }));
+    fireEvent.change(screen.getByTestId("movement-cost"), { target: { value: "1000" } });
+    fireEvent.click(screen.getByTestId("movement-save"));
+
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/receive")).toHaveLength(1);
+    });
+    expect(
+      mock.lastBody<{ unit_cost_minor: number }>("POST", "/api/v1/stock/receive")
+        .unit_cost_minor,
+    ).toBe(1000);
+  });
+});
+
 async function pickUseLocation() {
   fireEvent.click(screen.getByLabelText("Use from"));
   fireEvent.click(await screen.findByRole("option", { name: "Main shelf" }));

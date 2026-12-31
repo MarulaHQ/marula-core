@@ -22,6 +22,7 @@ import type {
   LineProvenance,
   Understanding,
 } from "../../lib/money-authoring";
+import { currencyExponent } from "../../lib/format";
 import { DecimalField } from "./decimal-field";
 import { formatMoneyMinor, lineAmountMinor } from "./draft-math";
 import { FieldValue, ProvenanceDot } from "./draft-provenance";
@@ -119,6 +120,7 @@ export function ContractPricing({
     0,
   );
   const periodNoun = PERIOD_NOUN[frequency ?? ""] ?? "period";
+  const exponent = currencyExponent(currency);
   return (
     <div data-testid="contract-pricing">
       <table className="m-dsc-items">
@@ -167,9 +169,9 @@ export function ContractPricing({
                   <DecimalField
                     label={`Rate for ${line.label}`}
                     value={line.unit_price_minor}
-                    scale={100}
+                    scale={10 ** exponent}
                     width={96}
-                    decimals={2}
+                    decimals={exponent}
                     onCommit={(unit_price_minor) =>
                       onChange(index, { unit_price_minor, price_assumed: false })
                     }

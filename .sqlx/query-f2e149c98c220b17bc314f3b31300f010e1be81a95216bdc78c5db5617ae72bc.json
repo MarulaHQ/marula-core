@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint\n                  AS \"unconverted_invoice!\",\n                  COALESCE(SUM(unconverted_credit_minor), 0)::bigint\n                  AS \"unconverted_credit!\",\n                  COALESCE(SUM(unconverted_invoice_count), 0)::bigint\n                  AS \"unconverted_invoice_count!\",\n                  COALESCE(SUM(unconverted_credit_count), 0)::bigint\n                  AS \"unconverted_credit_count!\",\n                  max(unconverted_currency) AS unconverted_currency,\n                  COUNT(*) FILTER (WHERE unconverted_invoice_count = 1) AS \"invoice_rows!\",\n                  COALESCE(\n                      bool_and(margin_minor IS NULL) FILTER (WHERE unconverted_invoice_count = 1),\n                      false\n                  ) AS \"invoice_margin_null!\",\n                  COUNT(*) FILTER (WHERE unconverted_credit_count = 1) AS \"credit_rows!\",\n                  COALESCE(\n                      bool_and(margin_minor IS NULL) FILTER (WHERE unconverted_credit_count = 1),\n                      false\n                  ) AS \"credit_margin_null!\"\n           FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unconverted_invoice!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "unconverted_credit!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "unconverted_invoice_count!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "unconverted_credit_count!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "unconverted_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "invoice_rows!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "invoice_margin_null!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "credit_rows!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "credit_margin_null!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f2e149c98c220b17bc314f3b31300f010e1be81a95216bdc78c5db5617ae72bc"
+}

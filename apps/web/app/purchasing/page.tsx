@@ -44,7 +44,11 @@ import { DueSoonMark, OverdueMark, ReceiveIcon } from "../../components/assets-s
 import { api, useRequireAuth } from "../../lib/api";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../lib/error-copy";
-import { money } from "../../lib/format";
+import {
+  currencyStep,
+  money,
+  parseMajorToMinor,
+} from "../../lib/format";
 import { parseQtyToMilli } from "../../lib/stock-format";
 import { MASS_UNITS, parseMassDraft, type WeightUnit } from "../../lib/mass";
 import { useOrgWeightUnit } from "../../lib/use-org-weight-unit";
@@ -205,12 +209,12 @@ function emptyForm(currency: string): OrderForm {
 }
 
 /** Major-unit cost text → minor units; null when it is not a number ≥ 0. */
-function toMinor(major: string): number | null {
+function toMinor(major: string, currency: string): number | null {
   const trimmed = major.trim();
   if (trimmed === "") return 0;
   const value = Number(trimmed);
   if (Number.isNaN(value) || value < 0) return null;
-  return Math.round(value * 100);
+  return parseMajorToMinor(value, currency || "USD");
 }
 
 export default function PurchasingPage(): ReactNode {
@@ -354,7 +358,10 @@ export default function PurchasingPage(): ReactNode {
         setFormError(`Line ${index + 1} needs a quantity above zero.`);
         return;
       }
-      const unitCost = toMinor(line.unitCost);
+      const unitCost = toMinor(
+        line.unitCost,
+        form.currency.trim() === "" ? "USD" : form.currency.trim().toUpperCase(),
+      );
       if (unitCost === null) {
         setFormError(`Line ${index + 1} needs a unit cost of zero or more.`);
         return;
@@ -738,10 +745,12 @@ export default function PurchasingPage(): ReactNode {
               </div>
               {form.lines.map((line, index) => {
                 const qty = parseQtyToMilli(line.qty);
-                const unitCost = toMinor(line.unitCost);
+                const draftCurrency =
+                  form.currency.trim() === "" ? "USD" : form.currency.trim().toUpperCase();
+                const unitCost = toMinor(line.unitCost, draftCurrency);
                 const lineTotal =
                   qty !== null && unitCost !== null
-                    ? money(Math.round((qty / 1000) * unitCost), form.currency.trim() === "" ? "USD" : form.currency)
+                    ? money(Math.round((qty / 1000) * unitCost), draftCurrency)
                     : null;
                 return (
                   <div
@@ -773,7 +782,10 @@ export default function PurchasingPage(): ReactNode {
                         <Label htmlFor={`purchasing-line-${index}-cost`}>Unit cost</Label>
                         <Input
                           id={`purchasing-line-${index}-cost`}
+                          type="number"
                           inputMode="decimal"
+                          min="0"
+                          step={currencyStep(draftCurrency)}
                           value={line.unitCost}
                           onChange={(e) => updateLine(line.key, { unitCost: e.target.value })}
                           data-testid={`purchasing-line-${index}-cost`}

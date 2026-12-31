@@ -27,7 +27,8 @@ struct MarginRow {
     cost_minor: i64,
     costed_minutes: i64,
     uncosted_minutes: i64,
-    unconverted_credit_minor: i64,
+    unconverted_credit_count: i64,
+    unconverted_invoice_count: i64,
     margin_minor: Option<i64>,
 }
 
@@ -267,6 +268,41 @@ async fn add_credit(
     .expect("seed credit note");
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn add_credit_snapshot(
+    admin: &PgPool,
+    org: Uuid,
+    client: Uuid,
+    against: Option<Uuid>,
+    n: u64,
+    total_minor: i64,
+    currency: &str,
+    created: NaiveDate,
+    rate: f64,
+    base_total_minor: i64,
+) {
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,
+                                    currency, total_minor, created_at,
+                                    fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::float8::numeric, $10, 'test', $11)"#,
+        uid(org, CREDIT, n),
+        org,
+        format!("CN-{n}"),
+        client,
+        against,
+        currency,
+        total_minor,
+        at(created),
+        rate,
+        created,
+        base_total_minor,
+    )
+    .execute(admin)
+    .await
+    .expect("seed credit note with snapshot");
+}
+
 // --- report execution ---------------------------------------------------------
 
 fn bind_all<'q>(
@@ -323,9 +359,12 @@ async fn run_margin(
             cost_minor: r.try_get("cost_minor").expect("cost_minor"),
             costed_minutes: r.try_get("costed_minutes").expect("costed_minutes"),
             uncosted_minutes: r.try_get("uncosted_minutes").expect("uncosted_minutes"),
-            unconverted_credit_minor: r
-                .try_get("unconverted_credit_minor")
-                .expect("unconverted_credit_minor"),
+            unconverted_credit_count: r
+                .try_get("unconverted_credit_count")
+                .expect("unconverted_credit_count"),
+            unconverted_invoice_count: r
+                .try_get("unconverted_invoice_count")
+                .expect("unconverted_invoice_count"),
             margin_minor: r.try_get("margin_minor").expect("margin_minor"),
         })
         .collect()
@@ -520,8 +559,14 @@ async fn credit_notes_reduce_revenue_and_unconvertible_ones_are_reported() {
     let rows = run_margin(&mut tx, day(1), day(30)).await;
     let r = row_for(&rows, client);
     assert_eq!(r.revenue_minor, 7_000, "10,000 invoiced - 3,000 credited");
-    assert_eq!(r.unconverted_credit_minor, 2_000);
-    assert_eq!(r.margin_minor, Some(7_000));
+    assert_eq!(
+        r.unconverted_credit_count, 1,
+        "the report row counts the unconverted credit without returning a mixed-currency amount"
+    );
+    assert_eq!(
+        r.margin_minor, None,
+        "an unconverted credit makes the client margin unknown"
+    );
 }
 
 /// Cross-currency revenue is read in base currency: a document issued in a
@@ -551,6 +596,138 @@ async fn cross_currency_revenue_uses_the_locked_base_snapshot() {
     let mut tx = org_tx(&db.app, org).await;
     let rows = run_margin(&mut tx, day(1), day(30)).await;
     assert_eq!(row_for(&rows, client).revenue_minor, 11_000);
+}
+
+/// A foreign credit note uses its OWN locked snapshot, never the issuing
+/// invoice's rate, and a foreign invoice with no snapshot is reported as an
+/// unconverted invoice rather than folded into base revenue.
+#[tokio::test]
+async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_explicit() {
+    let db = test_db().await;
+    let org = seed_org(&db.admin, 10, None).await;
+    let client = seed_client(&db.admin, org, 40).await;
+    let (_, contract) = seed_ticket_and_contract(&db.admin, org, client, 40).await;
+    // Issuing invoice: 100.00 EUR at 1.10 -> 110.00 base.
+    let invoice = add_invoice(
+        &db.admin,
+        org,
+        client,
+        contract,
+        40,
+        "issued",
+        day(8),
+        10_000,
+        "EUR",
+        Some(11_000),
+    )
+    .await;
+    // Credit against it: 100.00 EUR at its own locked 0.90 -> 90.00 base.
+    add_credit_snapshot(
+        &db.admin,
+        org,
+        client,
+        Some(invoice),
+        40,
+        10_000,
+        "EUR",
+        day(9),
+        0.90,
+        9_000,
+    )
+    .await;
+    // A second foreign invoice with no snapshot: revenue 0, 50.00 unconverted.
+    add_invoice(
+        &db.admin,
+        org,
+        client,
+        contract,
+        41,
+        "issued",
+        day(10),
+        5_000,
+        "EUR",
+        None,
+    )
+    .await;
+    // A foreign credit with no snapshot: revenue 0, 20.00 unconverted credit.
+    add_credit(&db.admin, org, client, None, 42, 2_000, "EUR", day(11)).await;
+
+    let mut tx = org_tx(&db.app, org).await;
+    let rows = run_margin(&mut tx, day(1), day(30)).await;
+    let r = row_for(&rows, client);
+    assert_eq!(
+        r.revenue_minor, 2_000,
+        "110.00 invoice - 90.00 credit at the credit's own snapshot; the unsnapshotted invoice is 0"
+    );
+    assert_eq!(
+        r.unconverted_credit_count, 1,
+        "the report row counts the unconverted credit without summing money"
+    );
+    assert_eq!(
+        r.unconverted_invoice_count, 1,
+        "the report row counts the unconverted invoice without summing money"
+    );
+    assert_eq!(
+        r.margin_minor, None,
+        "unconverted revenue in either bucket makes margin unknown"
+    );
+
+    let unconverted = sqlx::query!(
+        r#"SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint
+                  AS "unconverted_invoice!",
+                  COALESCE(SUM(unconverted_credit_minor), 0)::bigint
+                  AS "unconverted_credit!",
+                  COALESCE(SUM(unconverted_invoice_count), 0)::bigint
+                  AS "unconverted_invoice_count!",
+                  COALESCE(SUM(unconverted_credit_count), 0)::bigint
+                  AS "unconverted_credit_count!",
+                  max(unconverted_currency) AS unconverted_currency,
+                  COUNT(*) FILTER (WHERE unconverted_invoice_count = 1) AS "invoice_rows!",
+                  COALESCE(
+                      bool_and(margin_minor IS NULL) FILTER (WHERE unconverted_invoice_count = 1),
+                      false
+                  ) AS "invoice_margin_null!",
+                  COUNT(*) FILTER (WHERE unconverted_credit_count = 1) AS "credit_rows!",
+                  COALESCE(
+                      bool_and(margin_minor IS NULL) FILTER (WHERE unconverted_credit_count = 1),
+                      false
+                  ) AS "credit_margin_null!"
+           FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2"#,
+        org,
+        client,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("unconverted invoice");
+    assert_eq!(unconverted.unconverted_invoice, 5_000);
+    assert_eq!(unconverted.unconverted_credit, 2_000);
+    assert_eq!(unconverted.unconverted_invoice_count, 1);
+    assert_eq!(unconverted.unconverted_credit_count, 1);
+    assert_eq!(unconverted.unconverted_currency.as_deref(), Some("EUR"));
+    assert_eq!(unconverted.invoice_rows, 1);
+    assert_eq!(unconverted.credit_rows, 1);
+    assert!(
+        unconverted.invoice_margin_null,
+        "every unconverted invoice row has a NULL direct view margin"
+    );
+    assert!(
+        unconverted.credit_margin_null,
+        "every unconverted credit row has a NULL direct view margin"
+    );
+
+    let summary = run_summary(&mut tx, day(1), day(30)).await;
+    let total_unconverted_invoice: i64 = summary
+        .try_get("total_unconverted_invoice_count")
+        .expect("summary unconverted invoice count");
+    let total_unconverted_credit: i64 = summary
+        .try_get("total_unconverted_credit_count")
+        .expect("summary unconverted credit count");
+    let total_margin: Option<i64> = summary
+        .try_get("total_margin_minor")
+        .expect("summary margin");
+    assert_eq!(total_unconverted_invoice, 1);
+    assert_eq!(total_unconverted_credit, 1);
+    assert_eq!(total_margin, None);
 }
 
 // --- cost fallbacks -----------------------------------------------------------

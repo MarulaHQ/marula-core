@@ -6630,6 +6630,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/invoices/{id}/issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/invoices/{id}/issue — issue a DRAFT invoice: set the issue/due
+         *     dates, lock the FX snapshot exactly once when the currency differs from
+         *     the org base (lines first, then the header), emit `invoice.issued`, and
+         *     return the fresh invoice + lines. Instant-first gated (IF1/IF2).
+         */
+        post: operations["invoices_issue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invoices/{id}/payments": {
         parameters: {
             query?: never;
@@ -6663,7 +6685,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * POST /api/invoices/{id}/void — withdraw an ISSUED invoice. Terminal:
+         * POST /api/invoices/{id}/void — withdraw a DRAFT or ISSUED invoice. Terminal:
          *     consumption markers stay, so re-running the window can never
          *     double-bill. Instant-first gated (IF1/IF2).
          */
@@ -23378,6 +23400,11 @@ export interface components {
              * @description Sum moved onto invoices, minor units.
              */
             applied_minor: number;
+            /**
+             * Format: int64
+             * @description Base-currency total locked with the FX snapshot.
+             */
+            base_total_minor?: number | null;
             /** Format: uuid */
             client_id: string;
             /** Format: date-time */
@@ -23386,6 +23413,18 @@ export interface components {
             created_by?: string | null;
             /** @description ISO 4217 code; every amount on the credit uses it. */
             currency: string;
+            /**
+             * Format: date
+             * @description Rate date the books recognize; set iff `fx_rate_used` is set.
+             */
+            fx_rate_date?: string | null;
+            /**
+             * @description Locked FX rate for a foreign-currency credit (base major units per
+             *     one credit major unit). NULL for base-currency credits and legacy rows.
+             */
+            fx_rate_used?: string | null;
+            /** @description Where the rate came from; set iff `fx_rate_used` is set. */
+            fx_source?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -23473,6 +23512,11 @@ export interface components {
             description: string;
             /** @description What happened to the unit. Required when `physical`, absent otherwise. */
             disposition?: string | null;
+            /** Format: date */
+            fx_rate_date?: string | null;
+            /** @description Line FX snapshot (all four fields present together or all absent). */
+            fx_rate_used?: string | null;
+            fx_source?: string | null;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -28114,6 +28158,17 @@ export interface components {
              */
             currency?: string | null;
             /**
+             * @description Explicit source rate for a free-standing foreign-currency credit:
+             *     base major units per one credit major unit (max 12 decimals). Refused
+             *     for base-currency credits and for invoice-linked credits, which inherit
+             *     the issuing invoice's locked snapshot.
+             */
+            fx_rate?: string | null;
+            /** @description Rate date for the explicit source rate; defaults to today. */
+            fx_rate_date?: string | null;
+            /** @description Where the explicit source rate came from; defaults to "manual". */
+            fx_source?: string | null;
+            /**
              * @description The invoice the credit is raised against (issuing context). When
              *     set, the credit's currency is the invoice's.
              */
@@ -28129,6 +28184,25 @@ export interface components {
              * @description Credit face value, minor units (> 0).
              */
             total_minor: number;
+        };
+        /**
+         * @description POST /api/invoices/{id}/issue body: optional issue/due dates (default:
+         *     today and today + 30 days; the draft's stale due date is never reused).
+         */
+        IssueInvoiceRequest: components["schemas"]["MutationParams"] & {
+            /** @description Due date, ISO date. Defaults to issued_at + 30 days. */
+            due_on?: string | null;
+            /** @description Issue date, ISO date. Defaults to today (UTC). */
+            issued_at?: string | null;
+        };
+        /**
+         * @description POST /api/invoices/{id}/issue response: the issued document, its lines
+         *     (now carrying the locked FX snapshot when foreign currency), and the
+         *     instant-first mutation metadata.
+         */
+        IssueInvoiceResponse: components["schemas"]["Invoice"] & {
+            lines: components["schemas"]["InvoiceLine"][];
+            mutation: components["schemas"]["MutationMeta"];
         };
         /** @description POST /api/client-loans. */
         IssueLoanRequest: components["schemas"]["MutationParams"] & {
@@ -31750,6 +31824,11 @@ export interface components {
              *     balance. Currency is always the invoice's own.
              */
             amount_minor: number;
+            /**
+             * @description Optional expected payment currency; when present it must match the
+             *     invoice currency (typed 422 otherwise).
+             */
+            currency?: string | null;
             notes?: string | null;
             /**
              * @description PSP payment-method surface (e.g. a confirmed Stripe `pm_*` id
@@ -34682,9 +34761,15 @@ export interface components {
             /**
              * Format: int64
              * @description Amount to collect, minor units; must not exceed the outstanding
-             *     balance. Currency is always the invoice's own.
+             *     balance.
              */
             amount_minor: number;
+            /**
+             * @description Optional currency assertion; when present it must match the
+             *     invoice's currency (the default and only accepted value). Never
+             *     accepts a mismatched currency.
+             */
+            currency?: string | null;
             notes?: string | null;
         };
         RecordRateRequest: components["schemas"]["MutationParams"] & {
@@ -55368,6 +55453,55 @@ export interface operations {
             };
             415: components["responses"]["UnsupportedMediaType"];
             /** @description unsupported connector, missing credential, or unlinked client */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    invoices_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueInvoiceRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueInvoiceResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description invoice not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description invoice not draft, version conflict, or idempotency key reused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description validation failure */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -78615,7 +78749,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            422: components["responses"]["ValidationFailed"];
+            /** @description the event currency does not match the invoice currency, or no FX rate is recorded for a foreign-currency settlement */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     webhooks_delete: {
