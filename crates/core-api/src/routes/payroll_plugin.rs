@@ -52,7 +52,7 @@ pub const BUNDLED_GUSTO_VERSION: &str = "1.0.0";
 /// against this digest before admission to the org's artifact store. A test
 /// fails if the checked-in bytes drift from the pin.
 pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
-    "0af46b55cf41df035be9e448fd6c0823165ce615390ccb65efaabc2829489658";
+    "78e6750aae85d9c2315a1ee5593ba02516c847f383c70d5d16d4b1b84e30c9e0";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0002;
@@ -411,12 +411,14 @@ pub async fn ensure_bundled_provider_install(
 
     let now = chrono::Utc::now();
     let catalog_id = Uuid::from_u128(BUNDLED_CATALOG_ID);
-    let existing_entry =
-        match core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG).await {
-            Ok(entry) => Some(entry),
-            Err(core_db::DbError::NotFound) => None,
-            Err(error) => return Err(error.into()),
-        };
+    let existing_entry = match core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG)
+        .await
+        .map_err(|e| e.normalized())
+    {
+        Ok(entry) => Some(entry),
+        Err(core_db::DbError::NotFound) => None,
+        Err(error) => return Err(error.into()),
+    };
     let entry = match existing_entry {
         Some(entry) => {
             if entry.revoked_at.is_some() {
@@ -481,11 +483,16 @@ pub async fn ensure_bundled_provider_install(
                 ),
             )
             .await?;
-            core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG).await?
+            core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG)
+                .await
+                .map_err(|e| e.normalized())?
         }
     };
     // Ensure the pinned version exists and names the verified digest.
-    match core_db::plugins::get_version(&mut ctx.tx, entry.id, BUNDLED_GUSTO_VERSION).await {
+    match core_db::plugins::get_version(&mut ctx.tx, entry.id, BUNDLED_GUSTO_VERSION)
+        .await
+        .map_err(|e| e.normalized())
+    {
         Ok(existing) => {
             if existing.module_digest != digest {
                 return Err(ApiError::Conflict(

@@ -2384,8 +2384,9 @@ async fn create_gusto_connection(app: &Router, owner: &str) -> String {
         })),
     )
     .await;
-    assert_eq!(response.status(), 200, "create gusto connection");
+    let status = response.status();
     let body = body_json(response).await;
+    assert_eq!(status, 200, "create gusto connection: {body}");
     assert_eq!(body["provider_name"], json!("Gusto"));
     assert_eq!(body["secrets_set"], json!([]));
     body["id"]
@@ -2516,8 +2517,10 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
     // then enabled install with the payroll.providers grant, synced surface.
     let conn_id = create_gusto_connection(&app, &owner).await;
     let install_row = sqlx::query(
-        "SELECT status::text AS status, granted_capabilities, module_digest
-         FROM plugin_installs WHERE org_id = $1 AND slug = 'gusto-payroll'",
+        "SELECT i.status::text AS status, i.granted_capabilities, i.module_digest
+         FROM plugin_installs i
+         JOIN plugin_catalog c ON c.id = i.catalog_id
+         WHERE i.org_id = $1 AND c.slug = 'gusto-payroll'",
     )
     .bind(org_id)
     .fetch_one(&state.pool)
@@ -2533,7 +2536,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .any(|g| g == "payroll.providers"));
     assert_eq!(
         install_row.get::<String, _>("module_digest"),
-        "0af46b55cf41df035be9e448fd6c0823165ce615390ccb65efaabc2829489658"
+        "78e6750aae85d9c2315a1ee5593ba02516c847f383c70d5d16d4b1b84e30c9e0"
     );
     let surface_row = sqlx::query(
         "SELECT surface, entry_key FROM plugin_surface_entries

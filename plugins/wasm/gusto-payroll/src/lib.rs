@@ -33,12 +33,362 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use serde_json::{json, Value};
 
 /// Hard ceiling on the generated CSV content so the JSON reply stays under the
 /// plugin ABI v1 1 MiB output cap.
 pub const MAX_CSV_BYTES: usize = 1_000_000;
 const MAX_EMPLOYEE_ID_LEN: usize = 32;
+
+// --- minimal JSON reader (no serde in the guest: keeps the WASM tiny) ----------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(i64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Arr(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn as_object(&self) -> Option<&[(String, Json)]> {
+        match self {
+            Json::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn parse(mut self) -> Result<Json, ()> {
+        let value = self.value()?;
+        self.skip_ws();
+        if self.pos == self.bytes.len() {
+            Ok(value)
+        } else {
+            Err(())
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn value(&mut self) -> Result<Json, ()> {
+        self.skip_ws();
+        match self.peek().ok_or(())? {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => Ok(Json::Str(self.string()?)),
+            b't' => self.literal(b"true", Json::Bool(true)),
+            b'f' => self.literal(b"false", Json::Bool(false)),
+            b'n' => self.literal(b"null", Json::Null),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => Err(()),
+        }
+    }
+
+    fn literal(&mut self, text: &[u8], value: Json) -> Result<Json, ()> {
+        if self.bytes.get(self.pos..self.pos + text.len()) == Some(text) {
+            self.pos += text.len();
+            Ok(value)
+        } else {
+            Err(())
+        }
+    }
+
+    fn number(&mut self) -> Result<Json, ()> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let digits_start = self.pos;
+        while let Some(b'0'..=b'9') = self.peek() {
+            self.pos += 1;
+        }
+        if self.pos == digits_start {
+            return Err(());
+        }
+        let text = core::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
+        let n: i64 = text.parse().map_err(|_| ())?;
+        Ok(Json::Num(n))
+    }
+
+    fn string(&mut self) -> Result<String, ()> {
+        if self.peek() != Some(b'"') {
+            return Err(());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            let b = self.peek().ok_or(())?;
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = self.peek().ok_or(())?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                // Surrogate pair: expect a following \uXXXX low half.
+                                if self.peek() != Some(b'\\') {
+                                    return Err(());
+                                }
+                                self.pos += 1;
+                                if self.peek() != Some(b'u') {
+                                    return Err(());
+                                }
+                                self.pos += 1;
+                                let low = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(());
+                                }
+                                let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                out.push(char::from_u32(scalar).ok_or(())?);
+                            } else {
+                                out.push(char::from_u32(code).ok_or(())?);
+                            }
+                        }
+                        _ => return Err(()),
+                    }
+                }
+                b if b < 0x20 => return Err(()),
+                _ => {
+                    // Decode one UTF-8 scalar starting at the previous byte.
+                    let start = self.pos - 1;
+                    let width = utf8_width(b).ok_or(())?;
+                    if start + width > self.bytes.len() {
+                        return Err(());
+                    }
+                    let chunk = &self.bytes[start..start + width];
+                    let s = core::str::from_utf8(chunk).map_err(|_| ())?;
+                    out.push_str(s);
+                    self.pos = start + width;
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, ()> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let b = self.peek().ok_or(())?;
+            self.pos += 1;
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u32,
+                b'a'..=b'f' => (b - b'a' + 10) as u32,
+                b'A'..=b'F' => (b - b'A' + 10) as u32,
+                _ => return Err(()),
+            };
+            value = value * 16 + digit;
+        }
+        Ok(value)
+    }
+
+    fn array(&mut self) -> Result<Json, ()> {
+        self.pos += 1; // [
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Arr(items));
+        }
+        loop {
+            items.push(self.value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Json::Arr(items));
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, ()> {
+        self.pos += 1; // {
+        let mut pairs = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Obj(pairs));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(());
+            }
+            self.pos += 1;
+            let value = self.value()?;
+            pairs.push((key, value));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Json::Obj(pairs));
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+}
+
+fn utf8_width(first: u8) -> Option<usize> {
+    match first {
+        0x00..=0x7F => Some(1),
+        0xC2..=0xDF => Some(2),
+        0xE0..=0xEF => Some(3),
+        0xF0..=0xF4 => Some(4),
+        _ => None,
+    }
+}
+
+fn parse_json(input: &[u8]) -> Result<Json, ()> {
+    Parser::new(input).parse()
+}
+
+// --- JSON reply writer ---------------------------------------------------------
+
+fn write_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn field_str(out: &mut String, key: &str, value: &str, comma: bool) {
+    if comma {
+        out.push(',');
+    }
+    write_json_string(out, key);
+    out.push(':');
+    write_json_string(out, value);
+}
+
+fn field_num(out: &mut String, key: &str, value: i64, comma: bool) {
+    if comma {
+        out.push(',');
+    }
+    write_json_string(out, key);
+    out.push_str(&format!(":{value}"));
+}
+
+fn err(code: &str, detail: &str) -> String {
+    let mut out = String::from("{\"ok\":false,\"error\":{\"code\":");
+    write_json_string(&mut out, code);
+    out.push_str(",\"detail\":");
+    write_json_string(&mut out, detail);
+    out.push_str("}}");
+    out
+}
+
+fn ok_test_connection(detail: &str) -> String {
+    let mut out = String::from("{\"ok\":true,\"detail\":");
+    write_json_string(&mut out, detail);
+    out.push_str(",\"account\":null}");
+    out
+}
+
+fn ok_issues(issues: &[String]) -> String {
+    let mut out = String::from("{\"ok\":true,\"issues\":[");
+    for (i, issue) in issues.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write_json_string(&mut out, issue);
+    }
+    out.push_str("]}");
+    out
+}
+
+fn ok_artifact(filename: &str, content: &str, rows: usize) -> String {
+    let mut out = String::from("{\"ok\":true,\"filename\":");
+    write_json_string(&mut out, filename);
+    field_str(&mut out, "content_type", "text/csv; charset=utf-8", true);
+    field_str(&mut out, "content", content, true);
+    field_num(&mut out, "content_bytes", content.len() as i64, true);
+    field_num(&mut out, "worker_rows", rows as i64, true);
+    out.push('}');
+    out
+}
+
+// --- domain logic --------------------------------------------------------------
 
 struct PayType {
     code: String,
@@ -51,19 +401,15 @@ struct WorkerInfo {
     display_name: String,
 }
 
-fn err(code: &str, detail: &str) -> Value {
-    json!({"ok": false, "error": {"code": code, "detail": detail}})
+fn req_str<'a>(obj: &'a Json, key: &str) -> Option<&'a str> {
+    obj.get(key).and_then(Json::as_str).map(str::trim)
 }
 
-fn req_str<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
-    obj.get(key).and_then(Value::as_str).map(str::trim)
-}
-
-fn parse_pay_types(root: &Value) -> Result<Vec<PayType>, Value> {
-    let provider = root.get("provider").unwrap_or(&Value::Null);
+fn parse_pay_types(root: &Json) -> Result<Vec<PayType>, String> {
+    let provider = root.get("provider").unwrap_or(&Json::Null);
     let types = provider
         .get("pay_types")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .ok_or_else(|| err("configuration_error", "provider.pay_types is missing"))?;
     if types.is_empty() {
         return Err(err("configuration_error", "provider.pay_types is empty"));
@@ -73,13 +419,13 @@ fn parse_pay_types(root: &Value) -> Result<Vec<PayType>, Value> {
     for entry in types {
         let code = entry
             .get("code")
-            .and_then(Value::as_str)
+            .and_then(Json::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| err("configuration_error", "pay type code is missing"))?;
         let column = entry
             .get("column")
-            .and_then(Value::as_str)
+            .and_then(Json::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| err("configuration_error", "pay type column is missing"))?;
@@ -98,10 +444,10 @@ fn parse_pay_types(root: &Value) -> Result<Vec<PayType>, Value> {
     Ok(out)
 }
 
-fn parse_workers(root: &Value) -> Result<Vec<WorkerInfo>, Value> {
+fn parse_workers(root: &Json) -> Result<Vec<WorkerInfo>, String> {
     let workers = root
         .get("workers")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .ok_or_else(|| err("configuration_error", "workers is missing"))?;
     let mut out = Vec::with_capacity(workers.len());
     for worker in workers {
@@ -126,10 +472,10 @@ struct PayCodeInfo {
     provider_pay_code: String,
 }
 
-fn parse_pay_codes(root: &Value) -> Result<Vec<PayCodeInfo>, Value> {
+fn parse_pay_codes(root: &Json) -> Result<Vec<PayCodeInfo>, String> {
     let codes = root
         .get("pay_codes")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .ok_or_else(|| err("configuration_error", "pay_codes is missing"))?;
     let mut out = Vec::with_capacity(codes.len());
     for code in codes {
@@ -237,7 +583,7 @@ fn csv_cell(value: &str) -> String {
     }
 }
 
-fn generate_csv(root: &Value) -> Result<Value, Value> {
+fn generate_csv(root: &Json) -> Result<String, String> {
     let pay_types = parse_pay_types(root)?;
     let workers = parse_workers(root)?;
     let pay_codes = parse_pay_codes(root)?;
@@ -281,7 +627,7 @@ fn generate_csv(root: &Value) -> Result<Value, Value> {
         .ok_or_else(|| err("validation_rejected", "dataset.period_to is missing"))?;
     let totals = dataset
         .get("worker_pay_code_totals")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .ok_or_else(|| {
             err(
                 "validation_rejected",
@@ -289,7 +635,6 @@ fn generate_csv(root: &Value) -> Result<Value, Value> {
             )
         })?;
 
-    // user_id -> worker info
     let worker_for =
         |user_id: &str| -> Option<&WorkerInfo> { workers.iter().find(|w| w.user_id == user_id) };
 
@@ -302,7 +647,7 @@ fn generate_csv(root: &Value) -> Result<Value, Value> {
             .ok_or_else(|| err("validation_rejected", "total pay_code_key is missing"))?;
         let minutes = total
             .get("minutes")
-            .and_then(Value::as_i64)
+            .and_then(Json::as_i64)
             .ok_or_else(|| err("validation_rejected", "total minutes is missing"))?;
         if minutes < 0 {
             return Err(err(
@@ -403,24 +748,21 @@ fn generate_csv(root: &Value) -> Result<Value, Value> {
         ));
     }
 
-    Ok(json!({
-        "ok": true,
-        "filename": format!("gusto-payroll-{period_from}-to-{period_to}.csv"),
-        "content_type": "text/csv; charset=utf-8",
-        "content": content,
-        "content_bytes": content.len(),
-        "worker_rows": rows_by_worker.len(),
-    }))
+    Ok(ok_artifact(
+        &format!("gusto-payroll-{period_from}-to-{period_to}.csv"),
+        &content,
+        rows_by_worker.len(),
+    ))
 }
 
-fn handle_value(root: &Value) -> Value {
+fn handle_value(root: &Json) -> String {
     let method = req_str(root, "method").unwrap_or("");
     match method {
         "test_connection" => {
             if let Some(creds) = root
                 .get("context")
                 .and_then(|c| c.get("credentials"))
-                .and_then(Value::as_object)
+                .and_then(Json::as_object)
                 .filter(|m| !m.is_empty())
             {
                 let _ = creds.len();
@@ -430,11 +772,9 @@ fn handle_value(root: &Value) -> Value {
                 );
             }
             match parse_pay_types(root) {
-                Ok(_) => json!({
-                    "ok": true,
-                    "detail": "the Gusto Smart Import provider needs no remote connection; create the CSV locally and upload it in Gusto",
-                    "account": null
-                }),
+                Ok(_) => ok_test_connection(
+                    "the Gusto Smart Import provider needs no remote connection; create the CSV locally and upload it in Gusto",
+                ),
                 Err(e) => e,
             }
         }
@@ -452,7 +792,7 @@ fn handle_value(root: &Value) -> Value {
                 Err(e) => return e,
             };
             let issues = validate_workers_and_codes(&workers, &pay_codes, &pay_types);
-            json!({"ok": true, "issues": issues})
+            ok_issues(&issues)
         }
         "generate_artifact" => match generate_csv(root) {
             Ok(value) => value,
@@ -466,23 +806,16 @@ fn handle_value(root: &Value) -> Value {
             "configuration_error",
             "the Gusto provider has no provider-side status; download the Smart Import CSV and import it in Gusto",
         ),
-        other => err(
-            "configuration_error",
-            &format!("unknown method `{other}`"),
-        ),
+        other => err("configuration_error", &format!("unknown method `{other}`")),
     }
 }
 
 fn handle(input: &[u8]) -> Vec<u8> {
-    let value: Result<Value, _> = serde_json::from_slice(input);
-    let output = match value {
+    let output = match parse_json(input) {
         Ok(root) => handle_value(&root),
-        Err(_) => err("configuration_error", "request is not valid JSON"),
+        Err(()) => err("configuration_error", "request is not valid JSON"),
     };
-    serde_json::to_vec(&output).unwrap_or_else(|_| {
-        let fallback = err("configuration_error", "failed to serialize plugin reply");
-        serde_json::to_vec(&fallback).unwrap_or_else(|_| b"{\"ok\":false}".to_vec())
-    })
+    output.into_bytes()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -491,6 +824,7 @@ marula_pdk::plugin!(handle);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     fn request(method: &str) -> Value {
         json!({
@@ -531,6 +865,11 @@ mod tests {
         })
     }
 
+    fn reply(value: &Value) -> Value {
+        let bytes = handle(&serde_json::to_vec(value).unwrap());
+        serde_json::from_slice(&bytes).expect("reply parses")
+    }
+
     #[test]
     fn decimal_hours_rounds_half_up_to_hundredths() {
         assert_eq!(decimal_hours(0), "");
@@ -544,12 +883,11 @@ mod tests {
 
     #[test]
     fn generate_artifact_emits_deterministic_csv() {
-        let out = handle_value(&request("generate_artifact"));
+        let out = reply(&request("generate_artifact"));
         assert_eq!(out["ok"], true, "reply: {out}");
         let expected = "Last Name,First Name,Gusto Employee ID,Regular Hours,Overtime Hours,Double Overtime Hours,Vacation Hours,Sick Hours,Holiday Hours\nO'Connor,Sam,100200300,5,,,,,\nLopez,Maria,7757869431,0.5,6.5,,,,\n";
         assert_eq!(out["content"], expected);
-        let reply = handle(&serde_json::to_vec(&request("generate_artifact")).unwrap());
-        let again: Value = serde_json::from_slice(&reply).unwrap();
+        let again = reply(&request("generate_artifact"));
         assert_eq!(again["content"], expected);
         assert_eq!(
             out["filename"],
@@ -558,8 +896,17 @@ mod tests {
     }
 
     #[test]
+    fn golden_fixture_matches_the_generator() {
+        let out = reply(&request("generate_artifact"));
+        assert_eq!(
+            out["content"],
+            include_str!("../tests/golden/gusto-smart-import.csv")
+        );
+    }
+
+    #[test]
     fn generate_artifact_blanks_zero_and_sorts_by_employee_id() {
-        let out = handle_value(&request("generate_artifact"));
+        let out = reply(&request("generate_artifact"));
         let content = out["content"].as_str().unwrap();
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 3);
@@ -569,28 +916,17 @@ mod tests {
     }
 
     #[test]
-    fn golden_fixture_matches_the_generator() {
-        let out = handle_value(&request("generate_artifact"));
-        assert_eq!(
-            out["content"],
-            include_str!("../tests/golden/gusto-smart-import.csv")
-        );
-    }
-
-    #[test]
     fn invalid_worker_id_is_refused_by_validation_and_generation() {
         let mut req = request("validate_mappings");
         req["workers"][0]["provider_worker_id"] = json!("Maria");
-        let out = handle_value(&req);
+        let out = reply(&req);
         assert_eq!(out["ok"], true);
         let issues = out["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1);
         assert!(issues[0].as_str().unwrap().contains("digits"));
-        let generated = handle_value(&request("generate_artifact"));
-        assert_eq!(generated["ok"], true);
         let mut req = request("generate_artifact");
         req["workers"][0]["provider_worker_id"] = json!("Maria");
-        let refused = handle_value(&req);
+        let refused = reply(&req);
         assert_eq!(refused["ok"], false);
         assert_eq!(refused["error"]["code"], "validation_rejected");
     }
@@ -599,7 +935,7 @@ mod tests {
     fn unknown_pay_code_is_refused() {
         let mut req = request("validate_mappings");
         req["pay_codes"][0]["provider_pay_code"] = json!("tips");
-        let out = handle_value(&req);
+        let out = reply(&req);
         let issues = out["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1);
         assert!(issues[0].as_str().unwrap().contains("tips"));
@@ -608,7 +944,7 @@ mod tests {
     #[test]
     fn file_only_submit_and_status_return_configuration_errors() {
         for method in ["submit", "fetch_status"] {
-            let out = handle_value(&request(method));
+            let out = reply(&request(method));
             assert_eq!(out["ok"], false);
             assert_eq!(out["error"]["code"], "configuration_error");
         }
@@ -618,7 +954,7 @@ mod tests {
     fn credentials_are_refused() {
         let mut req = request("test_connection");
         req["context"]["credentials"] = json!({"api_key": "secret"});
-        let out = handle_value(&req);
+        let out = reply(&req);
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"]["code"], "configuration_error");
         assert!(!out.to_string().contains("secret"));
@@ -626,12 +962,20 @@ mod tests {
 
     #[test]
     fn malformed_requests_return_typed_errors() {
-        let out =
-            handle_value(&json!({"method": "generate_artifact", "provider": {"pay_types": []}}));
+        let out = reply(&json!({"method": "generate_artifact", "provider": {"pay_types": []}}));
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"]["code"], "configuration_error");
-        let raw = handle(b"not json");
-        let parsed: Value = serde_json::from_slice(&raw).unwrap();
+        let parsed: Value = serde_json::from_slice(&handle(b"not json")).unwrap();
         assert_eq!(parsed["error"]["code"], "configuration_error");
+    }
+
+    #[test]
+    fn parser_handles_unicode_and_escapes() {
+        let parsed = parse_json(br#"{"name":"Mar\u00eda L\u00f3pez","quote":"a\"b","n":42}"#)
+            .expect("parses");
+        assert_eq!(parsed.get("name").unwrap().as_str(), Some("María López"));
+        assert_eq!(parsed.get("quote").unwrap().as_str(), Some("a\"b"));
+        assert_eq!(parsed.get("n").unwrap().as_i64(), Some(42));
+        assert!(parse_json(br#"{"n":1} trailing"#).is_err());
     }
 }
