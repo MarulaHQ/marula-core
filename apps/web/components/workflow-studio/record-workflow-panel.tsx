@@ -16,8 +16,10 @@ import {
 /**
  * Compact Workflows / Tasks panel for record pages (issue 539).
  * Lists applicable enabled workflows and this record's workflow tasks, and
- * offers Run now for manual workflows. It never crowds the record: a single
- * collapsed summary is enough when there is nothing to show.
+ * offers Run now for any applicable workflow a manual start is allowed to
+ * run (event and schedule workflow documents remain manually runnable). It
+ * never crowds the record: a single collapsed summary is enough when there
+ * is nothing to show.
  */
 export function RecordWorkflowPanel({
   subjectKind,
@@ -177,34 +179,31 @@ export function RecordWorkflowPanel({
                 {w.uses_ai ? "AI-assisted" : "Deterministic"}
               </Badge>
               <span style={{ color: "var(--m-text-muted)" }}>{w.trigger_event}</span>
-              {w.trigger_event === "trigger.manual" ? (
-                canRun ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busyIds.has(w.id)}
-                    aria-expanded={
-                      missingRequiredInputs(w).length > 0 ? inputOpenId === w.id : undefined
+              {canRun ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busyIds.has(w.id)}
+                  aria-expanded={
+                    missingRequiredInputs(w).length > 0 ? inputOpenId === w.id : undefined
+                  }
+                  onClick={() => {
+                    if (missingRequiredInputs(w).length > 0) {
+                      setError(null);
+                      setInputOpenId((current) => (current === w.id ? null : w.id));
+                      return;
                     }
-                    onClick={() => {
-                      if (missingRequiredInputs(w).length > 0) {
-                        setError(null);
-                        setInputOpenId((current) => (current === w.id ? null : w.id));
-                        return;
-                      }
-                      void run(w);
-                    }}
-                  >
-                    {busyIds.has(w.id) ? "Starting…" : ranId === w.id ? "Started" : "Run now"}
-                  </Button>
-                ) : (
-                  <span style={{ color: "var(--m-text-muted)" }} title="Starting a workflow requires Admin edit permission">
-                    Needs Admin edit permission
-                  </span>
-                )
+                    void run(w);
+                  }}
+                >
+                  {busyIds.has(w.id) ? "Starting…" : ranId === w.id ? "Started" : "Run now"}
+                </Button>
+              ) : w.trigger_event === "trigger.manual" ? (
+                <span style={{ color: "var(--m-text-muted)" }} title="Starting a workflow requires Admin edit permission">
+                  Needs Admin edit permission
+                </span>
               ) : null}
-              {w.trigger_event === "trigger.manual" &&
-              canRun &&
+              {canRun &&
               inputOpenId === w.id &&
               missingRequiredInputs(w).length > 0 ? (
                 <div
