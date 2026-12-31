@@ -74,7 +74,7 @@ import type {
 import { api, useRequireAuth } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
 import { fetchDashboardSnapshot, type ReportPage } from "../../lib/reports";
-import type { ReportDraft } from "../../lib/report-authoring";
+import type { DashboardAcceptResult, ReportDraft } from "../../lib/report-authoring";
 
 /** How long the dashboard waits for the one snapshot request before
  *  releasing the per-widget fallbacks. */
@@ -403,6 +403,17 @@ export default function DashboardsPage() {
     [placements, vocabulary, persist, refreshDefinitions],
   );
 
+  const handleDashboardAccepted = useCallback(
+    (result: DashboardAcceptResult) => {
+      if (result.placements !== null) {
+        arrangementRevision.current += 1;
+        setPlacements(result.placements);
+      }
+      void refreshDefinitions();
+    },
+    [refreshDefinitions],
+  );
+
   const grid = placements ?? [];
   const presets = visiblePresets(manager);
   const candidates = WIDGET_CATALOG.filter(
@@ -442,6 +453,15 @@ export default function DashboardsPage() {
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <DescribeEntry
+                surface="dashboards"
+                target="dashboard"
+                variant="primary"
+                vocabulary={vocabulary}
+                onDashboardAccepted={handleDashboardAccepted}
+                onEdit={(draft) => router.push(`/reports?spec=${encodeSpecToQuery(draft.spec)}`)}
+                testId="dashboard-describe-dashboard-entry"
+              />
               <DescribeEntry
                 surface="dashboards"
                 testId="dashboard-describe-entry"

@@ -372,46 +372,7 @@ export async function moneyAuthoringAvailable(surfaceKey: string): Promise<boole
  * for exactly this, and its presence on the prototype is the support test —
  * having the constructor says nothing about where it processes.
  */
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  /** On-device recognition only; a recogniser without it is not offered. */
-  processLocally: boolean;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult: ((event: SpeechResultEventLike) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-};
-
-type SpeechResultEventLike = {
-  resultIndex: number;
-  results: ArrayLike<
-    ArrayLike<{ transcript: string }> & { isFinal: boolean }
-  >;
-};
-
-type SpeechWindow = Window & {
-  SpeechRecognition?: SpeechRecognitionCtor;
-  webkitSpeechRecognition?: SpeechRecognitionCtor;
-};
-
-function speechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const scope = window as SpeechWindow;
-  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
-}
-
-/** The recogniser only where it runs on the device. */
-export function localSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  const ctor = speechRecognitionCtor();
-  if (ctor === null) return null;
-  return "processLocally" in ctor.prototype ? ctor : null;
-}
+export { localSpeechRecognitionCtor } from "./speech";
 
 /** Money is always in minor units; this only formats, it never computes a total. */
 export function moneyFromMinor(amountMinor: number, currency: string): string {

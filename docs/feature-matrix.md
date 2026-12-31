@@ -12,7 +12,7 @@ is planned. Every row is checked against the code, not against a plan.
 
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
-Last checked against `main` on 2026-12-30. The API column counts the documented
+Last checked against `main` on 2026-12-31. The API column counts the documented
 surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
@@ -85,6 +85,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Pipeline | Deals, stages, stage moves | Web, API | Shipped | `crates/core-api/src/routes/pipeline.rs` |
 | Quotes | Lines, send, accept or decline, convert to invoice | Web, API | Shipped | `crates/core-api/src/routes/quotes.rs` |
 | Client approval | A client accepts or declines in the portal | Portal | Shipped | `apps/web/app/portal/quotes` |
+| Described commercial documents | Draft a quote or contract from typed notes, speech or an upload, review the reading and assumptions, then edit it in the existing builder before saving | Web, API | Shipped | `crates/core-api/src/routes/money_authoring.rs`, `apps/web/components/money/describe-compose.tsx` |
 
 ## 5. Clients and field supply
 
@@ -174,7 +175,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Deterministic and AI-augmented modes | Explicit execution mode, per-step AI evidence, typed AI refusals with routing and retry protection | API | Built | `crates/core-api/src/routes/internal.rs`, `crates/worker/src/workflow.rs` |
 | Node coverage contract | Every executable registry node has a worker executor path and test; non-executable nodes are refused at author time | API | Built | `crates/worker/src/workflow.rs`, `crates/core-domain/src/node_registry.rs` |
 | Canvas | The visual authoring surface | Web | Shipped | `apps/web/app/automations/canvas` |
-| Workflow templates and lifecycle | Versioned template catalogue, idempotent default seeding, fork/archive/restore, update preview/apply/reset/dismiss, setup and owner blocking | Web, API | Built | `crates/core-domain/src/workflow_templates.rs`, `crates/core-api/src/routes/workflow_templates.rs` |
+| Workflow templates and lifecycle | Versioned template catalogue, idempotent default seeding, fork/archive/restore, update preview/apply/reset/dismiss, with blocking for unconfigured setup or missing owners | Web, API | Built | `crates/core-domain/src/workflow_templates.rs`, `crates/core-api/src/routes/workflow_templates.rs` |
 | Workflow Studio | Unified canvas-first studio with drag-and-drop nodes and template nodes, human help metadata, advanced code/logic editor, template gallery and My tasks inbox | Web, API | Built | `apps/web/app/automations`, `apps/web/app/automations/templates`, `apps/web/app/automations/tasks` |
 | Workflow authoring agent tools | Product-owned authoring skill pack, node/template/help/example/capability/data tools, draft validation and reviewable Build with AI drafts | API, Web | Built | `crates/core-api/src/routes/workflow_skills.rs`, `crates/core-api/src/routes/workflow_authoring.rs` |
 | Domain events | A typed event catalogue with a deprecation clock | API | Shipped | `crates/core-events` |
@@ -213,6 +214,8 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Ad-hoc run | A spec run server-side | API | Shipped | `crates/core-api/src/routes/reports.rs` |
 | Schedules | Delivery on a schedule with history | Web, API | Shipped | `crates/core-api/src/routes/report_schedules.rs` |
 | Dashboards | A widget grid of pinned views | Web | Shipped | `apps/web/app/dashboards` |
+| Described reports | Describe a report in typed text or on-device speech. The server validates it, checks it against real data with bounded repair, and hands over an editable draft that saves through the existing report definition routes | Web, API | Built | `crates/core-api/src/routes/report_authoring.rs`, `apps/web/components/reports/describe-draft-panel.tsx` |
+| Described dashboards | Describe a dashboard of several cards in typed text or on-device speech. Each card is validated and checked against data. Card order and sizes are normalized, a layout preview shows the result, and acceptance uses the existing report and dashboard routes with honest retry after a partial failure | Web, API | Built | `crates/core-api/src/routes/report_authoring.rs`, `apps/web/components/reports/dashboard-draft-row.tsx` |
 | Scorecards | Organisation, client, personal scorecards | Web, API | Shipped | `crates/core-api/src/routes/scorecards.rs` |
 | Read models | Documented `ops.v1_*` views, including invoice FX/base snapshot columns, behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
 | Analytics marts | Versioned utilisation, recurring-revenue, profitability, cohort and money-fact views with shared metric definitions | API, CLI, BI | Shipped | `docs/reference/analytics-metrics.md`, `crates/core-db/migrations/0281_analytics_marts.sql` |
@@ -332,8 +335,6 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 | Item | What it would do | Status |
 |---|---|---|
-| AI-drafted commercial documents | Draft a quote or contract from the catalogue, pricing and terms, as a proposal a person edits and approves | Later |
-| Reports and dashboards from a description | Build a report or dashboard from existing views and charts, run it against real data, then hand it over as an editable proposal | Later |
 | Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and next packs for French, Spanish, Mandarin and Arabic | Later |
 
 ## Keeping this current

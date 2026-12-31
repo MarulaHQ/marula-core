@@ -393,6 +393,13 @@ const AUTHORED = {
   usage: { prompt_tokens: 12, completion_tokens: 8, steps: 1 },
   model_info: { provider: "openai", model: "marula-test-chat", resolution: "requested" },
   catalogue: { views: 1, shapes: 3, rules: 3, prompt_chars: 120 },
+  verification: {
+    ran: true,
+    checked: ["a chart has rows"],
+    attempts: [{ round: 0, findings: [] }],
+    repaired: [],
+    findings: [],
+  },
 };
 
 function setupAuthoring(
@@ -495,30 +502,42 @@ describe("/reports describe-it entry (Wave 46 lane 6)", () => {
     cleanup();
   });
 
-  it("states the mic as not available instead of shipping a dead control", async () => {
-    setupAuthoring();
-    render(
-      <AuthProvider>
-        <ReportsPage />
-      </AuthProvider>,
-    );
+  it("states on-device speech as unavailable instead of shipping a dead control", async () => {
+    const original = window as unknown as Record<string, unknown>;
+    const speech = original.SpeechRecognition;
+    const webkit = original.webkitSpeechRecognition;
+    delete original.SpeechRecognition;
+    delete original.webkitSpeechRecognition;
+    try {
+      setupAuthoring();
+      render(
+        <AuthProvider>
+          <ReportsPage />
+        </AuthProvider>,
+      );
 
-    fireEvent.click(await screen.findByTestId("reports-describe-entry", {}, { timeout: 5000 }));
-    const mic = await screen.findByTestId("transcript-voice-unavailable");
+      fireEvent.click(
+        await screen.findByTestId("reports-describe-entry", {}, { timeout: 5000 }),
+      );
+      const mic = await screen.findByTestId("transcript-voice");
 
-    // It is an affordance with a stated reason, not a live recorder and not a
-    // silent omission.
-    expect(mic).toHaveAttribute("aria-disabled", "true");
-    expect(mic).toHaveAttribute("data-state", "unavailable");
-    expect(mic).toHaveTextContent(/voice note/i);
-    const describedBy = mic.getAttribute("aria-describedby") ?? "";
-    expect(describedBy).not.toBe("");
-    expect(document.getElementById(describedBy)).toHaveTextContent(
-      /Voice capture is not available yet/i,
-    );
-    // No audio control exists anywhere on the surface.
-    expect(document.querySelector("audio")).toBeNull();
-    cleanup();
+      // It is an affordance with a stated reason, not a live recorder and not a
+      // silent omission.
+      expect(mic).toHaveAttribute("aria-disabled", "true");
+      expect(mic).toHaveAttribute("data-state", "unsupported");
+      expect(mic).toHaveTextContent(/unavailable/i);
+      const describedBy = mic.getAttribute("aria-describedby") ?? "";
+      expect(describedBy).not.toBe("");
+      expect(document.getElementById(describedBy)).toHaveTextContent(
+        /no on-device speech recognition/i,
+      );
+      // No audio control exists anywhere on the surface.
+      expect(document.querySelector("audio")).toBeNull();
+    } finally {
+      if (speech !== undefined) original.SpeechRecognition = speech;
+      if (webkit !== undefined) original.webkitSpeechRecognition = webkit;
+      cleanup();
+    }
   });
 
   it("renders an AI refusal as a reason with its remedy, never as a draft", async () => {

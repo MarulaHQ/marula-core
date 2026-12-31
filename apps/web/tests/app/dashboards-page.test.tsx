@@ -120,6 +120,75 @@ const AUTHORED = {
   usage: { prompt_tokens: 1, completion_tokens: 1, steps: 1 },
   model_info: { provider: "openai", model: "marula-test-chat", resolution: "requested" },
   catalogue: { views: 1, shapes: 3, rules: 3, prompt_chars: 100 },
+  verification: {
+    ran: true,
+    checked: ["a chart has rows"],
+    attempts: [{ round: 0, findings: [] }],
+    repaired: [],
+    findings: [],
+  },
+};
+
+const DASHBOARD_SPEC = {
+  view: "tickets",
+  filters: [],
+  group_by: ["priority"],
+  measures: [{ agg: "count" }],
+  viz: "bar",
+};
+
+const DASHBOARD_AUTHORED = {
+  valid: true,
+  saved: false,
+  dashboard: {
+    name: "Ops overview",
+    reads: "A dashboard of 2 cards — Open tickets: chart. Total tickets: stat.",
+    cards: [
+      {
+        index: 0,
+        name: "Open tickets",
+        spec: DASHBOARD_SPEC,
+        card: {
+          size: { span: "half", height: "regular" },
+          window_days: 30,
+          refresh: { every_minutes: 60, reach_days: 0 },
+        },
+        shape: "chart",
+        reads: "A chart over tickets grouped by priority, showing a count of rows.",
+        diff: [{ op: "add", path: "view", after: "tickets" }],
+      },
+      {
+        index: 1,
+        name: "Total tickets",
+        spec: DASHBOARD_SPEC,
+        card: {
+          size: { span: "third", height: "compact" },
+          window_days: 30,
+          refresh: { every_minutes: 60, reach_days: 0 },
+        },
+        shape: "stat",
+        reads: "A stat over tickets, showing a count of rows.",
+        diff: [{ op: "add", path: "view", after: "tickets" }],
+      },
+    ],
+    arrangement: [
+      { card_index: 0, span: "half", height: "regular" },
+      { card_index: 1, span: "third", height: "compact" },
+    ],
+  },
+  issues: [],
+  diff: [],
+  tool_calls: [],
+  usage: { prompt_tokens: 1, completion_tokens: 1, steps: 1 },
+  model_info: { provider: "openai", model: "marula-test-chat", resolution: "requested" },
+  catalogue: { views: 1, shapes: 3, rules: 3, prompt_chars: 100, max_cards: 8, max_steps: 24 },
+  verification: {
+    ran: true,
+    checked: ["a chart has rows", "a stat has a number"],
+    attempts: [{ round: 0, findings: [] }],
+    repaired: [],
+    findings: [],
+  },
 };
 
 const TIME_SELF = page(
@@ -1270,6 +1339,61 @@ describe("/dashboards unavailable saved reports (Wave 46 lane 6 follow-up)", () 
     );
     expect(tile).toHaveTextContent(/could not be checked/i);
     expect(tile).not.toHaveTextContent(/deleted or is outside your scope/i);
+    cleanup();
+  });
+
+  it("offers Describe a dashboard alongside Describe a card and saves through existing routes", async () => {
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({ json: DASHBOARD_AUTHORED }));
+    mock.on("POST", "/api/v1/report-definitions", (ctx) => {
+      const body = ctx.body as { name: string };
+      return { json: { id: `id-${body.name}`, name: body.name, mutation: {} } };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("My time", {}, { timeout: 5000 })).toBeInTheDocument();
+    // The single-card entry stays; the dashboard entry is added beside it.
+    expect(screen.getByTestId("dashboard-describe-entry")).toHaveTextContent(
+      "Describe a card",
+    );
+    const dashboardEntry = screen.getByTestId("dashboard-describe-dashboard-entry");
+    expect(dashboardEntry).toHaveTextContent("Describe a dashboard");
+    fireEvent.click(dashboardEntry);
+
+    const box = await screen.findByLabelText("What should this dashboard answer?");
+    fireEvent.change(box, { target: { value: "Open tickets and a total count." } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const row = await screen.findByTestId("dashboard-draft-row");
+    expect(row).toHaveAttribute("data-status", "ready");
+    expect(screen.getByTestId("dashboard-layout-preview")).toHaveTextContent(
+      "Open tickets",
+    );
+
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(1),
+    );
+    const put = mock.lastBody<{ key: string; value: string }>(
+      "PUT",
+      "/api/v1/settings/user",
+    );
+    expect(put.key).toBe("dashboards.widgets");
+    const payload = JSON.parse(put.value) as {
+      version: number;
+      widgets: Array<{ id: string; size: { span: string; height: string } }>;
+    };
+    expect(payload.version).toBe(2);
+    expect(payload.widgets.slice(-2)).toEqual([
+      { id: "definition:id-Open tickets", size: { span: "half", height: "regular" } },
+      { id: "definition:id-Total tickets", size: { span: "third", height: "compact" } },
+    ]);
+    expect(mock.callsTo("POST", "/api/v1/reports/author")[0]?.body).toMatchObject({
+      target: "dashboard",
+      transcript: "Open tickets and a total count.",
+    });
     cleanup();
   });
 });
