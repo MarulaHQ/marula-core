@@ -82,11 +82,11 @@ Contracts carry an optional `po_number` that copies onto every invoice
 the contract produces — the reference the client's AP system matches
 against.
 
-Tax is a stored fact on Marula documents through the tax foundation: the
-engine calculates from configured profiles, tax codes and effective-dated
-releases, and documents record immutable snapshots when the document
-integration consumes it. Ledger posting, returns, remittance and statutory
-e-invoicing clearance remain outside Core. See [the tax boundary](tax-boundary.md)
+Tax snapshots are an intended stored fact on Marula documents through the tax
+foundation: the engine calculates from configured profiles, tax codes and
+effective-dated releases, and documents will record immutable snapshots when
+the document integration consumes it. Ledger posting, returns, remittance and
+statutory e-invoicing clearance remain outside Core. See [the tax boundary](tax-boundary.md)
 and [billing corrections](billing-corrections.md). The task paths are
 [configuring tax](../how-to/admin-tax-configuration.md) and
 [pricing a service contract](../how-to/admin-contract-types.md).

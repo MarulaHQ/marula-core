@@ -581,15 +581,14 @@ async fn reset_wipes_published_tax_config_and_exemption_attachment() {
     let attachment_id = uuid::Uuid::now_v7();
     sqlx::query(
         "INSERT INTO tax_table_releases
-            (id, org_id, label, status, content_hash, published_at)
-         VALUES ($1, $2, 'Reset regression release', 'published', $3, now())",
+            (id, org_id, label, status)
+         VALUES ($1, $2, 'Reset regression release', 'draft')",
     )
     .bind(release_id)
     .bind(DEMO_ORG_ID)
-    .bind("a".repeat(64))
     .execute(&db.admin)
     .await
-    .expect("published release");
+    .expect("draft release");
     sqlx::query(
         "INSERT INTO tax_rules
             (id, org_id, release_id, country, treatment, priority)
@@ -613,6 +612,17 @@ async fn reset_wipes_published_tax_config_and_exemption_attachment() {
     .execute(&db.admin)
     .await
     .expect("tax rate");
+    sqlx::query(
+        "UPDATE tax_table_releases
+            SET status = 'published', content_hash = $3, published_at = now()
+          WHERE org_id = $1 AND id = $2",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(release_id)
+    .bind("a".repeat(64))
+    .execute(&db.admin)
+    .await
+    .expect("publish release");
     sqlx::query(
         "INSERT INTO tax_org_settings (org_id, selected_release_id)
          VALUES ($1, $2)

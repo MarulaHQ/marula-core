@@ -878,11 +878,26 @@ mod tests {
         let fi = find("FI", None, TaxTreatment::Reduced).expect("Finland reduced");
         assert!(fi.rates.iter().any(|r| r.rate_e8 == 13_500_000
             && r.effective_from == Some(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())));
+        let fi_std = find("FI", None, TaxTreatment::Standard).expect("Finland standard");
+        assert_eq!(
+            fi_std.rates[0].effective_from,
+            Some(NaiveDate::from_ymd_opt(2024, 9, 1).unwrap())
+        );
         let ro = find("RO", None, TaxTreatment::Standard).expect("Romania standard");
         assert_eq!(
             ro.rates[0].effective_from,
             Some(NaiveDate::from_ymd_opt(2025, 8, 1).unwrap())
         );
+        let ro_red = find("RO", None, TaxTreatment::Reduced).expect("Romania reduced");
+        assert_eq!(
+            ro_red.rates[0].effective_from,
+            Some(NaiveDate::from_ymd_opt(2025, 8, 1).unwrap())
+        );
+        for (region, pst) in [("MB", 7_000_000), ("SK", 6_000_000)] {
+            let rule = find("CA", Some(region), TaxTreatment::Standard).expect("Prairie PST rule");
+            assert_eq!(rule.rates[0].rate_e8, 5_000_000, "{region} GST");
+            assert_eq!(rule.rates[1].rate_e8, pst, "{region} PST");
+        }
         assert!(find("SK", None, TaxTreatment::Reduced).is_none());
         assert!(find("LT", None, TaxTreatment::Reduced).is_none());
     }

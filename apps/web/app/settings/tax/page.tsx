@@ -606,7 +606,8 @@ export default function TaxSettingsPage(): ReactNode {
                 } else setActionError(res.message);
               })()}>Load</Button></div>
               <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !clientId || clientLoadedId !== clientId || clientProfile === null} data-testid="tax-client-save" onClick={() => void run(async () => {
-                const res = await taxApi.saveClientProfile(clientId, {
+                const savedId = clientId;
+                const res = await taxApi.saveClientProfile(savedId, {
                   legal_name: str(clientProfile?.legal_name) || null,
                   address_line1: str(clientProfile?.address_line1) || null,
                   address_line2: str(clientProfile?.address_line2) || null,
@@ -621,7 +622,9 @@ export default function TaxSettingsPage(): ReactNode {
                   idempotency_key: newTaxKey(),
                 });
                 if (!res.ok) return { ok: false, message: res.message };
-                setClientProfile((res.data?.profile as Record<string, unknown>) ?? null);
+                if (clientIdRef.current === savedId) {
+                  setClientProfile((res.data?.profile as Record<string, unknown>) ?? null);
+                }
                 return { ok: true, message: "" };
               }, "Client tax profile saved.")}>Save client profile</Button></div>
             </div>
@@ -660,7 +663,8 @@ export default function TaxSettingsPage(): ReactNode {
                 } else setActionError(res.message);
               })()}>Load</Button></div>
               <div className="flex items-end"><Button size="sm" disabled={!canManage || busy || !vendorId || vendorLoadedId !== vendorId || vendorProfile === null} onClick={() => void run(async () => {
-                const res = await taxApi.saveVendorProfile(vendorId, {
+                const savedId = vendorId;
+                const res = await taxApi.saveVendorProfile(savedId, {
                   legal_name: str(vendorProfile?.legal_name) || null,
                   address_line1: str(vendorProfile?.address_line1) || null,
                   address_line2: str(vendorProfile?.address_line2) || null,
@@ -675,7 +679,9 @@ export default function TaxSettingsPage(): ReactNode {
                   idempotency_key: newTaxKey(),
                 });
                 if (!res.ok) return { ok: false, message: res.message };
-                setVendorProfile((res.data?.profile as Record<string, unknown>) ?? null);
+                if (vendorIdRef.current === savedId) {
+                  setVendorProfile((res.data?.profile as Record<string, unknown>) ?? null);
+                }
                 return { ok: true, message: "" };
               }, "Vendor tax profile saved.")}>Save vendor profile</Button></div>
             </div>

@@ -32,8 +32,9 @@ Constraints from doctrine and reality:
   the "none" mode (mirroring `CompletionProvider` against the commercial
   managed router).
 - The PSA is not an accounting program: no general ledger and no FX
-  revaluation (realized/unrealized gain-loss belongs to the books). Tax is a
-  stored document fact computed by the deterministic tax foundation (ADR 0041);
+  revaluation (realized/unrealized gain-loss belongs to the books). Tax is an
+  intended document-fact boundary computed by the deterministic tax foundation
+  (ADR 0041); document tax snapshots arrive with document integration, while
   ledger posting, filing, remittance and statutory e-invoicing clearance stay
   outside Core.
 - Facts vs judgment is a first-class split. The core records deterministic

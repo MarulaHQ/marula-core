@@ -178,14 +178,27 @@ export const api = createClient();
  * or session clear during rotation wins: the late response is rejected instead
  * of restoring client credentials.
  */
+let refreshInFlight: { epoch: number; promise: Promise<StoredTokens> } | null = null;
+
 export async function refreshAccessTokens(): Promise<StoredTokens> {
-  const epoch = sessionEpoch;
-  const tokens = await api.refresh();
-  if (epoch !== sessionEpoch) {
-    throw new Error("session ended before refresh completed");
+  if (refreshInFlight && refreshInFlight.epoch === sessionEpoch) {
+    return refreshInFlight.promise;
   }
-  saveTokens(tokens);
-  return tokens;
+  const epoch = sessionEpoch;
+  const promise = (async () => {
+    const tokens = await api.refresh();
+    if (epoch !== sessionEpoch) {
+      throw new Error("session ended before refresh completed");
+    }
+    saveTokens(tokens);
+    return tokens;
+  })();
+  refreshInFlight = { epoch, promise };
+  try {
+    return await promise;
+  } finally {
+    if (refreshInFlight?.promise === promise) refreshInFlight = null;
+  }
 }
 
 export interface Me {

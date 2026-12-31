@@ -166,6 +166,21 @@ impl TableTaxProvider {
                 detail: "customer/ship-to country is required".into(),
             });
         }
+        if request
+            .seller
+            .country
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            missing_facts.push(TaxMissingFact {
+                code: "seller_country_missing".into(),
+                line_id: None,
+                detail: "seller country is required to determine domestic and cross-border rules"
+                    .into(),
+            });
+        }
         if let Some(country) = place_country.as_deref() {
             if place_region.is_none()
                 && self.snapshot.rules.iter().any(|rule| {

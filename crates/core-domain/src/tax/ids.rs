@@ -113,23 +113,28 @@ pub fn validate_tax_id(country: &str, kind: TaxIdType, value: &str) -> TaxIdVali
     }
     match kind {
         TaxIdType::EuVat => {
-            // `eu_vat` is keyed by the country's EU VAT prefix. Greece uses
-            // EL on invoices while ISO uses GR; accept both spellings.
-            let lookup = if cc == "GR" { "EL" } else { cc.as_str() };
+            // `eu_vat` is keyed by ISO code (GR for Greece), while Greek
+            // invoices prefix the identifier with EL. Keep the registry key
+            // and the invoice prefix separate; accept both spellings.
+            let (lookup, prefix) = if cc == "GR" || cc == "EL" {
+                ("GR", "EL")
+            } else {
+                (cc.as_str(), cc.as_str())
+            };
             let Some(keys) = stdnum::eu_vat().get(lookup) else {
                 return invalid("eu_vat", "country is not in the EU VAT table");
             };
             let mut last_reason = "invalid format".to_string();
             for key in keys {
                 let candidate = trimmed
-                    .strip_prefix(lookup)
+                    .strip_prefix(prefix)
                     .or_else(|| trimmed.strip_prefix(&cc))
                     .unwrap_or(&trimmed);
                 let result = validate_stdnum(key, candidate, "eu_vat");
                 if result.valid {
                     let mut normalized = result;
                     if let Some(compact) = normalized.normalized.clone() {
-                        normalized.normalized = Some(format!("{lookup}{compact}"));
+                        normalized.normalized = Some(format!("{prefix}{compact}"));
                     }
                     return normalized;
                 }
@@ -184,6 +189,10 @@ mod tests {
 
         let de = validate_tax_id("DE", TaxIdType::EuVat, "DE 136 695 976");
         assert!(de.valid, "{de:?}");
+
+        let gr = validate_tax_id("GR", TaxIdType::EuVat, "EL 123456783");
+        assert!(gr.valid, "{gr:?}");
+        assert_eq!(gr.normalized.as_deref(), Some("EL123456783"));
 
         let nzbn = validate_tax_id("NZ", TaxIdType::Nzbn, "9429 0000 0000 0");
         assert!(nzbn.valid, "{nzbn:?}");

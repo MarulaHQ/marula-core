@@ -295,7 +295,7 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
             ),
             "FI" => (
                 pct_tenths(*standard),
-                date(2020, 1, 1),
+                date(2024, 9, 1),
                 Some(vec![
                     rate_dated(
                         "Tax authority",
@@ -328,12 +328,14 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
                 pct_tenths(*standard),
                 date(2025, 8, 1),
                 reduced.map(|r| {
-                    vec![rate(
+                    vec![rate_dated(
                         "Tax authority",
                         TaxJurisdictionLevel::Country,
                         1,
                         TaxBaseKind::Net,
                         pct_tenths(r),
+                        date(2025, 8, 1),
+                        None,
                     )]
                 }),
             ),
@@ -459,6 +461,26 @@ fn build_release(key: &'static str, label: &'static str, notes: &'static str) ->
             false,
         ));
     }
+    rules.extend(standard_rules(
+        &mut seq,
+        "CA",
+        "Manitoba Department of Finance",
+        pct(5),
+        None,
+        Some("MB"),
+        Some(("Manitoba Provincial Sales Tax", pct(7))),
+        false,
+    ));
+    rules.extend(standard_rules(
+        &mut seq,
+        "CA",
+        "Saskatchewan Ministry of Finance",
+        pct(5),
+        None,
+        Some("SK"),
+        Some(("Saskatchewan Provincial Sales Tax", pct(6))),
+        false,
+    ));
     // Nova Scotia: 15% HST until 2025-03-31, 14% from 2025-04-01.
     rules.extend(standard_rules_with_rates(
         &mut seq,

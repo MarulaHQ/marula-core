@@ -79,9 +79,10 @@ lookup instead of an archaeology project.
 
 ## Where tax sits now
 
-Tax is a stored fact on Marula's own documents, with ledger posting, returns,
-remittance and statutory e-invoicing clearance left to the accounting system
-and specialist providers.
+Tax snapshots are an intended stored fact on Marula's own documents once
+document integration ships, with ledger posting, returns, remittance and
+statutory e-invoicing clearance left to the accounting system and specialist
+providers.
 
 - The tax foundation owns the organisation's legal profile and registrations,
   its nexus records and the client and vendor tax profiles. It also owns

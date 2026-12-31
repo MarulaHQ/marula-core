@@ -4,9 +4,10 @@ description: "What Marula Core computes and stores for tax, which markets have b
 
 # Tax boundary and offline market scope
 
-Marula Core records tax facts on its own documents and ships a deterministic
-table engine for a defined set of offline markets. It is not a general ledger,
-a filing service or a tax adviser.
+Marula Core ships a deterministic table engine for a defined set of offline
+markets and is designed to record tax snapshots on its own documents once
+document integration consumes the engine. It is not a general ledger, a filing
+service or a tax adviser.
 
 ## What Core owns
 

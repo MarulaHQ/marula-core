@@ -653,13 +653,17 @@ pub async fn put_client_profile(
     let user_id = authed.principal.user.id;
     let manage = true;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "put_client_profile",
+        "client_id": client_id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_client_profile",
-                entity_id: Some(client_id),
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
@@ -810,13 +814,17 @@ pub async fn put_vendor_profile(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let key = req.instant.idempotency_key.clone();
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = json!({
+        "operation": "put_vendor_profile",
+        "vendor_id": vendor_id,
+        "request": serde_json::to_value(&req).unwrap_or(Value::Null),
+    });
     let response = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
             &mut ctx,
             ClaimSpec {
                 entity: "tax_vendor_profile",
-                entity_id: Some(vendor_id),
+                entity_id: None,
                 key: key.as_deref(),
                 fingerprint: &fingerprint,
             },
