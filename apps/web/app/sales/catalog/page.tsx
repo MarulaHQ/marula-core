@@ -37,7 +37,12 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import { useDataSurfacePrefs } from "../../../lib/data-surface-prefs";
 import { MoneyCard, MoneyHeader, MoneyPillTag, MoneyStatPill } from "../../../components/money";
 
@@ -69,10 +74,10 @@ const EMPTY_FORM: CatalogForm = {
   taxable: true,
 };
 
-function toMinor(major: string): number | undefined {
+function toMinor(major: string, currency: string): number | undefined {
   if (major.trim() === "") return undefined;
   const v = Number(major);
-  return Number.isNaN(v) ? undefined : Math.round(v * 100);
+  return Number.isNaN(v) ? undefined : parseMajorToMinor(v, currency || "USD");
 }
 
 export default function CatalogPage(): ReactNode {
@@ -125,8 +130,11 @@ export default function CatalogPage(): ReactNode {
       name: item.name,
       unit: item.unit,
       currency: item.currency,
-      unitPriceMajor: (item.unit_price_minor / 100).toFixed(2),
-      costMajor: item.cost_minor == null || item.cost_minor === 0 ? "" : (item.cost_minor / 100).toFixed(2),
+      unitPriceMajor: minorToMajorString(item.unit_price_minor, item.currency),
+      costMajor:
+        item.cost_minor == null || item.cost_minor === 0
+          ? ""
+          : minorToMajorString(item.cost_minor, item.currency),
       category: item.category ?? "",
       groupName: item.group_name ?? "",
       sku: item.sku ?? "",
@@ -144,8 +152,9 @@ export default function CatalogPage(): ReactNode {
       setFormError("Name is required.");
       return;
     }
-    const unitPriceMinor = toMinor(form.unitPriceMajor) ?? 0;
-    const costMinor = toMinor(form.costMajor) ?? 0;
+    const itemCurrency = form.currency.trim().toUpperCase() || "USD";
+    const unitPriceMinor = toMinor(form.unitPriceMajor, itemCurrency) ?? 0;
+    const costMinor = toMinor(form.costMajor, itemCurrency) ?? 0;
     if (editing === null) {
       const tempId = `pending-${Date.now()}`;
       const result = await runEnvelopeMutation({
@@ -479,7 +488,10 @@ export default function CatalogPage(): ReactNode {
                 <Label htmlFor="catalog-price">Unit price (major)</Label>
                 <Input
                   id="catalog-price"
+                  type="number"
                   inputMode="decimal"
+                  min="0"
+                  step={currencyStep(form.currency.trim() || "USD")}
                   value={form.unitPriceMajor}
                   onChange={(e) => setForm({ ...form, unitPriceMajor: e.target.value })}
                 />
@@ -488,7 +500,10 @@ export default function CatalogPage(): ReactNode {
                 <Label htmlFor="catalog-cost">Cost (major)</Label>
                 <Input
                   id="catalog-cost"
+                  type="number"
                   inputMode="decimal"
+                  min="0"
+                  step={currencyStep(form.currency.trim() || "USD")}
                   value={form.costMajor}
                   onChange={(e) => setForm({ ...form, costMajor: e.target.value })}
                 />

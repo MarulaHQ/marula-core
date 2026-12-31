@@ -646,6 +646,7 @@ pub async fn create_deal(
                 ));
             }
         }
+        core_domain::money::CurrencyCode::new_document(&req.currency).map_err(ApiError::from)?;
         let now = chrono::Utc::now();
         let status = DealStatus::for_stage(stage.stage_type);
         let deal = PipelineDeal {
@@ -811,7 +812,12 @@ pub async fn update_deal(
             deal.amount_minor = amount_minor;
         }
         if let Some(currency) = &req.currency {
-            deal.currency = currency.clone();
+            if !currency.trim().eq_ignore_ascii_case(&before.currency) {
+                deal.currency = core_domain::money::CurrencyCode::new_document(currency.trim())
+                    .map_err(ApiError::from)?
+                    .as_str()
+                    .to_string();
+            }
         }
         if let Some(expected_close_on) = req.expected_close_on {
             deal.expected_close_on = expected_close_on;

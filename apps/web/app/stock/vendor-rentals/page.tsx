@@ -44,7 +44,11 @@ import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { showsEmptyRegister } from "../../../lib/list-view";
 
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 
 type VendorRental = components["schemas"]["VendorRentalView"] & {
   // Present once the re-cut SDK lands; optional so the page compiles before it.
@@ -149,7 +153,7 @@ export default function VendorRentalsPage(): React.ReactNode {
   const submitCreate = async (): Promise<void> => {
     const session = createSession.current;
     setCreateError(null);
-    const costMinor = Math.round(Number(cost) * 100);
+    const costMinor = parseMajorToMinor(cost, currency || "USD");
     if (!Number.isFinite(costMinor) || costMinor <= 0) {
       setCreateError("The cycle cost must be greater than zero.");
       return;
@@ -163,7 +167,7 @@ export default function VendorRentalsPage(): React.ReactNode {
       return;
     }
     const depositMinor =
-      deposit.trim() === "" ? null : Math.round(Number(deposit) * 100);
+      deposit.trim() === "" ? null : parseMajorToMinor(deposit, currency || "USD");
     if (depositMinor !== null && (!Number.isFinite(depositMinor) || depositMinor < 0)) {
       setCreateError("A deposit cannot be negative.");
       return;
@@ -233,8 +237,10 @@ export default function VendorRentalsPage(): React.ReactNode {
     if (rental === null) return;
     const session = returnSession.current;
     setReturnError(null);
-    const damageMinor = damage.trim() === "" ? null : Math.round(Number(damage) * 100);
-    const lossMinor = loss.trim() === "" ? null : Math.round(Number(loss) * 100);
+    const damageMinor =
+      damage.trim() === "" ? null : parseMajorToMinor(damage, rental.currency);
+    const lossMinor =
+      loss.trim() === "" ? null : parseMajorToMinor(loss, rental.currency);
     if (damageMinor !== null && damageMinor < 0) {
       setReturnError("A damage charge cannot be negative.");
       return;
@@ -474,7 +480,7 @@ export default function VendorRentalsPage(): React.ReactNode {
                   id="vr-cost"
                   type="number"
                   min="0"
-                  step="0.01"
+                  step={currencyStep(currency || "USD")}
                   value={cost}
                   onChange={(e) => setCost(e.target.value)}
                   data-testid="vendor-rentals-cost"
@@ -498,7 +504,7 @@ export default function VendorRentalsPage(): React.ReactNode {
                   id="vr-deposit"
                   type="number"
                   min="0"
-                  step="0.01"
+                  step={currencyStep(currency || "USD")}
                   value={deposit}
                   onChange={(e) => setDeposit(e.target.value)}
                   data-testid="vendor-rentals-deposit"
@@ -602,7 +608,7 @@ export default function VendorRentalsPage(): React.ReactNode {
                   id="vr-damage"
                   type="number"
                   min="0"
-                  step="0.01"
+                  step={currencyStep(returning?.currency ?? "USD")}
                   value={damage}
                   onChange={(e) => setDamage(e.target.value)}
                   data-testid="vendor-rentals-damage"
@@ -616,7 +622,7 @@ export default function VendorRentalsPage(): React.ReactNode {
                   id="vr-loss"
                   type="number"
                   min="0"
-                  step="0.01"
+                  step={currencyStep(returning?.currency ?? "USD")}
                   value={loss}
                   onChange={(e) => setLoss(e.target.value)}
                   data-testid="vendor-rentals-loss"

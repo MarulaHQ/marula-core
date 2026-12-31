@@ -154,7 +154,89 @@ describe("change orders", () => {
     expect(screen.queryByRole("button", { name: "Release the billing line" })).not.toBeInTheDocument();
   });
 
-  it("shows a failed release with its reason and a retry", async () => {    const mock = new MockApi();
+  it.each([
+    ["JPY", "1000", 1000, /1,000/],
+    ["KWD", "1.234", 1234, /1\.234/],
+  ])(
+    "stores %s change-order amounts at the currency exponent",
+    async (currency, entered, expectedMinor, display) => {
+      const mock = new MockApi();
+      installBase(mock, ["projects:edit", "financial:read"]);
+      let saved = false;
+      const created = {
+        id: `co-${currency.toLowerCase()}`,
+        project_id: PROJECT,
+        reference: "CO-FX1234",
+        title: `${currency} extras`,
+        status: "draft",
+        source: "manual",
+        reason: "",
+        scope_changes: {},
+        client_summary: null,
+        evidence: [],
+        coverage_note: null,
+        confidence: null,
+        contract_clause: null,
+        amount_minor: expectedMinor,
+        currency,
+        submitted_at: null,
+        submitted_by: null,
+        decided_at: null,
+        decided_by: null,
+        decision_note: null,
+        applied_at: null,
+        applied_by: null,
+        applied_baseline_id: null,
+        billed_at: null,
+        billing_release_id: null,
+        billing_error: null,
+        client_ack_required: false,
+        client_ack_at: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      };
+      mock.on("GET", `/api/v1/projects/${PROJECT}/change-orders`, () => ({
+        json: saved ? [created] : [],
+      }));
+      mock.on("GET", `/api/v1/projects/${PROJECT}/billing-releases`, () => ({ json: [] }));
+      mock.on("GET", `/api/v1/projects/${PROJECT}/client-updates`, () => ({ json: [] }));
+      mock.on("POST", `/api/v1/projects/${PROJECT}/change-orders`, () => {
+        saved = true;
+        return { json: created };
+      });
+      mock.install();
+
+      render(
+        <AuthProvider>
+          <ChangeOrdersPanel projectId={PROJECT} />
+        </AuthProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "New change order" }));
+      fireEvent.change(await screen.findByLabelText("Title"), {
+        target: { value: `${currency} extras` },
+      });
+      fireEvent.change(screen.getByLabelText("Amount"), { target: { value: entered } });
+      fireEvent.change(screen.getByLabelText("Currency"), {
+        target: { value: currency.toLowerCase() },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+
+      await waitFor(() =>
+        expect(mock.callsTo("POST", `/api/v1/projects/${PROJECT}/change-orders`)).toHaveLength(1),
+      );
+      expect(
+        mock.lastBody<{ amount_minor: number; currency: string }>(
+          "POST",
+          `/api/v1/projects/${PROJECT}/change-orders`,
+        ),
+      ).toMatchObject({ amount_minor: expectedMinor, currency });
+      expect(await screen.findByText(display)).toBeInTheDocument();
+    },
+  );
+
+  it("shows a failed release with its reason and a retry", async () => {
+    const mock = new MockApi();
     installBase(mock, ["projects:edit", "financial:read"]);
     const base = {
       id: "co2",

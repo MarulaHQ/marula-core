@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**837 paths · 1107 operations · 1792 schemas.**
+**838 paths · 1108 operations · 1794 schemas.**
 
 ## accounting
 
@@ -688,9 +688,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/invoices/{id}/dunning` <a id="invoices_dunning_transition"></a> | POST /api/invoices/{id}/dunning — move an ISSUED invoice's dunning state forward (none → reminder_sent → overdue → final_notice → collections; skipping rungs is allowed, backwards is refused). States are data: the write emits `invoice.dunning_changed` and lands in the write trail. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [DunningTransitionRequest](#schema-dunningtransitionrequest) |
 | `POST` | `/api/v1/invoices/{id}/dunning/statement` <a id="invoices_dunning_statement"></a> | POST /api/invoices/{id}/dunning/statement — generate an account statement (the client's OPEN invoices with outstanding balances) and queue it to the client's contacts through the outbound ledger (`MailTransport`; none-mode stays queued like every other leg). The statement rides the dunning path but is a document delivery, not a dunning-state change. Instant-first gated (IF1). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [SendStatementRequest](#schema-sendstatementrequest) |
 | `POST` | `/api/v1/invoices/{id}/export` <a id="invoices_export"></a> | POST /api/invoices/{id}/export — send one invoice to one connection. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExportRequest](#schema-exportrequest) |
+| `POST` | `/api/v1/invoices/{id}/issue` <a id="invoices_issue"></a> | POST /api/invoices/{id}/issue — issue a DRAFT invoice: set the issue/due dates, lock the FX snapshot exactly once when the currency differs from the org base (lines first, then the header), emit `invoice.issued`, and return the fresh invoice + lines. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueInvoiceRequest](#schema-issueinvoicerequest) |
 | `GET` | `/api/v1/invoices/{id}/payments` <a id="invoices_payments_list"></a> | GET /api/invoices/{id}/payments — the payment receipts. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/invoices/{id}/payments` <a id="invoices_payments_create"></a> | POST /api/invoices/{id}/payments — record a payment through the `PaymentProvider` seam. The charge runs INSIDE the mutation transaction so receipt, payment row, and invoice status commit (or roll back) atomically. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RecordPaymentRequest](#schema-recordpaymentrequest) |
-| `POST` | `/api/v1/invoices/{id}/void` <a id="invoices_void"></a> | POST /api/invoices/{id}/void — withdraw an ISSUED invoice. Terminal: consumption markers stay, so re-running the window can never double-bill. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidInvoiceRequest](#schema-voidinvoicerequest) |
+| `POST` | `/api/v1/invoices/{id}/void` <a id="invoices_void"></a> | POST /api/invoices/{id}/void — withdraw a DRAFT or ISSUED invoice. Terminal: consumption markers stay, so re-running the window can never double-bill. Instant-first gated (IF1/IF2). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidInvoiceRequest](#schema-voidinvoicerequest) |
 
 ## kb
 
@@ -2529,6 +2530,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ipreservationrecord"></a>`IpReservationRecord` | object |  |
 | <a id="schema-issuecreditnoterequest"></a>`IssueCreditNoteRequest` | composite | POST /api/credit-notes body. |
 | <a id="schema-issuedinvoice"></a>`IssuedInvoice` | object | One issued invoice: the document plus its lines. |
+| <a id="schema-issueinvoicerequest"></a>`IssueInvoiceRequest` | composite | POST /api/invoices/{id}/issue body: optional issue/due dates (default: today and today + 30 days; the draft's stale due date is never reused). |
+| <a id="schema-issueinvoiceresponse"></a>`IssueInvoiceResponse` | composite | POST /api/invoices/{id}/issue response: the issued document, its lines (now carrying the locked FX snapshot when foreign currency), and the instant-first mutation metadata. |
 | <a id="schema-issueloanrequest"></a>`IssueLoanRequest` | composite | POST /api/client-loans. |
 | <a id="schema-journeylegview"></a>`JourneyLegView` | object |  |
 | <a id="schema-journeystartmutationresponse"></a>`JourneyStartMutationResponse` | object |  |
@@ -3568,4 +3571,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1792 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1794 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

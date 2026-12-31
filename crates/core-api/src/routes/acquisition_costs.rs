@@ -192,8 +192,8 @@ fn require_max_len(value: &str, max: usize, field: &str) -> ApiResult<()> {
 }
 
 fn require_currency(currency: &str) -> ApiResult<String> {
-    let code = core_domain::money::CurrencyCode::new(currency)
-        .map_err(|_| ApiError::Validation("currency must be a 3-letter ISO 4217 code".into()))?;
+    let code = core_domain::money::CurrencyCode::new_document(currency)
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
     if code.as_str() != currency {
         return Err(ApiError::Validation(
             "currency must be an uppercase ISO 4217 code".into(),
@@ -528,7 +528,6 @@ pub async fn create(
     if let Some(vendor_reference) = req.vendor_reference.as_deref() {
         require_max_len(vendor_reference.trim(), 100, "vendor_reference")?;
     }
-    let currency = require_currency(req.currency.trim())?;
     if req.amount_minor <= 0 {
         return Err(ApiError::Validation(
             "amount_minor must be a positive number of minor units".into(),
@@ -575,6 +574,7 @@ pub async fn create(
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
+        let currency = require_currency(req.currency.trim())?;
         let context = acquisition_costs::receipt_context(&mut ctx.tx, org_id, receipt_id).await?;
         if let Some(vendor_id) = req.vendor_id {
             if !acquisition_costs::vendor_exists(&mut ctx.tx, org_id, vendor_id)

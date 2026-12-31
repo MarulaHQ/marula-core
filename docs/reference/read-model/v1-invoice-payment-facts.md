@@ -3,7 +3,7 @@
 > Contract level **v1** · introduced 0281 (issue #423, ADR 0040)
 > Binding rules and metric definitions live in the [read-model index](../read-model.md) and [analytics metrics](../analytics-metrics.md).
 
-Money-event fact view for BI exports: issued/paid invoices, issued credit notes and received payments, each with original and base amounts, FX snapshot fields, dates and document status.
+Money-event fact view for BI exports: issued or paid invoices, issued credit notes and received payments, each carrying its original and base amounts plus the locked FX snapshot and document status.
 
 ## Grain and time anchor
 
@@ -26,7 +26,7 @@ Time anchor: `occurred_on` (UTC date the invoice was issued, the credit note cre
 | 9 | `currency` | text | Original currency. |
 | 10 | `base_currency` | text | Org base currency. |
 | 11 | `original_amount_minor` | bigint | Signed original amount (credits negative). |
-| 12 | `base_amount_minor` | bigint | Signed base amount; NULL when unconverted. |
+| 12 | `base_amount_minor` | bigint | Signed base amount, NULL when unconverted. |
 | 13 | `fx_rate_used` | numeric | Locked snapshot rate. |
 | 14 | `fx_rate_date` | date | Snapshot date. |
 | 15 | `fx_source` | text | Snapshot source. |
@@ -37,12 +37,13 @@ Time anchor: `occurred_on` (UTC date the invoice was issued, the credit note cre
 
 ## Semantics
 
-- Credits are signed negative; payments are positive. A consumer summing base_amount_minor over invoices, credits and payments in one query would conflate revenue and cash, so group by fact_kind.
-- Mixed original currencies must not be summed into a base total; use base_amount_minor and surface unconverted rows.
+- Credits are signed negative and payments are positive. A consumer summing base_amount_minor over invoices, credits and payments in one query would conflate revenue and cash, so group by fact_kind.
+- Base currency uses each document's own locked snapshot. A foreign invoice, credit note or payment with no snapshot is `unconverted`, and a credit note never borrows the issuing invoice's rate.
+- Mixed original currencies must not be summed into a base total. Use base_amount_minor and surface unconverted rows.
 
 ## Access and coverage
 
-In-app report access requires `reporting:view`, `invoicing:view` and `financial:read`; these RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
+In-app report access requires `reporting:view`, `invoicing:view` and `financial:read`. These RBAC gates do not apply to direct SQL tools. The view is `security_invoker = true`, scoped by RLS on `org_id`, granted `SELECT` to `marula_app`, and read-only.
 
 ## Example
 

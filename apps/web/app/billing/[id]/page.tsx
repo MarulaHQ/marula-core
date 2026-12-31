@@ -51,7 +51,12 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, apiBaseUrl, loadTokens, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import {
   ageingBucket,
   ageingLabel,
@@ -120,6 +125,7 @@ export default function InvoiceDetailPage() {
   const [dunningError, setDunningError] = useState<string | null>(null);
 
   const [voidBusy, setVoidBusy] = useState(false);
+  const [issueBusy, setIssueBusy] = useState(false);
   const [actionNote, setActionNote] = useState<string | null>(null);
 
   const [statementBusy, setStatementBusy] = useState(false);
@@ -162,12 +168,13 @@ export default function InvoiceDetailPage() {
 
   const outstanding = invoice === null ? 0 : invoice.total_minor - invoice.total_paid_minor;
 
+  const invoiceCurrency = invoice?.currency ?? "USD";
   /** The typed amount the dialog is describing, in minor units. */
   const payAmountMinor = useMemo(() => {
     const major = Number(payAmount.replace(/[^0-9.]/g, ""));
     if (!Number.isFinite(major)) return 0;
-    return Math.round(major * 100);
-  }, [payAmount]);
+    return parseMajorToMinor(major, invoiceCurrency);
+  }, [payAmount, invoiceCurrency]);
   /** The live note: closed or still open, with the new balance spelled out. */
   const payPreview =
     invoice === null
@@ -296,6 +303,46 @@ export default function InvoiceDetailPage() {
     void refresh();
   };
 
+  const issueInvoice = async () => {
+    if (invoice === null) return;
+    setIssueBusy(true);
+    const before = invoice;
+    const result = await runEnvelopeMutation<
+      components["schemas"]["IssueInvoiceRequest"],
+      components["schemas"]["IssueInvoiceResponse"]
+    >({
+      describe: "Issue invoice",
+      entityId: invoice.id,
+      optimistic: () => setInvoice({ ...invoice, status: "issued" }),
+      revert: () => setInvoice(before),
+      buildBody: (base) => ({ idempotency_key: base.idempotency_key }),
+      request: (client_, body) =>
+        client_.POST("/api/v1/invoices/{id}/issue", {
+          params: { path: { id: invoice.id } },
+          body,
+        }),
+      versions: (response) => [[invoice.id, response.mutation.version]],
+      onApplied: (response) => {
+        const { lines, mutation: _mutation, ...document } = response;
+        setInvoice((current) =>
+          current === null
+            ? current
+            : { ...current, ...document, lines, payments: current.payments },
+        );
+      },
+    });
+    setIssueBusy(false);
+    if (!result.ok) {
+      setActionNote(result.friendly ?? rejectionText(result, "Issue was rejected."));
+      if (result.transient === true || result.status === 409) {
+        void refresh();
+      }
+      return;
+    }
+    setActionNote("Invoice issued.");
+    void refresh();
+  };
+
   const voidInvoice = async () => {
     if (invoice === null) return;
     setVoidBusy(true);
@@ -318,7 +365,7 @@ export default function InvoiceDetailPage() {
     });
     setVoidBusy(false);
     if (!result.ok) {
-      setActionNote(rejectionText(result, "Void was rejected."));
+      setActionNote(result.friendly ?? rejectionText(result, "Void was rejected."));
       return;
     }
     setActionNote("Invoice voided.");
@@ -399,6 +446,7 @@ export default function InvoiceDetailPage() {
   const late = ageingLabel(invoice.due_on, bucket);
   const fmt = (minor: number): string => money(minor, invoice.currency);
   const isOpen = invoice.status === "issued";
+  const isDraft = invoice.status === "draft";
 
   return (
     <div className="m-money-page mx-auto w-full max-w-[1400px] p-4 md:p-6">
@@ -432,6 +480,16 @@ export default function InvoiceDetailPage() {
               Print document
             </Button>
           )}
+          {isDraft ? (
+            <Button
+              variant="secondary"
+              onClick={() => void issueInvoice()}
+              disabled={issueBusy}
+              data-testid="issue-invoice"
+            >
+              {issueBusy ? <Spinner /> : null} Issue invoice
+            </Button>
+          ) : null}
           <Link
             href={`/billing/credit-notes?client=${invoice.client_id}&invoice=${invoice.id}`}
             style={{ textDecoration: "none" }}
@@ -446,11 +504,11 @@ export default function InvoiceDetailPage() {
               // The common case is the whole balance arriving at once, so the
               // field opens holding it (pack 09); a partial payment is a trim
               // of a full number, not a typed one.
-              setPayAmount(o ? (outstanding / 100).toFixed(2) : "");
+              setPayAmount(o ? minorToMajorString(outstanding, invoice.currency) : "");
             }}
           >
             <DialogTrigger asChild>
-              <Button variant="primary" disabled={!isOpen} data-testid="record-payment">
+              <Button variant="primary" disabled={!isOpen || issueBusy} data-testid="record-payment">
                 Record payment
               </Button>
             </DialogTrigger>
@@ -464,8 +522,11 @@ export default function InvoiceDetailPage() {
                     <Label htmlFor="pay-amount">Amount</Label>
                     <Input
                       id="pay-amount"
+                      type="number"
                       inputMode="decimal"
-                      placeholder="0.00"
+                      min="0"
+                      step={currencyStep(invoice.currency)}
+                      placeholder={minorToMajorString(0, invoice.currency)}
                       value={payAmount}
                       onChange={(e) => setPayAmount(e.target.value)}
                       aria-invalid={payBlock !== null}
@@ -543,6 +604,7 @@ export default function InvoiceDetailPage() {
         }
       />
 
+      {loadError !== null ? <ErrorNote>{loadError}</ErrorNote> : null}
       {actionNote !== null ? (
         <p role="status" className="text-[13px]" style={{ color: "var(--m-text-secondary)" }}>
           {actionNote}
@@ -825,9 +887,9 @@ export default function InvoiceDetailPage() {
                     : ""}
                 </p>
               ) : null}
-              {isOpen ? (
+              {isDraft || isOpen ? (
                 <div>
-                  <Button variant="ghost" onClick={() => void voidInvoice()} disabled={voidBusy}>
+                  <Button variant="ghost" onClick={() => void voidInvoice()} disabled={voidBusy || issueBusy}>
                     Void invoice
                   </Button>
                 </div>

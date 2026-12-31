@@ -41,6 +41,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::NaiveDate;
 use core_domain::entities::{
     is_credit_line_disposition, is_credit_line_source_kind, CreditNote, CreditNoteApplication,
     CreditNoteLine, CreditNoteStatus, Invoice, InvoicePayment, InvoiceStatus,
@@ -49,7 +50,9 @@ use core_domain::entities::{
 use core_domain::events::{
     types, CreditNoteApplied, CreditNoteIssued, CreditNoteRefunded, InvoicePaymentRecorded,
 };
+use core_domain::fx::FxRate;
 use core_domain::mass::MassInput;
+use core_domain::money::{CurrencyCode, Money};
 use core_domain::policy::{Action, BoardOp, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -140,6 +143,18 @@ pub struct IssueCreditNoteRequest {
     /// `invoice_id` is set it must match the invoice's currency.
     pub currency: Option<String>,
     pub reason: Option<String>,
+    /// Explicit source rate for a free-standing foreign-currency credit:
+    /// base major units per one credit major unit (max 12 decimals). Refused
+    /// for base-currency credits and for invoice-linked credits, which inherit
+    /// the issuing invoice's locked snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_rate: Option<String>,
+    /// Rate date for the explicit source rate; defaults to today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_rate_date: Option<NaiveDate>,
+    /// Where the explicit source rate came from; defaults to "manual".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_source: Option<String>,
     /// What this credit corrects, line by line. When present the lines must
     /// sum to `total_minor`, so the document and its detail cannot disagree.
     #[serde(default)]
@@ -405,7 +420,32 @@ async fn issue_inner(
         // Currency doctrine (ADR 0002): the credit never converts. A
         // credit riding an invoice adopts the invoice's currency; a
         // free-standing credit names its own.
-        let currency = match req.invoice_id {
+        let supplied_fx = req.fx_rate.is_some()
+            || req.fx_rate_date.is_some()
+            || req.fx_source.is_some();
+        if req.invoice_id.is_some() && supplied_fx {
+            return Err(ApiError::Validation(
+                "invoice-linked credit notes inherit the issuing invoice's FX snapshot; \
+                 do not supply fx_rate, fx_rate_date or fx_source"
+                    .into(),
+            ));
+        }
+        // Match invoice issuance's lock order: lock the linked invoice row
+        // before the organization row. The invoice lock also serializes
+        // concurrent credits against the same invoice for cumulative rounding.
+        if let Some(invoice_id) = req.invoice_id {
+            core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, ctx.org_id, invoice_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        }
+        // The base read, explicit rate conversion and INSERT must share one
+        // exclusive organization lock: the credit also updates the org
+        // number sequence, and two concurrent issues must serialize before
+        // either holds a conflicting lock. change_base_currency waits on it.
+        core_db::orgs::lock_base_currency_scope(&mut ctx.tx, ctx.org_id).await?;
+        let base_raw = core_db::fx::base_currency(&mut *ctx.tx, ctx.org_id).await?;
+        let base = CurrencyCode::new_document(&base_raw)?.as_str().to_string();
+        let (currency, invoice_snapshot, invoice_allocation) = match req.invoice_id {
             Some(invoice_id) => {
                 let invoice = core_db::invoices::get_invoice(&mut *ctx.tx, ctx.org_id, invoice_id)
                     .await
@@ -415,21 +455,119 @@ async fn issue_inner(
                         "invoice does not belong to the credit's client".into(),
                     ));
                 }
+                let invoice_currency =
+                    CurrencyCode::new_document(&invoice.currency)?.as_str().to_string();
                 if let Some(named) = req.currency.as_deref() {
-                    if !named.eq_ignore_ascii_case(&invoice.currency) {
+                    let named = CurrencyCode::new_document(named)?.as_str().to_string();
+                    if named != invoice_currency {
                         return Err(ApiError::Validation(format!(
                             "currency {named} does not match the invoice's currency {}",
                             invoice.currency
                         )));
                     }
                 }
-                invoice.currency
+                let (snapshot, allocation) = if invoice_currency == base {
+                    (None, None)
+                } else {
+                    match (
+                        invoice.fx_rate_used.clone(),
+                        invoice.fx_rate_date,
+                        invoice.fx_source.clone(),
+                    ) {
+                        (Some(rate), Some(date), Some(source)) => {
+                            let base_total = invoice.base_total_minor.ok_or_else(|| {
+                                ApiError::Validation(
+                                    "originating invoice has no locked base total; cannot inherit"
+                                        .into(),
+                                )
+                            })?;
+                            let prior_credit_minor =
+                                core_db::credit_notes::issued_credit_total_for_invoice(
+                                    &mut ctx.tx,
+                                    ctx.org_id,
+                                    invoice.id,
+                                )
+                                .await
+                                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                            let prior_credit_base =
+                                core_db::credit_notes::issued_credit_base_total_for_invoice(
+                                    &mut ctx.tx,
+                                    ctx.org_id,
+                                    invoice.id,
+                                )
+                                .await
+                                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+                            (
+                                Some((rate, date, source)),
+                                Some((
+                                    invoice.total_minor,
+                                    base_total,
+                                    prior_credit_minor,
+                                    prior_credit_base,
+                                )),
+                            )
+                        }
+                        _ => {
+                            return Err(ApiError::Validation(
+                                "originating invoice has no locked FX snapshot; cannot inherit"
+                                    .into(),
+                            ))
+                        }
+                    }
+                };
+                (invoice_currency, snapshot, allocation)
             }
-            None => req.currency.clone().ok_or_else(|| {
-                ApiError::Validation(
-                    "currency is required for a credit note without an invoice".into(),
-                )
-            })?,
+            None => {
+                let asked = req.currency.clone().ok_or_else(|| {
+                    ApiError::Validation(
+                        "currency is required for a credit note without an invoice".into(),
+                    )
+                })?;
+                let normalized = CurrencyCode::new_document(&asked)?.as_str().to_string();
+                if normalized == base {
+                    if supplied_fx {
+                        return Err(ApiError::Validation(
+                            "base-currency credit notes do not carry an FX snapshot".into(),
+                        ));
+                    }
+                    (normalized, None, None)
+                } else {
+                    let raw_rate = req.fx_rate.as_deref().ok_or_else(|| {
+                        ApiError::Validation(
+                            "a foreign-currency credit note without an invoice requires an \
+                             explicit fx_rate"
+                                .into(),
+                        )
+                    })?;
+                    let from = CurrencyCode::new_document(&normalized)?;
+                    let to = CurrencyCode::new_document(&base)?;
+                    let rate = FxRate::new(from, to, raw_rate)
+                        .map_err(|e| ApiError::Validation(e.to_string()))?;
+                    let date = req
+                        .fx_rate_date
+                        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+                    let source = req
+                        .fx_source
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|source| !source.is_empty())
+                        .unwrap_or("manual")
+                        .to_string();
+                    (normalized, Some((rate.db_text(), date, source)), None)
+                }
+            }
+        };
+        let convert_snapshot_minor = |amount_minor: i64,
+                                      snapshot: &(String, NaiveDate, String)|
+         -> ApiResult<i64> {
+            let from = CurrencyCode::new_document(&currency)?;
+            let to = CurrencyCode::new_document(&base)?;
+            let rate = FxRate::from_db_text(from.clone(), to, &snapshot.0)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
+            let converted = Money::new(amount_minor, from)
+                .convert(&rate)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
+            Ok(converted.minor)
         };
 
         // The lines must account for the whole credit: a document and its
@@ -756,6 +894,28 @@ async fn issue_inner(
                     user_display_name: authed.principal.user.display_name.clone(),
                 });
             }
+            let base_amount_minor = match invoice_snapshot.as_ref() {
+                Some(snapshot) => {
+                    let computed = convert_snapshot_minor(line.amount_minor, snapshot)?;
+                    if let Some(supplied) = line.base_amount_minor {
+                        if supplied != computed {
+                            return Err(ApiError::Validation(format!(
+                                "line base_amount_minor {supplied} does not match the locked \
+                                 FX conversion {computed}"
+                            )));
+                        }
+                    }
+                    Some(computed)
+                }
+                None => {
+                    if line.base_amount_minor.is_some() {
+                        return Err(ApiError::Validation(
+                            "base-currency credit lines do not carry base_amount_minor".into(),
+                        ));
+                    }
+                    None
+                }
+            };
             lines.push(CreditNoteLine {
                 id: line_id,
                 org_id: ctx.org_id,
@@ -766,7 +926,10 @@ async fn issue_inner(
                 description: line.description.trim().to_string(),
                 quantity_minutes: line.quantity_minutes,
                 amount_minor: line.amount_minor,
-                base_amount_minor: line.base_amount_minor,
+                base_amount_minor,
+                fx_rate_used: invoice_snapshot.as_ref().map(|s| s.0.clone()),
+                fx_rate_date: invoice_snapshot.as_ref().map(|s| s.1),
+                fx_source: invoice_snapshot.as_ref().map(|s| s.2.clone()),
                 physical: line.physical,
                 disposition: line.disposition.clone(),
                 position: position as i32,
@@ -774,6 +937,90 @@ async fn issue_inner(
             });
         }
 
+        if !lines.is_empty() {
+            if let Some((invoice_total, _, prior_credit_minor, _)) = invoice_allocation {
+                let Some(cumulative_credit) = prior_credit_minor.checked_add(req.total_minor) else {
+                    return Err(ApiError::Validation(
+                        "credit total exceeds the money range".into(),
+                    ));
+                };
+                if invoice_total > 0 && cumulative_credit > invoice_total {
+                    return Err(ApiError::Validation(format!(
+                        "credit notes against this invoice would total {cumulative_credit}, exceeding the invoice total {invoice_total}"
+                    )));
+                }
+            }
+        }
+        let base_total_minor = match invoice_snapshot.as_ref() {
+            Some(snapshot) => {
+                if lines.is_empty() {
+                    if let Some((
+                        invoice_total,
+                        invoice_base_total,
+                        prior_credit_minor,
+                        prior_credit_base,
+                    )) = invoice_allocation
+                    {
+                        if invoice_total <= 0 {
+                            return Err(ApiError::Validation(
+                                "originating invoice total must be positive to allocate a credit"
+                                    .into(),
+                            ));
+                        }
+                        let Some(cumulative_credit) =
+                            prior_credit_minor.checked_add(req.total_minor)
+                        else {
+                            return Err(ApiError::Validation(
+                                "credit total exceeds the money range".into(),
+                            ));
+                        };
+                        if cumulative_credit > invoice_total {
+                            return Err(ApiError::Validation(format!(
+                                "credit notes against this invoice would total {cumulative_credit}, exceeding the invoice total {invoice_total}"
+                            )));
+                        }
+                        // Target base for all issued credits against the invoice,
+                        // then subtract the base surviving credits already hold.
+                        // A voided credit can leave the surviving base above the
+                        // target, so the new credit's own base floors at zero.
+                        let target = core_domain::fx::div_half_even(
+                            cumulative_credit as i128 * invoice_base_total as i128,
+                            invoice_total as i128,
+                        );
+                        let target = i64::try_from(target).map_err(|_| {
+                            ApiError::Validation(
+                                "credit base total exceeds the money range".into(),
+                            )
+                        })?;
+                        Some(if target > prior_credit_base {
+                            target.checked_sub(prior_credit_base).ok_or_else(|| {
+                                ApiError::Validation(
+                                    "credit base total exceeds the money range".into(),
+                                )
+                            })?
+                        } else {
+                            0
+                        })
+                    } else {
+                        Some(convert_snapshot_minor(req.total_minor, snapshot)?)
+                    }
+                } else {
+                    Some(
+                        lines
+                            .iter()
+                            .try_fold(0i64, |acc, line| {
+                                acc.checked_add(line.base_amount_minor.unwrap_or(0))
+                            })
+                            .ok_or_else(|| {
+                                ApiError::Validation(
+                                    "the line base amounts sum beyond the money range".into(),
+                                )
+                            })?,
+                    )
+                }
+            }
+            None => None,
+        };
         let note = CreditNote {
             id,
             org_id: ctx.org_id,
@@ -786,6 +1033,10 @@ async fn issue_inner(
             applied_minor: 0,
             refunded_minor: 0,
             reason: req.reason.clone(),
+            fx_rate_used: invoice_snapshot.as_ref().map(|s| s.0.clone()),
+            fx_rate_date: invoice_snapshot.as_ref().map(|s| s.1),
+            fx_source: invoice_snapshot.as_ref().map(|s| s.2.clone()),
+            base_total_minor,
             created_by: Some(user_id),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
@@ -1014,6 +1265,9 @@ pub async fn apply(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1066,25 +1320,82 @@ pub async fn apply(
         .await?;
 
         // The money move: a real receipt through the ordinary payment
-        // path (paid-state transition + overpayment guards included).
-        let snap = crate::routes::fx::lock_snapshot(
-            &mut ctx.tx,
-            org_id,
-            req.amount_minor,
-            &note.currency,
-            chrono::Utc::now().date_naive(),
-        )
-        .await?;
+        // path (paid-state transition + overpayment guards included). The
+        // receipt reuses the credit's locked historical snapshot; it never
+        // locks a fresh rate over an earlier document.
+        let base = core_db::fx::base_currency(&mut *ctx.tx, org_id).await?;
+        let note_is_base = CurrencyCode::new_document(&note.currency)?.as_str()
+            == CurrencyCode::new_document(&base)?.as_str();
+        let (payment_rate, payment_date, payment_source, payment_base) = if note_is_base {
+            (None, None, None, None)
+        } else {
+            match (
+                note.fx_rate_used.as_deref(),
+                note.fx_rate_date,
+                note.fx_source.as_deref(),
+            ) {
+                (Some(rate_text), Some(date), Some(source)) => {
+                    let from = CurrencyCode::new_document(&note.currency)?;
+                    let to = CurrencyCode::new_document(&base)?;
+                    let _rate = FxRate::from_db_text(from, to, rate_text)
+                        .map_err(|e| ApiError::Validation(e.to_string()))?;
+                    let locked_base_total = note.base_total_minor.ok_or_else(|| {
+                        ApiError::Validation(
+                            "credit note has no locked base total; cannot apply without one".into(),
+                        )
+                    })?;
+                    if note.total_minor <= 0 {
+                        return Err(ApiError::Validation(
+                            "credit note total must be positive to allocate a receipt".into(),
+                        ));
+                    }
+                    let applied_after = note
+                        .applied_minor
+                        .checked_add(req.amount_minor)
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "credit application exceeds the money range".into(),
+                            )
+                        })?;
+                    let before = core_domain::fx::div_half_even(
+                        note.applied_minor as i128 * locked_base_total as i128,
+                        note.total_minor as i128,
+                    );
+                    let after = core_domain::fx::div_half_even(
+                        applied_after as i128 * locked_base_total as i128,
+                        note.total_minor as i128,
+                    );
+                    let base_amount = i64::try_from(after - before).map_err(|_| {
+                        ApiError::Validation(
+                            "credit application base amount exceeds the money range".into(),
+                        )
+                    })?;
+                    (
+                        Some(rate_text.to_string()),
+                        Some(date),
+                        Some(source.to_string()),
+                        Some(base_amount),
+                    )
+                }
+                _ => {
+                    return Err(ApiError::Validation(
+                        "credit note has no locked FX snapshot; a foreign-currency credit \
+                             cannot be applied without its historical rate"
+                            .into(),
+                    ))
+                }
+            }
+        };
         let payment = InvoicePayment {
             id: Uuid::now_v7(),
             org_id,
             invoice_id: req.invoice_id,
             amount_minor: req.amount_minor,
             currency: note.currency.clone(),
-            fx_rate_used: snap.as_ref().map(|s| s.rate_used.clone()),
-            fx_rate_date: snap.as_ref().map(|s| s.rate_date),
-            fx_source: snap.as_ref().map(|s| s.source.clone()),
-            base_amount_minor: snap.as_ref().map(|s| s.base_amount_minor),
+            fx_rate_used: payment_rate,
+            fx_rate_date: payment_date,
+            fx_source: payment_source,
+            base_amount_minor: payment_base,
             provider: CREDIT_PROVIDER.to_string(),
             provider_ref: Some(note.number.clone()),
             notes: None,
@@ -1271,6 +1582,9 @@ pub async fn refund(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1419,6 +1733,9 @@ pub async fn void(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;

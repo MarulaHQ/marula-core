@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(COALESCE(base_total_minor, 0)), 0)::bigint AS \"total!\"\n           FROM credit_notes\n           WHERE org_id = $1 AND issued_against_invoice_id = $2 AND status = 'issued'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6df464531aa6a4e3640f690ac8fcf588b646f1d644d68e96b587a4fc8df9df0f"
+}

@@ -25,6 +25,12 @@ describe("perCurrencySum", () => {
   it("is empty-honest", () => {
     expect(perCurrencySum([])).toEqual({ currency: null, value: "—" });
   });
+
+  it("uses the pinned currency exponent for fraction digits", () => {
+    const r = perCurrencySum([{ currency: "IQD", amount: 1234 }]);
+    expect(r.currency).toBe("IQD");
+    expect(r.value).toContain("1.234");
+  });
 });
 
 describe("termSignal", () => {

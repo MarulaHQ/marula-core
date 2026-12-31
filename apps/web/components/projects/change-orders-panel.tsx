@@ -29,7 +29,7 @@ import {
 } from "@marula-core/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useAuth } from "../../lib/api";
-import { money } from "../../lib/format";
+import { money, parseMajorToMinor } from "../../lib/format";
 import {
   changeOrderAction,
   createChangeOrder,
@@ -129,7 +129,7 @@ function CreateChangeOrderDialog({
         setError("The currency must be a three-letter code, such as USD.");
         return;
       }
-      amountMinor = Math.round(value * 100);
+      amountMinor = parseMajorToMinor(value, currencyCode);
     }
     setBusy(true);
     setError(null);

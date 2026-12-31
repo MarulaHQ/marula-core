@@ -52,7 +52,12 @@ import {
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import { formatQtyMilli, parseQtyToMilli } from "../../../lib/stock-format";
 import { MASS_UNITS, formatMassView, resolveMassEdit } from "../../../lib/mass";
 import type { WeightUnit } from "../../../lib/mass";
@@ -489,7 +494,7 @@ export default function PurchaseOrderPage(): ReactNode {
       setCostError(`Quantity allocation is unavailable: ${methodAvailability.quantityReason}.`);
       return;
     }
-    const amount = Math.round(Number(costAmount) * 100);
+    const amount = parseMajorToMinor(costAmount, receipt.orderCurrency || "USD");
     if (!Number.isFinite(amount) || amount <= 0) {
       setCostError("The charge needs a positive amount.");
       return;
@@ -633,7 +638,10 @@ export default function PurchaseOrderPage(): ReactNode {
     setLineForm({
       description: line.description,
       qty: formatQtyMilli(line.qty_ordered_milli, ""),
-      unitCost: line.unit_cost_minor == null ? "" : (line.unit_cost_minor / 100).toFixed(2),
+      unitCost:
+        line.unit_cost_minor == null
+          ? ""
+          : minorToMajorString(line.unit_cost_minor, detail?.order.currency ?? "USD"),
       weight: line.weight?.value ?? "",
     });
     setLineWeightDirty(false);
@@ -653,7 +661,10 @@ export default function PurchaseOrderPage(): ReactNode {
       setLineError("Quantity must be above zero.");
       return;
     }
-    const unitCost = lineForm.unitCost.trim() === "" ? 0 : Math.round(Number(lineForm.unitCost) * 100);
+    const unitCost =
+      lineForm.unitCost.trim() === ""
+        ? 0
+        : parseMajorToMinor(lineForm.unitCost, detail.order.currency);
     if (Number.isNaN(unitCost) || unitCost < 0) {
       setLineError("Unit cost must be zero or more.");
       return;
@@ -809,10 +820,19 @@ export default function PurchaseOrderPage(): ReactNode {
     if (detail === null) return;
     setBillError(null);
     const trimmed = billAmount.trim();
+    const billCurrency = detail.bill?.currency ?? detail.order.currency;
     const amountMinor =
-      trimmed === "" ? null : Number.isNaN(Number(trimmed)) ? undefined : Math.round(Number(trimmed) * 100);
+      trimmed === ""
+        ? null
+        : Number.isNaN(Number(trimmed))
+          ? undefined
+          : parseMajorToMinor(trimmed, billCurrency);
     if (amountMinor === undefined || (amountMinor !== null && amountMinor < 0)) {
       setBillError("Enter an amount in major units, or leave it blank.");
+      return;
+    }
+    if (amountMinor === null && billCurrency !== detail.order.currency) {
+      setBillError("Enter an amount in major units. The received total is in the order currency.");
       return;
     }
     setBillBusy(true);
@@ -823,7 +843,7 @@ export default function PurchaseOrderPage(): ReactNode {
       buildBody: (base) => ({
         amount_minor: amountMinor,
         bill_number: billNumber.trim() === "" ? null : billNumber.trim(),
-        currency: null,
+        currency: billCurrency,
         ...base,
       }),
       optimistic: () => {},
@@ -919,6 +939,7 @@ export default function PurchaseOrderPage(): ReactNode {
   const followUnitLoading = weightStatus === "loading" && followUnitLabel === null;
   const showBillCard = canReadFinancials || detail.bill != null || detail.totals != null;
   const bill = detail.bill ?? null;
+  const billCurrency = bill?.currency ?? detail.order.currency;
   const billable = order.status === "partially_received" || order.status === "received" || order.status === "closed";
   const billSummary =
     bill === null
@@ -1534,7 +1555,7 @@ export default function PurchaseOrderPage(): ReactNode {
                   variant="secondary"
                   disabled={billBusy}
                   onClick={() => {
-                    setBillAmount((bill.amount_minor / 100).toFixed(2));
+                    setBillAmount(minorToMajorString(bill.amount_minor, bill.currency));
                     setBillNumber(bill.bill_number ?? "");
                     setBillError(null);
                     setBillFormOpen(true);
@@ -1593,9 +1614,16 @@ export default function PurchaseOrderPage(): ReactNode {
                 <Label htmlFor="purchasing-bill-amount-input">Amount</Label>
                 <Input
                   id="purchasing-bill-amount-input"
+                  type="number"
                   inputMode="decimal"
+                  min="0"
+                  step={currencyStep(billCurrency)}
                   value={billAmount}
-                  placeholder={receivedTotalMinor == null ? "0.00" : (receivedTotalMinor / 100).toFixed(2)}
+                  placeholder={
+                    receivedTotalMinor == null
+                      ? minorToMajorString(0, billCurrency)
+                      : minorToMajorString(receivedTotalMinor, billCurrency)
+                  }
                   onChange={(e) => setBillAmount(e.target.value)}
                   data-testid="purchasing-bill-amount-input"
                 />
@@ -1868,7 +1896,7 @@ export default function PurchaseOrderPage(): ReactNode {
                   id="cost-amount"
                   type="number"
                   min="0"
-                  step="0.01"
+                  step={currencyStep(costReceipt?.orderCurrency ?? detail.order.currency)}
                   disabled={costBusy}
                   value={costAmount}
                   onChange={(e) => { setCostAmount(e.target.value); setCostKey(null); }}
@@ -1962,7 +1990,10 @@ export default function PurchaseOrderPage(): ReactNode {
                 <Label htmlFor="purchasing-line-form-cost">Unit cost</Label>
                 <Input
                   id="purchasing-line-form-cost"
+                  type="number"
                   inputMode="decimal"
+                  min="0"
+                  step={currencyStep(detail.order.currency)}
                   value={lineForm.unitCost}
                   onChange={(e) => setLineForm({ ...lineForm, unitCost: e.target.value })}
                   data-testid="purchasing-line-form-cost"

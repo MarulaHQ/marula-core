@@ -19,6 +19,10 @@ pub enum DomainError {
     MoneyOverflow(String, String),
     #[error("currency mismatch: {0} vs {1}")]
     CurrencyMismatch(String, String),
+    #[error("invalid currency code: {0}")]
+    InvalidCurrency(String),
+    #[error("currency not allowed for documents: {0}")]
+    CurrencyNotAllowedForDocument(String),
     #[error("invalid duration: {0} seconds")]
     InvalidDuration(i64),
     #[error("transition not allowed: {0} → {1}")]

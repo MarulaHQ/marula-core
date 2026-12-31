@@ -57,7 +57,12 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, useRequireAuth } from "../../../lib/api";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { contractStatusTone, termSignal } from "../../../lib/money-summary";
 import { formatPackDate, renewalQuoteDueDate, renewalSignal } from "../../../lib/renewal-signals";
@@ -188,29 +193,41 @@ export default function ContractDetailPage(): ReactNode {
       setInvoicesDenied(false);
       setInvoices(inv.data);
     }
-    setAmount(data.amount_minor !== null && data.amount_minor !== undefined ? String(data.amount_minor / 100) : "");
+    setAmount(
+      data.amount_minor !== null && data.amount_minor !== undefined
+        ? minorToMajorString(data.amount_minor, data.currency)
+        : "",
+    );
     setFrequency(data.billing_frequency ?? "monthly");
     setAnchor(data.billing_anchor ?? "");
-    setHourlyRate(data.hourly_rate_minor !== null && data.hourly_rate_minor !== undefined ? String(data.hourly_rate_minor / 100) : "");
+    setHourlyRate(
+      data.hourly_rate_minor !== null && data.hourly_rate_minor !== undefined
+        ? minorToMajorString(data.hourly_rate_minor, data.currency)
+        : "",
+    );
     setIncludedMinutes(data.included_minutes !== null && data.included_minutes !== undefined ? String(data.included_minutes) : "");
-    setOverageRate(data.overage_rate_minor !== null && data.overage_rate_minor !== undefined ? String(data.overage_rate_minor / 100) : "");
+    setOverageRate(
+      data.overage_rate_minor !== null && data.overage_rate_minor !== undefined
+        ? minorToMajorString(data.overage_rate_minor, data.currency)
+        : "",
+    );
     setNotes(data.notes ?? "");
     setPoNumber(data.po_number ?? "");
     setUnitPrice(
       data.unit_price_minor !== null && data.unit_price_minor !== undefined
-        ? String(data.unit_price_minor / 100)
+        ? minorToMajorString(data.unit_price_minor, data.currency)
         : "",
     );
     setUnitBasis(data.unit_basis ?? "devices");
     setIncidentPrice(
       data.incident_price_minor !== null && data.incident_price_minor !== undefined
-        ? String(data.incident_price_minor / 100)
+        ? minorToMajorString(data.incident_price_minor, data.currency)
         : "",
     );
     setIncidentPriority(data.incident_priority ?? "any");
     setMinimum(
       data.minimum_commitment_minor !== null && data.minimum_commitment_minor !== undefined
-        ? String(data.minimum_commitment_minor / 100)
+        ? minorToMajorString(data.minimum_commitment_minor, data.currency)
         : "",
     );
     setEscalatorBps(data.escalator === null || data.escalator === undefined ? "" : String(data.escalator.uplift_bps));
@@ -247,12 +264,15 @@ export default function ContractDetailPage(): ReactNode {
         status,
         effective_from: effectiveFrom,
         effective_until: effectiveUntil === "" ? null : effectiveUntil,
-        amount_minor: needsAmount && amount.trim() !== "" ? Math.round(Number(amount) * 100) : null,
+        amount_minor:
+          needsAmount && amount.trim() !== ""
+            ? parseMajorToMinor(amount, contract.currency)
+            : null,
         billing_frequency: needsAmount ? (frequency as components["schemas"]["BillingFrequency"]) : null,
         billing_anchor: needsAmount && anchor !== "" ? anchor : null,
         hourly_rate_minor:
           contract.contract_type === "time_and_materials" && hourlyRate.trim() !== ""
-            ? Math.round(Number(hourlyRate) * 100)
+            ? parseMajorToMinor(hourlyRate, contract.currency)
             : null,
         included_minutes:
           contract.contract_type === "retainer" && includedMinutes.trim() !== ""
@@ -260,7 +280,7 @@ export default function ContractDetailPage(): ReactNode {
             : null,
         overage_rate_minor:
           contract.contract_type === "retainer" && overageRate.trim() !== ""
-            ? Math.round(Number(overageRate) * 100)
+            ? parseMajorToMinor(overageRate, contract.currency)
             : null,
         notes: notes.trim() === "" ? null : notes.trim(),
         // A blank field means "leave as it is" for every optional money
@@ -272,16 +292,18 @@ export default function ContractDetailPage(): ReactNode {
         po_number: poNumber.trim() === "" ? null : poNumber.trim(),
         unit_price_minor:
           contract.contract_type === "per_unit" && unitPrice.trim() !== ""
-            ? Math.round(Number(unitPrice) * 100)
+            ? parseMajorToMinor(unitPrice, contract.currency)
             : null,
         unit_basis: contract.contract_type === "per_unit" ? unitBasis : null,
         incident_price_minor:
           contract.contract_type === "per_incident" && incidentPrice.trim() !== ""
-            ? Math.round(Number(incidentPrice) * 100)
+            ? parseMajorToMinor(incidentPrice, contract.currency)
             : null,
         incident_priority: contract.contract_type === "per_incident" ? incidentPriority : null,
         minimum_commitment_minor:
-          minimum.trim() === "" ? null : Math.round(Number(minimum) * 100),
+          minimum.trim() === ""
+            ? null
+            : parseMajorToMinor(minimum, contract.currency),
         clear_minimum: minimum.trim() === "",
         ...(dropEscalator
           ? { clear_escalator: true }
@@ -342,7 +364,7 @@ export default function ContractDetailPage(): ReactNode {
         idempotency_key: base.idempotency_key,
         number: orderDraft.number.trim(),
         title: orderDraft.title.trim(),
-        amount_minor: Math.round(Number(orderDraft.amount) * 100),
+        amount_minor: parseMajorToMinor(orderDraft.amount, contract?.currency ?? "USD"),
         description: orderDraft.description.trim() === "" ? null : orderDraft.description.trim(),
       }),
       optimistic: () => undefined,
@@ -403,7 +425,7 @@ export default function ContractDetailPage(): ReactNode {
       buildBody: (base) => ({
         idempotency_key: base.idempotency_key,
         reason: creditDraft.reason.trim(),
-        amount_minor: Math.round(Number(creditDraft.amount) * 100),
+        amount_minor: parseMajorToMinor(creditDraft.amount, contract.currency),
         currency: contract.currency,
         applies_on: creditDraft.appliesOn,
         ticket_id: null,
@@ -711,8 +733,8 @@ export default function ContractDetailPage(): ReactNode {
           {needsAmount ? (
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <Label htmlFor="cd-amount">Per-period price (USD)</Label>
-                <Input id="cd-amount" type="number" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                <Label htmlFor="cd-amount">Per-period price ({contract.currency})</Label>
+                <Input id="cd-amount" type="number" min={0} step={currencyStep(contract.currency)} value={amount} onChange={(e) => setAmount(e.target.value)} />
               </div>
               <div>
                 <Label htmlFor="cd-freq">Frequency</Label>
@@ -737,8 +759,8 @@ export default function ContractDetailPage(): ReactNode {
           ) : null}
           {isTm ? (
             <div>
-              <Label htmlFor="cd-hourly">Default hourly rate (USD)</Label>
-              <Input id="cd-hourly" type="number" min={0} step="0.01" value={hourlyRate} onChange={(e) => setHourlyRate(e.target.value)} />
+              <Label htmlFor="cd-hourly">Default hourly rate ({contract.currency})</Label>
+              <Input id="cd-hourly" type="number" min={0} step={currencyStep(contract.currency)} value={hourlyRate} onChange={(e) => setHourlyRate(e.target.value)} />
             </div>
           ) : null}
           {isRetainer ? (
@@ -748,16 +770,16 @@ export default function ContractDetailPage(): ReactNode {
                 <Input id="cd-minutes" type="number" min={0} value={includedMinutes} onChange={(e) => setIncludedMinutes(e.target.value)} />
               </div>
               <div>
-                <Label htmlFor="cd-overage">Overage hourly rate (USD)</Label>
-                <Input id="cd-overage" type="number" min={0} step="0.01" value={overageRate} onChange={(e) => setOverageRate(e.target.value)} />
+                <Label htmlFor="cd-overage">Overage hourly rate ({contract.currency})</Label>
+                <Input id="cd-overage" type="number" min={0} step={currencyStep(contract.currency)} value={overageRate} onChange={(e) => setOverageRate(e.target.value)} />
               </div>
             </div>
           ) : null}
           {isPerUnit ? (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <Label htmlFor="cd-unit-price">Price per unit / period (USD)</Label>
-                <Input id="cd-unit-price" type="number" min={0} step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} />
+                <Label htmlFor="cd-unit-price">Price per unit / period ({contract.currency})</Label>
+                <Input id="cd-unit-price" type="number" min={0} step={currencyStep(contract.currency)} value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} />
                 <FieldHint>Counted at each evaluation, so the line follows the inventory.</FieldHint>
               </div>
               <div>
@@ -778,8 +800,8 @@ export default function ContractDetailPage(): ReactNode {
           {isPerIncident ? (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <Label htmlFor="cd-incident-price">Price per closed ticket (USD)</Label>
-                <Input id="cd-incident-price" type="number" min={0} step="0.01" value={incidentPrice} onChange={(e) => setIncidentPrice(e.target.value)} />
+                <Label htmlFor="cd-incident-price">Price per closed ticket ({contract.currency})</Label>
+                <Input id="cd-incident-price" type="number" min={0} step={currencyStep(contract.currency)} value={incidentPrice} onChange={(e) => setIncidentPrice(e.target.value)} />
                 <FieldHint>One line per ticket closed inside the run&apos;s window.</FieldHint>
               </div>
               <div>
@@ -810,8 +832,8 @@ export default function ContractDetailPage(): ReactNode {
           </div>
           {minimumBearing ? (
             <div>
-              <Label htmlFor="cd-minimum">Minimum commitment / period (USD)</Label>
-              <Input id="cd-minimum" type="number" min={0} step="0.01" value={minimum} onChange={(e) => setMinimum(e.target.value)} />
+              <Label htmlFor="cd-minimum">Minimum commitment / period ({contract.currency})</Label>
+              <Input id="cd-minimum" type="number" min={0} step={currencyStep(contract.currency)} value={minimum} onChange={(e) => setMinimum(e.target.value)} />
               <FieldHint>
                 A true-up line tops a short period up to this, counting the labor the period
                 consumed. Empty clears it.
@@ -906,11 +928,12 @@ export default function ContractDetailPage(): ReactNode {
                 void save({
                   rates: rows.map((r) => ({
                     work_type: r.workType,
-                    rate_minor: Math.round(Number(r.rate) * 100),
+                    rate_minor: parseMajorToMinor(r.rate, contract.currency),
                   })),
                 })
               }
               saving={saving}
+              currency={contract.currency}
             />
           </div>
         </Card>
@@ -951,13 +974,14 @@ export default function ContractDetailPage(): ReactNode {
                 void save({
                   fees: rows.map((f) => ({
                     label: f.label,
-                    amount_minor: Math.round(Number(f.amount) * 100),
+                    amount_minor: parseMajorToMinor(f.amount, contract.currency),
                     due_on: f.dueOn,
                     notes: f.notes.trim() === "" ? null : f.notes.trim(),
                   })),
                 })
               }
               saving={saving}
+              currency={contract.currency}
             />
           </div>
         </Card>
@@ -1011,11 +1035,14 @@ export default function ContractDetailPage(): ReactNode {
               existing={contract.blocks.map((b) => ({
                 label: b.label,
                 total_minutes: String(b.total_minutes),
-                sale: b.sale_price_minor === null || b.sale_price_minor === undefined ? "" : String(b.sale_price_minor / 100),
+                sale:
+                  b.sale_price_minor === null || b.sale_price_minor === undefined
+                    ? ""
+                    : minorToMajorString(b.sale_price_minor, contract.currency),
                 rate:
                   b.block_rate_minor === null || b.block_rate_minor === undefined
                     ? ""
-                    : String(b.block_rate_minor / 100),
+                    : minorToMajorString(b.block_rate_minor, contract.currency),
                 rollover: b.rollover_policy as "expire" | "rollover" | "none",
                 expires: b.expires_on ?? "",
               }))}
@@ -1024,14 +1051,16 @@ export default function ContractDetailPage(): ReactNode {
                   blocks: rows.map<BlockSpec>((r) => ({
                     label: r.label,
                     total_minutes: Math.round(Number(r.total_minutes)),
-                    sale_price_minor: Math.round(Number(r.sale) * 100),
+                    sale_price_minor: parseMajorToMinor(r.sale, contract.currency),
                     rollover_policy: r.rollover,
-                    block_rate_minor: r.rate === "" ? null : Math.round(Number(r.rate) * 100),
+                    block_rate_minor:
+                      r.rate === "" ? null : parseMajorToMinor(r.rate, contract.currency),
                     expires_on: r.expires === "" ? null : r.expires,
                   })),
                 })
               }
               saving={saving}
+              currency={contract.currency}
             />
           </div>
         </Card>
@@ -1088,26 +1117,28 @@ export default function ContractDetailPage(): ReactNode {
               key={`caps:${contract.updated_at}`}
               existing={contract.caps.map((c) => ({
                 scope: c.scope as "period" | "contract",
-                cap: String(c.cap_minor / 100),
+                cap: minorToMajorString(c.cap_minor, contract.currency),
                 behavior: c.reached_behavior as "stop" | "warn" | "overage_billable",
                 workType: c.work_type ?? "",
                 overage:
                   c.overage_rate_minor === null || c.overage_rate_minor === undefined
                     ? ""
-                    : String(c.overage_rate_minor / 100),
+                    : minorToMajorString(c.overage_rate_minor, contract.currency),
               }))}
               onApply={(rows) =>
                 void save({
                   caps: rows.map<CapSpec>((r) => ({
                     scope: r.scope,
-                    cap_minor: Math.round(Number(r.cap) * 100),
+                    cap_minor: parseMajorToMinor(r.cap, contract.currency),
                     reached_behavior: r.behavior,
                     work_type: r.workType === "" ? null : r.workType,
-                    overage_rate_minor: r.overage === "" ? null : Math.round(Number(r.overage) * 100),
+                    overage_rate_minor:
+                      r.overage === "" ? null : parseMajorToMinor(r.overage, contract.currency),
                   })),
                 })
               }
               saving={saving}
+              currency={contract.currency}
             />
           </div>
         </Card>
@@ -1219,12 +1250,12 @@ export default function ContractDetailPage(): ReactNode {
               />
             </div>
             <div>
-              <Label htmlFor="co-amount">Amount (USD)</Label>
+              <Label htmlFor="co-amount">Amount ({contract.currency})</Label>
               <Input
                 id="co-amount"
                 type="number"
                 min={0}
-                step="0.01"
+                step={currencyStep(contract.currency)}
                 value={orderDraft.amount}
                 onChange={(e) => setOrderDraft({ ...orderDraft, amount: e.target.value })}
               />
@@ -1310,12 +1341,12 @@ export default function ContractDetailPage(): ReactNode {
               />
             </div>
             <div>
-              <Label htmlFor="sla-amount">Amount (USD)</Label>
+              <Label htmlFor="sla-amount">Amount ({contract.currency})</Label>
               <Input
                 id="sla-amount"
                 type="number"
                 min={0}
-                step="0.01"
+                step={currencyStep(contract.currency)}
                 value={creditDraft.amount}
                 onChange={(e) => setCreditDraft({ ...creditDraft, amount: e.target.value })}
               />
@@ -1606,10 +1637,12 @@ function BlockSpecEditor({
   existing,
   onApply,
   saving,
+  currency,
 }: {
   existing: BlockRowState[];
   onApply: (rows: BlockRowState[]) => void;
   saving: boolean;
+  currency: string;
 }) {
   const [rows, setRows] = useState<BlockRowState[]>(existing);
   const complete = rows.every((r) => r.label.trim() !== "" && r.total_minutes !== "" && r.sale !== "");
@@ -1646,10 +1679,10 @@ function BlockSpecEditor({
           <div className="w-32">
             <FieldHint>Sale price</FieldHint>
             <Input
-              aria-label="Block sale price (USD)"
+              aria-label={`Block sale price (${currency})`}
               type="number"
               min={0}
-              step="0.01"
+              step={currencyStep(currency)}
               value={row.sale}
               onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, sale: e.target.value } : r)))}
             />
@@ -1657,10 +1690,10 @@ function BlockSpecEditor({
           <div className="w-32">
             <FieldHint>Block rate</FieldHint>
             <Input
-              aria-label="Block draw-down rate (USD/hour)"
+              aria-label={`Block draw-down rate (${currency}/hour)`}
               type="number"
               min={0}
-              step="0.01"
+              step={currencyStep(currency)}
               placeholder="card rate"
               value={row.rate}
               onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, rate: e.target.value } : r)))}
@@ -1718,10 +1751,12 @@ function CapSpecEditor({
   existing,
   onApply,
   saving,
+  currency,
 }: {
   existing: CapRowState[];
   onApply: (rows: CapRowState[]) => void;
   saving: boolean;
+  currency: string;
 }) {
   const [rows, setRows] = useState<CapRowState[]>(existing);
   const complete = rows.every((r) => r.cap !== "");
@@ -1749,10 +1784,10 @@ function CapSpecEditor({
           <div className="w-32">
             <FieldHint>Cap</FieldHint>
             <Input
-              aria-label="Cap amount (USD)"
+              aria-label={`Cap amount (${currency})`}
               type="number"
               min={0}
-              step="0.01"
+              step={currencyStep(currency)}
               value={row.cap}
               onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, cap: e.target.value } : r)))}
             />
@@ -1789,10 +1824,10 @@ function CapSpecEditor({
           <div className="w-32">
             <FieldHint>Overage rate</FieldHint>
             <Input
-              aria-label="Overage rate (USD/hour)"
+              aria-label={`Overage rate (${currency}/hour)`}
               type="number"
               min={0}
-              step="0.01"
+              step={currencyStep(currency)}
               placeholder="card rate"
               value={row.overage}
               onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, overage: e.target.value } : r)))}
@@ -1815,7 +1850,15 @@ function CapSpecEditor({
   );
 }
 
-function RateCardEditor({ onApply, saving }: { onApply: (rows: { workType: string; rate: string }[]) => void; saving: boolean }) {
+function RateCardEditor({
+  onApply,
+  saving,
+  currency,
+}: {
+  onApply: (rows: { workType: string; rate: string }[]) => void;
+  saving: boolean;
+  currency: string;
+}) {
   const [rows, setRows] = useState<{ workType: string; rate: string }[]>([]);
   return (
     <div className="grid gap-2">
@@ -1829,10 +1872,10 @@ function RateCardEditor({ onApply, saving }: { onApply: (rows: { workType: strin
           />
           <Input
             className="w-32"
-            aria-label="Hourly rate (USD)"
+            aria-label={`Hourly rate (${currency})`}
             type="number"
             min={0}
-            step="0.01"
+            step={currencyStep(currency)}
             placeholder="rate"
             value={row.rate}
             onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, rate: e.target.value } : r)))}
@@ -1854,7 +1897,15 @@ function RateCardEditor({ onApply, saving }: { onApply: (rows: { workType: strin
   );
 }
 
-function FeeScheduleEditor({ onApply, saving }: { onApply: (rows: { label: string; amount: string; dueOn: string; notes: string }[]) => void; saving: boolean }) {
+function FeeScheduleEditor({
+  onApply,
+  saving,
+  currency,
+}: {
+  onApply: (rows: { label: string; amount: string; dueOn: string; notes: string }[]) => void;
+  saving: boolean;
+  currency: string;
+}) {
   const [rows, setRows] = useState<{ label: string; amount: string; dueOn: string; notes: string }[]>([]);
   return (
     <div className="grid gap-2">
@@ -1868,10 +1919,10 @@ function FeeScheduleEditor({ onApply, saving }: { onApply: (rows: { label: strin
           />
           <Input
             className="w-32"
-            aria-label="Amount (USD)"
+            aria-label={`Amount (${currency})`}
             type="number"
             min={0}
-            step="0.01"
+            step={currencyStep(currency)}
             placeholder="amount"
             value={row.amount}
             onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, amount: e.target.value } : r)))}

@@ -52,11 +52,16 @@ import { LocalTime } from "../../../components/local-time";
 import type { components } from "@marula-core/sdk";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation, isUnsupportedEndpoint } from "../../../lib/envelope-write";
-import { money } from "../../../lib/format";
+import {
+  currencyStep,
+  minorToMajorString,
+  money,
+  parseMajorToMinor,
+} from "../../../lib/format";
 import { perCurrencySum } from "../../../lib/money-summary";
 import { downloadRowsCsv } from "../../../lib/csv-download";
 import {
@@ -202,6 +207,7 @@ function CreditNotesInner() {
   const [issueInvoiceId, setIssueInvoiceId] = useState<string>("none");
   const [issueTotal, setIssueTotal] = useState("");
   const [issueCurrency, setIssueCurrency] = useState("USD");
+  const [issueFxRate, setIssueFxRate] = useState("");
   const [issueReason, setIssueReason] = useState("");
   const [issueBusy, setIssueBusy] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
@@ -302,9 +308,23 @@ function CreditNotesInner() {
     [invoices, action, issueClientId, issueInvoiceId, issueCurrency],
   );
 
+  // The request inherits the invoice's currency, so the line labels, the
+  // amount scale and the mismatch message all read the same currency.
+  const issueLineCurrency = useMemo(() => {
+    if (issueInvoiceId === "none") return issueCurrency;
+    return invoices.find((i) => i.id === issueInvoiceId)?.currency ?? issueCurrency;
+  }, [issueInvoiceId, invoices, issueCurrency]);
+
+  const previousIssueLineCurrency = useRef(issueLineCurrency);
+  useEffect(() => {
+    if (previousIssueLineCurrency.current === issueLineCurrency) return;
+    previousIssueLineCurrency.current = issueLineCurrency;
+    setIssueLines([]);
+  }, [issueLineCurrency]);
+
   const addIssueLine = () => {
     setIssueError(null);
-    const amount = Math.round(Number(lineAmount) * 100);
+    const amount = parseMajorToMinor(lineAmount, issueLineCurrency);
     if (lineSource.trim() === "" || lineDescription.trim() === "") {
       setIssueError("A corrected line needs the row it corrects and a description.");
       return;
@@ -384,18 +404,11 @@ function CreditNotesInner() {
   };
 
   const issueLinesTotal = creditLinesTotal(issueLines);
-  // The request inherits the invoice's currency, so the line labels and the
-  // mismatch message must read the same currency rather than the free-standing
-  // default.
-  const issueLineCurrency = useMemo(() => {
-    if (issueInvoiceId === "none") return issueCurrency;
-    return invoices.find((i) => i.id === issueInvoiceId)?.currency ?? issueCurrency;
-  }, [issueInvoiceId, invoices, issueCurrency]);
 
   const issue = async () => {
     setIssueBusy(true);
     setIssueError(null);
-    const total = Math.round(Number(issueTotal) * 100);
+    const total = parseMajorToMinor(issueTotal, issueLineCurrency);
     if (!Number.isFinite(total) || total <= 0) {
       setIssueError("Credit value must be greater than zero.");
       setIssueBusy(false);
@@ -427,6 +440,10 @@ function CreditNotesInner() {
         client_id: issueClientId,
         invoice_id: issueInvoiceId === "none" ? null : issueInvoiceId,
         currency: issueInvoiceId === "none" ? issueCurrency.toUpperCase() : null,
+        fx_rate:
+          issueInvoiceId === "none" && issueFxRate.trim() !== ""
+            ? issueFxRate.trim()
+            : null,
         total_minor: total,
         reason: issueReason.trim() === "" ? null : issueReason.trim(),
         lines: issueLines.map((line) => ({
@@ -471,6 +488,7 @@ function CreditNotesInner() {
     }
     setIssueOpen(false);
     setIssueTotal("");
+    setIssueFxRate("");
     setIssueReason("");
     setIssueLines([]);
     void refresh();
@@ -493,7 +511,7 @@ function CreditNotesInner() {
 
   const runAction = async () => {
     if (action === null) return;
-    const amount = Math.round(Number(actionAmount) * 100);
+    const amount = parseMajorToMinor(actionAmount, action.note.currency);
     const remaining = remainingOf(action.note);
     if (!Number.isFinite(amount) || amount <= 0 || amount > remaining) {
       setActionError(`Amount must be between 0 and ${money(remaining, action.note.currency)}.`);
@@ -990,7 +1008,7 @@ function CreditNotesInner() {
       </footer>
 
       {/* Issue dialog */}
-      <Dialog open={issueOpen} onOpenChange={(o) => { setIssueOpen(o); if (!o) { setIssueError(null); setIssueLines([]); } }}>
+      <Dialog open={issueOpen} onOpenChange={(o) => { setIssueOpen(o); if (!o) { setIssueError(null); setIssueLines([]); setIssueFxRate(""); } }}>
         <DialogContent
           title="Issue credit note"
           description="Against an invoice (inherits its currency) or as free-standing client credit."
@@ -1032,7 +1050,15 @@ function CreditNotesInner() {
             <div className="flex gap-2">
               <div className="flex-1">
                 <Label htmlFor="cn-total">Credit value</Label>
-                <Input id="cn-total" type="number" min="0" step="0.01" value={issueTotal} onChange={(e) => setIssueTotal(e.target.value)} />
+                <Input
+                  id="cn-total"
+                  type="number"
+                  min="0"
+                  step={currencyStep(issueLineCurrency)}
+                  placeholder={minorToMajorString(0, issueLineCurrency)}
+                  value={issueTotal}
+                  onChange={(e) => setIssueTotal(e.target.value)}
+                />
               </div>
               <div className="w-20">
                 <Label htmlFor="cn-currency">Currency</Label>
@@ -1045,6 +1071,22 @@ function CreditNotesInner() {
                 />
               </div>
             </div>
+            {issueInvoiceId === "none" ? (
+              <div>
+                <Label htmlFor="cn-fx-rate">FX rate to base currency (foreign credits)</Label>
+                <Input
+                  id="cn-fx-rate"
+                  inputMode="decimal"
+                  placeholder="1.000000000000"
+                  value={issueFxRate}
+                  onChange={(e) => setIssueFxRate(e.target.value)}
+                />
+                <p className="mt-1 text-[12px]" style={{ color: "var(--m-text-muted)" }}>
+                  Base-currency major units per one credit unit. Required for a free-standing
+                  foreign-currency credit; leave blank for the organization base currency.
+                </p>
+              </div>
+            ) : null}
             <div>
               <Label htmlFor="cn-reason">Reason (optional)</Label>
               <Input id="cn-reason" value={issueReason} onChange={(e) => setIssueReason(e.target.value)} placeholder="Goodwill credit — missed SLA" />
@@ -1052,7 +1094,7 @@ function CreditNotesInner() {
             <div className="rounded-md border p-3" style={{ borderColor: "var(--m-border)" }}>
               <div className="flex items-center justify-between gap-2">
                 <Label>Corrected lines (optional)</Label>
-                <span className="text-[12px] tabular-nums" style={{ color: issueLines.length > 0 && issueLinesTotal !== Math.round(Number(issueTotal) * 100) ? "var(--m-status-warning-fg)" : "var(--m-text-muted)" }}>
+                <span className="text-[12px] tabular-nums" style={{ color: issueLines.length > 0 && issueLinesTotal !== parseMajorToMinor(issueTotal, issueLineCurrency) ? "var(--m-status-warning-fg)" : "var(--m-text-muted)" }}>
                   {money(issueLinesTotal, issueLineCurrency)}
                 </span>
               </div>
@@ -1096,7 +1138,7 @@ function CreditNotesInner() {
                 <div className="flex gap-2">
                   <Input aria-label="Line description" placeholder="What is corrected" value={lineDescription} onChange={(e) => setLineDescription(e.target.value)} />
                   <div className="w-28">
-                    <Input aria-label="Line amount" type="number" min="0" step="0.01" placeholder="0.00" value={lineAmount} onChange={(e) => setLineAmount(e.target.value)} />
+                    <Input aria-label="Line amount" type="number" min="0" step={currencyStep(issueLineCurrency)} placeholder={minorToMajorString(0, issueLineCurrency)} value={lineAmount} onChange={(e) => setLineAmount(e.target.value)} />
                   </div>
                 </div>
                 <div className="flex items-end gap-2">
@@ -1321,7 +1363,7 @@ function CreditNotesInner() {
                 )}
                 <div>
                   <Label htmlFor="cn-amount">Amount ({action.note.currency})</Label>
-                  <Input id="cn-amount" type="number" min="0" step="0.01" value={actionAmount} onChange={(e) => setActionAmount(e.target.value)} />
+                  <Input id="cn-amount" type="number" min="0" step={currencyStep(action.note.currency)} placeholder={minorToMajorString(0, action.note.currency)} value={actionAmount} onChange={(e) => setActionAmount(e.target.value)} />
                 </div>
               </>
             ) : null}
