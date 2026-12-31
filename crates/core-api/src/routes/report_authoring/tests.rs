@@ -1317,10 +1317,12 @@ fn dashboard_card_issues_carry_card_index_and_missing_keys_derive() {
 #[tokio::test]
 async fn the_dashboard_loop_verifies_every_card_and_repairs_with_card_index() {
     let cards = || {
-        json!([
-            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
-            dashboard_card("hours", "Hours", ticket_spec_json(), card_json()),
-        ])
+        json!({
+            "cards": [
+                dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+                dashboard_card("hours", "Hours", ticket_spec_json(), card_json()),
+            ]
+        })
         .to_string()
     };
     let verifier = FakeVerifier::scripted(vec![vec![no_rows(Some(1))], Vec::new()]);
@@ -1380,7 +1382,16 @@ async fn dashboard_exhaustion_keeps_the_draft_but_marks_it_invalid() {
         ]
     })
     .to_string();
-    let verifier = FakeVerifier::always(vec![no_rows(Some(1))]);
+    // The fake ignores the card's spec, so script one finding per dashboard
+    // round (the first card clean, the second failing) instead of one per call.
+    let verifier = FakeVerifier::scripted(vec![
+        Vec::new(),
+        vec![no_rows(Some(1))],
+        Vec::new(),
+        vec![no_rows(Some(1))],
+        Vec::new(),
+        vec![no_rows(Some(1))],
+    ]);
     let transport = RecordingTransport::new(vec![
         ModelTurn {
             content: content.clone(),
@@ -1534,9 +1545,10 @@ fn the_dashboard_corpus_measurement_counts_cards_and_classes() {
     let realistic_measure = measure_dashboard_corpus(&realistic, scope, now());
     let boundary_measure = measure_dashboard_corpus(&boundary, scope, now());
     assert_eq!(realistic_measure.boundary_valid, 2, "{realistic_measure:?}");
+    assert_eq!(boundary_measure.json_extracted, 3, "{boundary_measure:?}");
     assert_eq!(
-        boundary_measure.boundary_rejected, 4,
-        "{boundary_measure:?}"
+        boundary_measure.boundary_rejected, 3,
+        "the prose sample is not extracted, so the three JSON samples are the boundary rejections: {boundary_measure:?}"
     );
     for code in [
         "no_cards",
