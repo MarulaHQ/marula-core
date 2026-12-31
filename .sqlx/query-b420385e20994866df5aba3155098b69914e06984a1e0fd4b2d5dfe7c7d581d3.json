@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_provider_connections (id, org_id, provider_key, label, created_by) VALUES ($1, $2, 'generic_csv', 'CSV', $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b420385e20994866df5aba3155098b69914e06984a1e0fd4b2d5dfe7c7d581d3"
+}

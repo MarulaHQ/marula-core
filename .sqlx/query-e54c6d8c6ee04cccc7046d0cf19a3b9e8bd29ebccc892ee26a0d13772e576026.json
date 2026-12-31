@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_pay_code_mappings (id, org_id, connection_id, source_key, provider_pay_code, mapping_version) VALUES ($1, $2, $3, 'remote', 'PAY-1', 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e54c6d8c6ee04cccc7046d0cf19a3b9e8bd29ebccc892ee26a0d13772e576026"
+}

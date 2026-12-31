@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM payroll_pay_code_mappings\n          WHERE org_id = $1 AND connection_id = $2 AND source_key = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eee8c4a96e25812bccb636f565380e7246aa24cc2fb8de823cad767ed1da15d5"
+}

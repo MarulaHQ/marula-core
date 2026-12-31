@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, connection_id, source_key, provider_pay_code,\n                provider_label, mapping_version, updated_at\n           FROM payroll_pay_code_mappings\n          WHERE org_id = $1 AND connection_id = $2\n          ORDER BY source_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "connection_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "source_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "provider_pay_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "provider_label",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "mapping_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "78a14679dbe59e1eb1f6d32bdac41447af6969db14098fac042ce738ae15a246"
+}

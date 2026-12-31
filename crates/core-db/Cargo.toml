@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 core-domain = { path = "../core-domain", features = ["sqlx"] }
+core-payroll = { path = "../core-payroll" }
 sqlx = { workspace = true }
 # One bounded retry, when a pool cannot open its first connection: see
 # `connect_with`. Bounded so a host that swallows packets cannot turn a

@@ -554,7 +554,8 @@ use core_domain::events::{
     InvoiceDunningChanged, InvoiceIssued, InvoicePaymentRecorded, InvoiceRunCompleted,
     InvoiceVoided, LabelTemplateCreated, LabelTemplateUpdated, LoanIssued, LoanReturned,
     MeetingTypeDeleted, MigrationPushSessionFinished, MigrationPushSessionStarted,
-    NotificationCreated, OnCallChanged, PipelineDealCreated, PipelineDealStageChanged,
+    NotificationCreated, OnCallChanged, PayrollConnectionChanged, PayrollExportChanged,
+    PayrollExportDownloaded, PayrollMappingChanged, PipelineDealCreated, PipelineDealStageChanged,
     PipelineDealUpdated, PipelineStageCreated, PipelineStageUpdated, PluginCatalogEntryCreated,
     PluginInstallRevoked, PluginInstallUpdated, PluginInstalled, PluginPublisherRevoked,
     PluginPublisherVerified, PluginRatingRecorded, PluginSettingsUpdated,
@@ -5097,6 +5098,123 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
                     "deleted_at": st(9),
                 }
             })
+        ),
+    },
+    // -- payroll exports (issue #526) --------------------------------------
+    PublishedEvent {
+        event_type: types::PAYROLL_CONNECTION_CREATED,
+        entity: "payroll_connection",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollConnectionChanged,
+            PayrollConnectionChanged {
+                connection_id: su(9),
+                provider_key: "generic_csv".into(),
+                secrets_configured: false,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_CONNECTION_UPDATED,
+        entity: "payroll_connection",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollConnectionChanged,
+            PayrollConnectionChanged {
+                connection_id: su(9),
+                provider_key: "stub_api".into(),
+                secrets_configured: true,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_CONNECTION_DELETED,
+        entity: "payroll_connection",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollConnectionChanged,
+            PayrollConnectionChanged {
+                connection_id: su(9),
+                provider_key: "generic_csv".into(),
+                secrets_configured: false,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_MAPPING_CHANGED,
+        entity: "payroll_mapping",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollMappingChanged,
+            PayrollMappingChanged {
+                connection_id: su(9),
+                mapping_kind: "worker".into(),
+                mapping_key: su(4).to_string(),
+                mapping_version: 1,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_MAPPING_REMOVED,
+        entity: "payroll_mapping",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollMappingChanged,
+            PayrollMappingChanged {
+                connection_id: su(9),
+                mapping_kind: "pay_code".into(),
+                mapping_key: "remote".into(),
+                mapping_version: 2,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_EXPORT_CREATED,
+        entity: "payroll_export_run",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollExportChanged,
+            PayrollExportChanged {
+                run_id: su(12),
+                connection_id: su(9),
+                provider_key: "generic_csv".into(),
+                status: "held".into(),
+                run_version: 1,
+                total_minutes: 1200,
+                error_code: Some("mapping_incomplete".into()),
+                retry_of_run_id: None,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_EXPORT_STATE_CHANGED,
+        entity: "payroll_export_run",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollExportChanged,
+            PayrollExportChanged {
+                run_id: su(12),
+                connection_id: su(9),
+                provider_key: "stub_api".into(),
+                status: "succeeded".into(),
+                run_version: 1,
+                total_minutes: 1200,
+                error_code: None,
+                retry_of_run_id: None,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::PAYROLL_EXPORT_DOWNLOADED,
+        entity: "payroll_export_run",
+        variant: "default",
+        shape: typed_shape!(
+            PayrollExportDownloaded,
+            PayrollExportDownloaded {
+                run_id: su(12),
+                connection_id: su(9),
+                content_sha256: "a".repeat(64),
+            }
         ),
     },
 ];

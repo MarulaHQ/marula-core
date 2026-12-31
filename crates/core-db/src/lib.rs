@@ -93,6 +93,7 @@ pub mod orgs;
 pub mod outbox;
 pub mod partitions;
 pub mod passwords;
+pub mod payroll;
 pub mod pipeline;
 pub mod plugin_credentials;
 pub mod plugin_distribution;

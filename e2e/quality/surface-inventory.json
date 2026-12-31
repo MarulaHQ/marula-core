@@ -114,6 +114,7 @@
     { "id": "settings-notifications", "path": "/settings/notifications", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-object-integrity", "path": "/settings/object-integrity", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-onboarding", "path": "/settings/onboarding", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
+    { "id": "settings-payroll", "path": "/settings/payroll", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-plugins", "path": "/settings/plugins", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-pm-schedules", "path": "/settings/pm-schedules", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-portal", "path": "/settings/portal", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },

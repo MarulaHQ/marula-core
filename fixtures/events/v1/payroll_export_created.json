@@ -1,0 +1,17 @@
+{
+  "event_type": "payroll.export_created",
+  "entity": "payroll_export_run",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "run_id": "00000000-0000-0000-0000-000000000012",
+    "connection_id": "00000000-0000-0000-0000-000000000009",
+    "provider_key": "generic_csv",
+    "status": "held",
+    "run_version": 1,
+    "total_minutes": 1200,
+    "error_code": "mapping_incomplete",
+    "retry_of_run_id": null
+  }
+}

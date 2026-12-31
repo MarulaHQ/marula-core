@@ -58,6 +58,7 @@ adapters-core = { path = "../../plugins/connectors/adapters-core" }
 # resolver (system-config + tokio features), the generic verification path.
 hickory-resolver = "0.26"
 core-billing = { path = "../core-billing" }
+core-payroll = { path = "../core-payroll" }
 core-documents = { path = "../core-documents" }
 core-kb = { path = "../core-kb" }
 core-projects = { path = "../core-projects" }

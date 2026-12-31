@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_export_runs r\n            SET status = 'submitted', submitted_by = $3, submitted_at = now(),\n                error_code = CASE WHEN r.submission_uncertain OR EXISTS (\n                    SELECT 1 FROM payroll_export_submission_attempts a\n                     WHERE a.org_id = r.org_id AND a.run_id = r.id\n                       AND a.state = 'uncertain'\n                ) THEN r.error_code ELSE NULL END,\n                error_detail = CASE WHEN r.submission_uncertain OR EXISTS (\n                    SELECT 1 FROM payroll_export_submission_attempts a\n                     WHERE a.org_id = r.org_id AND a.run_id = r.id\n                       AND a.state = 'uncertain'\n                ) THEN r.error_detail ELSE NULL END,\n                updated_at = now()\n          WHERE r.org_id = $1 AND r.id = $2 AND r.status IN ('ready', 'submitted')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd5387904cb6350bb419211eee603ce073451d7abb68c640c633a71cc97266f1"
+}

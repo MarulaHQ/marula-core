@@ -50,6 +50,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Install an entitlement file](admin-entitlements.md) — Verify a provider's signed entitlement, read back the revision Marula holds, and understand each refusal.
 - [Record FX rates & read reconciliation](admin-fx-rates.md) — Add exchange rates to the append-only rate book and review multi-currency totals by line type.
 - [Hand your accountant a period](admin-accounting-package.md) — One period of money rows, each mapped to an account and traceable to its Marula record.
+- [Export approved time to payroll](admin-payroll-exports.md) — Connect a payroll provider, map workers and pay codes, preview the approved-time period, and generate, submit or download an export run with held and failed states explained.
 
 ## Workspace setup and administration guides (admins and service desk leads)
 

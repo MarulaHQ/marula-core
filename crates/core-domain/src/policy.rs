@@ -235,6 +235,17 @@ pub enum Permission {
     /// Held by machine credentials and custom roles; a human owner/admin holds
     /// the authority through the Admin matrix. No shipped preset carries it.
     ManageCertificateLifecycle,
+    /// Read the org's payroll export surface: providers, connections (never
+    /// credentials), mappings, previews and run history. Payroll carries
+    /// people's hours and identifiers, so this is its own grant rather than a
+    /// member of the Admin matrix; custom roles can hold it and the Owner and
+    /// Admin presets carry it by default.
+    ViewPayrollExports,
+    /// Configure payroll connections and mappings, create/hold/submit/retry
+    /// export runs, and download generated artifacts. Separate from
+    /// [`Permission::ViewPayrollExports`] because reading the surface is not
+    /// the same authority as sending people's time out of the building.
+    ManagePayrollExports,
 }
 
 impl Permission {
@@ -300,6 +311,13 @@ impl Permission {
                 Permission::MoveStock => "stock:move".into(),
                 Permission::ViewCertificateLifecycle => "certificates:read".into(),
                 Permission::ManageCertificateLifecycle => "certificates:manage".into(),
+                // Payroll is people's time and identifiers. The pair follows
+                // the `financial:read` module-namespaced shape so a custom
+                // role can be granted exactly the read half or both, and the
+                // closed API-key scope vocabulary deliberately carries neither
+                // (no machine scope reaches payroll by default).
+                Permission::ViewPayrollExports => "payroll:read".into(),
+                Permission::ManagePayrollExports => "payroll:manage".into(),
                 Permission::Matrix { .. } => unreachable!(),
             },
         }
@@ -417,6 +435,8 @@ impl BuiltinRole {
                     Permission::ViewAuditLog,
                     Permission::PortalAdmin,
                     Permission::MoveStock,
+                    Permission::ViewPayrollExports,
+                    Permission::ManagePayrollExports,
                 ]));
                 p
             }
@@ -1384,6 +1404,52 @@ mod tests {
     #[test]
     fn financial_permission_carries_the_financial_read_key() {
         assert_eq!(Permission::ViewFinancials.key(), "financial:read");
+    }
+
+    /// Payroll is people's hours and identifiers. Its pair carries its own
+    /// wire keys, is held by Owner/Admin by default (documented presets) and
+    /// is NOT widened onto any other shipped preset — a technician,
+    /// dispatcher, bookkeeper, auditor or read-only member does not gain
+    /// payroll access on upgrade without someone deciding to grant it.
+    #[test]
+    fn payroll_permissions_are_explicit_and_not_widened_across_presets() {
+        assert_eq!(Permission::ViewPayrollExports.key(), "payroll:read");
+        assert_eq!(Permission::ManagePayrollExports.key(), "payroll:manage");
+        assert_ne!(
+            Permission::ViewPayrollExports,
+            Permission::ManagePayrollExports
+        );
+        for role in [BuiltinRole::Owner, BuiltinRole::Admin] {
+            for perm in [
+                Permission::ViewPayrollExports,
+                Permission::ManagePayrollExports,
+            ] {
+                assert!(
+                    check(&role.permissions(), perm).is_allowed(),
+                    "{role:?} must hold {} by default",
+                    perm.key()
+                );
+            }
+        }
+        for role in [
+            BuiltinRole::Dispatcher,
+            BuiltinRole::SeniorTech,
+            BuiltinRole::Technician,
+            BuiltinRole::Bookkeeper,
+            BuiltinRole::Auditor,
+            BuiltinRole::ReadOnly,
+        ] {
+            for perm in [
+                Permission::ViewPayrollExports,
+                Permission::ManagePayrollExports,
+            ] {
+                assert!(
+                    !check(&role.permissions(), perm).is_allowed(),
+                    "{role:?} must not carry {} by default",
+                    perm.key()
+                );
+            }
+        }
     }
 
     /// Wave 47 lane A6: org usage is read by org members through their own

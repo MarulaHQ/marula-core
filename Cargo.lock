@@ -1281,6 +1281,7 @@ dependencies = [
  "core-kb",
  "core-mail",
  "core-otel",
+ "core-payroll",
  "core-projects",
  "core-reports",
  "core-routing",
@@ -1367,6 +1368,7 @@ dependencies = [
  "chrono-tz",
  "core-domain",
  "core-kb",
+ "core-payroll",
  "core-reports",
  "core-store",
  "hex",
@@ -1567,6 +1569,23 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "core-payroll"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "core-reports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.27",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM payroll_worker_mappings\n          WHERE org_id = $1 AND connection_id = $2 AND user_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cdb7e4bad7b6461f250be74c78f93e6d4b3621b9ed59a34dcbae2e648b899dfd"
+}
