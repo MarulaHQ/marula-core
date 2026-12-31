@@ -320,6 +320,15 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
             may_return_secrets?: boolean;
           };
         }[];
+        payroll_providers?: {
+          id: string;
+          display_name: string;
+          description: string;
+          setup_guidance?: string;
+          handoff_mode: string;
+          secret_fields?: string[];
+          pay_types?: { code: string; label: string; column: string }[];
+        }[];
       }
     | null
     | undefined;
@@ -354,6 +363,22 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
             ? "guardrails not declared"
             : `≤${g.max_calls_per_run ?? "?"} calls/run · ≥${g.min_interval_secs ?? "?"}s apart · ≤${g.max_output_bytes ?? "?"} bytes back · secrets ${g.may_return_secrets === true ? "allowed" : "never"}`;
         return `${r.label} — ${r.description} (${caps})`;
+      }),
+    ]);
+  }
+  const payrollProviders = profile.payroll_providers ?? [];
+  if (payrollProviders.length > 0) {
+    sections.push([
+      "Payroll providers",
+      payrollProviders.map((p) => {
+        const payTypes = (p.pay_types ?? [])
+          .map((t) => `${t.label} → ${t.column}`)
+          .join(", ");
+        const secrets =
+          (p.secret_fields ?? []).length === 0
+            ? "no credentials"
+            : `credentials: ${(p.secret_fields ?? []).join(", ")}`;
+        return `${p.display_name} (${p.handoff_mode}, ${secrets})${payTypes ? ` — ${payTypes}` : ""}`;
       }),
     ]);
   }

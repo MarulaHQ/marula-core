@@ -32,6 +32,7 @@ fn parse_surface(value: String) -> DbResult<&'static str> {
         "field_validator" => Ok("field_validator"),
         "automation_trigger" => Ok("automation_trigger"),
         "read" => Ok("read"),
+        "payroll_provider" => Ok("payroll_provider"),
         _ => Err(DbError::Conflict(format!(
             "unknown plugin surface kind {value:?}"
         ))),

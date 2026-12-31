@@ -375,6 +375,8 @@ export default function PayrollSettingsPage() {
     [connections, mappingConnectionId],
   );
 
+
+
   async function createConnection() {
     if (newProviderKey === "" || newLabel.trim() === "") {
       setActionError("Choose a provider and give the connection a label.");
@@ -1086,6 +1088,32 @@ export default function PayrollSettingsPage() {
                   Optional sandbox or testing endpoint. Must be an http(s) URL.
                 </FieldHint>
               </div>
+              {selectedProvider !== null && (
+                <div
+                  className="grid gap-1 rounded-[var(--m-radius-control)] border p-3 text-[12px] sm:col-span-2"
+                  style={{
+                    borderColor: "var(--m-border)",
+                    color: "var(--m-text-secondary)",
+                  }}
+                  data-testid="payroll-provider-guidance"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold" style={{ color: "var(--m-text)" }}>
+                      {selectedProvider.display_name}
+                    </span>
+                    {selectedProvider.bundled && <Badge tone="neutral">bundled in Core</Badge>}
+                    {selectedProvider.secret_fields.length === 0 && (
+                      <Badge tone="neutral">no credentials</Badge>
+                    )}
+                  </div>
+                  {selectedProvider.description && <p>{selectedProvider.description}</p>}
+                  {selectedProvider.setup_guidance && (
+                    <p data-testid="payroll-provider-setup-guidance">
+                      {selectedProvider.setup_guidance}
+                    </p>
+                  )}
+                </div>
+              )}
               {(selectedProvider?.secret_fields ?? []).map((field) => (
                 <div key={field} className="grid gap-1 sm:col-span-2">
                   <Label htmlFor={`payroll-secret-${field}`}>
@@ -1178,6 +1206,35 @@ export default function PayrollSettingsPage() {
                     : ""}
                 </p>
 
+                {(health.worker_identifier_hint ||
+                  health.worker_identifier_label ||
+                  health.pay_code_hint) && (
+                  <div
+                    className="grid gap-1 rounded-[var(--m-radius-control)] border p-3 text-[12px]"
+                    style={{
+                      borderColor: "var(--m-border)",
+                      color: "var(--m-text-secondary)",
+                    }}
+                    data-testid="payroll-mapping-guidance"
+                  >
+                    {health.worker_identifier_hint && (
+                      <p>
+                        <span className="font-semibold" style={{ color: "var(--m-text)" }}>
+                          {health.provider_name || "Provider"} worker ids:
+                        </span>{" "}
+                        {health.worker_identifier_hint}
+                      </p>
+                    )}
+                    {health.pay_code_hint && (
+                      <p>
+                        <span className="font-semibold" style={{ color: "var(--m-text)" }}>
+                          Pay codes:
+                        </span>{" "}
+                        {health.pay_code_hint}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div className="grid gap-2">
                   <div className="flex flex-wrap items-end gap-2">
                     <h3 className="text-[13px] font-semibold">Workers</h3>
@@ -1230,7 +1287,14 @@ export default function PayrollSettingsPage() {
                             <Input
                               className="ml-auto max-w-[220px]"
                               data-testid={`payroll-worker-input-${row.user_id}`}
-                              placeholder="Provider worker id"
+                              placeholder={
+                                health.worker_identifier_label || "Provider worker id"
+                              }
+                              inputMode={
+                                health.worker_identifier_format === "digits"
+                                  ? "numeric"
+                                  : undefined
+                              }
                               disabled={!canManage}
                               value={workerDrafts[row.user_id] ?? row.provider_worker_id}
                               onChange={(event) =>
@@ -1293,16 +1357,35 @@ export default function PayrollSettingsPage() {
                           <Badge tone={mapped ? "success" : "warning"}>
                             {mapped ? "mapped" : "unmapped"}
                           </Badge>
-                          <Input
-                            className="ml-auto max-w-[220px]"
-                            data-testid={`payroll-paycode-input-${option.key}`}
-                            placeholder="Provider pay code"
-                            disabled={!canManage}
-                            value={payCodeDrafts[option.key] ?? ""}
-                            onChange={(event) =>
-                              updatePayCodeDraft(option.key, event.target.value)
-                            }
-                          />
+                          {(health.pay_types ?? []).length > 0 ? (
+                            <FieldSelect
+                              className="ml-auto max-w-[240px]"
+                              data-testid={`payroll-paycode-input-${option.key}`}
+                              disabled={!canManage}
+                              value={payCodeDrafts[option.key] ?? ""}
+                              onChange={(event) =>
+                                updatePayCodeDraft(option.key, event.target.value)
+                              }
+                            >
+                              <option value="">Select provider hours column</option>
+                              {(health.pay_types ?? []).map((payType) => (
+                                <option key={payType.code} value={payType.code}>
+                                  {payType.label} ({payType.column})
+                                </option>
+                              ))}
+                            </FieldSelect>
+                          ) : (
+                            <Input
+                              className="ml-auto max-w-[220px]"
+                              data-testid={`payroll-paycode-input-${option.key}`}
+                              placeholder="Provider pay code"
+                              disabled={!canManage}
+                              value={payCodeDrafts[option.key] ?? ""}
+                              onChange={(event) =>
+                                updatePayCodeDraft(option.key, event.target.value)
+                              }
+                            />
+                          )}
                           {canManage && (
                             <Button
                               variant="secondary"
@@ -1526,8 +1609,19 @@ export default function PayrollSettingsPage() {
                   <ul data-testid="payroll-preview-worker-totals">
                     {preview.dataset.worker_totals.map((worker) => (
                       <li key={worker.user_id}>
-                        {worker.display_name}: {worker.minutes}m across{" "}
-                        {worker.entries} entry(ies)
+                        {worker.display_name}: {minutesLabel(worker.minutes)} ({worker.minutes}m)
+                        across {worker.entries} entry(ies)
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="grid gap-1 text-[12px]">
+                  <h4 className="font-semibold">Totals by pay code</h4>
+                  <ul data-testid="payroll-preview-paycode-totals">
+                    {(preview.dataset.pay_code_totals ?? []).map((total) => (
+                      <li key={total.pay_code_key}>
+                        {total.pay_code_key}: {minutesLabel(total.minutes)} (
+                        {total.minutes}m) across {total.entries} entry(ies)
                       </li>
                     ))}
                   </ul>
@@ -1550,6 +1644,9 @@ export default function PayrollSettingsPage() {
               <RunResultCard
                 run={runResult}
                 selectedConnection={selectedConnection}
+                provider={
+                  (providers ?? []).find((p) => p.key === runResult.provider_key) ?? null
+                }
                 canManage={canManage}
                 busy={runBusy}
                 onSubmit={() => void submitRun(runResult.id)}
@@ -1712,6 +1809,7 @@ export default function PayrollSettingsPage() {
 function RunResultCard({
   run,
   selectedConnection,
+  provider,
   canManage,
   busy,
   onSubmit,
@@ -1721,6 +1819,7 @@ function RunResultCard({
 }: {
   run: RunDetailView;
   selectedConnection: PayrollConnectionView | null;
+  provider: PayrollProviderView | null;
   canManage: boolean;
   busy: boolean;
   onSubmit: () => void;
@@ -1729,13 +1828,11 @@ function RunResultCard({
   onReviewMappings: () => void;
 }) {
   const handoff =
-    selectedConnection?.provider_key === run.provider_key
+    provider?.display_name ??
+    (selectedConnection?.provider_key === run.provider_key
       ? selectedConnection.provider_name
-      : run.provider_key;
-  const isFileProvider =
-    run.provider_key === "generic_csv" ||
-    (selectedConnection?.id === run.connection_id &&
-      selectedConnection.provider_key === "generic_csv");
+      : run.provider_key);
+  const isFileProvider = provider?.handoff_mode === "file_artifact";
   const canSubmit =
     canManage &&
     (run.status === "ready" || run.status === "submitted") &&

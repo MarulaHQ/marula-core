@@ -29,7 +29,7 @@ runtime declare a service-account surface, while minting the key stays a human a
 
 ## The catalogue
 
-Thirty-five keys, in declaration order.
+Thirty-six keys, in declaration order.
 
 | Key | Resolves to | What it licenses |
 | --- | --- | --- |
@@ -68,6 +68,7 @@ Thirty-five keys, in declaration order.
 | `observability.read` | `ViewObservability` | read the audit trail and observability data, and nothing else |
 | `directory_groups.read` | `ViewDirectoryGroups` | read groups and their members |
 | `directory_groups.write` | `ManageDirectoryGroups` | write groups and their members |
+| `payroll.providers` | `ManagePayrollExports` | declare a payroll provider surface and run mapping validation/artifact generation through the payroll export foundation (no payroll execution, taxes or payments) |
 
 The `vault:ingress` key keeps the ADR's literal spelling with a colon rather than a dot, because
 ADR 0006 names the scope that way and the vocabulary is a wire contract.
@@ -86,6 +87,7 @@ invocation path checks the install holds that exact key.
 | `field_validator` | `fields.validate` |
 | `automation_trigger` | `automation.triggers` |
 | `read` | `automation.reads` |
+| `payroll_provider` | `payroll.providers` |
 
 A plugin whose manifest declares `ui.widgets` but whose install was granted nothing registers no
 surface: entries exist only while the install is enabled and the grant stands.

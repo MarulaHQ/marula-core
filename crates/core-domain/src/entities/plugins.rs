@@ -186,10 +186,16 @@ pub enum PluginCapability {
     /// directory surface and nothing else, so a connector can attach an
     /// existing role to a group and cannot create, edit or delete a role.
     DirectoryGroupsWrite,
+    /// Payroll provider surface (issue #486): a plugin declares a payroll
+    /// provider connection handoff — worker/pay-type mapping guidance, the
+    /// allowed provider pay types and deterministic export generation. The
+    /// capability resolves onto the existing `payroll:manage` permission;
+    /// holding it never grants payroll calculation, tax filing or payments.
+    PayrollProviders,
 }
 
 impl PluginCapability {
-    pub const ALL: [PluginCapability; 35] = [
+    pub const ALL: [PluginCapability; 36] = [
         PluginCapability::TicketsRead,
         PluginCapability::TicketsWrite,
         PluginCapability::ClientsRead,
@@ -225,6 +231,7 @@ impl PluginCapability {
         PluginCapability::ObservabilityRead,
         PluginCapability::DirectoryGroupsRead,
         PluginCapability::DirectoryGroupsWrite,
+        PluginCapability::PayrollProviders,
     ];
 
     /// The capability key as declared in a manifest / grant list.
@@ -269,6 +276,7 @@ impl PluginCapability {
             PluginCapability::ObservabilityRead => "observability.read",
             PluginCapability::DirectoryGroupsRead => "directory_groups.read",
             PluginCapability::DirectoryGroupsWrite => "directory_groups.write",
+            PluginCapability::PayrollProviders => "payroll.providers",
         }
     }
 
@@ -450,6 +458,12 @@ impl PluginCapability {
             // the whole product.
             PluginCapability::DirectoryGroupsRead => Permission::ViewDirectoryGroups,
             PluginCapability::DirectoryGroupsWrite => Permission::ManageDirectoryGroups,
+            // Payroll provider plugins run inside the approved-time payroll
+            // export surface; the capability resolves onto the existing
+            // `payroll:manage` permission (there is no parallel payroll auth
+            // system, and the plugin never acquires tax, deposit or payroll
+            // execution rights).
+            PluginCapability::PayrollProviders => Permission::ManagePayrollExports,
         }
     }
 }
@@ -1203,6 +1217,12 @@ pub struct PluginSurfaceProfile {
     /// its own guardrails; there is no default that weakens them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<SurfaceRead>,
+    /// Payroll provider surfaces (issue #486): each declaration contributes
+    /// one payroll provider under the `payroll.providers` grant. The plugin
+    /// is invoked through the plugin host to validate mappings and generate or
+    /// submit the export under the #526 payroll foundation seam.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payroll_providers: Vec<SurfacePayrollProvider>,
 }
 
 /// Where a declared widget may render. Closed vocabulary.
@@ -1507,6 +1527,237 @@ pub const MAX_READ_OUTPUT_BYTES: u32 = 262_144;
 pub const READ_SECRETS_REFUSAL: &str =
     "a read node may never return a vault secret: the run ledger is a place operators read";
 
+/// How a declared payroll provider hands off generated export artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePayrollHandoff {
+    FileArtifact,
+    ApiSubmission,
+}
+
+impl SurfacePayrollHandoff {
+    pub const ALL: [SurfacePayrollHandoff; 2] = [
+        SurfacePayrollHandoff::FileArtifact,
+        SurfacePayrollHandoff::ApiSubmission,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FileArtifact => "file_artifact",
+            Self::ApiSubmission => "api_submission",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|h| h.as_str() == value)
+    }
+}
+
+/// The shape a mapped provider worker id must have when saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePayrollWorkerIdFormat {
+    /// Any non-empty bounded text id.
+    #[default]
+    Text,
+    /// ASCII digits only (for example Gusto employee ids).
+    Digits,
+}
+
+impl SurfacePayrollWorkerIdFormat {
+    pub const ALL: [SurfacePayrollWorkerIdFormat; 2] = [
+        SurfacePayrollWorkerIdFormat::Text,
+        SurfacePayrollWorkerIdFormat::Digits,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Digits => "digits",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|f| f.as_str() == value)
+    }
+}
+
+/// One allowed provider pay type (a Gusto earning/hours column, for example).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfacePayrollPayType {
+    /// Stable mapping code stored in `payroll_pay_code_mappings.provider_pay_code`.
+    pub code: String,
+    /// Human label shown in the mapping UI.
+    pub label: String,
+    /// Exact provider file column header for this pay type.
+    pub column: String,
+}
+
+/// One declared payroll provider a plugin contributes under
+/// `payroll.providers`. The declaration is DATA: it renders on consent, the
+/// payroll provider catalogue surfaces its setup guidance and allowed pay
+/// types, and every operation runs through the plugin host executor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfacePayrollProvider {
+    /// Provider key stored on the payroll connection (`gusto`, ...).
+    pub id: String,
+    pub display_name: String,
+    pub description: String,
+    #[serde(default)]
+    pub setup_guidance: String,
+    #[serde(default)]
+    pub worker_identifier_label: String,
+    #[serde(default)]
+    pub worker_identifier_hint: String,
+    #[serde(default)]
+    pub pay_code_hint: String,
+    pub handoff_mode: SurfacePayrollHandoff,
+    #[serde(default)]
+    pub supports_connection_test: bool,
+    #[serde(default)]
+    pub supports_mapping_validation: bool,
+    #[serde(default)]
+    pub supports_status_reconciliation: bool,
+    #[serde(default)]
+    pub supports_worker_refresh: bool,
+    /// Credential field names the provider reads. Empty for a file-only
+    /// provider (for example Gusto Smart Import).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_fields: Vec<String>,
+    /// Allowed pay types mapped to provider file columns/earning codes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pay_types: Vec<SurfacePayrollPayType>,
+    #[serde(default)]
+    pub worker_identifier_format: SurfacePayrollWorkerIdFormat,
+}
+
+const MAX_SURFACE_PROVIDERS_PER_SECTION: usize = 8;
+const MAX_SURFACE_PAY_TYPES_PER_PROVIDER: usize = 32;
+const MAX_SURFACE_SETUP_GUIDANCE_BYTES: usize = 2000;
+const MAX_SURFACE_HINT_BYTES: usize = 400;
+const MAX_PAYROLL_PROVIDER_KEY_BYTES: usize = 48;
+
+impl PluginSurfaceProfile {
+    /// Validates every declared payroll provider: key and id shapes, labels
+    /// and prose caps, unique credential field names, allowed pay types and
+    /// their unique codes/columns.
+    fn validate_payroll_providers(&self) -> Result<(), crate::error::DomainError> {
+        let err = |m: String| Err(crate::error::DomainError::Validation(m));
+        if self.payroll_providers.len() > MAX_SURFACE_PROVIDERS_PER_SECTION {
+            return err(format!(
+                "surface profile declares {} payroll providers (max {MAX_SURFACE_PROVIDERS_PER_SECTION})",
+                self.payroll_providers.len()
+            ));
+        }
+        let mut seen_providers = std::collections::HashSet::new();
+        for p in &self.payroll_providers {
+            Self::validate_id(&p.id, "payroll provider")?;
+            if p.id.len() < 2 || p.id.len() > MAX_PAYROLL_PROVIDER_KEY_BYTES {
+                return err(format!(
+                    "payroll provider id {:?} must be 2..={MAX_PAYROLL_PROVIDER_KEY_BYTES} characters",
+                    p.id
+                ));
+            }
+            if !seen_providers.insert(&p.id) {
+                return err(format!("payroll provider id {:?} is declared twice", p.id));
+            }
+            Self::validate_label(&p.display_name, "payroll provider")?;
+            Self::validate_description(&p.description, "payroll provider description")?;
+            if p.setup_guidance.len() > MAX_SURFACE_SETUP_GUIDANCE_BYTES {
+                return err(format!(
+                    "payroll provider {:?} setup_guidance exceeds {MAX_SURFACE_SETUP_GUIDANCE_BYTES} bytes",
+                    p.id
+                ));
+            }
+            for (field, value) in [
+                ("worker_identifier_label", &p.worker_identifier_label),
+                ("worker_identifier_hint", &p.worker_identifier_hint),
+                ("pay_code_hint", &p.pay_code_hint),
+            ] {
+                if value.len() > MAX_SURFACE_HINT_BYTES || value.chars().any(char::is_control) {
+                    return err(format!(
+                        "payroll provider {:?} {field} exceeds {MAX_SURFACE_HINT_BYTES} bytes or contains control characters",
+                        p.id
+                    ));
+                }
+            }
+            if p.secret_fields.len() > 32 {
+                return err(format!(
+                    "payroll provider {:?} declares {} secret_fields (max 32)",
+                    p.id,
+                    p.secret_fields.len()
+                ));
+            }
+            let mut seen_fields = std::collections::HashSet::new();
+            for field in &p.secret_fields {
+                let valid = !field.is_empty()
+                    && field.len() <= 64
+                    && field
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !valid {
+                    return err(format!(
+                        "payroll provider {:?} secret field {field:?} must be 1-64 characters of ASCII letters, digits, `_` or `-`",
+                        p.id
+                    ));
+                }
+                if !seen_fields.insert(field) {
+                    return err(format!(
+                        "payroll provider {:?} declares secret field {field:?} twice",
+                        p.id
+                    ));
+                }
+            }
+            if p.pay_types.is_empty() {
+                return err(format!(
+                    "payroll provider {:?} declares no pay_types — a provider needs an explicit allowed pay-type set",
+                    p.id
+                ));
+            }
+            if p.pay_types.len() > MAX_SURFACE_PAY_TYPES_PER_PROVIDER {
+                return err(format!(
+                    "payroll provider {:?} declares {} pay_types (max {MAX_SURFACE_PAY_TYPES_PER_PROVIDER})",
+                    p.id,
+                    p.pay_types.len()
+                ));
+            }
+            let mut seen_codes = std::collections::HashSet::new();
+            let mut seen_columns = std::collections::HashSet::new();
+            for pay_type in &p.pay_types {
+                Self::validate_id(&pay_type.code, "payroll pay type")?;
+                Self::validate_label(&pay_type.label, "payroll pay type")?;
+                let column = pay_type.column.trim();
+                if column.is_empty()
+                    || column.len() > MAX_SURFACE_LABEL_BYTES
+                    || column.chars().any(char::is_control)
+                {
+                    return err(format!(
+                        "payroll provider {:?} pay type {:?} column must be 1..={MAX_SURFACE_LABEL_BYTES} printable characters",
+                        p.id, pay_type.code
+                    ));
+                }
+                if !seen_codes.insert(&pay_type.code) {
+                    return err(format!(
+                        "payroll provider {:?} declares pay type code {:?} twice",
+                        p.id, pay_type.code
+                    ));
+                }
+                if !seen_columns.insert(pay_type.column.as_str()) {
+                    return err(format!(
+                        "payroll provider {:?} declares pay type column {:?} twice",
+                        p.id, pay_type.column
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 const MAX_SURFACE_ENTRIES_PER_SECTION: usize = 8;
 const MAX_SURFACE_LABEL_BYTES: usize = 120;
 const MAX_SURFACE_DESCRIPTION_BYTES: usize = 400;
@@ -1521,6 +1772,7 @@ impl PluginSurfaceProfile {
             && self.field_validators.is_empty()
             && self.triggers.is_empty()
             && self.reads.is_empty()
+            && self.payroll_providers.is_empty()
     }
 
     /// The EXECUTOR sections a connector may contribute (ADR 0017 §3):
@@ -1595,6 +1847,7 @@ impl PluginSurfaceProfile {
     /// [`SettingsSchema`] gate settings_schema passes.
     pub fn validate(&self) -> Result<(), crate::error::DomainError> {
         let err = |m: String| Err(crate::error::DomainError::Validation(m));
+        self.validate_payroll_providers()?;
         if self.widgets.len() > MAX_SURFACE_ENTRIES_PER_SECTION {
             return err(format!(
                 "surface profile declares {} widgets (max {MAX_SURFACE_ENTRIES_PER_SECTION})",
@@ -1983,6 +2236,14 @@ impl PluginManifestV2 {
                              (widget, report_render, field_validator): a connector has no \
                              in-product UI surface to govern. The executor kinds \
                              (automation_action, automation_trigger, read) are allowed."
+                                .into(),
+                        ));
+                    }
+                    if !profile.payroll_providers.is_empty() {
+                        return Err(crate::error::DomainError::Validation(
+                            "http_connector manifests may not declare payroll_providers: a \
+                             payroll provider is a sandboxed WASM module invoked through the \
+                             plugin host executor"
                                 .into(),
                         ));
                     }
@@ -3644,6 +3905,7 @@ mod tests {
             }],
             triggers: vec![trigger("offline", "rmm.device_offline")],
             reads: vec![read("devices")],
+            payroll_providers: Vec::new(),
         };
         assert!(good.validate().is_ok());
 

@@ -13,15 +13,29 @@ import { apiBaseUrl, authHeaders, refreshAccessTokens } from "./api";
 
 export type PayrollHandoffMode = "file_artifact" | "api_submission";
 
+export interface PayrollPayTypeView {
+  code: string;
+  label: string;
+  column: string;
+}
+
 export interface PayrollProviderView {
   key: string;
   display_name: string;
+  description: string;
+  setup_guidance: string;
+  worker_identifier_label: string;
+  worker_identifier_hint: string;
+  pay_code_hint: string;
   handoff_mode: PayrollHandoffMode;
   supports_connection_test: boolean;
   supports_mapping_validation: boolean;
   supports_status_reconciliation: boolean;
   supports_worker_refresh: boolean;
   secret_fields: string[];
+  pay_types: PayrollPayTypeView[];
+  worker_identifier_format: "text" | "digits" | string;
+  bundled: boolean;
 }
 
 export interface PayrollConnectionView {
@@ -72,6 +86,13 @@ export interface MappingHealthView {
   unmapped_workers: { user_id: string; display_name: string; email: string }[];
   unmapped_pay_codes: PayCodeOptionView[];
   pay_code_options: PayCodeOptionView[];
+  provider_key: string;
+  provider_name: string;
+  worker_identifier_label: string;
+  worker_identifier_hint: string;
+  pay_code_hint: string;
+  worker_identifier_format: string;
+  pay_types: PayrollPayTypeView[];
 }
 
 export interface ExcludedStatusView {

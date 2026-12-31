@@ -4,9 +4,9 @@
 //! registry knows about, the install that owns it, the capability the surface
 //! requires, the module the install pinned, the worker that runs it, and the
 //! audit row that records the attempt. Every surface goes through it —
-//! [`SurfaceKind`] is the closed list of six — so a widget, a report render, a
-//! field validator, an action, a trigger, a read node and a workflow node are
-//! callers of one mechanism, not six mechanisms.
+//! [`SurfaceKind`] is the closed list of seven — so a widget, a report render, a
+//! field validator, an action, a trigger, a read node, a workflow node and a
+//! payroll provider are callers of one mechanism, not seven mechanisms.
 //!
 //! ## What may and may not enter the request
 //!

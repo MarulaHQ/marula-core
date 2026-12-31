@@ -34,11 +34,11 @@ fn artifact_filename(dataset: &crate::dataset::PayrollDataset) -> String {
 
 #[async_trait]
 impl PayrollProvider for GenericCsvProvider {
-    fn key(&self) -> &'static str {
+    fn key(&self) -> &str {
         PROVIDER_KEY
     }
 
-    fn display_name(&self) -> &'static str {
+    fn display_name(&self) -> &str {
         "Generic CSV file"
     }
 
