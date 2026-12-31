@@ -92,6 +92,7 @@ export function TranscriptPanel({
   const [voiceState, setVoiceState] = useState<VoiceState>(
     speakable === null ? "unsupported" : "idle",
   );
+  const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [interim, setInterim] = useState("");
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
@@ -111,6 +112,7 @@ export function TranscriptPanel({
   const fallbackTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
+  const startingRef = useRef(false);
 
   const clearFallback = () => {
     if (fallbackTimerRef.current !== null) {
@@ -128,7 +130,7 @@ export function TranscriptPanel({
     onChangeRef.current(committed);
   };
 
-  const finishNow = () => {
+  const finishNow = (focusTextarea = true) => {
     clearFallback();
     finishRef.current = false;
     pauseStopRef.current = false;
@@ -139,7 +141,7 @@ export function TranscriptPanel({
       setVoiceState("stopped");
       setVoiceMessage(null);
     }
-    textareaRef.current?.focus();
+    if (focusTextarea) textareaRef.current?.focus();
   };
 
   const beginSession = (base: string) => {
@@ -239,28 +241,37 @@ export function TranscriptPanel({
   };
 
   const start = async () => {
-    if (speakable === null) return;
+    if (speakable === null || busy || startingRef.current) return;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    startingRef.current = true;
+    setStarting(true);
     setVoiceMessage(null);
     const lang = speechLanguage();
-    if (typeof speakable.available === "function") {
-      try {
-        const status = await speakable.available({ langs: [lang], processLocally: true });
-        if (!mountedRef.current || generationRef.current !== generation) return;
-        if (status === "unavailable") {
-          setVoiceState("language");
-          setVoiceMessage(
-            "This browser has no on-device speech pack for your language yet. Type instead.",
-          );
-          return;
+    try {
+      if (typeof speakable.available === "function") {
+        try {
+          const status = await speakable.available({ langs: [lang], processLocally: true });
+          if (!mountedRef.current || generationRef.current !== generation) return;
+          if (status === "unavailable") {
+            setVoiceState("language");
+            setVoiceMessage(
+              "This browser has no on-device speech pack for your language yet. Type instead.",
+            );
+            return;
+          }
+        } catch {
+          // The probe is advisory: a failed start still reports its own error.
         }
-      } catch {
-        // The probe is advisory: a failed start still reports its own error.
+      }
+      if (!mountedRef.current || generationRef.current !== generation) return;
+      beginSession(valueRef.current);
+    } finally {
+      if (generationRef.current === generation) {
+        startingRef.current = false;
+        if (mountedRef.current) setStarting(false);
       }
     }
-    if (!mountedRef.current || generationRef.current !== generation) return;
-    beginSession(valueRef.current);
   };
 
   const pause = () => {
@@ -369,6 +380,27 @@ export function TranscriptPanel({
     };
   }, []);
 
+  // A panel action (Generate or Accept) turns busy on: release the microphone
+  // and settle any in-flight start so speech cannot keep writing into the box
+  // behind the request. A paused session has no live recognizer and stays paused.
+  useEffect(() => {
+    if (!busy) return;
+    if (startingRef.current) {
+      generationRef.current += 1;
+      startingRef.current = false;
+      setStarting(false);
+    }
+    const recognition = recognitionRef.current;
+    if (recognition === null) return;
+    recognitionRef.current = null;
+    try {
+      recognition.abort();
+    } catch {
+      // Already stopped.
+    }
+    finishNow(false);
+  }, [busy]);
+
   const handleType = (next: string) => {
     onChange(next);
     if (voiceState === "listening") {
@@ -439,7 +471,14 @@ export function TranscriptPanel({
         <Button
           variant="primary"
           onClick={onGenerate}
-          disabled={disabled || busy || tooLong}
+          disabled={
+            disabled ||
+            busy ||
+            tooLong ||
+            starting ||
+            stopping ||
+            voiceState === "listening"
+          }
         >
           {busy ? <Spinner /> : null} Generate a draft
         </Button>
@@ -482,22 +521,24 @@ export function TranscriptPanel({
                   <Icon name="stop" size={14} />
                   <span className="ml-1.5">{stopping ? "Stopping…" : "Stop"}</span>
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={cancel}
-                  disabled={busy || stopping}
-                  data-testid="transcript-voice-cancel"
-                >
-                  Cancel
-                </Button>
+                {voiceState === "listening" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={cancel}
+                    disabled={busy || stopping}
+                    data-testid="transcript-voice-cancel"
+                  >
+                    Cancel
+                  </Button>
+                ) : null}
               </>
             ) : (
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => void start()}
-                disabled={busy}
+                disabled={busy || starting}
                 data-testid="transcript-voice"
                 data-state={stateForDisplay}
                 aria-describedby={voiceHintId}
@@ -561,7 +602,9 @@ export function TranscriptPanel({
             data-testid="transcript-voice-status"
             data-state={stateForDisplay}
           >
-            {voiceStatusWord(stateForDisplay, stopping)}
+            {starting
+              ? "Starting…"
+              : voiceStatusWord(stateForDisplay, stopping)}
             {interim !== "" ? ` — ${interim}` : ""}
           </span>
           <span className="text-[12px] text-muted-foreground">

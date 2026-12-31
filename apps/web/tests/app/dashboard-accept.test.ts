@@ -447,6 +447,44 @@ describe("acceptDashboardDraft", () => {
     });
   });
 
+  it("treats a 5xx create response as ambiguous and a key-reuse 409 as neither conflict nor ambiguous", async () => {
+    installReads();
+    POST.mockResolvedValueOnce({
+      data: undefined,
+      error: { error: { message: "upstream unavailable" } },
+      response: { status: 503 },
+    });
+    const serverError = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(serverError.outcome).toBe("failed");
+    expect(serverError.failed?.ambiguous).toBe(true);
+    expect(serverError.failed?.conflict).toBe(false);
+
+    POST.mockReset();
+    POST.mockResolvedValueOnce({
+      data: undefined,
+      error: { error: { reason: "idempotency_key_reused", message: "key reused" } },
+      response: { status: 409 },
+    });
+    const reused = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(reused.outcome).toBe("failed");
+    expect(reused.failed?.ambiguous).toBe(false);
+    expect(reused.failed?.conflict).toBe(false);
+  });
+
   it("offers a placement-only retry after the settings PUT fails", async () => {
     installReads();
     installCreateSuccess();

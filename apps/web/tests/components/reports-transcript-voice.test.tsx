@@ -86,10 +86,12 @@ function Harness({
   initial = "",
   onGenerate = vi.fn(),
   onChangeSpy,
+  busy = false,
 }: {
   initial?: string;
   onGenerate?: () => void;
   onChangeSpy?: (next: string) => void;
+  busy?: boolean;
 }) {
   const [value, setValue] = useState(initial);
   return (
@@ -100,7 +102,7 @@ function Harness({
         onChangeSpy?.(next);
       }}
       onGenerate={onGenerate}
-      busy={false}
+      busy={busy}
       disabled={value.trim() === ""}
     />
   );
@@ -312,6 +314,7 @@ describe("TranscriptPanel on-device voice", () => {
     act(() => first.onend?.());
     expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Paused");
     expect(screen.getByTestId("transcript-voice-resume")).toBeInTheDocument();
+    expect(screen.queryByTestId("transcript-voice-cancel")).not.toBeInTheDocument();
     expect(textarea().value).toBe("Typed hello");
 
     fireEvent.click(screen.getByTestId("transcript-voice-resume"));
@@ -373,6 +376,20 @@ describe("TranscriptPanel on-device voice", () => {
     const second = await startTalk(instances);
     unmount();
     expect(second.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Generate off while listening and stops the microphone when busy starts", async () => {
+    const instances = installSpeech();
+    const { rerender } = render(<Harness initial="Typed" />);
+    const recognition = await startTalk(instances);
+    expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
+    act(() =>
+      recognition.onresult?.(resultsEvent([{ text: "kept", final: true }])),
+    );
+    rerender(<Harness initial="Typed" busy />);
+    expect(recognition.abort).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Stopped");
+    expect(textarea().value).toBe("Typed kept");
   });
 
   it("warns visibly at the 8000-character limit instead of truncating or generating", () => {

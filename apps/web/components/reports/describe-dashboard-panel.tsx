@@ -56,12 +56,16 @@ export function DescribeDashboardPanel({
   const [rejectedCreated, setRejectedCreated] = useState<
     DashboardAcceptResult["created"]
   >([]);
+  const [rejectedUnconfirmed, setRejectedUnconfirmed] = useState<string | null>(
+    null,
+  );
 
   const generate = useCallback(async () => {
     setStatus("drafting");
     setRefusal(null);
     setAcceptResult(null);
     setRejectedCreated([]);
+    setRejectedUnconfirmed(null);
     setAttempt(null);
     setAnswer(null);
     const outcome = await authorReportDraft({
@@ -144,6 +148,12 @@ export function DescribeDashboardPanel({
     if (created.length > 0) {
       setRejectedCreated(created);
     }
+    const failed = acceptResult?.failed;
+    setRejectedUnconfirmed(
+      failed?.ambiguous === true
+        ? failed.name || `Card ${failed.cardIndex + 1}`
+        : null,
+    );
     setAnswer(null);
     setRefusal(null);
     setAttempt(null);
@@ -197,16 +207,31 @@ export function DescribeDashboardPanel({
           data-testid="dashboard-rejected-note"
           icon={<Icon name="info" size={14} />}
         >
-          {rejectedCreated.length > 0 ? (
+          {rejectedCreated.length > 0 || rejectedUnconfirmed !== null ? (
             <>
-              This draft is gone. {rejectedCreated.length} report
-              {rejectedCreated.length === 1 ? " was" : "s were"} already saved
-              before you dismissed it:{" "}
-              <span className="font-medium">
-                {rejectedCreated.map((card) => card.name).join(", ")}
-              </span>
-              . Nothing further was saved; find them in the saved reports and add
-              them from the dashboard.
+              This draft is gone.
+              {rejectedCreated.length > 0 ? (
+                <>
+                  {" "}
+                  {rejectedCreated.length} report
+                  {rejectedCreated.length === 1 ? " was" : "s were"} already saved
+                  before you dismissed it:{" "}
+                  <span className="font-medium">
+                    {rejectedCreated.map((card) => card.name).join(", ")}
+                  </span>
+                  .
+                </>
+              ) : null}
+              {rejectedUnconfirmed !== null ? (
+                <>
+                  {" "}
+                  The save for{" "}
+                  <span className="font-medium">{rejectedUnconfirmed}</span> did
+                  not return an answer, so a report with that name may also
+                  exist. Check the saved reports list before trying again.
+                </>
+              ) : null}{" "}
+              Your dashboard arrangement was not changed.
             </>
           ) : (
             <>

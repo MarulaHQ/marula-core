@@ -85,7 +85,6 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Pipeline | Deals, stages, stage moves | Web, API | Shipped | `crates/core-api/src/routes/pipeline.rs` |
 | Quotes | Lines, send, accept or decline, convert to invoice | Web, API | Shipped | `crates/core-api/src/routes/quotes.rs` |
 | Client approval | A client accepts or declines in the portal | Portal | Shipped | `apps/web/app/portal/quotes` |
-| Described commercial documents | Draft a quote or contract from typed notes, speech or an upload, review the reading and assumptions, then edit it in the existing builder before saving | Web, API | Shipped | `crates/core-api/src/routes/money_authoring.rs`, `apps/web/components/money/describe-compose.tsx` |
 
 ## 5. Clients and field supply
 
@@ -175,7 +174,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Deterministic and AI-augmented modes | Explicit execution mode, per-step AI evidence, typed AI refusals with routing and retry protection | API | Built | `crates/core-api/src/routes/internal.rs`, `crates/worker/src/workflow.rs` |
 | Node coverage contract | Every executable registry node has a worker executor path and test; non-executable nodes are refused at author time | API | Built | `crates/worker/src/workflow.rs`, `crates/core-domain/src/node_registry.rs` |
 | Canvas | The visual authoring surface | Web | Shipped | `apps/web/app/automations/canvas` |
-| Workflow templates and lifecycle | Versioned template catalogue, idempotent default seeding, fork/archive/restore, update preview/apply/reset/dismiss, with blocking for unconfigured setup or missing owners | Web, API | Built | `crates/core-domain/src/workflow_templates.rs`, `crates/core-api/src/routes/workflow_templates.rs` |
+| Workflow templates and lifecycle | Versioned template catalogue, idempotent default seeding, fork/archive/restore, update preview/apply/reset/dismiss, and blocking when setup or an owner is missing | Web, API | Built | `crates/core-domain/src/workflow_templates.rs`, `crates/core-api/src/routes/workflow_templates.rs` |
 | Workflow Studio | Unified canvas-first studio with drag-and-drop nodes and template nodes, human help metadata, advanced code/logic editor, template gallery and My tasks inbox | Web, API | Built | `apps/web/app/automations`, `apps/web/app/automations/templates`, `apps/web/app/automations/tasks` |
 | Workflow authoring agent tools | Product-owned authoring skill pack, node/template/help/example/capability/data tools, draft validation and reviewable Build with AI drafts | API, Web | Built | `crates/core-api/src/routes/workflow_skills.rs`, `crates/core-api/src/routes/workflow_authoring.rs` |
 | Domain events | A typed event catalogue with a deprecation clock | API | Shipped | `crates/core-events` |
@@ -335,6 +334,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 | Item | What it would do | Status |
 |---|---|---|
+| AI-drafted commercial documents | Draft a quote or contract from the catalogue, pricing and terms, as a proposal a person edits and approves | Later |
 | Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and next packs for French, Spanish, Mandarin and Arabic | Later |
 
 ## Keeping this current

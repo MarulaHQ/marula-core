@@ -391,7 +391,9 @@ describe("/reports/author integration", () => {
       onerror: ((event: { error?: string }) => void) | null = null;
       onend: (() => void) | null = null;
       start = vi.fn();
-      stop = vi.fn();
+      stop = vi.fn(() => {
+        this.onend?.();
+      });
       abort = vi.fn();
       constructor() {
         instance = this;
@@ -423,10 +425,13 @@ describe("/reports/author integration", () => {
       await waitFor(() =>
         expect(box).toHaveValue("Tickets by priority as a bar chart."),
       );
-      // The spoken words stay editable before Generate.
+      // The spoken words stay editable before Generate; finish listening first.
       fireEvent.change(box, {
         target: { value: "Tickets by priority as a bar chart. " },
       });
+      expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
+      fireEvent.click(screen.getByTestId("transcript-voice-stop"));
+      expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Stopped");
       fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
       const row = await screen.findByTestId("report-draft-row");
       await waitFor(() => expect(row).toHaveAttribute("data-status", "ready"));

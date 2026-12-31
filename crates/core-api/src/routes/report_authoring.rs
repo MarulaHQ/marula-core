@@ -22,9 +22,9 @@
 //! - **No draft row, no migration.** Wave 46 gives this row no migration, so
 //!   the "draft row" the close-out UI shows is this response object plus client
 //!   state with a status. Nothing about a draft survives the request.
-//! - **A transcript, never audio.** The caller supplies text. Voice-note
-//!   capture is its own lane; this module never sees a media type, a duration
-//!   or an upload.
+//! - **A transcript, never audio.** The caller supplies text, typed or
+//!   dictated through the browser's on-device speech recognition. This module
+//!   never sees a media type, a duration or an upload.
 //! - **Catalogue, not schemas (prompt shape).** The system prompt carries the
 //!   compact catalogue — each view's slug and what it holds, the card shape
 //!   prose, the card rules, the span/height vocabulary — and NO column lists.
@@ -310,8 +310,12 @@ You author Marula dashboards from a caller's transcript.
 
 Emit ONLY a JSON object, no prose and no code fences, shaped:
 {\"name\": <optional draft label>,
- \"cards\": [{\"key\": <short unique key>, \"name\": <card name, max 200 characters>, \"spec\": <the same report spec shape as a report>, \"card\": <the same card shape as a report>}],
+ \"cards\": [{\"key\": <short unique key>, \"name\": <card name, max 200 characters>, \"spec\": <report spec>, \"card\": <card>}],
  \"arrangement\": [{\"card\": <card key>, \"span\": <span, optional>, \"height\": <height, optional>}]}
+
+Each card's `spec` and `card` use the same JSON shapes as a report:
+{\"view\": <view slug>, \"filters\": [{\"column\": <string>, \"op\": <operator>, \"value\": <typed operand, omitted when the operator takes none>}], \"group_by\": [<column>], \"measures\": [{\"agg\": <aggregate>, \"column\": <string, omitted for count(*)>}], \"viz\": <viz slug>}
+{\"size\": {\"span\": <span>, \"height\": <height>}, \"window_days\": <integer>, \"refresh\": {\"every_minutes\": <integer>, \"reach_days\": <integer>}}
 
 Rules the validator enforces for a dashboard:
 - Between 1 and 8 cards. Every card has a unique key; a missing key becomes card_1, card_2, ...

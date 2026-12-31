@@ -111,6 +111,8 @@ export function DashboardDraftRow({
         : "Accept and save";
   const hasSavedCards =
     (acceptResult?.created.length ?? 0) > 0 && !accepted;
+  const hasAttemptedSaves =
+    hasSavedCards || acceptResult?.failed?.ambiguous === true;
 
   return (
     <Card
@@ -423,7 +425,8 @@ export function DashboardDraftRow({
               {acceptResult.failed.ambiguous ? (
                 <span className="text-muted-foreground">
                   Retry sends the same request first; a card that was already saved
-                  will not be duplicated.
+                  will not be duplicated. If you discard instead, check Saved
+                  reports for it.
                 </span>
               ) : null}
               {acceptResult.notAttempted.length > 0 ? (
@@ -491,7 +494,7 @@ export function DashboardDraftRow({
           <div className="flex flex-wrap items-center gap-2">
             {!accepted ? (
               <Button variant="ghost" onClick={onReject} disabled={accepting}>
-                {hasSavedCards ? "Discard draft" : "Reject"}
+                {hasAttemptedSaves ? "Discard draft" : "Reject"}
               </Button>
             ) : null}
             {!accepted ? (

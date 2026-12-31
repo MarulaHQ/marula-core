@@ -828,6 +828,9 @@ export async function acceptDashboardDraft(args: {
       const status = postResult.response?.status;
       const reason = bodyReason(postResult.error);
       const conflict = status === 409 && reason !== "idempotency_key_reused";
+      // A timeout or server error may have committed before the response was
+      // lost; keep the key/payload for the retry and lock the name.
+      const ambiguous = status === undefined || status === 408 || status >= 500;
       const detail = bodyMessage(postResult.error);
       if (conflict) attempt.conflictedCard = card.index;
       stoppedAt = position;
@@ -835,7 +838,7 @@ export async function acceptDashboardDraft(args: {
         cardIndex: card.index,
         name,
         conflict,
-        ambiguous: status === undefined,
+        ambiguous,
         message: conflict
           ? `A saved report already uses the name "${name}". Rename this card, then retry; nothing was created for it.`
           : `The card could not be saved${detail === undefined ? "" : `: ${detail}`}.`,

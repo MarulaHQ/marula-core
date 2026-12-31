@@ -295,6 +295,31 @@ describe("DescribeDashboardPanel", () => {
     expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(0);
   });
 
+  it("treats a server error as ambiguous, locks the name, and warns on discard", async () => {
+    const mock = setupApi({
+      create: (body) =>
+        body.name === "Open tickets"
+          ? { status: 503, json: { error: { message: "upstream unavailable" } } }
+          : { json: { id: "id-total", mutation: {} } },
+    });
+    renderPanel();
+    await describeDashboard();
+    await screen.findByTestId("dashboard-accept");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(/Failed: Open tickets/);
+    expect(screen.getByLabelText("Card 1 name")).toBeDisabled();
+    expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry saving");
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    const note = await screen.findByTestId("dashboard-rejected-note");
+    expect(note).toHaveTextContent(/Total tickets/);
+    expect(note).toHaveTextContent(/already saved before you dismissed it/i);
+    expect(note).toHaveTextContent(/Open tickets/i);
+    expect(note).toHaveTextContent(/may also exist/i);
+    expect(note).not.toHaveTextContent(/Nothing was stored/i);
+    expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(0);
+  });
+
   it("rejects an unsaved draft and writes nothing", async () => {
     const mock = setupApi();
     renderPanel();
