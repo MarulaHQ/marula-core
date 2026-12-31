@@ -422,6 +422,11 @@ fn test_checks(row: &core_db::bi_connections::BiConnectionRow) -> Vec<BiTestChec
     let config_ok = row.config.is_object();
     vec![
         BiTestCheck {
+            name: "connection_enabled".into(),
+            passed: row.enabled,
+            detail: (!row.enabled).then(|| "the connection is disabled".into()),
+        },
+        BiTestCheck {
             name: "credential_present".into(),
             passed: has_key,
             detail: row.credential_prefix.clone().map(|p| format!("prefix {p}")),

@@ -186,7 +186,9 @@ pub mod workflow_nodes;
 pub mod workflow_overrides;
 pub mod workflow_runs;
 pub mod workflow_schedules;
+pub mod workflow_skills;
 pub mod workflow_tasks;
+pub mod workflow_templates;
 pub mod workspace;
 
 use crate::auth::handlers as auth_handlers;
@@ -1076,6 +1078,48 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
             &rp("/workflows/documents/{id}"),
             get(workflow_documents::get).patch(workflow_documents::update),
         )
+        // Workflow studio template catalogue + lifecycle (#539)
+        .route(
+            &rp("/workflows/capabilities"),
+            get(workflow_templates::capabilities),
+        )
+        .route(&rp("/workflows/templates"), get(workflow_templates::list))
+        .route(
+            &rp("/workflows/templates/{id}"),
+            get(workflow_templates::get),
+        )
+        .route(
+            &rp("/workflows/templates/{key}/use"),
+            post(workflow_templates::use_template),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/fork"),
+            post(workflow_templates::fork),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/archive"),
+            post(workflow_templates::archive),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/restore"),
+            post(workflow_templates::restore),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/setup/confirm"),
+            post(workflow_templates::confirm_setup),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/template-update"),
+            get(workflow_templates::update_preview),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/template-update/apply"),
+            post(workflow_templates::update_apply),
+        )
+        .route(
+            &rp("/workflows/documents/{id}/template-update/dismiss"),
+            post(workflow_templates::update_dismiss),
+        )
         .route(
             &rp("/workflows/documents/{id}/run"),
             post(workflow_execution::run_manual),
@@ -1117,6 +1161,18 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // the SAME boundary the save route uses, and returns it with a diff,
         // persisting nothing. Rides the shared AI admission path.
         .route(&rp("/workflows/author"), post(workflow_authoring::author))
+        .route(
+            &rp("/workflows/authoring-skills"),
+            get(workflow_authoring::authoring_skills),
+        )
+        .route(
+            &rp("/workflows/authoring-skills/{topic}"),
+            get(workflow_authoring::authoring_skill_topic),
+        )
+        .route(
+            &rp("/workflows/validate"),
+            get(workflow_authoring::validate_workflow),
+        )
         // --- the workflow run ledger (Wave 43 lane 14) ------------------------
         //
         // The two logs are deliberately symmetrical: the run ledger pages

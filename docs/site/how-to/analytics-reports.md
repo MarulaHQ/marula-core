@@ -87,12 +87,14 @@ invoiced recurring revenue and cash collected.
   warning naming the unconverted rows.
 - **Coverage:** when the window starts before the recurring-revenue coverage
   date, the page warns that earlier months have no expected MRR and marks them
-  `pre_coverage`. Their expected value of zero is not a forecast. With no
-  recorded coverage at all, every month is marked pre-coverage and a warning
-  says so.
+  `pre_coverage`. Their expected value of zero is not a forecast. When the
+  coverage date falls mid-month, that cutover month is marked
+  `partial_coverage` and warns that its variance is withheld. With no recorded
+  coverage at all, every month is marked pre-coverage and a warning says so.
 - **Variance:** `actual - expected` appears only when the expected month is
-  covered and no expected or actual row is unconverted. The summary variance
-  also stays blank if any month in the window is pre-coverage or unconverted.
+  covered, not a partial cutover month, and no expected or actual row is
+  unconverted. The summary variance also stays blank if any month in the
+  window is pre-coverage, partial-coverage or unconverted.
 
 ## 3. Profitability
 
@@ -146,7 +148,9 @@ cohort.
   but contribute no MRR.
 - **Coverage:** before the recurring-revenue coverage date, cells carry no
   invented MRR and the page warns. With no coverage row at all, the warning
-  says so. Unconverted recurring revenue is counted and warns.
+  says so. Unconverted recurring revenue is counted for active clients and,
+  separately, for inactive clients whose MRR sits in churned revenue; either
+  count raises the warning.
 - **Period rows and summary:** the period list shows new, churned and active
   clients plus revenue for each cell. The summary's active clients and revenue
   come from the **last** period cell, not a sum across the window. Churned
@@ -171,13 +175,18 @@ restricted-client exclusion.
 
 ## Saving and pinning a report
 
-The analytics page is read-only and does not create a separate report format.
+The analytics page is read-only and does not create a separate report format,
+and the specialized analytics reports themselves cannot currently be saved or
+pinned. The saved-report builder supports filters, grouping and aggregate
+measures; it cannot express the latest-version selection that expected MRR
+requires, and it rejects `sum` and `avg` on `base_mrr_amount_minor`.
+
 The header links to **All reports** (`/reports`) and **Dashboards**
-(`/dashboards`); saving or pinning goes through those existing paths.
-To keep a view, build the equivalent saved report definition over the same
-mart view (`utilisation_activity_daily`, `utilisation_capacity_daily`,
-`contract_revenue_versions`, `profitability_daily` or `client_cohort_facts`),
-and pin that saved definition's card on a dashboard.
+(`/dashboards`) for related saved views, not equivalent replacements. For
+example, you can build a saved MRR movement breakdown over
+`contract_revenue_movements` and pin that definition's card on a dashboard, or
+a simpler utilisation breakdown over `utilisation_activity_daily` or
+`utilisation_capacity_daily`.
 
 - Saving or running a definition checks the view's gate, so a financial report
   cannot be saved or run without `invoicing:view` and `financial:read`, and a

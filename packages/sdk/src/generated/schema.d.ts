@@ -17314,6 +17314,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/authoring-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workflows/authoring-skills — the product-owned skill pack
+         *     exposed for docs/MCP/integration agents. Code-owned, read-only.
+         */
+        get: operations["workflow_authoring_skills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/authoring-skills/{topic}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/authoring-skills/{topic} */
+        get: operations["workflow_authoring_skill_topic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workflows/capabilities — non-secret org capability booleans the
+         *     studio and authoring tools read (email/SMS/portal/AI readiness).
+         */
+        get: operations["workflow_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/documents": {
         parameters: {
             query?: never;
@@ -17356,6 +17413,54 @@ export interface paths {
         patch: operations["workflow_documents_update"];
         trace?: never;
     };
+    "/api/v1/workflows/documents/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_archive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_fork"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/documents/{id}/run": {
         parameters: {
             query?: never;
@@ -17373,6 +17478,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/documents/{id}/setup/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_confirm_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/documents/{id}/simulate": {
         parameters: {
             query?: never;
@@ -17384,6 +17505,54 @@ export interface paths {
         put?: never;
         /** POST /api/workflows/documents/{id}/simulate — side-effect-free preview. */
         post: operations["workflow_document_simulate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/template-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workflow_document_template_update_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/template-update/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_template_update_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/documents/{id}/template-update/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_document_template_update_dismiss"];
         delete?: never;
         options?: never;
         head?: never;
@@ -17589,6 +17758,75 @@ export interface paths {
         };
         /** GET /api/workflows/schedules/{id}/runs — the per-slot ledger. */
         get: operations["workflow_schedules_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workflow_templates_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/templates/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workflow_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/templates/{key}/use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["workflow_template_use"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workflows/validate?document=<json> — read-only validation through
+         *     the same `WorkflowDocument` boundary the save route uses. Persists nothing
+         *     and has no side effects, so it is safe to expose as an MCP read tool.
+         */
+        get: operations["workflow_validate"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18362,11 +18600,26 @@ export interface components {
             subject_id?: string | null;
             subject_kind: string;
         };
+        ApplicableWorkflowInputView: {
+            default?: unknown;
+            description?: string | null;
+            key: string;
+            label?: string | null;
+            options?: string[];
+            required: boolean;
+            type: string;
+        };
         ApplicableWorkflowView: {
             ai_nodes: unknown[];
             execution_mode: string;
             /** Format: uuid */
             id: string;
+            /**
+             * @description Declared run inputs so a record panel can collect required values
+             *     before invoking POST /run instead of submitting a request the handler
+             *     must refuse.
+             */
+            inputs: components["schemas"]["ApplicableWorkflowInputView"][];
             name: string;
             subject_kind: string;
             trigger_event: string;
@@ -18402,6 +18655,14 @@ export interface components {
         ApplyTagRequest: components["schemas"]["MutationParams"] & {
             /** Format: uuid */
             tag_id: string;
+        };
+        ApplyTemplateUpdateRequest: {
+            /**
+             * @description `apply` merges the shipped changes into local edits as a new revision;
+             *     `reset` is the explicit reset-to-default overwrite. Both are diffed,
+             *     audited and revisioned.
+             */
+            mode?: string | null;
         };
         ApplyWorkTypeMapRequest: components["schemas"]["MutationParams"] & {
             category_slug: string;
@@ -18920,14 +19181,24 @@ export interface components {
             prompt: string;
             provider?: string | null;
             /**
+             * @description Optional caller hints: the subject the workflow should act on and the
+             *     trigger event the user picked. The draft is still validated alone.
+             */
+            subject_kind?: string | null;
+            /**
              * @description The AI surface the call is admitted on (e.g. `general_chat`). The org
              *     grants it like any other; there is no workflow-specific surface and no
              *     new admission path.
              */
             surface_key: string;
+            trigger_event?: string | null;
         };
         AuthorWorkflowResponse: {
+            /** @description Assumptions the draft makes; rendered in the review panel. */
+            assumptions: string[];
             catalogue: components["schemas"]["AuthorCatalogueInfo"];
+            /** @description Clarifying questions the model wants the person to answer. */
+            clarification_questions: string[];
             /**
              * @description The changes the draft makes against `document` (or against an empty
              *     document when generating fresh).
@@ -18937,13 +19208,21 @@ export interface components {
             draft: Record<string, never> | null;
             /** @description Set when the model transport failed; the caller reports this honestly. */
             error?: string | null;
+            /** @description Human-readable draft explanation from the authoring answer. */
+            explanation?: string | null;
             /** @description Typed validation issues; empty means `draft` is runnable. */
             issues: components["schemas"]["AuthoringIssue"][];
             model_info: components["schemas"]["AuthorModelInfo"];
             /** @description Advisory name from the model's answer envelope. */
             name?: string | null;
+            /** @description People/channel node types the draft uses, for review visibility. */
+            people_channels: string[];
             /** @description Always false — this endpoint never writes (spec D). */
             saved: boolean;
+            /** @description Setup requirements/capabilities found in the draft, with availability. */
+            setup_requirements: unknown[];
+            /** @description The product-owned skill pack version used for this draft. */
+            skill_version: string;
             tool_calls: components["schemas"]["AuthoringToolCall"][];
             /** @description Advisory trigger event type from the envelope. */
             trigger_event?: string | null;
@@ -20176,6 +20455,9 @@ export interface components {
             scope: string;
             /** @description Optional work_type bucket the cap covers (`None` = all labor). */
             work_type?: string | null;
+        };
+        CapabilitiesView: {
+            capabilities: Record<string, never>;
         };
         CapabilityDefaultRequest: {
             /**
@@ -21465,6 +21747,8 @@ export interface components {
         CohortCell: {
             /** Format: int64 */
             churned_clients: number;
+            /** Format: int64 */
+            inactive_unconverted_revenue_count: number;
             /** Format: date */
             period: string;
             /** Format: int32 */
@@ -21485,6 +21769,8 @@ export interface components {
             active_clients: number;
             /** Format: int64 */
             churned_clients: number;
+            /** Format: int64 */
+            inactive_unconverted_revenue_count: number;
             /** Format: int64 */
             new_clients: number;
             /** Format: date */
@@ -21585,6 +21871,9 @@ export interface components {
             source_system: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        ConfirmSetupRequest: {
+            enable?: boolean;
         };
         ConflictCheckRequest: {
             /** Format: date-time */
@@ -25551,6 +25840,13 @@ export interface components {
             /** @description Pass back as `cursor`; absent when the last page was returned. */
             next_cursor?: string | null;
         };
+        DismissUpdateRequest: {
+            version?: number | null;
+        };
+        DismissUpdateResponse: {
+            /** Format: int32 */
+            dismissed_version: number;
+        };
         /**
          * @description One booking block on the dispatch board: the appointment plus the
          *     ticket number and client name the block face renders.
@@ -28108,6 +28404,9 @@ export interface components {
         ForkTemplateRequest: {
             name: string;
         };
+        ForkWorkflowRequest: {
+            name?: string | null;
+        };
         /** @description One `fx_rates` row: append-only; corrections add rows, never rewrite. */
         FxRateEntry: {
             as_of_date: string;
@@ -30562,6 +30861,7 @@ export interface components {
             /** Format: date */
             month: string;
             movements: components["schemas"]["MrrMovementBreakdown"][];
+            partial_coverage: boolean;
             pre_coverage: boolean;
             /** Format: int64 */
             variance_base_minor?: number | null;
@@ -30817,6 +31117,13 @@ export interface components {
              */
             executor: string;
             family: components["schemas"]["NodeFamily"];
+            /**
+             * @description Complete human authoring metadata (issue 539): summary, when/when
+             *     not, field labels/hints/examples, output hint, repeat safety, setup
+             *     and AI notes. Single source shared by palette, inspector, AI tools,
+             *     skills and docs.
+             */
+            help: Record<string, never>;
             id: string;
             idempotent: boolean;
             input_schema: Record<string, never>;
@@ -34795,7 +35102,7 @@ export interface components {
              * @description `<namespace>:read` | `<namespace>:write`.
              * @enum {string}
              */
-            capability: "admin:read" | "admin:write" | "agent-proposals:read" | "agent-proposals:write" | "agent-skills:read" | "agent-skills:write" | "ai:read" | "ai:write" | "alert-sources:read" | "alert-sources:write" | "alerts:read" | "alerts:write" | "appointment-requests:read" | "appointment-requests:write" | "appointments:read" | "appointments:write" | "assets:read" | "assets:write" | "audit-events:read" | "audit-events:write" | "automation-rules:read" | "automation-rules:write" | "availability:read" | "availability:write" | "billing:read" | "billing:write" | "board-groups:read" | "board-groups:write" | "boards:read" | "boards:write" | "calendar:read" | "calendar:write" | "calendar-exclusions:read" | "calendar-exclusions:write" | "calendar-sync:read" | "calendar-sync:write" | "catalog-items:read" | "catalog-items:write" | "client-loans:read" | "client-loans:write" | "clients:read" | "clients:write" | "config-items:read" | "config-items:write" | "connectors:read" | "connectors:write" | "contracts:read" | "contracts:write" | "credit-notes:read" | "credit-notes:write" | "day-pack:read" | "day-pack:write" | "dedupe:read" | "dedupe:write" | "directory-groups:read" | "directory-groups:write" | "dispatch:read" | "dispatch:write" | "dispatch-connector:read" | "dispatch-connector:write" | "documents:read" | "documents:write" | "entity-dedupe:read" | "entity-dedupe:write" | "fx:read" | "fx:write" | "imports:read" | "imports:write" | "invoice-candidates:read" | "invoice-candidates:write" | "invoices:read" | "invoices:write" | "kb:read" | "kb:write" | "label-templates:read" | "label-templates:write" | "meeting-types:read" | "meeting-types:write" | "notification-org-defaults:read" | "notification-org-defaults:write" | "notification-preferences:read" | "notification-preferences:write" | "notifications:read" | "notifications:write" | "on-call-blocks:read" | "on-call-blocks:write" | "org:read" | "org:write" | "orgs:read" | "orgs:write" | "pipeline:read" | "pipeline:write" | "plugins:read" | "plugins:write" | "pm-schedules:read" | "pm-schedules:write" | "project-templates:read" | "project-templates:write" | "project-views:read" | "project-views:write" | "projects:read" | "projects:write" | "provenance:read" | "provenance:write" | "purchase-orders:read" | "purchase-orders:write" | "quotes:read" | "quotes:write" | "rag:read" | "rag:write" | "reply-snippets:read" | "reply-snippets:write" | "report-catalog:read" | "report-catalog:write" | "report-definitions:read" | "report-definitions:write" | "report-schedules:read" | "report-schedules:write" | "reports:read" | "reports:write" | "roles:read" | "roles:write" | "scheduling-groups:read" | "scheduling-groups:write" | "scheduling-links:read" | "scheduling-links:write" | "scorecards:read" | "scorecards:write" | "search:read" | "search:write" | "settings:read" | "settings:write" | "sla:read" | "sla:write" | "stock:read" | "stock:write" | "stock-items:read" | "stock-items:write" | "stock-locations:read" | "stock-locations:write" | "stock-serials:read" | "stock-serials:write" | "tags:read" | "tags:write" | "taxonomy:read" | "taxonomy:write" | "templates:read" | "templates:write" | "tickets:read" | "tickets:write" | "time-categories:read" | "time-categories:write" | "time-entries:read" | "time-entries:write" | "time-gaps:read" | "time-gaps:write" | "time-settings:read" | "time-settings:write" | "timers:read" | "timers:write" | "tool-checkouts:read" | "tool-checkouts:write" | "tool-kits:read" | "tool-kits:write" | "tools:read" | "tools:write" | "vendors:read" | "vendors:write" | "workflow-overrides:read" | "workflow-overrides:write" | "workflows:read" | "workflows:write" | "tickets_correspondence:read";
+            capability: "accounting:read" | "accounting:write" | "acquisition-costs:read" | "acquisition-costs:write" | "admin:read" | "admin:write" | "agent-proposals:read" | "agent-proposals:write" | "agent-skills:read" | "agent-skills:write" | "ai:read" | "ai:write" | "alert-sources:read" | "alert-sources:write" | "alerts:read" | "alerts:write" | "appointment-requests:read" | "appointment-requests:write" | "appointments:read" | "appointments:write" | "assets:read" | "assets:write" | "audit-events:read" | "audit-events:write" | "automation-rules:read" | "automation-rules:write" | "availability:read" | "availability:write" | "billing:read" | "billing:write" | "board-groups:read" | "board-groups:write" | "boards:read" | "boards:write" | "calendar:read" | "calendar:write" | "calendar-exclusions:read" | "calendar-exclusions:write" | "calendar-sync:read" | "calendar-sync:write" | "catalog-items:read" | "catalog-items:write" | "client-loans:read" | "client-loans:write" | "clients:read" | "clients:write" | "config-items:read" | "config-items:write" | "connector-connections:read" | "connector-connections:write" | "connectors:read" | "connectors:write" | "contracts:read" | "contracts:write" | "credit-notes:read" | "credit-notes:write" | "dashboards:read" | "dashboards:write" | "day-pack:read" | "day-pack:write" | "dedupe:read" | "dedupe:write" | "directory-groups:read" | "directory-groups:write" | "dispatch:read" | "dispatch:write" | "dispatch-connector:read" | "dispatch-connector:write" | "documents:read" | "documents:write" | "entity-dedupe:read" | "entity-dedupe:write" | "event-types:read" | "event-types:write" | "ewaste:read" | "ewaste:write" | "fx:read" | "fx:write" | "imports:read" | "imports:write" | "inventory:read" | "inventory:write" | "invoice-candidates:read" | "invoice-candidates:write" | "invoices:read" | "invoices:write" | "kb:read" | "kb:write" | "knowledge:read" | "knowledge:write" | "label-templates:read" | "label-templates:write" | "meeting-types:read" | "meeting-types:write" | "notification-org-defaults:read" | "notification-org-defaults:write" | "notification-preferences:read" | "notification-preferences:write" | "notifications:read" | "notifications:write" | "on-call-blocks:read" | "on-call-blocks:write" | "org:read" | "org:write" | "orgs:read" | "orgs:write" | "pipeline:read" | "pipeline:write" | "plugins:read" | "plugins:write" | "pm-schedules:read" | "pm-schedules:write" | "project-invoice-candidates:read" | "project-invoice-candidates:write" | "project-pods:read" | "project-pods:write" | "project-templates:read" | "project-templates:write" | "project-views:read" | "project-views:write" | "projects:read" | "projects:write" | "provenance:read" | "provenance:write" | "purchase-orders:read" | "purchase-orders:write" | "purchase-receipts:read" | "purchase-receipts:write" | "quotes:read" | "quotes:write" | "rag:read" | "rag:write" | "records:read" | "records:write" | "reply-snippets:read" | "reply-snippets:write" | "report-catalog:read" | "report-catalog:write" | "report-definitions:read" | "report-definitions:write" | "report-schedules:read" | "report-schedules:write" | "reports:read" | "reports:write" | "roles:read" | "roles:write" | "scheduling-groups:read" | "scheduling-groups:write" | "scheduling-links:read" | "scheduling-links:write" | "scorecards:read" | "scorecards:write" | "search:read" | "search:write" | "settings:read" | "settings:write" | "sla:read" | "sla:write" | "stock:read" | "stock:write" | "stock-items:read" | "stock-items:write" | "stock-locations:read" | "stock-locations:write" | "stock-serials:read" | "stock-serials:write" | "tags:read" | "tags:write" | "taxonomy:read" | "taxonomy:write" | "templates:read" | "templates:write" | "tickets:read" | "tickets:write" | "time-categories:read" | "time-categories:write" | "time-entries:read" | "time-entries:write" | "time-gaps:read" | "time-gaps:write" | "time-settings:read" | "time-settings:write" | "timers:read" | "timers:write" | "tool-checkouts:read" | "tool-checkouts:write" | "tool-kits:read" | "tool-kits:write" | "tools:read" | "tools:write" | "vendor-rentals:read" | "vendor-rentals:write" | "vendors:read" | "vendors:write" | "workflow-overrides:read" | "workflow-overrides:write" | "workflow-tasks:read" | "workflow-tasks:write" | "workflows:read" | "workflows:write" | "workspace:read" | "workspace:write" | "tickets_correspondence:read";
             mode: components["schemas"]["CapabilityMode"];
         };
         PutChecklistTemplateRequest: {
@@ -39780,6 +40087,26 @@ export interface components {
              */
             utilization_percent: number;
         };
+        TemplateCatalogueView: {
+            capabilities: Record<string, never>;
+            catalogue_digest: string;
+            templates: components["schemas"]["WorkflowTemplateView"][];
+        };
+        TemplateDetailView: components["schemas"]["WorkflowTemplateView"] & {
+            capabilities: Record<string, never>;
+        };
+        TemplateInstallSummary: {
+            enabled: boolean;
+            /** Format: int32 */
+            installed_version: number;
+            /** Format: int32 */
+            latest_version: number;
+            lifecycle_state: string;
+            name: string;
+            update_available: boolean;
+            /** Format: uuid */
+            workflow_id: string;
+        };
         /**
          * @description The closed variable vocabulary for one kind (editor UX + validation
          *     source of truth: `core_domain::templates::variables_for_kind`).
@@ -39832,6 +40159,27 @@ export interface components {
             updated_at: string;
             /** Format: int32 */
             version: number;
+        };
+        TemplateUpdatePreview: {
+            customized: boolean;
+            diff: Record<string, never>[];
+            dismissed: boolean;
+            /** Format: int32 */
+            installed_version: number;
+            latest_document: unknown;
+            /** Format: int32 */
+            latest_version: number;
+            merge_conflicts: string[];
+            /**
+             * @description Set when the merged document could not validate. The preview still
+             *     carries template metadata so Reset and Keep mine remain available.
+             */
+            merge_error?: string | null;
+            template_key: string;
+            template_name: string;
+            update_available: boolean;
+            /** Format: uuid */
+            workflow_id: string;
         };
         TemplateVariableView: {
             /** @description A key from the kind's closed vocabulary. */
@@ -41931,6 +42279,11 @@ export interface components {
             /** @description Replacing the document advances the revision by one. */
             definition?: unknown;
             enabled?: boolean | null;
+            /**
+             * @description Optimistic concurrency guard for document saves: refuse the write when
+             *     the stored revision has moved since the editor read it.
+             */
+            expected_revision?: number | null;
             name?: string | null;
             /** @description Transfer ownership/authority to another active member (audited). */
             owner_user_id?: string | null;
@@ -42025,6 +42378,9 @@ export interface components {
             provider_display_name?: string | null;
             provider_status?: string | null;
             provider_worker_id: string;
+        };
+        UseTemplateRequest: {
+            name?: string | null;
         };
         /** @description The wire shape of a rate: minor units per hour, `null` = unset. */
         UserCostRateResponse: {
@@ -42888,6 +43244,9 @@ export interface components {
         WorkflowDocumentView: {
             /** @description AI steps and their required surfaces. */
             ai_nodes: unknown[];
+            /** Format: date-time */
+            archived_at?: string | null;
+            blocked_reason?: string | null;
             /**
              * Format: uuid
              * @description The workflow owner/author every node executes as.
@@ -42898,17 +43257,33 @@ export interface components {
             /** @description `deterministic` (no AI node) or `ai_augmented` (named AI steps). */
             execution_mode: string;
             /** Format: uuid */
+            forked_from?: string | null;
+            /** Format: uuid */
             id: string;
+            /** Format: int32 */
+            latest_template_version?: number | null;
+            /**
+             * @description Effective lifecycle state: draft/disabled, active, needs_setup,
+             *     paused, update_available, blocked, or archived.
+             */
+            lifecycle_state: string;
             name: string;
             /** Format: uuid */
             owner_user_id?: string | null;
+            /** Format: date-time */
+            paused_at?: string | null;
             /** Format: int32 */
             revision: number;
+            setup_missing: string[];
             /** @description The closed subject kind the workflow runs against. */
             subject_kind: string;
+            template_key?: string | null;
+            /** Format: int32 */
+            template_version?: number | null;
             trigger_event: string;
             /** @description Closed trigger filter: board/client/exact event payload fields. */
             trigger_filter: Record<string, never>;
+            update_available: boolean;
             uses_ai: boolean;
         };
         /**
@@ -42988,6 +43363,33 @@ export interface components {
         WorkflowTaskMutationResponse: {
             mutation: components["schemas"]["MutationMeta"];
             task: components["schemas"]["TaskView"];
+        };
+        WorkflowTemplateView: {
+            ai_requirements: string[];
+            category: string;
+            description: string;
+            deterministic_fallback?: string | null;
+            document: Record<string, never>;
+            execution_mode: string;
+            external_side_effects: boolean;
+            inputs: Record<string, never>[];
+            install_by_default: boolean;
+            installed: components["schemas"]["TemplateInstallSummary"][];
+            key: string;
+            name: string;
+            required_setup: string[];
+            steps: string[];
+            subject_kind: string;
+            tags: string[];
+            trigger_event?: string | null;
+            trigger_kind: string;
+            /** Format: int32 */
+            version: number;
+            version_notes: string;
+        };
+        WorkflowValidateView: {
+            issues: components["schemas"]["AuthoringIssue"][];
+            valid: boolean;
         };
         WorkspaceBootstrapQuery: {
             /**
@@ -82056,6 +82458,76 @@ export interface operations {
             };
         };
     };
+    workflow_authoring_skills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    workflow_authoring_skill_topic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilitiesView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     workflow_documents_list: {
         parameters: {
             query?: never;
@@ -82170,6 +82642,107 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    workflow_document_archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_document_fork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForkWorkflowRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_document_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
     workflow_document_run: {
         parameters: {
             query?: never;
@@ -82220,6 +82793,52 @@ export interface operations {
             };
         };
     };
+    workflow_document_confirm_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmSetupRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     workflow_document_simulate: {
         parameters: {
             query?: never;
@@ -82261,6 +82880,127 @@ export interface operations {
             };
             415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid document, subject or inputs */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_document_template_update_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateUpdatePreview"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_document_template_update_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyTemplateUpdateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_document_template_update_dismiss: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissUpdateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DismissUpdateResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -82729,6 +83469,135 @@ export interface operations {
                 content?: never;
             };
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_templates_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateCatalogueView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    workflow_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateDetailView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workflow_template_use: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UseTemplateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDocumentView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    workflow_validate: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The candidate WorkflowDocument serialised as JSON. Kept as a query
+                 *     parameter so validation is a read operation the MCP catalog derives
+                 *     like every other GET tool.
+                 */
+                document?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowValidateView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     workspace_bootstrap: {

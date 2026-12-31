@@ -29,6 +29,7 @@ pub mod labels;
 pub mod mass;
 pub mod mentions;
 pub mod money;
+pub mod node_help;
 pub mod node_registry;
 pub mod notes;
 pub mod notifications;
@@ -58,6 +59,7 @@ pub mod workflow_schedules;
 pub mod workflow_sim;
 pub mod workflow_subjects;
 pub mod workflow_tasks;
+pub mod workflow_templates;
 
 pub use completion::{
     CompletionError, CompletionMessage, CompletionProvider, CompletionRequest, CompletionResponse,

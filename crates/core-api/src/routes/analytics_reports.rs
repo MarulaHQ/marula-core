@@ -583,6 +583,7 @@ pub struct MrrVarianceMonth {
     pub collected_unconverted_count: i64,
     pub variance_base_minor: Option<i64>,
     pub pre_coverage: bool,
+    pub partial_coverage: bool,
     pub movements: Vec<MrrMovementBreakdown>,
 }
 
@@ -840,8 +841,9 @@ pub async fn mrr_variance(
         let (act, act_unconv) = actual.get(&month).copied().unwrap_or((0, 0));
         let (col, col_unconv) = collected.get(&month).copied().unwrap_or((0, 0));
         let pre_coverage = coverage_month.is_none_or(|c| month < c);
-        let expected_complete = !pre_coverage && exp_unconv == 0;
-        let actual_complete = act_unconv == 0;
+        let partial_coverage = coverage.is_some_and(|c| first_of_month(c) == month && c > month);
+        let expected_complete = !pre_coverage && !partial_coverage && exp_unconv == 0;
+        let actual_complete = !partial_coverage && act_unconv == 0;
         let variance = if expected_complete && actual_complete {
             Some(act - exp)
         } else {
@@ -859,6 +861,7 @@ pub async fn mrr_variance(
             collected_unconverted_count: col_unconv,
             variance_base_minor: variance,
             pre_coverage,
+            partial_coverage,
             movements: movements.remove(&month).unwrap_or_default(),
         });
         month = shift_month(month, 1);
@@ -870,13 +873,22 @@ pub async fn mrr_variance(
     let exp_unconv: i64 = rows.iter().map(|r| r.expected_unconverted_count).sum();
     let act_unconv: i64 = rows.iter().map(|r| r.actual_unconverted_count).sum();
     let col_unconv: i64 = rows.iter().map(|r| r.collected_unconverted_count).sum();
-    let all_complete = exp_unconv == 0 && act_unconv == 0 && rows.iter().all(|r| !r.pre_coverage);
+    let all_complete = exp_unconv == 0
+        && act_unconv == 0
+        && rows.iter().all(|r| !r.pre_coverage && !r.partial_coverage);
     let mut warnings = Vec::new();
-    if rows.iter().any(|r| r.pre_coverage) {
+    if rows.iter().any(|r| r.pre_coverage) || (coverage.is_none() && !rows.is_empty()) {
         warnings.push(match coverage {
             Some(c) => format!("Recurring-revenue history starts {c}; earlier months show no expected MRR."),
             None => "No recurring-revenue history coverage has been recorded yet; expected MRR is unavailable.".into(),
         });
+    }
+    if let Some(c) = coverage {
+        if rows.iter().any(|r| r.partial_coverage) {
+            warnings.push(format!(
+                "Recurring-revenue history starts {c}; the cutover month is partial, so its variance is withheld."
+            ));
+        }
     }
     if exp_unconv > 0 || act_unconv > 0 || col_unconv > 0 {
         warnings.push("Some foreign-currency rows have no locked FX snapshot and are surfaced as unconverted, not converted on read.".into());
@@ -1418,6 +1430,7 @@ pub struct CohortCell {
     pub revenue_retained_base_minor: i64,
     pub revenue_churned_base_minor: i64,
     pub unconverted_revenue_count: i64,
+    pub inactive_unconverted_revenue_count: i64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1435,6 +1448,7 @@ pub struct CohortPeriodSummary {
     pub active_clients: i64,
     pub revenue_base_minor: i64,
     pub unconverted_revenue_count: i64,
+    pub inactive_unconverted_revenue_count: i64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1737,6 +1751,11 @@ pub async fn churn_cohorts(
                 .filter(|s| s.active)
                 .map(|s| s.unconverted)
                 .sum();
+            let inactive_unconverted: i64 = states
+                .values()
+                .filter(|s| !s.active)
+                .map(|s| s.unconverted)
+                .sum();
             cells.push(CohortCell {
                 period_index: index,
                 period: *cell,
@@ -1746,6 +1765,7 @@ pub async fn churn_cohorts(
                 revenue_retained_base_minor: revenue_retained,
                 revenue_churned_base_minor: revenue_churned,
                 unconverted_revenue_count: unconverted,
+                inactive_unconverted_revenue_count: inactive_unconverted,
             });
         }
         cells.sort_by_key(|c| c.period_index);
@@ -1772,6 +1792,11 @@ pub async fn churn_cohorts(
                 .filter(|s| s.active)
                 .map(|s| s.unconverted)
                 .sum();
+            let inactive_unconverted: i64 = states
+                .values()
+                .filter(|s| !s.active)
+                .map(|s| s.unconverted)
+                .sum();
             CohortPeriodSummary {
                 period: cell,
                 new_clients: period_new.get(&cell).copied().unwrap_or(0),
@@ -1779,6 +1804,7 @@ pub async fn churn_cohorts(
                 active_clients: active,
                 revenue_base_minor: revenue,
                 unconverted_revenue_count: unconverted,
+                inactive_unconverted_revenue_count: inactive_unconverted,
             }
         })
         .collect();
@@ -1802,13 +1828,17 @@ pub async fn churn_cohorts(
     } else {
         warnings.push("No recurring-revenue history coverage has been recorded yet.".into());
     }
-    if period_rows.iter().any(|p| p.unconverted_revenue_count > 0)
-        || cohort_rows
-            .iter()
-            .any(|c| c.cells.iter().any(|x| x.unconverted_revenue_count > 0))
+    if period_rows
+        .iter()
+        .any(|p| p.unconverted_revenue_count > 0 || p.inactive_unconverted_revenue_count > 0)
+        || cohort_rows.iter().any(|c| {
+            c.cells.iter().any(|x| {
+                x.unconverted_revenue_count > 0 || x.inactive_unconverted_revenue_count > 0
+            })
+        })
     {
         warnings.push(
-            "Some foreign-currency recurring revenue has no locked FX snapshot and is unconverted."
+            "Some foreign-currency recurring revenue (active or churned clients) has no locked FX snapshot and is unconverted."
                 .into(),
         );
     }

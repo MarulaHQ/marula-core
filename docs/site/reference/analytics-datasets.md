@@ -187,8 +187,9 @@ passwords, tokens or arbitrary keys.
 ### Test response
 
 `POST /api/v1/bi-connections/{id}/test` returns `ok`, `tested_at` and `checks`
-for `credential_present`, `credential_active`, `analytics_scope` and
-`dataset_feed`. It does not contact the vendor or call the dataset endpoint.
+for `connection_enabled`, `credential_present`, `credential_active`,
+`analytics_scope` and `dataset_feed`. It does not contact the vendor or call the
+dataset endpoint.
 Run a real pull to prove the target can read data.
 
 ### Audit actions

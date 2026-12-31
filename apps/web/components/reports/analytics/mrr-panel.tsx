@@ -175,7 +175,7 @@ export function MrrVariancePanel({
               value={formatSignedMinorAmount(report.summary.variance_base_minor, baseCurrency)}
               hint={
                 report.summary.variance_base_minor === null
-                  ? "Unavailable while expected or actual FX is incomplete"
+                  ? "Unavailable while coverage or FX is incomplete"
                   : "Actual minus expected"
               }
             />
@@ -246,9 +246,11 @@ function MrrMonthRow({
 }): React.JSX.Element {
   const expectedNote = row.pre_coverage
     ? "Before coverage"
-    : row.expected_unconverted_count > 0
-      ? `${row.expected_unconverted_count} unconverted`
-      : null;
+    : row.partial_coverage
+      ? "Cutover month — partial"
+      : row.expected_unconverted_count > 0
+        ? `${row.expected_unconverted_count} unconverted`
+        : null;
   const actualNote =
     row.actual_unconverted_count > 0
       ? `${row.actual_unconverted_count} unconverted`

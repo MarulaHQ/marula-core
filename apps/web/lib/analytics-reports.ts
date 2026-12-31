@@ -13,7 +13,7 @@
 import { formatNumber } from "@marula-core/ui";
 import { apiBaseUrl, authHeaders, refreshAccessTokens } from "./api";
 import { friendlyMutationText } from "./error-copy";
-import { fmtMins } from "./format";
+import { currencyExponent as formatCurrencyExponent, fmtMins } from "./format";
 
 export type UtilizationBucket = "day" | "week" | "month";
 export type UtilizationGroupBy = "user" | "team" | "client";
@@ -272,6 +272,7 @@ export interface MrrVarianceMonth {
   collected_unconverted_count: number;
   variance_base_minor: number | null;
   pre_coverage: boolean;
+  partial_coverage: boolean;
   movements: MrrMovementBreakdown[];
 }
 
@@ -502,6 +503,7 @@ export interface CohortCell {
   revenue_retained_base_minor: number;
   revenue_churned_base_minor: number;
   unconverted_revenue_count: number;
+  inactive_unconverted_revenue_count: number;
 }
 
 export interface CohortRow {
@@ -517,6 +519,7 @@ export interface CohortPeriodSummary {
   active_clients: number;
   revenue_base_minor: number;
   unconverted_revenue_count: number;
+  inactive_unconverted_revenue_count: number;
 }
 
 export interface CohortSummary {
@@ -730,33 +733,10 @@ function isCurrencyCode(currency: string | null): currency is string {
   return currency !== null && /^[A-Za-z]{3}$/.test(currency);
 }
 
-const ZERO_DECIMAL_CURRENCIES = new Set([
-  "JPY",
-  "KRW",
-  "VND",
-  "CLP",
-  "ISK",
-  "XOF",
-  "XAF",
-  "XPF",
-]);
-const THREE_DECIMAL_CURRENCIES = new Set([
-  "KWD",
-  "BHD",
-  "OMR",
-  "JOD",
-  "TND",
-  "LYD",
-  "IQD",
-]);
-
-/** ISO 4217 minor-unit exponent, mirroring `core_domain::money::CurrencyCode`. */
+/** ISO 4217 minor-unit exponent; null base currency falls back to 2. */
 export function currencyExponent(currency: string | null): number {
   if (currency === null) return 2;
-  const code = currency.toUpperCase();
-  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
-  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
-  return 2;
+  return formatCurrencyExponent(currency);
 }
 
 /** Formats a stored minor-unit amount in the org base currency (or a plain base value). */

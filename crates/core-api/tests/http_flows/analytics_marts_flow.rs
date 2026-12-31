@@ -713,6 +713,17 @@ async fn analytics_reports_serve_shapes_and_enforce_financial_client_gates() {
         .expect("token")
         .to_string();
     let org_id = me_org_id(&app, &owner).await;
+    // Pin coverage to the start of the current month so the MRR variance is
+    // deterministic on any calendar day (a mid-month cutover is partial).
+    sqlx::query!(
+        "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin) \
+         VALUES ($1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 'live') \
+         ON CONFLICT (org_id) DO NOTHING",
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("pin coverage to month start");
     let client_id =
         create_client_for_reports(&app, &owner, "Cohort Client", &day_offset(-60)).await;
     let _contract_id = create_contract_for_reports(&app, &owner, &client_id, 100_000).await;
@@ -764,6 +775,7 @@ async fn analytics_reports_serve_shapes_and_enforce_financial_client_gates() {
     assert_eq!(current["expected_base_minor"], json!(100_000));
     assert_eq!(current["actual_base_minor"], json!(0));
     assert_eq!(current["variance_base_minor"], json!(-100_000));
+    assert_eq!(current["partial_coverage"], json!(false));
     assert!(mrr_body["coverage_starts_on"].is_string());
 
     for group_by in ["client", "contract", "service_type"] {
@@ -945,6 +957,57 @@ async fn analytics_reports_serve_shapes_and_enforce_financial_client_gates() {
         hidden_filter.status(),
         404,
         "restricted client filter hides"
+    );
+}
+
+#[tokio::test]
+async fn mrr_variance_marks_a_mid_month_cutover_partial_and_withholds_variance() {
+    let (state, app) = test_state().await;
+    let slug = format!("mrr-cutover-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "MRR Cutover", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let org_id = me_org_id(&app, &owner).await;
+    sqlx::query!(
+        "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin) \
+         VALUES ($1, date_trunc('month', now() AT TIME ZONE 'UTC')::date + 1, 'live')",
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("seed mid-month coverage");
+    let client_id =
+        create_client_for_reports(&app, &owner, "Cutover Client", &day_offset(-60)).await;
+    let _contract_id = create_contract_for_reports(&app, &owner, &client_id, 100_000).await;
+    let month = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-01")
+        .to_string();
+    let response = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/analytics/mrr-variance?from={month}&to={month}"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "mrr variance");
+    let body = body_json(response).await;
+    let row = &body["rows"][0];
+    assert_eq!(row["pre_coverage"], json!(false));
+    assert_eq!(row["partial_coverage"], json!(true));
+    assert_eq!(row["expected_complete"], json!(false));
+    assert_eq!(row["actual_complete"], json!(false));
+    assert!(row["variance_base_minor"].is_null());
+    assert!(body["summary"]["variance_base_minor"].is_null());
+    assert!(
+        body["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| s.contains("partial"))),
+        "cutover warning: {body}"
     );
 }
 
@@ -1345,6 +1408,29 @@ async fn bi_connections_mint_scoped_dataset_feed_and_rotate_read_only_keys() {
         403,
         "disabled connection's credential is refused"
     );
+    let disabled_test = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/bi-connections/{conn_id}/test"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(disabled_test.status(), 200, "test disabled connection");
+    let disabled_test_body = body_json(disabled_test).await;
+    assert_eq!(
+        disabled_test_body["ok"],
+        json!(false),
+        "a disabled connection must not pass its test: {disabled_test_body}"
+    );
+    assert!(
+        disabled_test_body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "connection_enabled" && c["passed"] == false),
+        "the enabled check is reported separately"
+    );
     let deleted = send(
         &app,
         Method::DELETE,
@@ -1423,11 +1509,11 @@ async fn concurrent_bi_credential_rotations_leave_only_the_final_key_active() {
         .expect("second raw key")
         .to_string();
 
-    let active: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM api_keys WHERE org_id = $1 AND name = $2 AND revoked_at IS NULL",
+    let active = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "active!" FROM api_keys WHERE org_id = $1 AND name = $2 AND revoked_at IS NULL"#,
+        org_id,
+        format!("BI: {label}"),
     )
-    .bind(org_id)
-    .bind(format!("BI: {label}"))
     .fetch_one(&state.pool)
     .await
     .expect("count active keys");

@@ -143,11 +143,11 @@ pub async fn get_for_update(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<BiConnectionRow> {
-    let locked: Option<Uuid> = sqlx::query_scalar(
+    let locked = sqlx::query_scalar!(
         "SELECT id FROM bi_connections WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
     if locked.is_none() {
@@ -162,11 +162,11 @@ pub async fn credential_disabled(
     org_id: Uuid,
     key_id: Uuid,
 ) -> DbResult<bool> {
-    let disabled: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bi_connections WHERE org_id = $1 AND credential_key_id = $2 AND NOT enabled)",
+    let disabled = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM bi_connections WHERE org_id = $1 AND credential_key_id = $2 AND NOT enabled) AS "disabled!""#,
+        org_id,
+        key_id,
     )
-    .bind(org_id)
-    .bind(key_id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(disabled)
@@ -269,11 +269,13 @@ pub async fn set_credential(
 }
 
 pub async fn delete(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
-    let result = sqlx::query("DELETE FROM bi_connections WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(id)
-        .execute(conn)
-        .await?;
+    let result = sqlx::query!(
+        "DELETE FROM bi_connections WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+    )
+    .execute(conn)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }

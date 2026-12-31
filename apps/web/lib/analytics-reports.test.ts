@@ -198,8 +198,12 @@ describe("formatting helpers", () => {
     expect(currencyExponent("USD")).toBe(2);
     expect(currencyExponent("jpy")).toBe(0);
     expect(currencyExponent("KWD")).toBe(3);
+    expect(currencyExponent("RWF")).toBe(0);
+    expect(currencyExponent(null)).toBe(2);
     expect(formatMinorAmount(10_000, "JPY")).toContain("10,000");
     expect(formatMinorAmount(10_000, "JPY")).not.toContain("100.00");
+    expect(formatMinorAmount(10_000, "RWF")).toContain("10,000");
+    expect(formatMinorAmount(10_000, "RWF")).not.toContain("100.00");
     expect(formatMinorAmount(1_234, "KWD")).toContain("1.234");
     expect(formatMinorAmount(null, "USD")).toBe("—");
   });

@@ -295,11 +295,16 @@ export function ChurnCohortsPanel({
                                 </Td>
                               );
                             }
+                            const unconvertedFacts =
+                              (cell.unconverted_revenue_count > 0
+                                ? `${cell.unconverted_revenue_count} unconverted active revenue facts`
+                                : "") +
+                              (cell.inactive_unconverted_revenue_count > 0
+                                ? `${cell.unconverted_revenue_count > 0 ? ", " : ""}${cell.inactive_unconverted_revenue_count} unconverted churned revenue facts`
+                                : "");
                             const title =
                               `Retained ${cell.retained_clients}, churned ${cell.churned_clients}, retention ${formatPercent(cell.retention_pct)}` +
-                              (cell.unconverted_revenue_count > 0
-                                ? `, ${cell.unconverted_revenue_count} unconverted revenue facts`
-                                : "");
+                              (unconvertedFacts !== "" ? `, ${unconvertedFacts}` : "");
                             if (matrixMode === "count") {
                               return (
                                 <Td key={index} className="text-right" title={title}>
@@ -395,10 +400,25 @@ export function ChurnCohortsPanel({
                         <Td className="text-right text-[13px] tabular-nums">
                           {formatMinorAmount(period.revenue_base_minor, baseCurrency)}
                         </Td>
-                        <Td className="text-right text-[13px] tabular-nums">
+                        <Td
+                          className="text-right text-[13px] tabular-nums"
+                          title={
+                            period.inactive_unconverted_revenue_count > 0
+                              ? `${period.inactive_unconverted_revenue_count} unconverted churned revenue facts`
+                              : undefined
+                          }
+                        >
                           {period.unconverted_revenue_count > 0
                             ? period.unconverted_revenue_count
                             : "—"}
+                          {period.inactive_unconverted_revenue_count > 0 ? (
+                            <span
+                              className="block text-[11px]"
+                              style={{ color: "var(--m-text-muted)" }}
+                            >
+                              +{period.inactive_unconverted_revenue_count} churned
+                            </span>
+                          ) : null}
                         </Td>
                       </Tr>
                     ))}

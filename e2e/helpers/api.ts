@@ -99,6 +99,19 @@ export async function firstDemoTicket(token: string): Promise<DemoTicket> {
   return open;
 }
 
+/** Create an isolated ticket for one test so a dirty demo org cannot fail it. */
+export async function createDemoTicket(token: string, title: string): Promise<DemoTicket> {
+  const post = authedFetch(token);
+  return post<DemoTicket>("/tickets", {
+    method: "POST",
+    body: {
+      board_id: DEMO_SERVICE_DESK_BOARD_ID,
+      title,
+      priority: "p3",
+    },
+  });
+}
+
 export async function waitForApi(timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastErr = "";

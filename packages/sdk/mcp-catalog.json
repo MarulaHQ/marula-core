@@ -3,6 +3,68 @@
   "generated_from": "packages/sdk/openapi.json + packages/sdk/mcp-catalog.config.json",
   "families": [
     {
+      "namespace": "accounting",
+      "capability": "accounting:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "accounting_class_accounts_list",
+          "path": "/api/accounting/class-accounts",
+          "capability": "accounting:read",
+          "summary": "GET /accounting/class-accounts — every class the org posts to, defaults\nfilled in for the ones it has not chosen."
+        },
+        {
+          "name": "accounting_ledger_read",
+          "path": "/api/accounting/connections/{id}/ledger",
+          "capability": "accounting:read",
+          "summary": "GET /api/accounting/connections/{id}/ledger — the accounts and tax codes\nthe connected accounting system offers, for building an export mapping."
+        },
+        {
+          "name": "accounting_export_runs_list",
+          "path": "/api/accounting/export-runs",
+          "capability": "accounting:read",
+          "summary": "GET /api/accounting/export-runs — the run report."
+        },
+        {
+          "name": "accounting_export_runs_get",
+          "path": "/api/accounting/export-runs/{id}",
+          "capability": "accounting:read",
+          "summary": "GET /api/accounting/export-runs/{id} — one run, with its receipt."
+        },
+        {
+          "name": "accounting_package",
+          "path": "/api/accounting/package",
+          "capability": "accounting:read",
+          "summary": "GET /accounting/package — the period's package, ready to hand an accountant."
+        },
+        {
+          "name": "accounting_tax_mappings_list",
+          "path": "/api/accounting/tax-mappings",
+          "capability": "accounting:read",
+          "summary": "GET /api/accounting/tax-mappings — the connection's tax mappings."
+        }
+      ]
+    },
+    {
+      "namespace": "acquisition-costs",
+      "capability": "acquisition-costs:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "acquisition_costs_get",
+          "path": "/api/acquisition-costs/{id}",
+          "capability": "acquisition-costs:read",
+          "summary": "GET /api/acquisition-costs/{id}."
+        },
+        {
+          "name": "acquisition_costs_class_rollup",
+          "path": "/api/acquisition-costs/summary",
+          "capability": "acquisition-costs:read",
+          "summary": "GET /api/acquisition-costs/summary — base-currency totals per reporting\nclass, optionally narrowed to an order, project, ticket or date window."
+        }
+      ]
+    },
+    {
       "namespace": "admin",
       "capability": "admin:read",
       "sensitive": false,
@@ -18,6 +80,12 @@
           "path": "/api/admin/dead-work/destinations",
           "capability": "admin:read",
           "summary": "GET /api/admin/dead-work/destinations — webhook destinations and their\nfailure counters."
+        },
+        {
+          "name": "object_integrity_findings",
+          "path": "/api/admin/object-integrity/findings",
+          "capability": "admin:read",
+          "summary": "GET /api/v1/admin/object-integrity/findings — what the object-integrity\npass found, newest first, with the open counts per direction."
         }
       ]
     },
@@ -88,6 +156,12 @@
           "path": "/api/alert-sources",
           "capability": "alert-sources:read",
           "summary": "GET /api/alert-sources — newest-first config list (no secrets)."
+        },
+        {
+          "name": "alert_source_ingest_log",
+          "path": "/api/alert-sources/{id}/ingest-log",
+          "capability": "alert-sources:read",
+          "summary": "GET /api/v1/alert-sources/{id}/ingest-log — what one inbound source sent,\nnewest first."
         }
       ]
     },
@@ -314,7 +388,7 @@
           "name": "calendar_deadlines",
           "path": "/api/calendar/deadlines",
           "capability": "calendar:read",
-          "summary": "GET /api/calendar/deadlines — the ORG-WIDE ticket-deadline read model\n(Wave 17 lane 13): /calendar team mode overlays THIS instead of the\nbounded page-1 tickets"
+          "summary": "GET /api/calendar/deadlines — the ORG-WIDE ticket-deadline read model:\n/calendar team mode overlays THIS instead of the\nbounded page-1 tickets fetch. Alive tick"
         },
         {
           "name": "calendar_team",
@@ -358,7 +432,7 @@
           "name": "calendar_sync_events",
           "path": "/api/calendar-sync/{id}/events",
           "capability": "calendar-sync:read",
-          "summary": "GET /api/calendar-sync/{id}/events — the inbound mirror (the\nconflict/duplicate surface Wave 14 lane 7 renders)."
+          "summary": "GET /api/calendar-sync/{id}/events — the inbound mirror."
         }
       ]
     },
@@ -397,6 +471,12 @@
           "path": "/api/client-loans/{id}",
           "capability": "client-loans:read",
           "summary": "GET /api/client-loans/{id}."
+        },
+        {
+          "name": "client_loans_charges",
+          "path": "/api/client-loans/{id}/charges",
+          "capability": "client-loans:read",
+          "summary": "GET /api/client-loans/{id}/charges — every charge the agreement has\nproduced, billed or waiting for the next run."
         }
       ]
     },
@@ -433,13 +513,25 @@
           "name": "clients_completeness",
           "path": "/api/clients/{id}/completeness",
           "capability": "clients:read",
-          "summary": "GET /api/clients/{id}/completeness — backend documentation-completeness\nscoring (Wave 17 lane 13): the weights live SERVER-side now, replacing\nthe honest client"
+          "summary": "GET /api/clients/{id}/completeness — backend documentation-completeness\nscoring: the weights live SERVER-side now, replacing\nthe honest client-side metadata sco"
         },
         {
           "name": "clients_list_contacts",
           "path": "/api/clients/{id}/contacts",
           "capability": "clients:read",
           "summary": "GET /api/clients/{id}/contacts"
+        },
+        {
+          "name": "clients_contact_activity",
+          "path": "/api/clients/{id}/contacts/activity",
+          "capability": "clients:read",
+          "summary": "GET /api/clients/{id}/contacts/activity"
+        },
+        {
+          "name": "clients_lifecycle_get",
+          "path": "/api/clients/{id}/lifecycle",
+          "capability": "clients:read",
+          "summary": "GET /api/clients/{id}/lifecycle — current lifecycle fields and the full\nappend-only history, newest last."
         },
         {
           "name": "portal_users_list",
@@ -451,7 +543,7 @@
           "name": "clients_list_sites",
           "path": "/api/clients/{id}/sites",
           "capability": "clients:read",
-          "summary": "GET /api/clients/{id}/sites"
+          "summary": ""
         },
         {
           "name": "client_workflow_overrides_get",
@@ -517,6 +609,19 @@
       ]
     },
     {
+      "namespace": "connector-connections",
+      "capability": "connector-connections:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "connector_bindings_list",
+          "path": "/api/connector-connections/{id}/bindings",
+          "capability": "connector-connections:read",
+          "summary": "GET /api/connector-connections/{id}/bindings — every destination the share\ndialog may offer, disabled ones included: the management surface has to show\nwhat exi"
+        }
+      ]
+    },
+    {
       "namespace": "connectors",
       "capability": "connectors:read",
       "sensitive": false,
@@ -526,6 +631,12 @@
           "path": "/api/connectors",
           "capability": "connectors:read",
           "summary": "GET /api/v1/connectors — the org's installed bridges (presence only)."
+        },
+        {
+          "name": "connectors_roster",
+          "path": "/api/connectors/roster",
+          "capability": "connectors:read",
+          "summary": "GET /api/connectors/roster — every installed HTTP connector with its\nconnections."
         }
       ]
     },
@@ -551,6 +662,12 @@
           "path": "/api/contracts/{id}/billing-preview",
           "capability": "contracts:read",
           "summary": "GET /api/contracts/{id}/billing-preview — evaluate this contract's\nbilling rules over `[from, to]` and return the draft invoice-line\ncandidates. READ-ONLY: noth"
+        },
+        {
+          "name": "contract_clauses_list",
+          "path": "/api/contracts/clauses",
+          "capability": "contracts:read",
+          "summary": "GET /api/contracts/clauses — the approved library the contract builder\nchooses from. Read-only, org-scoped, and the only source of clause text."
         }
       ]
     },
@@ -570,6 +687,19 @@
           "path": "/api/credit-notes/{id}",
           "capability": "credit-notes:read",
           "summary": "GET /api/credit-notes/{id} — the credit plus its application ledger."
+        }
+      ]
+    },
+    {
+      "namespace": "dashboards",
+      "capability": "dashboards:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "dashboard_snapshot",
+          "path": "/api/dashboards/{id}/snapshot",
+          "capability": "dashboards:read",
+          "summary": "GET /api/dashboards/{id}/snapshot — one reporting-pool transaction for every widget."
         }
       ]
     },
@@ -791,6 +921,44 @@
       ]
     },
     {
+      "namespace": "event-types",
+      "capability": "event-types:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "event_type_registry",
+          "path": "/api/event-types",
+          "capability": "event-types:read",
+          "summary": "GET /api/v1/event-types — the registry: platform types, the org's grants,\nand the plugin-declared trigger types."
+        }
+      ]
+    },
+    {
+      "namespace": "ewaste",
+      "capability": "ewaste:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "ewaste_list_dispositions",
+          "path": "/api/ewaste/dispositions",
+          "capability": "ewaste:read",
+          "summary": "GET /api/ewaste/dispositions — the org-wide register, filterable for the\naccountant handoff."
+        },
+        {
+          "name": "ewaste_list_intakes",
+          "path": "/api/ewaste/intakes",
+          "capability": "ewaste:read",
+          "summary": "GET /api/ewaste/intakes — newest receipt first, weights aggregated."
+        },
+        {
+          "name": "ewaste_get_intake",
+          "path": "/api/ewaste/intakes/{id}",
+          "capability": "ewaste:read",
+          "summary": "GET /api/ewaste/intakes/{id}."
+        }
+      ]
+    },
+    {
       "namespace": "fx",
       "capability": "fx:read",
       "sensitive": false,
@@ -847,6 +1015,25 @@
       ]
     },
     {
+      "namespace": "inventory",
+      "capability": "inventory:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "inventory_class_movements",
+          "path": "/api/inventory/class-movements",
+          "capability": "inventory:read",
+          "summary": "GET /api/inventory/class-movements — the append-only class ledger."
+        },
+        {
+          "name": "inventory_custody_summary",
+          "path": "/api/inventory/custody",
+          "capability": "inventory:read",
+          "summary": "GET /api/inventory/custody — where every physical unit is, by class."
+        }
+      ]
+    },
+    {
       "namespace": "invoice-candidates",
       "capability": "invoice-candidates:read",
       "sensitive": false,
@@ -855,7 +1042,7 @@
           "name": "invoice_candidates_list",
           "path": "/api/invoice-candidates",
           "capability": "invoice-candidates:read",
-          "summary": "GET /api/invoice-candidates — every billable, not-yet-billed cost line\nand expense in the org, oldest first. The invoicing run consumes rows\nby writing `invoice"
+          "summary": "GET /api/invoice-candidates — every billable, not-yet-billed ticket cost\nline and expense the caller can see, oldest first. The v1 response keeps\nits non-null t"
         }
       ]
     },
@@ -880,7 +1067,7 @@
           "name": "invoices_document",
           "path": "/api/invoices/{id}/document",
           "capability": "invoices:read",
-          "summary": "GET /api/invoices/{id}/document — the print-ready HTML invoice\ndocument (print-to-PDF from any browser; v1 ships no PDF binary\noutput — see the private build tr"
+          "summary": "GET /api/invoices/{id}/document — the print-ready HTML invoice\ndocument."
         },
         {
           "name": "invoices_payments_list",
@@ -936,6 +1123,109 @@
           "path": "/api/kb/external-documents/{id}",
           "capability": "kb:read",
           "summary": "GET /api/kb/external-documents/{id}"
+        }
+      ]
+    },
+    {
+      "namespace": "knowledge",
+      "capability": "knowledge:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "knowledge_client_hub",
+          "path": "/api/knowledge/clients/{client_id}/hub",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/clients/{client_id}/hub — the reading surface: header,\ncompleteness with its reasons, section counts that link out, the expiries\nthat need at"
+        },
+        {
+          "name": "knowledge_get_client_settings",
+          "path": "/api/knowledge/clients/{client_id}/settings",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/clients/{client_id}/settings"
+        },
+        {
+          "name": "knowledge_list_domains",
+          "path": "/api/knowledge/domains",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/domains?client_id= — org-wide when no client is named."
+        },
+        {
+          "name": "knowledge_expirations",
+          "path": "/api/knowledge/expirations",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/expirations — one rollup across domains, certificates,\ndocument reviews, asset warranties and credential rotation."
+        },
+        {
+          "name": "knowledge_home",
+          "path": "/api/knowledge/home",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/home — the client directory that replaces the\narticle-first landing: search, the clients, org knowledge, recent movement."
+        },
+        {
+          "name": "knowledge_list_links",
+          "path": "/api/knowledge/links",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/links?kind=&id="
+        },
+        {
+          "name": "knowledge_list_networks",
+          "path": "/api/knowledge/networks",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/networks?client_id="
+        },
+        {
+          "name": "knowledge_get_network",
+          "path": "/api/knowledge/networks/{id}",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/networks/{id}"
+        },
+        {
+          "name": "knowledge_portal_documents",
+          "path": "/api/knowledge/portal/documents",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/portal/documents?client_id= — exactly what the client\nportal may show, so staff can preview the client's view without signing in\nas them."
+        },
+        {
+          "name": "knowledge_list_procedures",
+          "path": "/api/knowledge/procedures",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/procedures?client_id="
+        },
+        {
+          "name": "knowledge_get_procedure",
+          "path": "/api/knowledge/procedures/{id}",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/procedures/{id}"
+        },
+        {
+          "name": "knowledge_list_racks",
+          "path": "/api/knowledge/racks",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/racks?client_id="
+        },
+        {
+          "name": "knowledge_get_rack",
+          "path": "/api/knowledge/racks/{id}",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/racks/{id} — the elevation and its placements."
+        },
+        {
+          "name": "knowledge_search",
+          "path": "/api/knowledge/search",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/search — every documentation store, one ranked list.\nA secret appears as its record only; no value and no sealed field is read."
+        },
+        {
+          "name": "knowledge_get_totp_state",
+          "path": "/api/knowledge/secrets/{record_id}/totp",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/secrets/{record_id}/totp — configuration only. The seed\nand any code are unavailable on this route."
+        },
+        {
+          "name": "knowledge_list_templates",
+          "path": "/api/knowledge/templates",
+          "capability": "knowledge:read",
+          "summary": "GET /api/knowledge/templates?kind="
         }
       ]
     },
@@ -1047,6 +1337,60 @@
           "summary": "GET /api/org/manifest — the org's customization manifest."
         },
         {
+          "name": "payroll_connections_list",
+          "path": "/api/org/payroll/connections",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections — org connections with credential\npresence only (never values)."
+        },
+        {
+          "name": "payroll_mapping_health",
+          "path": "/api/org/payroll/connections/{id}/mappings/health",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/mappings/health — unmapped\nworkers and pay codes on this connection, plus the offered pay-code keys."
+        },
+        {
+          "name": "payroll_pay_code_mappings_list",
+          "path": "/api/org/payroll/connections/{id}/pay-code-mappings",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/pay-code-mappings"
+        },
+        {
+          "name": "payroll_worker_mappings_list",
+          "path": "/api/org/payroll/connections/{id}/worker-mappings",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/connections/{id}/worker-mappings?search="
+        },
+        {
+          "name": "payroll_preview",
+          "path": "/api/org/payroll/preview",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/preview — read-only period preview: included\napproved entries, excluded counts by status, totals, and the itemised\nunmapped refusal for "
+        },
+        {
+          "name": "payroll_providers_list",
+          "path": "/api/org/payroll/providers",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/providers — providers available in this process."
+        },
+        {
+          "name": "payroll_runs_list",
+          "path": "/api/org/payroll/runs",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs — paged, filterable export history."
+        },
+        {
+          "name": "payroll_runs_get",
+          "path": "/api/org/payroll/runs/{id}",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs/{id} — one run with its immutable dataset,\nmapping snapshot, refusal and diff."
+        },
+        {
+          "name": "payroll_runs_artifact",
+          "path": "/api/org/payroll/runs/{id}/artifact",
+          "capability": "org:read",
+          "summary": "GET /api/v1/org/payroll/runs/{id}/artifact — authenticated download of\nthe deterministic file bytes. Requires `payroll:manage` (the same\npermission as creating/"
+        },
+        {
           "name": "org_pod_visibility_get",
           "path": "/api/org/pod-visibility",
           "capability": "org:read",
@@ -1063,6 +1407,12 @@
           "path": "/api/org/users",
           "capability": "org:read",
           "summary": "GET /api/org/users — the staff directory (manager+)."
+        },
+        {
+          "name": "user_cost_rate_get",
+          "path": "/api/org/users/{id}/cost-rate",
+          "capability": "org:read",
+          "summary": "GET /api/org/users/{id}/cost-rate"
         }
       ]
     },
@@ -1071,6 +1421,12 @@
       "capability": "orgs:read",
       "sensitive": false,
       "tools": [
+        {
+          "name": "org_certificates_get",
+          "path": "/api/orgs/{org_id}/certificates",
+          "capability": "orgs:read",
+          "summary": "`GET /api/v1/orgs/{org_id}/certificates` — the tenant-scoped control-plane\nread seam. Owner/admin human or a service account holding\n`certificates:read`."
+        },
         {
           "name": "org_custom_domain_get",
           "path": "/api/orgs/{org_id}/custom-domain",
@@ -1263,6 +1619,38 @@
       ]
     },
     {
+      "namespace": "project-invoice-candidates",
+      "capability": "project-invoice-candidates:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "project_invoice_candidates_list",
+          "path": "/api/project-invoice-candidates",
+          "capability": "project-invoice-candidates:read",
+          "summary": "GET /api/project-invoice-candidates — billable, not-yet-billed direct\nproject cost lines the caller can see, oldest first. Kept separate so the\nv1 `/api/invoice"
+        }
+      ]
+    },
+    {
+      "namespace": "project-pods",
+      "capability": "project-pods:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "project_pod_prefs",
+          "path": "/api/project-pods/prefs",
+          "capability": "project-pods:read",
+          "summary": "GET /api/project-pods/prefs"
+        },
+        {
+          "name": "project_pod_settings",
+          "path": "/api/project-pods/settings",
+          "capability": "project-pods:read",
+          "summary": "GET /api/project-pods/settings?surface=project_task"
+        }
+      ]
+    },
+    {
       "namespace": "project-templates",
       "capability": "project-templates:read",
       "sensitive": false,
@@ -1272,6 +1660,36 @@
           "path": "/api/project-templates",
           "capability": "project-templates:read",
           "summary": "GET /api/project-templates"
+        },
+        {
+          "name": "project_template_card",
+          "path": "/api/project-templates/{id}/gallery-card",
+          "capability": "project-templates:read",
+          "summary": "GET /api/project-templates/{id}/gallery-card"
+        },
+        {
+          "name": "project_template_lessons",
+          "path": "/api/project-templates/{id}/lessons",
+          "capability": "project-templates:read",
+          "summary": "GET /api/project-templates/{id}/lessons"
+        },
+        {
+          "name": "project_template_preview",
+          "path": "/api/project-templates/{id}/preview",
+          "capability": "project-templates:read",
+          "summary": "GET /api/project-templates/{id}/preview — the plan tree, its roles and its\nshape, before anyone creates a project from it."
+        },
+        {
+          "name": "project_template_validate",
+          "path": "/api/project-templates/{id}/validate",
+          "capability": "project-templates:read",
+          "summary": "GET /api/project-templates/{id}/validate — what would break a project\ncreated from this version. It checks the document, never the project."
+        },
+        {
+          "name": "projects_template_versions",
+          "path": "/api/project-templates/{id}/versions",
+          "capability": "project-templates:read",
+          "summary": "GET /api/project-templates/{id}/versions — every version, newest first,\nwith the current one marked."
         }
       ]
     },
@@ -1306,16 +1724,46 @@
           "summary": "GET /api/projects/{id}"
         },
         {
+          "name": "projects_get_baseline",
+          "path": "/api/projects/{id}/baseline",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/baseline — the most recent capture, or `null` when\nthe project has never been baselined."
+        },
+        {
           "name": "projects_billing_releases",
           "path": "/api/projects/{id}/billing-releases",
           "capability": "projects:read",
           "summary": "GET /api/projects/{id}/billing-releases — the release ledger: every\nstaged milestone/fee for this project with its status (`pending`\nbills on the next run reach"
         },
         {
+          "name": "projects_get_calendar",
+          "path": "/api/projects/{id}/calendar",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/calendar — the project's override, or `calendar:\nnull` when the organisation's calendar applies."
+        },
+        {
+          "name": "project_change_orders_list",
+          "path": "/api/projects/{id}/change-orders",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/change-orders"
+        },
+        {
+          "name": "project_change_order_get",
+          "path": "/api/projects/{id}/change-orders/{change_order_id}",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/change-orders/{change_order_id}"
+        },
+        {
+          "name": "project_client_updates_list",
+          "path": "/api/projects/{id}/client-updates",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/client-updates"
+        },
+        {
           "name": "projects_cost_rollup",
           "path": "/api/projects/{id}/cost-rollup",
           "capability": "projects:read",
-          "summary": "GET /api/projects/{id}/cost-rollup — posted PO bills in base currency\n(ADR 0002 locked) plus the project budget for comparison."
+          "summary": "GET /api/projects/{id}/cost-rollup — posted PO bills and material cost\nlines (ticket draws plus direct project stock draws) in base currency\n(ADR 0002 locked) p"
         },
         {
           "name": "projects_gantt",
@@ -1327,13 +1775,19 @@
           "name": "projects_phase_burn",
           "path": "/api/projects/{id}/phase-burn",
           "capability": "projects:read",
-          "summary": "GET /api/projects/{id}/phase-burn — the burn read model (report P3):\nconsumed approved billable minutes and card-priced value per phase\nagainst the phase's budg"
+          "summary": "GET /api/projects/{id}/phase-burn — the burn read model:\nconsumed approved billable minutes and card-priced value per phase\nagainst the phase's budget, with a t"
         },
         {
           "name": "projects_list_phases",
           "path": "/api/projects/{id}/phases",
           "capability": "projects:read",
           "summary": "GET /api/projects/{id}/phases — ordered by sort_order."
+        },
+        {
+          "name": "projects_risk",
+          "path": "/api/projects/{id}/risk",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/risk — the deterministic signals this project's\nfacts support, most severe first."
         },
         {
           "name": "projects_list_tasks",
@@ -1346,6 +1800,36 @@
           "path": "/api/projects/{id}/tasks/{task_id}/dependencies",
           "capability": "projects:read",
           "summary": "GET /api/projects/{id}/tasks/{task_id}/dependencies"
+        },
+        {
+          "name": "projects_calendar_zones",
+          "path": "/api/projects/{id}/zones",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/{id}/zones — the change windows and client closures the\ntimeline draws under the bars."
+        },
+        {
+          "name": "project_my_work",
+          "path": "/api/projects/my-work",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/my-work — the project-shaped day, without opening a\nproject. Waiting (`blocked`) is its own state and says what it waits on."
+        },
+        {
+          "name": "project_portfolio_quarter",
+          "path": "/api/projects/portfolio",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/portfolio"
+        },
+        {
+          "name": "project_portfolio_shared",
+          "path": "/api/projects/portfolio/shared/{token}",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/portfolio/shared/{token} — the picture that was sent,\nnot a live re-query."
+        },
+        {
+          "name": "project_template_gallery",
+          "path": "/api/projects/template-gallery",
+          "capability": "projects:read",
+          "summary": "GET /api/projects/template-gallery — shipped and org templates in one list."
         }
       ]
     },
@@ -1396,6 +1880,31 @@
           "path": "/api/purchase-orders/{id}/links",
           "capability": "purchase-orders:read",
           "summary": "GET /api/purchase-orders/{id}/links"
+        },
+        {
+          "name": "purchase_orders_recharges",
+          "path": "/api/purchase-orders/{id}/recharges",
+          "capability": "purchase-orders:read",
+          "summary": "GET /api/purchase-orders/{id}/recharges — every charge this order issued to\na client, with the rule and the FX snapshots that explain each amount."
+        }
+      ]
+    },
+    {
+      "namespace": "purchase-receipts",
+      "capability": "purchase-receipts:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "acquisition_costs_list_for_receipt",
+          "path": "/api/purchase-receipts/{id}/acquisition-costs",
+          "capability": "purchase-receipts:read",
+          "summary": "GET /api/purchase-receipts/{id}/acquisition-costs."
+        },
+        {
+          "name": "acquisition_costs_receipt_valuation",
+          "path": "/api/purchase-receipts/{id}/valuation",
+          "capability": "purchase-receipts:read",
+          "summary": "GET /api/purchase-receipts/{id}/valuation — receipt cost plus capitalised\nlayers, per line and in total. Every amount comes from a stored snapshot, so\ntwo runs "
         }
       ]
     },
@@ -1438,6 +1947,19 @@
       ]
     },
     {
+      "namespace": "records",
+      "capability": "records:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "records_external_actions",
+          "path": "/api/records/{record_type}/{record_id}/external-actions",
+          "capability": "records:read",
+          "summary": "GET /api/records/{record_type}/{record_id}/external-actions — every\nprovider that can act on this record, grouped by capability."
+        }
+      ]
+    },
+    {
       "namespace": "reply-snippets",
       "capability": "reply-snippets:read",
       "sensitive": false,
@@ -1452,7 +1974,7 @@
           "name": "reply_snippets_get_one",
           "path": "/api/reply-snippets/{id}",
           "capability": "reply-snippets:read",
-          "summary": "GET /api/v1/reply-snippets/{id} — fetch one snippet (cross-lane fix,\nWave 34 lane 4: the fork-on-edit flow reads the origin after forking;\nthe route was missing"
+          "summary": "GET /api/v1/reply-snippets/{id} — fetch one snippet."
         }
       ]
     },
@@ -1466,6 +1988,12 @@
           "path": "/api/report-catalog",
           "capability": "report-catalog:read",
           "summary": "GET /api/report-catalog — the fixed field catalog for the R6 builder\n(ADR 0001): per-view projected columns + filterable inventory with value\nclasses. Static da"
+        },
+        {
+          "name": "report_dataset_manifest",
+          "path": "/api/report-catalog/datasets",
+          "capability": "report-catalog:read",
+          "summary": "GET /api/report-catalog/datasets — the versioned machine-readable dataset\nmanifest (issue 423): views, columns, measures, grain, coverage, metric\ndefinitions, g"
         }
       ]
     },
@@ -1669,6 +2197,12 @@
           "summary": "GET /settings/ai/usage/org — org progress roll-up (admin)."
         },
         {
+          "name": "settings_certificates_get",
+          "path": "/api/settings/certificates",
+          "capability": "settings:read",
+          "summary": "`GET /api/v1/settings/certificates` — owner/admin certificate health."
+        },
+        {
           "name": "settings_org_get",
           "path": "/api/settings/org",
           "capability": "settings:read",
@@ -1741,6 +2275,12 @@
           "path": "/api/stock/on-hand",
           "capability": "stock:read",
           "summary": "GET /api/stock/on-hand — the stock-on-hand read model."
+        },
+        {
+          "name": "stock_pool_list",
+          "path": "/api/stock/pool",
+          "capability": "stock:read",
+          "summary": "GET /api/stock/pool — every unit in the rental pool, and whether an open\nagreement holds it."
         }
       ]
     },
@@ -1867,7 +2407,7 @@
           "name": "tickets_list",
           "path": "/api/tickets",
           "capability": "tickets:read",
-          "summary": "GET /api/tickets — filtered, priority-ordered list; each row carries its\ncustom-field values (the private build tracker 2.17) fetched in one batched query.\nPagi"
+          "summary": "GET /api/tickets — filtered, priority-ordered list. By default each row is\nthe full [`TicketWithFields`] with its custom-field values fetched in one\nbatched que"
         },
         {
           "name": "tickets_get_one",
@@ -1981,7 +2521,13 @@
           "name": "tickets_my_work",
           "path": "/api/tickets/my-work",
           "capability": "tickets:read",
-          "summary": "GET /api/tickets/my-work — everything assigned to me, not closed,\nacross all boards, priority-then-SLA-due ordered (the unified\ncross-board view from §1; the pr"
+          "summary": "GET /api/tickets/my-work — everything assigned to me, not closed,\nacross all boards, priority-then-SLA-due ordered."
+        },
+        {
+          "name": "tickets_sla_status_batch",
+          "path": "/api/tickets/sla",
+          "capability": "tickets:read",
+          "summary": "GET /api/tickets/sla?ids=<csv> — the ledger's batch clock read."
         }
       ]
     },
@@ -2156,6 +2702,25 @@
       ]
     },
     {
+      "namespace": "vendor-rentals",
+      "capability": "vendor-rentals:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "vendor_rentals_list",
+          "path": "/api/vendor-rentals",
+          "capability": "vendor-rentals:read",
+          "summary": "GET /api/vendor-rentals."
+        },
+        {
+          "name": "vendor_rentals_get",
+          "path": "/api/vendor-rentals/{id}",
+          "capability": "vendor-rentals:read",
+          "summary": "GET /api/vendor-rentals/{id}."
+        }
+      ]
+    },
+    {
       "namespace": "vendors",
       "capability": "vendors:read",
       "sensitive": false,
@@ -2200,10 +2765,53 @@
       ]
     },
     {
+      "namespace": "workflow-tasks",
+      "capability": "workflow-tasks:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "workflow_tasks_inbox",
+          "path": "/api/workflow-tasks",
+          "capability": "workflow-tasks:read",
+          "summary": "GET /api/workflow-tasks — the caller's inbox (assigned to them, to a role\nthey hold, or to everyone), with the overdue projection count."
+        },
+        {
+          "name": "workflow_tasks_get",
+          "path": "/api/workflow-tasks/{id}",
+          "capability": "workflow-tasks:read",
+          "summary": "GET /api/workflow-tasks/{id} — one task the caller may see."
+        }
+      ]
+    },
+    {
       "namespace": "workflows",
       "capability": "workflows:read",
       "sensitive": false,
       "tools": [
+        {
+          "name": "workflow_applicable",
+          "path": "/api/workflows/applicable",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/applicable?subject_kind=&subject_id= — the enabled\nworkflows a record view may offer for this subject."
+        },
+        {
+          "name": "workflow_authoring_skills",
+          "path": "/api/workflows/authoring-skills",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/authoring-skills — the product-owned skill pack\nexposed for docs/MCP/integration agents. Code-owned, read-only."
+        },
+        {
+          "name": "workflow_authoring_skill_topic",
+          "path": "/api/workflows/authoring-skills/{topic}",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/authoring-skills/{topic}"
+        },
+        {
+          "name": "workflow_capabilities",
+          "path": "/api/workflows/capabilities",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/capabilities — non-secret org capability booleans the\nstudio and authoring tools read (email/SMS/portal/AI readiness)."
+        },
         {
           "name": "workflow_documents_list",
           "path": "/api/workflows/documents",
@@ -2215,6 +2823,12 @@
           "path": "/api/workflows/documents/{id}",
           "capability": "workflows:read",
           "summary": "GET /api/workflows/documents/{id}"
+        },
+        {
+          "name": "workflow_document_template_update_preview",
+          "path": "/api/workflows/documents/{id}/template-update",
+          "capability": "workflows:read",
+          "summary": ""
         },
         {
           "name": "workflow_nodes_list",
@@ -2251,6 +2865,55 @@
           "path": "/api/workflows/runs/{id}/steps",
           "capability": "workflows:read",
           "summary": "GET /api/workflows/runs/{id}/steps — one run's step trace, paged."
+        },
+        {
+          "name": "workflow_schedules_list",
+          "path": "/api/workflows/schedules",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/schedules — the org's schedules, optionally filtered."
+        },
+        {
+          "name": "workflow_schedules_get",
+          "path": "/api/workflows/schedules/{id}",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/schedules/{id}"
+        },
+        {
+          "name": "workflow_schedules_runs",
+          "path": "/api/workflows/schedules/{id}/runs",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/schedules/{id}/runs — the per-slot ledger."
+        },
+        {
+          "name": "workflow_templates_list",
+          "path": "/api/workflows/templates",
+          "capability": "workflows:read",
+          "summary": ""
+        },
+        {
+          "name": "workflow_templates_get",
+          "path": "/api/workflows/templates/{id}",
+          "capability": "workflows:read",
+          "summary": ""
+        },
+        {
+          "name": "workflow_validate",
+          "path": "/api/workflows/validate",
+          "capability": "workflows:read",
+          "summary": "GET /api/workflows/validate?document=<json> — read-only validation through\nthe same `WorkflowDocument` boundary the save route uses. Persists nothing\nand has no"
+        }
+      ]
+    },
+    {
+      "namespace": "workspace",
+      "capability": "workspace:read",
+      "sensitive": false,
+      "tools": [
+        {
+          "name": "workspace_bootstrap",
+          "path": "/api/workspace/bootstrap",
+          "capability": "workspace:read",
+          "summary": "GET /api/workspace/bootstrap — the shell's first-load snapshot."
         }
       ]
     }

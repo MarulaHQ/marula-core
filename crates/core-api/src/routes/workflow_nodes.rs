@@ -60,6 +60,12 @@ pub struct NodeView {
     /// lane 20, item C). A palette should gray out a node whose flag is
     /// false: `WorkflowDocument::validate` refuses to save one.
     pub executable: bool,
+    /// Complete human authoring metadata (issue 539): summary, when/when
+    /// not, field labels/hints/examples, output hint, repeat safety, setup
+    /// and AI notes. Single source shared by palette, inspector, AI tools,
+    /// skills and docs.
+    #[schema(value_type = Object)]
+    pub help: serde_json::Value,
 }
 
 impl From<&NodeType> for NodeView {
@@ -79,6 +85,8 @@ impl From<&NodeType> for NodeView {
                 .unwrap_or_else(|| serde_json::json!({})),
             emits: n.emits.iter().map(|e| e.to_string()).collect(),
             executable: n.executable,
+            help: serde_json::to_value(core_domain::node_help::help_for(n))
+                .unwrap_or_else(|_| serde_json::json!({})),
         }
     }
 }

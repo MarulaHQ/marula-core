@@ -72,6 +72,8 @@ export default function AnalyticsReportsPage() {
   const [tab, setTab] = useState<AnalyticsTab>("utilization");
   const [baseCurrency, setBaseCurrency] = useState<string | null>(null);
   const [users, setUsers] = useState<AnalyticsUserOption[]>([]);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [referenceReload, setReferenceReload] = useState(0);
   const [clients, setClients] = useState<AnalyticsClientOption[]>([]);
   const [teams, setTeams] = useState<AnalyticsTeamOption[]>([]);
   const [contracts, setContracts] = useState<AnalyticsContractOption[]>([]);
@@ -92,6 +94,7 @@ export default function AnalyticsReportsPage() {
   useEffect(() => {
     if (auth.status !== "authed") return;
     let cancelled = false;
+    setUsersError(null);
     void (async () => {
       const [orgRes, usersRes, clientsRes, teamsRes, contractsRes] = await Promise.allSettled([
         api.api.GET("/api/v1/org"),
@@ -106,6 +109,9 @@ export default function AnalyticsReportsPage() {
       }
       if (usersRes.status === "fulfilled") {
         setUsers(usersRes.value);
+      } else {
+        setUsers([]);
+        setUsersError("The staff directory could not be loaded.");
       }
       if (clientsRes.status === "fulfilled" && clientsRes.value.data !== undefined) {
         setClients(
@@ -137,7 +143,7 @@ export default function AnalyticsReportsPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status]);
+  }, [auth.status, referenceReload]);
 
   if (auth.status !== "authed") return null;
 
@@ -170,6 +176,26 @@ export default function AnalyticsReportsPage() {
           </div>
         }
       />
+
+      {usersError !== null ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 rounded-[var(--m-radius-control)] px-3 py-2 text-[13px] font-medium"
+          style={{
+            background: "var(--m-status-danger-bg)",
+            color: "var(--m-status-danger-fg)",
+          }}
+        >
+          <span className="flex-1">{usersError}</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setReferenceReload((value) => value + 1)}
+          >
+            Retry directory
+          </Button>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-3">
         <SurfaceTabs

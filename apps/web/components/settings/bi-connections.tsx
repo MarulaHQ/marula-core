@@ -784,7 +784,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
   };
 
   const createConnection = async (): Promise<void> => {
-    if (creating) return;
+    if (creating || pending !== null) return;
     const validation = validateConfigDraft(draft);
     if (validation !== null) {
       setCreateError(validation);
@@ -937,7 +937,7 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   const rotateCredential = async (): Promise<void> => {
     const target = rotateTarget;
-    if (target === null || pending !== null) return;
+    if (target === null || pending !== null || creating) return;
     setPending({ id: target.id, action: "rotate" });
     setRotateError(null);
     setActionError(null);
@@ -1009,8 +1009,8 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
 
   if (auth.status !== "authed") return null;
 
-  const canCreate = draft.label.trim().length > 0 && !creating;
-  const anyPending = pending !== null;
+  const canCreate = draft.label.trim().length > 0 && !creating && pending === null;
+  const anyPending = pending !== null || creating;
 
   return (
     <div className="grid gap-6 max-w-3xl">
@@ -1363,11 +1363,14 @@ export function BiConnectionsSettings(): React.JSX.Element | null {
             <Button
               variant="secondary"
               onClick={() => setRotateTarget(null)}
-              disabled={pending !== null}
+              disabled={pending !== null || creating}
             >
               Cancel
             </Button>
-            <Button onClick={() => void rotateCredential()} disabled={pending !== null}>
+            <Button
+              onClick={() => void rotateCredential()}
+              disabled={pending !== null || creating}
+            >
               {pending?.action === "rotate" ? "Rotating…" : "Rotate credential"}
             </Button>
           </DialogActions>

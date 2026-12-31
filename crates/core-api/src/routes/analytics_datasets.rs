@@ -129,7 +129,7 @@ async fn require_enabled_bi_credential(
     }
     let org_id = authed.principal.user.org_id;
     let key_id = authed.principal.user.id;
-    let mut tx = state.reporting.begin().await.map_err(ApiError::from)?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     core_db::set_org(&mut tx, org_id)
         .await
         .map_err(ApiError::from)?;

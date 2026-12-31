@@ -94,6 +94,7 @@ import {
 } from "../../../components/records/record-frame";
 import AssetsTab from "./AssetsTab";
 import WorkflowOverridesTab from "./WorkflowOverridesTab";
+import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
 
 type Client = components["schemas"]["Client"];
 type Site = components["schemas"]["Site"];
@@ -1087,6 +1088,7 @@ export default function ClientDetailPage() {
                   ) : null}
 
                   <OpenWorkCard work={openWork} />
+                  <RecordWorkflowPanel subjectKind="client" subjectId={clientId} />
                   <RecentActivityCard entries={recentActivity} />
                   {/* Per-client workflow overrides are configuration, not the
                       work of the record, so they sit at the foot of Overview

@@ -15,6 +15,7 @@
 //! rule).
 
 use crate::{DbError, DbResult};
+use chrono::{DateTime, Utc};
 use core_domain::automations::AutomationSubjectKind;
 use serde_json::Value;
 use sqlx::Postgres;
@@ -192,6 +193,8 @@ pub struct WorkflowRuleRecord {
     pub definition: Value,
     pub subject_kind: AutomationSubjectKind,
     pub trigger_filter: Value,
+    /// Archive state rechecked by the worker before a queued start runs.
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 type WorkflowRuleRowTuple = (
@@ -203,13 +206,24 @@ type WorkflowRuleRowTuple = (
     Value,
     Option<String>,
     Value,
+    Option<DateTime<Utc>>,
 );
 
 const WORKFLOW_COLUMNS: &str =
-    "id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter";
+    "id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter, archived_at";
 
 fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
-    let (id, org_id, name, revision, created_by, definition, subject_kind, trigger_filter) = row;
+    let (
+        id,
+        org_id,
+        name,
+        revision,
+        created_by,
+        definition,
+        subject_kind,
+        trigger_filter,
+        archived_at,
+    ) = row;
     WorkflowRuleRecord {
         id,
         org_id,
@@ -219,6 +233,7 @@ fn workflow_from(row: WorkflowRuleRowTuple) -> WorkflowRuleRecord {
         definition,
         subject_kind: AutomationSubjectKind::from_db(subject_kind.as_deref()),
         trigger_filter,
+        archived_at,
     }
 }
 
@@ -235,7 +250,7 @@ where
     let rows = sqlx::query_as::<_, WorkflowRuleRowTuple>(&format!(
         "SELECT {WORKFLOW_COLUMNS} FROM automation_rules
             WHERE org_id = $1 AND trigger_event = $2 AND enabled
-              AND definition IS NOT NULL
+              AND definition IS NOT NULL AND archived_at IS NULL
             ORDER BY name"
     ))
     .bind(org_id)
@@ -284,6 +299,13 @@ pub struct WorkflowDocumentRecord {
     pub enabled: bool,
     pub subject_kind: AutomationSubjectKind,
     pub trigger_filter: Value,
+    /// Template lineage (#539): stable key/version when this workflow came
+    /// from the catalogue, and the fork origin when it was duplicated.
+    pub template_key: Option<String>,
+    pub template_version: Option<i32>,
+    pub forked_from: Option<Uuid>,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub paused_at: Option<DateTime<Utc>>,
 }
 
 type WorkflowDocumentRowTuple = (
@@ -297,10 +319,16 @@ type WorkflowDocumentRowTuple = (
     bool,
     Option<String>,
     Value,
+    Option<String>,
+    Option<i32>,
+    Option<Uuid>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
 );
 
 const WORKFLOW_DOCUMENT_COLUMNS: &str = "id, org_id, name, revision, created_by, definition, \
-    trigger_event, enabled, subject_kind, trigger_filter";
+    trigger_event, enabled, subject_kind, trigger_filter, template_key, template_version, \
+    forked_from, archived_at, paused_at";
 
 fn workflow_document_from(row: WorkflowDocumentRowTuple) -> WorkflowDocumentRecord {
     let (
@@ -314,6 +342,11 @@ fn workflow_document_from(row: WorkflowDocumentRowTuple) -> WorkflowDocumentReco
         enabled,
         subject_kind,
         trigger_filter,
+        template_key,
+        template_version,
+        forked_from,
+        archived_at,
+        paused_at,
     ) = row;
     WorkflowDocumentRecord {
         id,
@@ -326,6 +359,11 @@ fn workflow_document_from(row: WorkflowDocumentRowTuple) -> WorkflowDocumentReco
         enabled,
         subject_kind: AutomationSubjectKind::from_db(subject_kind.as_deref()),
         trigger_filter,
+        template_key,
+        template_version,
+        forked_from,
+        archived_at,
+        paused_at,
     }
 }
 
@@ -467,7 +505,14 @@ where
               name = COALESCE($3, name),
               trigger_event = COALESCE($4, trigger_event),
               definition = COALESCE($5::jsonb, definition),
-              enabled = COALESCE($6, enabled),
+              enabled = CASE WHEN archived_at IS NOT NULL THEN false
+                             ELSE COALESCE($6, enabled) END,
+              paused_at = CASE
+                  WHEN archived_at IS NOT NULL THEN COALESCE(paused_at, now())
+                  WHEN $6::bool IS TRUE THEN NULL
+                  WHEN $6::bool IS FALSE AND enabled THEN COALESCE(paused_at, now())
+                  ELSE paused_at
+              END,
               subject_kind = COALESCE($7, subject_kind),
               trigger_filter = COALESCE($8::jsonb, trigger_filter),
               revision = CASE WHEN $5::jsonb IS NOT NULL
@@ -520,7 +565,8 @@ where
               trigger_event = COALESCE($7, trigger_event),
               conditions = COALESCE($8, conditions),
               actions = COALESCE($9, actions),
-              enabled = COALESCE($10, enabled),
+              enabled = CASE WHEN archived_at IS NOT NULL THEN false
+                             ELSE COALESCE($10, enabled) END,
               updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING {SELECT_COLUMNS}"

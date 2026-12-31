@@ -117,6 +117,11 @@ async fn prepare_start(
 ) -> ApiResult<PreparedStart> {
     let record =
         core_db::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await?;
+    if record.archived_at.is_some() {
+        return Err(ApiError::Validation(
+            "archived workflows cannot be started; restore the workflow first".into(),
+        ));
+    }
     let doc = WorkflowDocument::parse(&record.definition)
         .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
     let policy = org_policy(&mut *conn, org_id).await?;
@@ -489,6 +494,20 @@ pub struct ApplicableQuery {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ApplicableWorkflowInputView {
+    pub key: String,
+    pub label: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub required: bool,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub default: Option<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApplicableWorkflowView {
     pub id: Uuid,
     pub name: String,
@@ -498,6 +517,10 @@ pub struct ApplicableWorkflowView {
     pub execution_mode: String,
     pub uses_ai: bool,
     pub ai_nodes: Vec<Value>,
+    /// Declared run inputs so a record panel can collect required values
+    /// before invoking POST /run instead of submitting a request the handler
+    /// must refuse.
+    pub inputs: Vec<ApplicableWorkflowInputView>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -583,6 +606,19 @@ pub async fn applicable(
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            inputs: doc
+                .inputs
+                .iter()
+                .map(|input| ApplicableWorkflowInputView {
+                    key: input.key.clone(),
+                    label: input.label.clone(),
+                    kind: input.kind.as_str().to_string(),
+                    required: input.required,
+                    description: input.description.clone(),
+                    options: input.options.clone(),
+                    default: input.default.clone(),
+                })
+                .collect(),
         });
     }
     tx.commit().await?;

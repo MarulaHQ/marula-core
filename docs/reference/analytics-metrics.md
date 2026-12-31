@@ -338,19 +338,25 @@ The response carries `coverage_starts_on`, monthly `rows`, `summary` and
   Opening backfill baselines are excluded.
 - **Completeness and variance per month:** `pre_coverage` is true when the
   month starts before the first of `coverage_starts_on`, or when no coverage
-  row exists. `expected_complete` is `not pre_coverage` and zero expected
-  unconverted rows. `actual_complete` is zero actual unconverted rows.
+  row exists. `partial_coverage` is true for the cutover month when
+  `coverage_starts_on` falls after the first of that month: facts earlier in
+  that month predate the recorded history and cannot be classified by a
+  later version. `expected_complete` is `not pre_coverage`, `not
+  partial_coverage`, and zero expected unconverted rows. `actual_complete` is
+  not `partial_coverage` and zero actual unconverted rows.
   `variance_base_minor` is `actual - expected` only when both are complete,
   otherwise `null`. A pre-coverage month has expected `0` and must not be read
-  as a zero forecast.
+  as a zero forecast; a partial cutover month keeps its snapshot values but
+  withholds the variance.
 - **Summary:** expected, actual and collected totals and their unconverted
   counts sum the rows. `variance_base_minor` is `actual - expected` only when
-  no month has expected or actual unconverted rows and no month is
-  pre-coverage. Collected unconverted rows do not suppress the variance but
-  do raise a warning.
+  no month is pre-coverage, no month is partial-coverage, and no month has
+  expected or actual unconverted rows. Collected unconverted rows do not
+  suppress the variance but do raise a warning.
 - **Warnings:** one warning when any month is pre-coverage (naming the
-  coverage date, or saying no coverage is recorded), and one when any
-  expected, actual or collected row is unconverted.
+  coverage date, or saying no coverage is recorded), one when a mid-month
+  cutover makes the cutover month partial, and one when any expected, actual
+  or collected row is unconverted.
 
 ### Profitability
 
@@ -444,6 +450,8 @@ Restricted clients are excluded.
   `churn_lost` contract-movement losses plus the remaining `base_mrr` of
   clients inactive at cell end (lifecycle churn does not end their contracts,
   so that still-billed MRR is churned rather than retained).
+  `inactive_unconverted_revenue_count` separately counts the unconverted MRR
+  facts carried by those inactive clients in the cell.
   `cohort_size` is the largest cell size seen for that cohort in the returned
   window, so a `from` that cuts off the first cell reports the largest
   observed size rather than the original cohort size.
@@ -452,7 +460,8 @@ Restricted clients are excluded.
   clients with `churned_in_month` in the cell. `active_clients`,
   `revenue_base_minor` and `unconverted_revenue_count` come from each active
   client's latest month in the cell (inactive clients do not contribute
-  retained revenue).
+  retained revenue). `inactive_unconverted_revenue_count` counts the
+  unconverted MRR facts of inactive clients separately.
 - **`summary`:** `clients` is distinct clients in the returned rows.
   `new_clients` totals all new-client rows. `churned_clients` sums the
   distinct churned clients per period (a client churned in two periods is
@@ -462,8 +471,9 @@ Restricted clients are excluded.
 - **Coverage:** `revenue_coverage_starts_on` is the minimum coverage start seen
   in the rows. A warning appears when `from` is before the first month of that
   date and names the date the history starts, or when no coverage is recorded.
-  A second warning appears when any
-  period or cohort cell carries unconverted recurring revenue. Lifecycle
+  A second warning appears when any period or cohort cell carries unconverted
+  recurring revenue, including the separate inactive-client count that is
+  excluded from reported retained and revenue totals. Lifecycle
   coverage carries the same backfill caveat as `ops.v1_client_cohort_facts`:
   existing clients start at their UTC creation date and no pre-upgrade end
   date is invented.

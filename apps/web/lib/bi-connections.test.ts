@@ -149,6 +149,12 @@ describe("analytics dataset recipes", () => {
     for (const recipe of recipes) {
       expect(recipe.body).toContain("x-api-key");
     }
+    const powerBi = recipes.find((recipe) => recipe.id === "power_bi");
+    expect(powerBi?.body).toContain("List.Generate");
+    expect(powerBi?.body).toContain("next_cursor");
+    expect(powerBi?.body).toContain("Record.HasFields");
+    expect(powerBi?.body).toContain("List.Combine");
+    expect(powerBi?.body).toContain("Table.FromRecords");
   });
 
   it("uses relative paths when no origin is known", () => {

@@ -130,6 +130,24 @@ describe("the workflow document", () => {
   });
 });
 
+describe("typed upstream references", () => {
+  const schema: JsonSchema = { type: "string" };
+
+  it("accepts the supported $ref shapes as scalar values", () => {
+    expect(validateAgainstSchema(schema, { $ref: { from: "event", path: "ticket.title" } })).toEqual([]);
+    expect(validateAgainstSchema(schema, { $ref: { from: "inputs", path: "name" } })).toEqual([]);
+    expect(validateAgainstSchema(schema, { $ref: { from: "nodes", node: "step", path: "output" } })).toEqual([]);
+    expect(validateAgainstSchema(schema, { $ref: { node: "step", path: "" } })).toEqual([]);
+  });
+
+  it("reports malformed $ref bodies locally", () => {
+    expect(validateAgainstSchema(schema, { $ref: "bad" })[0]?.message).toContain("object");
+    expect(validateAgainstSchema(schema, { $ref: { from: "event" } })[0]?.message).toContain("path");
+    expect(validateAgainstSchema(schema, { $ref: { from: "other", path: "x" } })[0]?.message).toContain("from");
+    expect(validateAgainstSchema(schema, { $ref: { from: "nodes", node: "" } })[0]?.message).toContain("node");
+  });
+});
+
 describe("promoting a simple rule to the canvas (view toggle, not a migration)", () => {
   it("maps condition kinds to registry nodes", () => {
     const { document, issues } = deriveDocumentFromRule({

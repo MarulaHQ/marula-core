@@ -288,6 +288,42 @@
     "automations": {
       "docs": [
         {
+          "path": "tutorials/build-your-first-workflow",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "Tutorial: build your first workflow"
+        },
+        {
+          "path": "how-to/admin-workflow-tasks-runs",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to complete workflow tasks and read runs"
+        },
+        {
+          "path": "how-to/admin-workflow-ai-authoring",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to build a workflow with AI"
+        },
+        {
+          "path": "how-to/admin-workflow-people-data",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to use people, channels and data templates in workflows"
+        },
+        {
+          "path": "how-to/admin-workflow-templates",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to use workflow templates and default workflows"
+        },
+        {
+          "path": "how-to/admin-workflow-studio",
+          "audience": "admin",
+          "updated": "2026-12-30",
+          "title": "How to use the Workflow Studio canvas"
+        },
+        {
           "path": "how-to/admin-automation-rules",
           "audience": "admin",
           "updated": "2026-09-22",

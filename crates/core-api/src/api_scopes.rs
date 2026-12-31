@@ -290,12 +290,12 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/rag/query",
         methods: &["post"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/rag",
         methods: &["get"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/rag",
@@ -309,7 +309,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/kb/articles",
         methods: &["get"],
-        scopes: &["rag:read"],
+        scopes: &["rag:read", "rag:write"],
     },
     MachineRule {
         prefix: "/api/v1/kb/articles",
@@ -331,12 +331,16 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/tickets/{id}/emails",
         methods: &["get"],
-        scopes: &["tickets_correspondence:read", "tickets:read"],
+        scopes: &[
+            "tickets_correspondence:read",
+            "tickets:read",
+            "tickets:write",
+        ],
     },
     MachineRule {
         prefix: "/api/v1/tickets",
         methods: &["get"],
-        scopes: &["tickets:read"],
+        scopes: &["tickets:read", "tickets:write"],
     },
     MachineRule {
         prefix: "/api/v1/tickets",
@@ -355,7 +359,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/documents",
         methods: &["get"],
-        scopes: &["documents:read"],
+        scopes: &["documents:read", "documents:write"],
     },
     MachineRule {
         prefix: "/api/v1/documents",
@@ -365,7 +369,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/assets",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/assets",
@@ -375,7 +379,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/clients",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/clients",
@@ -386,7 +390,7 @@ pub const RULES: &[MachineRule] = &[
     MachineRule {
         prefix: "/api/v1/config-items",
         methods: &["get"],
-        scopes: &["clients:read"],
+        scopes: &["clients:read", "clients:write"],
     },
     MachineRule {
         prefix: "/api/v1/config-items",
@@ -552,7 +556,7 @@ mod tests {
     fn the_specific_rule_wins_over_the_family_rule() {
         assert_eq!(
             scopes_for("/api/v1/rag/query", "post"),
-            Some(["rag:read"].as_slice())
+            Some(["rag:read", "rag:write"].as_slice())
         );
         assert_eq!(
             scopes_for("/api/v1/rag/chunks", "post"),
@@ -569,6 +573,46 @@ mod tests {
         );
         // And an operation no scope grants answers `None`, not an empty list.
         assert_eq!(scopes_for("/api/v1/agent-proposals", "get"), None);
+    }
+
+    #[test]
+    fn write_scopes_keep_the_read_half_their_grants_promise() {
+        for (scope, method, path) in [
+            ("clients:write", "GET", "/api/v1/clients"),
+            ("clients:write", "GET", "/api/v1/clients/abc/contacts"),
+            ("clients:write", "GET", "/api/v1/assets"),
+            ("clients:write", "GET", "/api/v1/config-items"),
+            ("tickets:write", "GET", "/api/v1/tickets"),
+            ("tickets:write", "GET", "/api/v1/tickets/abc/emails"),
+            ("documents:write", "GET", "/api/v1/documents"),
+            ("documents:write", "GET", "/api/v1/documents/layouts"),
+            ("rag:write", "GET", "/api/v1/kb/articles"),
+            ("rag:write", "POST", "/api/v1/rag/query"),
+            ("rag:write", "GET", "/api/v1/rag/chunks"),
+            ("migration:write", "GET", "/api/v1/migration"),
+            (
+                "dispatch:write",
+                "GET",
+                "/api/v1/dispatch-connector/schedule",
+            ),
+        ] {
+            assert!(
+                scopes_permit(&[scope.to_string()], path, method),
+                "{scope} must keep {method} {path}"
+            );
+        }
+        for (scope, method, path) in [
+            ("analytics:read", "GET", "/api/v1/clients"),
+            ("analytics:read", "GET", "/api/v1/tickets"),
+            ("analytics:read", "GET", "/api/v1/kb/articles"),
+            ("clients:write", "GET", "/api/v1/tickets"),
+            ("rag:write", "GET", "/api/v1/clients"),
+        ] {
+            assert!(
+                !scopes_permit(&[scope.to_string()], path, method),
+                "{scope} must stay out of {method} {path}"
+            );
+        }
     }
 
     #[test]

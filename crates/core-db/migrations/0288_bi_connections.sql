@@ -1,4 +1,4 @@
--- Migration 0287: BI export connections and dataset credentials (#424).
+-- Migration 0288: BI export connections and dataset credentials (#424).
 --
 -- One row per organization-configured BI target. Secrets are never stored
 -- here: each connection links to a scoped API key row (`api_keys`), whose

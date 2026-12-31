@@ -73,8 +73,9 @@ a `403` on financial datasets.
 
 Use **Test** on the connection card (or `POST /api/v1/bi-connections/{id}/test`)
 to check the saved record and store the result on the connection. It reports
-four checks:
+five checks:
 
+- `connection_enabled` — the connection is enabled for the dataset feed.
 - `credential_present` — the connection links to an API key.
 - `credential_active` — the linked key exists and is not revoked.
 - `analytics_scope` — the key carries `analytics:read`.
@@ -153,7 +154,7 @@ next page:
       let
         page = Page(cursor),
         rows = page[rows],
-        next = page[next_cursor]
+        next = page[next_cursor]?
       in
         if next = null then acc & rows else @Walk(next, acc & rows)
   in

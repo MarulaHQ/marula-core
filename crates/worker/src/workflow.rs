@@ -376,6 +376,9 @@ async fn process_start<E: EffectApi>(
         }
         Err(error) => return JobResult::retry(format!("workflow rule lookup failed: {error}")),
     };
+    if rule.archived_at.is_some() {
+        return JobResult::dead("archived workflow cannot start");
+    }
     // A workflow runs as its owner/author; no owner means no safe principal.
     let Some(owner) = rule.created_by else {
         return JobResult::dead("workflow has no owner; refusing to run as a system user");
