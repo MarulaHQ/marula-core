@@ -95,6 +95,7 @@ import {
 import AssetsTab from "./AssetsTab";
 import WorkflowOverridesTab from "./WorkflowOverridesTab";
 import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
+import { BackupVerificationPanel } from "../../../components/workflow-studio/backup-verification-panel";
 
 type Client = components["schemas"]["Client"];
 type Site = components["schemas"]["Site"];
@@ -1089,6 +1090,7 @@ export default function ClientDetailPage() {
 
                   <OpenWorkCard work={openWork} />
                   <RecordWorkflowPanel subjectKind="client" subjectId={clientId} />
+                  <BackupVerificationPanel clientId={clientId} />
                   <RecentActivityCard entries={recentActivity} />
                   {/* Per-client workflow overrides are configuration, not the
                       work of the record, so they sit at the foot of Overview

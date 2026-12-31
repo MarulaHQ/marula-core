@@ -145,24 +145,18 @@ pub async fn client_history(
     )
     .await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let rows = core_db::backup_verification::list_client_periods(
-        &mut tx.tx, org_id, client_id, limit,
-    )
-    .await?;
-    let followups = core_db::backup_verification::list_client_followups(
-        &mut tx.tx, org_id, client_id,
-    )
-    .await?;
+    let rows =
+        core_db::backup_verification::list_client_periods(&mut tx.tx, org_id, client_id, limit)
+            .await?;
+    let followups =
+        core_db::backup_verification::list_client_followups(&mut tx.tx, org_id, client_id).await?;
     tx.commit().await?;
     let periods: Vec<VerificationPeriodView> = rows.into_iter().map(Into::into).collect();
     let last_verification = periods
         .iter()
         .find(|p| p.verification_result.is_some())
         .cloned();
-    let last_restore_at = periods
-        .iter()
-        .filter_map(|p| p.restore_verified_at)
-        .max();
+    let last_restore_at = periods.iter().filter_map(|p| p.restore_verified_at).max();
     let open_followups = followups.iter().filter(|f| f.status == "open").count() as i64;
     Ok(Json(ClientVerificationView {
         client_id,
@@ -233,8 +227,8 @@ pub async fn queue(
         }
         let failing = row.verification_result.as_deref() == Some("fail")
             || row.restore_result.as_deref() == Some("fail");
-        let overdue = row.verification_result.is_none()
-            || (row.restore_due && row.restore_result.is_none());
+        let overdue =
+            row.verification_result.is_none() || (row.restore_due && row.restore_result.is_none());
         let state = if failing {
             "failing"
         } else if overdue && row.due_at < now {

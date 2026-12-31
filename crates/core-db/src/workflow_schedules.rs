@@ -222,18 +222,13 @@ pub async fn update(
 /// Typed per-schedule inputs added by migration 0288. Read/written with
 /// runtime SQL so the existing checked schedule queries stay valid until the
 /// next sanctioned `.sqlx` regeneration.
-pub async fn get_inputs(
-    conn: &mut PgConnection,
-    org_id: Uuid,
-    id: Uuid,
-) -> DbResult<Value> {
-    let raw: Option<Value> = sqlx::query_scalar(
-        "SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2",
-    )
-    .bind(org_id)
-    .bind(id)
-    .fetch_optional(&mut *conn)
-    .await?;
+pub async fn get_inputs(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<Value> {
+    let raw: Option<Value> =
+        sqlx::query_scalar("SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
     raw.ok_or(DbError::NotFound)
 }
 

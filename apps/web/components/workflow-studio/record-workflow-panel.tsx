@@ -205,7 +205,6 @@ export function RecordWorkflowPanel({
                   Needs Admin edit permission
                 </span>
               ) : null}
-              {null && (
               {canRun &&
               inputOpenId === w.id &&
               workflowInputs(w).length > 0 ? (

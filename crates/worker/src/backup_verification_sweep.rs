@@ -27,10 +27,8 @@ pub async fn sweep_once(pool: &PgPool) -> anyhow::Result<usize> {
             tracing::warn!(%org_id, %error, "backup verification sweep scope failed");
             continue;
         }
-        match core_db::backup_verification::sweep_overdue_for_org(
-            &mut tx, org_id, now, SWEEP_BATCH,
-        )
-        .await
+        match core_db::backup_verification::sweep_overdue_for_org(&mut tx, org_id, now, SWEEP_BATCH)
+            .await
         {
             Ok(n) => {
                 tx.commit().await?;

@@ -619,13 +619,11 @@ impl DomainOp {
             Self::ProjectTaskCreate | Self::ProjectTaskComplete | Self::ProjectTaskAssign => {
                 "project_task"
             }
-            Self::UserDisable
-            | Self::UserOffboardingInventory
-            | Self::UserReassignOpenWork => "user",
-            Self::ApiKeyRevokeOwned => "api_key",
-            Self::BackupVerificationOpen | Self::BackupVerificationRecord => {
-                "backup_verification"
+            Self::UserDisable | Self::UserOffboardingInventory | Self::UserReassignOpenWork => {
+                "user"
             }
+            Self::ApiKeyRevokeOwned => "api_key",
+            Self::BackupVerificationOpen | Self::BackupVerificationRecord => "backup_verification",
         }
     }
 

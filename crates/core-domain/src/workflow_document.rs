@@ -2765,21 +2765,16 @@ mod tests {
     #[test]
     fn subject_kinds_and_duplicate_policy_round_trip_and_validate() {
         let mut doc = minimal();
-        doc.subject_kinds = vec![
-            AutomationSubjectKind::User,
-            AutomationSubjectKind::Client,
-        ];
+        doc.subject_kinds = vec![AutomationSubjectKind::User, AutomationSubjectKind::Client];
         doc.duplicate_policy = DuplicatePolicy::RefuseActive;
         doc.allow_new_subject = true;
         doc.validate().expect("multi-subject policy validates");
-        assert!(doc.accepts_subject_kind(
-            AutomationSubjectKind::User,
-            AutomationSubjectKind::Client
-        ));
-        assert!(!doc.accepts_subject_kind(
-            AutomationSubjectKind::User,
-            AutomationSubjectKind::Ticket
-        ));
+        assert!(
+            doc.accepts_subject_kind(AutomationSubjectKind::User, AutomationSubjectKind::Client)
+        );
+        assert!(
+            !doc.accepts_subject_kind(AutomationSubjectKind::User, AutomationSubjectKind::Ticket)
+        );
         assert!(doc.refuses_duplicate_active());
         let json = serde_json::to_value(&doc).expect("serialises");
         assert_eq!(json["duplicate_policy"], "refuse_active");
@@ -2788,10 +2783,7 @@ mod tests {
         assert_eq!(parsed.subject_kinds.len(), 2);
 
         let mut dup = minimal();
-        dup.subject_kinds = vec![
-            AutomationSubjectKind::User,
-            AutomationSubjectKind::User,
-        ];
+        dup.subject_kinds = vec![AutomationSubjectKind::User, AutomationSubjectKind::User];
         assert!(matches!(
             dup.validate(),
             Err(WorkflowDocError::DuplicateSubjectKind)

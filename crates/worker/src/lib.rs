@@ -28,6 +28,7 @@
 
 pub mod automations;
 pub mod backup_health;
+pub mod backup_verification_sweep;
 pub mod capacity_watch;
 pub mod config;
 pub mod consumer;
@@ -64,7 +65,6 @@ pub mod tls_watch;
 pub mod usage_refresh_sweep;
 pub mod webhook_out;
 pub mod workflow;
-pub mod backup_verification_sweep;
 pub mod workflow_schedule_sweep;
 
 use anyhow::Context as _;

@@ -16,9 +16,13 @@
 
 mod common;
 
+mod backup_verification_flow;
 mod error_envelope_flow;
 mod internal_effects_principal_flow;
+mod new_client_onboarding_flow;
+mod offboarding_flow;
 mod provenance_flow;
+mod ticket_triage_flow;
 mod workflow_authoring_flow;
 mod workflow_engine_flow;
 mod workflow_node_authority_flow;

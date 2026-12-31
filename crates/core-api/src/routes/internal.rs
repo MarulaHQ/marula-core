@@ -3067,7 +3067,9 @@ async fn execute_workflow_node(
             let priority = params
                 .get("priority")
                 .and_then(Value::as_str)
-                .ok_or_else(|| ApiError::Validation("ticket.setPriority: priority is required".into()))?;
+                .ok_or_else(|| {
+                    ApiError::Validation("ticket.setPriority: priority is required".into())
+                })?;
             let priority = core_db::tickets::parse_priority_or_err(priority)
                 .await
                 .map_err(|_| ApiError::Validation("ticket.setPriority: unknown priority".into()))?;
@@ -3106,34 +3108,33 @@ async fn execute_workflow_node(
             let field = |key: &str| fields.and_then(|f| f.get(key));
             let title = field("title").and_then(Value::as_str);
             let body = field("body").and_then(Value::as_str);
-            let priority = match field("priority").and_then(Value::as_str) {
-                Some(p) => Some(
-                    core_db::tickets::parse_priority_or_err(p)
-                        .await
-                        .map_err(|_| {
-                            ApiError::Validation("ticket.update: unknown priority".into())
-                        })?,
-                ),
-                None => None,
-            };
+            let priority =
+                match field("priority").and_then(Value::as_str) {
+                    Some(p) => Some(core_db::tickets::parse_priority_or_err(p).await.map_err(
+                        |_| ApiError::Validation("ticket.update: unknown priority".into()),
+                    )?),
+                    None => None,
+                };
             let tri_uuid = |key: &str| -> ApiResult<Option<Option<Uuid>>> {
                 match field(key) {
                     None => Ok(None),
                     Some(Value::Null) => Ok(Some(None)),
-                    Some(Value::String(raw)) => Uuid::parse_str(raw)
-                        .map(|id| Some(Some(id)))
-                        .map_err(|_| {
-                            ApiError::Validation(format!(
-                                "ticket.update: {key} is not a UUID"
-                            ))
-                        }),
+                    Some(Value::String(raw)) => {
+                        Uuid::parse_str(raw).map(|id| Some(Some(id))).map_err(|_| {
+                            ApiError::Validation(format!("ticket.update: {key} is not a UUID"))
+                        })
+                    }
                     Some(_) => Err(ApiError::Validation(format!(
                         "ticket.update: {key} must be a UUID or null"
                     ))),
                 }
             };
             let pick = |a: Option<Option<Uuid>>, b: Option<Option<Uuid>>| {
-                if a.is_some() { a } else { b }
+                if a.is_some() {
+                    a
+                } else {
+                    b
+                }
             };
             let type_id = pick(tri_uuid("typeId")?, tri_uuid("type_id")?);
             let category_id = pick(tri_uuid("categoryId")?, tri_uuid("category_id")?);
@@ -3180,9 +3181,7 @@ async fn execute_workflow_node(
                     node_id,
                 )
                 .await
-                .map_err(|_| {
-                    ApiError::Validation("ticket.update: unknown categoryId".into())
-                })?;
+                .map_err(|_| ApiError::Validation("ticket.update: unknown categoryId".into()))?;
                 if node.is_retired {
                     return Err(ApiError::Validation(
                         "ticket.update: categoryId refers to a retired taxonomy node".into(),
@@ -3322,10 +3321,9 @@ async fn execute_workflow_node(
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("ticket_update");
-            let title = params
-                .get("title")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ApiError::Validation("notification.send: title is required".into()))?;
+            let title = params.get("title").and_then(Value::as_str).ok_or_else(|| {
+                ApiError::Validation("notification.send: title is required".into())
+            })?;
             let body = params.get("body").and_then(Value::as_str);
             let user_ids: Vec<Uuid> = params
                 .get("userIds")
@@ -3391,7 +3389,9 @@ async fn execute_workflow_node(
             let entry_key = params
                 .get("entryKey")
                 .and_then(Value::as_str)
-                .ok_or_else(|| ApiError::Validation("plugin.action: entryKey is required".into()))?;
+                .ok_or_else(|| {
+                    ApiError::Validation("plugin.action: entryKey is required".into())
+                })?;
             let node_params = params.get("params").cloned().unwrap_or(json!({}));
             // The invocation path owns every gate: the registry row, the
             // install, the pinned manifest, `authorize_invocation`, the module
@@ -3451,9 +3451,7 @@ async fn execute_workflow_node(
         }
         "decision.ask" => ai_decision_ask(state, ctx, org_id, params, context).await,
         "ai.completion" => ai_completion(state, ctx, org_id, params, context).await,
-        "ai.transcription" => {
-            ai_transcription(state, ctx, store, org_id, params, context).await
-        }
+        "ai.transcription" => ai_transcription(state, ctx, store, org_id, params, context).await,
         other => {
             if let Some(declared) = core_domain::node_registry::get(other) {
                 if let core_domain::node_registry::ExecutorPath::DomainWrapper(op) =

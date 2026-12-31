@@ -284,10 +284,7 @@ async fn prepare_start(
         .map_err(|_| ApiError::NotFound)?;
         if let Some(client_id) = resolved.client_id {
             crate::routes::clients::require_client_visible(
-                &mut *conn,
-                org_id,
-                client_id,
-                principal,
+                &mut *conn, org_id, client_id, principal,
             )
             .await?;
         }

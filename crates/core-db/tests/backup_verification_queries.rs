@@ -11,6 +11,7 @@ use core_domain::automations::AutomationSubjectKind;
 use core_domain::workflow_schedules::{next_run_after, WorkflowScheduleSpec};
 use core_domain::workflow_templates;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 async fn seed_org(db: &TestDb, n: u64, slug: &str) -> Uuid {
     let org = fixed_uuid(n);

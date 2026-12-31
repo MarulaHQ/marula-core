@@ -9,8 +9,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::org_tx::OrgTx;
 use crate::state::AppState;
 use chrono::{DateTime, NaiveDate, Utc};
-use core_db::DbError;
 use core_db::portal::PortalUserPatch;
+use core_db::DbError;
 use core_domain::entities::{
     Actor, AuditEvent, BillingMethod, PortalRole, PortalUserStatus, Principal,
 };
@@ -145,10 +145,16 @@ pub async fn execute(
     let actor_id = principal.user.id;
     match op {
         DomainOp::ClientCreate => client_create(ctx, org_id, actor_id, params, context).await,
-        DomainOp::ContactCreate => contact_create(ctx, org_id, actor_id, principal, params, context).await,
-        DomainOp::SiteCreate => site_create(ctx, org_id, actor_id, principal, params, context).await,
+        DomainOp::ContactCreate => {
+            contact_create(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::SiteCreate => {
+            site_create(ctx, org_id, actor_id, principal, params, context).await
+        }
         DomainOp::EmailSend => email_send(ctx, state, org_id, actor_id, params, context).await,
-        DomainOp::ProjectCreate => project_create(ctx, org_id, actor_id, principal, params, context).await,
+        DomainOp::ProjectCreate => {
+            project_create(ctx, org_id, actor_id, principal, params, context).await
+        }
         DomainOp::ProjectTaskCreate => {
             project_task_create(ctx, org_id, actor_id, principal, params, context).await
         }
@@ -159,9 +165,7 @@ pub async fn execute(
         DomainOp::TicketMoveToBoard => {
             ticket_move_to_board(ctx, org_id, actor_id, principal, params, context).await
         }
-        DomainOp::TicketApplySla => {
-            ticket_apply_sla(ctx, org_id, actor_id, params, context).await
-        }
+        DomainOp::TicketApplySla => ticket_apply_sla(ctx, org_id, actor_id, params, context).await,
         DomainOp::TicketVerifyFirstResponse => {
             ticket_verify_first_response(ctx, org_id, actor_id, params, context).await
         }
@@ -262,8 +266,11 @@ async fn client_id_for(
     let client_id = param_uuid(params, "clientId")
         .or_else(|| context_subject_id(context, "client"))
         .or_else(|| context_id(context, "event.client_id"))
-        .ok_or_else(|| ApiError::Validation("node names no clientId and context carried no client".into()))?;
-    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal).await?;
+        .ok_or_else(|| {
+            ApiError::Validation("node names no clientId and context carried no client".into())
+        })?;
+    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+        .await?;
     Ok(client_id)
 }
 
@@ -466,8 +473,8 @@ async fn project_create(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::Validation("project.create: name is required".into()))?;
-    let client_id = param_uuid(params, "clientId")
-        .or_else(|| context_subject_id(context, "client"));
+    let client_id =
+        param_uuid(params, "clientId").or_else(|| context_subject_id(context, "client"));
     if let Some(client_id) = client_id {
         crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
             .await?;
@@ -524,9 +531,8 @@ async fn project_task_create(
     params: &Value,
     _context: &Value,
 ) -> ApiResult<Value> {
-    let project_id = param_uuid(params, "projectId").ok_or_else(|| {
-        ApiError::Validation("projectTask.create: projectId is required".into())
-    })?;
+    let project_id = param_uuid(params, "projectId")
+        .ok_or_else(|| ApiError::Validation("projectTask.create: projectId is required".into()))?;
     let project = core_db::projects::get_project(&mut *ctx.tx, org_id, project_id).await?;
     if let Some(client_id) = project.client_id {
         crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
@@ -615,9 +621,8 @@ async fn project_task_assign(
 ) -> ApiResult<Value> {
     let task_id = param_uuid(params, "taskId")
         .ok_or_else(|| ApiError::Validation("projectTask.assign: taskId is required".into()))?;
-    let assignee_id = param_uuid(params, "assigneeId").ok_or_else(|| {
-        ApiError::Validation("projectTask.assign: assigneeId is required".into())
-    })?;
+    let assignee_id = param_uuid(params, "assigneeId")
+        .ok_or_else(|| ApiError::Validation("projectTask.assign: assigneeId is required".into()))?;
     let task = core_db::projects::get_task(&mut *ctx.tx, org_id, task_id)
         .await
         .map_err(|_| ApiError::NotFound)?;
@@ -716,7 +721,8 @@ async fn ticket_set_tags(
     }
     for tag in &wanted {
         if !current.iter().any(|t| t.id == tag.id) {
-            core_db::tags::apply_tag(&mut *ctx.tx, org_id, ticket.id, tag.id, Some(actor_id)).await?;
+            core_db::tags::apply_tag(&mut *ctx.tx, org_id, ticket.id, tag.id, Some(actor_id))
+                .await?;
             ctx.emit(
                 types::TICKET_TAGS_CHANGED,
                 "ticket",
@@ -781,8 +787,8 @@ async fn ticket_move_to_board(
     )
     .await?;
     let statuses = core_db::boards::list_statuses(&mut *ctx.tx, target_board_id).await?;
-    let target = if let Some(pinned) = param_str(params, "statusId")
-        .and_then(|raw| Uuid::parse_str(raw).ok())
+    let target = if let Some(pinned) =
+        param_str(params, "statusId").and_then(|raw| Uuid::parse_str(raw).ok())
     {
         statuses
             .iter()
@@ -797,9 +803,7 @@ async fn ticket_move_to_board(
             .find(|s| s.name == name)
             .cloned()
             .ok_or_else(|| {
-                ApiError::Validation(format!(
-                    "target board has no status named {name:?}"
-                ))
+                ApiError::Validation(format!("target board has no status named {name:?}"))
             })?
     } else {
         statuses
@@ -883,25 +887,26 @@ async fn ticket_apply_sla(
         core_db::sla::get_policy_by_id(&mut *ctx.tx, org_id, policy_id)
             .await
             .map_err(|_| {
-                ApiError::Validation(
-                    "ticket.applySla: policyId is not a policy in this org".into(),
-                )
+                ApiError::Validation("ticket.applySla: policyId is not a policy in this org".into())
             })?
     } else {
         core_db::sla::get_default_policy(&mut *ctx.tx, org_id)
             .await
             .map_err(|_| {
-                ApiError::Validation(
-                    "ticket.applySla: this org has no default SLA policy".into(),
-                )
+                ApiError::Validation("ticket.applySla: this org has no default SLA policy".into())
             })?
     };
     let existing = core_db::sla::get_ticket_state(&mut *ctx.tx, ticket.id)
         .await
         .ok()
         .flatten();
-    let mut state =
-        core_domain::entities::TicketSlaState::init(org_id, ticket.id, &policy, ticket.priority, ticket.created_at);
+    let mut state = core_domain::entities::TicketSlaState::init(
+        org_id,
+        ticket.id,
+        &policy,
+        ticket.priority,
+        ticket.created_at,
+    );
     if let Some(existing) = existing {
         state.first_responded_at = existing.first_responded_at;
         state.paused_business_secs = existing.paused_business_secs;
@@ -1038,12 +1043,9 @@ async fn user_disable(
     }
     let role = before.org_role.as_deref();
     if matches!(role, Some("owner")) {
-        let owners = core_db::org_users::count_active_with_builtin_role(
-            &mut *ctx.tx,
-            org_id,
-            "owner",
-        )
-        .await?;
+        let owners =
+            core_db::org_users::count_active_with_builtin_role(&mut *ctx.tx, org_id, "owner")
+                .await?;
         if owners <= 1 {
             return Err(ApiError::Conflict(
                 "user.disable: cannot deactivate the last active owner".into(),
@@ -1051,18 +1053,12 @@ async fn user_disable(
         }
     }
     if matches!(role, Some("owner") | Some("admin")) {
-        let owners = core_db::org_users::count_active_with_builtin_role(
-            &mut *ctx.tx,
-            org_id,
-            "owner",
-        )
-        .await?;
-        let admins = core_db::org_users::count_active_with_builtin_role(
-            &mut *ctx.tx,
-            org_id,
-            "admin",
-        )
-        .await?;
+        let owners =
+            core_db::org_users::count_active_with_builtin_role(&mut *ctx.tx, org_id, "owner")
+                .await?;
+        let admins =
+            core_db::org_users::count_active_with_builtin_role(&mut *ctx.tx, org_id, "admin")
+                .await?;
         if owners + admins <= 1 {
             return Err(ApiError::Conflict(
                 "user.disable: cannot deactivate the last active owner or admin".into(),
@@ -1125,13 +1121,12 @@ async fn portal_user_disable(
                     "portalUser.disable: portalUserId or clientId + email is required".into(),
                 )
             })?;
-        let users = core_db::portal::list_portal_users(&mut *ctx.tx, org_id, Some(client_id)).await?;
+        let users =
+            core_db::portal::list_portal_users(&mut *ctx.tx, org_id, Some(client_id)).await?;
         users
             .into_iter()
             .find(|u| u.email.eq_ignore_ascii_case(email))
-            .ok_or_else(|| {
-                ApiError::NotFound
-            })?
+            .ok_or_else(|| ApiError::NotFound)?
     };
     crate::routes::clients::require_client_visible(
         &mut ctx.tx,
@@ -1323,7 +1318,8 @@ async fn user_offboarding_inventory(
             })
         })
         .collect();
-    let shares = core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+    let shares =
+        core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
     let share_links: Vec<Value> = shares
         .into_iter()
         .map(|s| {
@@ -1374,9 +1370,12 @@ async fn user_reassign_open_work(
 ) -> ApiResult<Value> {
     let from_id = param_uuid(params, "fromUserId")
         .or_else(|| context_subject_id(context, "user"))
-        .ok_or_else(|| ApiError::Validation("user.reassignOpenWork: fromUserId is required".into()))?;
-    let to_id = param_uuid(params, "toUserId")
-        .ok_or_else(|| ApiError::Validation("user.reassignOpenWork: toUserId is required".into()))?;
+        .ok_or_else(|| {
+            ApiError::Validation("user.reassignOpenWork: fromUserId is required".into())
+        })?;
+    let to_id = param_uuid(params, "toUserId").ok_or_else(|| {
+        ApiError::Validation("user.reassignOpenWork: toUserId is required".into())
+    })?;
     if from_id == to_id {
         return Err(ApiError::Validation(
             "user.reassignOpenWork: source and target user are the same".into(),
@@ -1431,7 +1430,8 @@ async fn user_reassign_open_work(
     }
     let mut task_ids = Vec::new();
     if include_tasks {
-        let tasks = core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
+        let tasks =
+            core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
         for task in tasks {
             let updated = core_db::projects::update_task(
                 &mut *ctx.tx,
@@ -1494,7 +1494,8 @@ async fn secret_revoke_owned_shares(
         .ok_or_else(|| {
             ApiError::Validation("secret.revokeOwnedShares: userId is required".into())
         })?;
-    let links = core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+    let links =
+        core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
     let mut revoked = Vec::new();
     for link in links {
         if core_db::share_links::revoke(&mut ctx.tx, org_id, link.id)
@@ -1547,10 +1548,7 @@ async fn backup_verification_open(
             ApiError::Validation("backupVerification.open: the run subject is not a client".into())
         })?;
     let slot = run.schedule_slot;
-    let fallback_key = slot
-        .unwrap_or_else(Utc::now)
-        .format("%Y-%m-%d")
-        .to_string();
+    let fallback_key = slot.unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string();
     let period_key = param_str(params, "periodKey")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1574,10 +1572,7 @@ async fn backup_verification_open(
     let restore_every_n = params
         .get("restoreEveryN")
         .and_then(Value::as_i64)
-        .or_else(|| {
-            context_input(context, "restore_check_every_n")
-                .and_then(Value::as_i64)
-        })
+        .or_else(|| context_input(context, "restore_check_every_n").and_then(Value::as_i64))
         .unwrap_or(4)
         .clamp(1, 365);
     let (period, created) = core_db::backup_verification::open_period(
@@ -1643,10 +1638,12 @@ async fn backup_verification_record(
     params: &Value,
     context: &Value,
 ) -> ApiResult<Value> {
-    let kind = param_str(params, "kind")
-        .ok_or_else(|| ApiError::Validation("backupVerification.record: kind is required".into()))?;
-    let result = param_str(params, "result")
-        .ok_or_else(|| ApiError::Validation("backupVerification.record: result is required".into()))?;
+    let kind = param_str(params, "kind").ok_or_else(|| {
+        ApiError::Validation("backupVerification.record: kind is required".into())
+    })?;
+    let result = param_str(params, "result").ok_or_else(|| {
+        ApiError::Validation("backupVerification.record: result is required".into())
+    })?;
     let run_id = context_id(context, "run_id");
     let run = match run_id {
         Some(id) => Some(core_db::workflow_runs::get_run(&mut ctx.tx, org_id, id).await?),
@@ -1666,21 +1663,14 @@ async fn backup_verification_record(
                     "backupVerification.record: periodId or client subject is required".into(),
                 )
             })?;
-        let workflow_id = run
-            .as_ref()
-            .and_then(|r| r.rule_id)
-            .ok_or_else(|| {
-                ApiError::Validation("backupVerification.record: run has no workflow id".into())
-            })?;
+        let workflow_id = run.as_ref().and_then(|r| r.rule_id).ok_or_else(|| {
+            ApiError::Validation("backupVerification.record: run has no workflow id".into())
+        })?;
         let slot = run.as_ref().and_then(|r| r.schedule_slot);
         let period_key = context_input(context, "period_key")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                slot.unwrap_or_else(Utc::now)
-                    .format("%Y-%m-%d")
-                    .to_string()
-            });
+            .unwrap_or_else(|| slot.unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string());
         core_db::backup_verification::find_period(
             &mut *ctx.tx,
             org_id,
@@ -1793,9 +1783,9 @@ pub async fn has_staff_response(
     org_id: Uuid,
     ticket_id: Uuid,
 ) -> ApiResult<bool> {
-    Ok(core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket_id)
-        .await?
-        .is_some())
+    Ok(
+        core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket_id)
+            .await?
+            .is_some(),
+    )
 }
-
-

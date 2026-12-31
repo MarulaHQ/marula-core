@@ -469,7 +469,7 @@ pub async fn ensure_followup(
                 contact_id: None,
                 assignee_id: assignee_user_id,
                 requester_id: None,
-                due_at: None,
+                due_at: Some(Utc::now() + chrono::Duration::days(3)),
             },
         )
         .await?;
@@ -656,14 +656,18 @@ pub async fn sweep_overdue_for_org(
         .flatten()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|value| {
-            ["escalation_assignee_id", "escalation_assignee", "responsible_user_id"]
-                .iter()
-                .find_map(|key| {
-                    value
-                        .get(*key)
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|id| Uuid::parse_str(id).ok())
-                })
+            [
+                "escalation_assignee_id",
+                "escalation_assignee",
+                "responsible_user_id",
+            ]
+            .iter()
+            .find_map(|key| {
+                value
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            })
         });
         if period.verification_result.is_none() {
             let (_, made) = ensure_followup(

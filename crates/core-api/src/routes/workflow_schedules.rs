@@ -718,13 +718,10 @@ pub async fn update(
                 current.workflow_id,
             )
             .await?;
-            let current_inputs = core_db::workflow_schedules::get_inputs(
-                &mut ctx.tx,
-                org_id,
-                current.id,
-            )
-            .await
-            .unwrap_or_else(|_| json!({}));
+            let current_inputs =
+                core_db::workflow_schedules::get_inputs(&mut ctx.tx, org_id, current.id)
+                    .await
+                    .unwrap_or_else(|_| json!({}));
             let inputs = req.inputs.clone().unwrap_or_else(|| current_inputs.clone());
             validate_scheduled_inputs_value(&workflow, &inputs)?;
 

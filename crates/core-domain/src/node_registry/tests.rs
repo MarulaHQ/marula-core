@@ -135,11 +135,7 @@ fn the_executable_flag_matches_what_the_executor_implements() {
     ] {
         assert!(get(id).unwrap().executable, "{id} should be executable");
     }
-    for id in [
-        "ticket.create",
-        "signOff.capture",
-        "sms.send",
-    ] {
+    for id in ["ticket.create", "signOff.capture", "sms.send"] {
         assert!(
             !get(id).unwrap().executable,
             "{id} has no executor arm yet, so it must not claim to be executable"
