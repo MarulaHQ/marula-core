@@ -1067,14 +1067,6 @@ pub async fn create_vendor_rental(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::Create))?;
     require_permission(&authed.principal, Permission::ViewFinancials)?;
-    // Currency and amount are validated here, before the transaction: a bad
-    // code is a caller mistake, not a conflict.
-    core_domain::money::CurrencyCode::new_document(&req.currency)
-        .map_err(|e| ApiError::Validation(e.to_string()))?;
-    if let Some(code) = &req.deposit_currency {
-        core_domain::money::CurrencyCode::new_document(code)
-            .map_err(|e| ApiError::Validation(e.to_string()))?;
-    }
     match (req.device_asset_id, req.asset.as_ref()) {
         (None, None) => {
             return Err(ApiError::Validation(
@@ -1106,6 +1098,14 @@ pub async fn create_vendor_rental(
         .await?
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
+        }
+        // Strict document-currency checks follow the replay branch: a keyed
+        // retry returns its stored response even if the code predates the rule.
+        core_domain::money::CurrencyCode::new_document(&req.currency)
+            .map_err(|e| ApiError::Validation(e.to_string()))?;
+        if let Some(code) = &req.deposit_currency {
+            core_domain::money::CurrencyCode::new_document(code)
+                .map_err(|e| ApiError::Validation(e.to_string()))?;
         }
         // ADR 0002: the cycle cost is priced once, so its FX snapshot locks
         // here and never re-converts.

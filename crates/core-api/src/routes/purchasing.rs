@@ -2211,11 +2211,15 @@ pub async fn update_vendor(
             vendor.account_number = account.clone();
         }
         if let Some(currency) = &req.default_currency {
-            if !currency.eq_ignore_ascii_case(&before.default_currency) {
-                vendor.default_currency = core_domain::money::CurrencyCode::new_document(currency)
-                    .map_err(ApiError::from)?
-                    .as_str()
-                    .to_string();
+            if !currency
+                .trim()
+                .eq_ignore_ascii_case(&before.default_currency)
+            {
+                vendor.default_currency =
+                    core_domain::money::CurrencyCode::new_document(currency.trim())
+                        .map_err(ApiError::from)?
+                        .as_str()
+                        .to_string();
             }
         }
         if let Some(notes) = &req.notes {
@@ -3082,7 +3086,14 @@ pub async fn update_order(
             intent.delivery_mode = delivery_mode;
         }
         if let Some(recharge_rule) = &req.recharge_rule {
-            if *recharge_rule != intent.recharge_rule {
+            let previous_currency = intent
+                .recharge_rule
+                .as_ref()
+                .and_then(|rule| rule.currency.as_deref());
+            let next_currency = recharge_rule
+                .as_ref()
+                .and_then(|rule| rule.currency.as_deref());
+            if next_currency != previous_currency {
                 validate_recharge_rule_currency(recharge_rule)?;
             }
             intent.recharge_rule = recharge_rule.clone();

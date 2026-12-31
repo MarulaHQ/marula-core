@@ -816,7 +816,7 @@ pub async fn patch(
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let currency = match req.currency.as_deref() {
             Some(code) if !code.trim().eq_ignore_ascii_case(&before.currency) => {
-                core_domain::money::CurrencyCode::new_document(code)
+                core_domain::money::CurrencyCode::new_document(code.trim())
                     .map_err(ApiError::from)?
                     .as_str()
                     .to_string()

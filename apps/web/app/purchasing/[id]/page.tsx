@@ -839,7 +839,7 @@ export default function PurchaseOrderPage(): ReactNode {
       buildBody: (base) => ({
         amount_minor: amountMinor,
         bill_number: billNumber.trim() === "" ? null : billNumber.trim(),
-        currency: null,
+        currency: billCurrency,
         ...base,
       }),
       optimistic: () => {},

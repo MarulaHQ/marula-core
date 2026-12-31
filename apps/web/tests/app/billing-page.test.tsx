@@ -429,9 +429,11 @@ describe("/billing integration", () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: OWNER_PERMISSIONS } }));
     const draft = invoice({ status: "draft", issued_at: "2026-09-01", due_on: "2026-10-01", total_paid_minor: 0 });
-    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => ({
-      json: { ...draft, lines: [], payments: [] },
-    }));
+    let detailReads = 0;
+    mock.on("GET", `/api/v1/invoices/${INV_ID}`, () => {
+      detailReads += 1;
+      return { json: { ...draft, lines: [], payments: [] } };
+    });
     mock.on("POST", `/api/v1/invoices/${INV_ID}/issue`, () => ({ json: {} }));
     mock.install();
     const base = currentFetchRouter();
@@ -458,6 +460,7 @@ describe("/billing integration", () => {
     );
     await user.click(await screen.findByTestId("issue-invoice"));
     await screen.findByText("You're offline — check your connection and try again.");
+    await waitFor(() => expect(detailReads).toBeGreaterThanOrEqual(2));
     expect(screen.getByTestId("invoice-status-pill")).toHaveTextContent("Draft");
     expect(screen.getByTestId("issue-invoice")).toBeInTheDocument();
     cleanup();

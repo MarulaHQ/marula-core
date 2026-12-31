@@ -160,8 +160,9 @@ rounding.
 
 The `ops.v1_invoices` and `ops.v1_invoice_lines` views append `base_currency`
 and the snapshot columns. `ops.v1_client_margin` appends
-`unconverted_invoice_minor` and `unconverted_currency`; foreign rows without a
-snapshot contribute zero revenue and appear in an unconverted bucket.
+`unconverted_invoice_minor`, `unconverted_currency` and
+`unconverted_invoice_count`; foreign rows without a snapshot contribute zero
+revenue and appear in an unconverted bucket.
 
 ## What is not here
 

@@ -812,8 +812,8 @@ pub async fn update_deal(
             deal.amount_minor = amount_minor;
         }
         if let Some(currency) = &req.currency {
-            if !currency.eq_ignore_ascii_case(&before.currency) {
-                deal.currency = core_domain::money::CurrencyCode::new_document(currency)
+            if !currency.trim().eq_ignore_ascii_case(&before.currency) {
+                deal.currency = core_domain::money::CurrencyCode::new_document(currency.trim())
                     .map_err(ApiError::from)?
                     .as_str()
                     .to_string();

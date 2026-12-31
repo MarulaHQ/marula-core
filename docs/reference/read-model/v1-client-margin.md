@@ -25,10 +25,11 @@ report builder refuses stored specs on this view.
 | 6 | `cost_minor` | bigint | yes | costed labour for the event. NULL when no rate resolved |
 | 7 | `costed_minutes` | integer | no | minutes priced into `cost_minor` |
 | 8 | `uncosted_minutes` | integer | no | minutes with no rate. Never priced at zero |
-| 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL exactly when `cost_minor` is NULL |
+| 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL when `cost_minor` is NULL or either unconverted bucket is non-zero |
 | 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no locked snapshot of their own |
 | 11 | `unconverted_invoice_minor` | bigint | no | invoices in a non-base currency with no locked snapshot |
 | 12 | `unconverted_currency` | text | yes | original currency of the unconverted amount on this row, NULL when neither bucket is non-zero |
+| 13 | `unconverted_invoice_count` | integer | no | 1 for an invoice row with no locked snapshot, else 0; safe to sum as a count |
 
 ## What counts
 
@@ -79,11 +80,11 @@ SELECT client_name,
        SUM(revenue_minor)   AS revenue_minor,
        SUM(cost_minor)      AS cost_minor,
        SUM(uncosted_minutes) AS uncosted_minutes,
-       SUM(unconverted_credit_minor) AS unconverted_credit_minor,
-       SUM(unconverted_invoice_minor) AS unconverted_invoice_minor,
+       SUM(CASE WHEN unconverted_credit_minor <> 0 THEN 1 ELSE 0 END) AS unconverted_credit_count,
+       SUM(unconverted_invoice_count) AS unconverted_invoice_count,
        CASE WHEN SUM(uncosted_minutes) = 0
-              AND SUM(unconverted_credit_minor) = 0
-              AND SUM(unconverted_invoice_minor) = 0
+              AND SUM(CASE WHEN unconverted_credit_minor <> 0 THEN 1 ELSE 0 END) = 0
+              AND SUM(unconverted_invoice_count) = 0
             THEN SUM(revenue_minor) - SUM(cost_minor) END AS margin_minor
 FROM ops.v1_client_margin
 WHERE org_id = $1
@@ -92,6 +93,10 @@ WHERE org_id = $1
 GROUP BY client_id, client_name
 ORDER BY margin_minor DESC NULLS LAST;
 ```
+
+To inspect original-currency amounts, group by `unconverted_currency` instead of summing
+the amounts across currencies. `unconverted_invoice_count` gives the currency-safe
+count for invoice rows.
 
 A client with cost and no invoice appears with a negative `margin_minor`. That
 is the point of the view: starting from the invoice list would hide it.

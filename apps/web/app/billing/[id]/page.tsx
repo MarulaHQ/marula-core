@@ -334,6 +334,9 @@ export default function InvoiceDetailPage() {
     setIssueBusy(false);
     if (!result.ok) {
       setActionNote(result.friendly ?? rejectionText(result, "Issue was rejected."));
+      if (result.transient === true || result.status === 409) {
+        void refresh();
+      }
       return;
     }
     setActionNote("Invoice issued.");
@@ -505,7 +508,7 @@ export default function InvoiceDetailPage() {
             }}
           >
             <DialogTrigger asChild>
-              <Button variant="primary" disabled={!isOpen} data-testid="record-payment">
+              <Button variant="primary" disabled={!isOpen || issueBusy} data-testid="record-payment">
                 Record payment
               </Button>
             </DialogTrigger>
@@ -886,7 +889,7 @@ export default function InvoiceDetailPage() {
               ) : null}
               {isDraft || isOpen ? (
                 <div>
-                  <Button variant="ghost" onClick={() => void voidInvoice()} disabled={voidBusy}>
+                  <Button variant="ghost" onClick={() => void voidInvoice()} disabled={voidBusy || issueBusy}>
                     Void invoice
                   </Button>
                 </div>

@@ -2222,6 +2222,9 @@ pub async fn transition_dunning(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;

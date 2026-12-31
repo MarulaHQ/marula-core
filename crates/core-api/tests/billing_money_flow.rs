@@ -455,6 +455,85 @@ async fn free_standing_foreign_credit_requires_and_locks_an_explicit_rate() {
 }
 
 #[tokio::test]
+async fn invoice_linked_document_credits_allocate_cumulative_base_and_apply_carries_it() {
+    let (state, app) = test_state().await;
+    let slug = format!("money-credit-rounding-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, &slug).await;
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
+        .fetch_one(&state.pool)
+        .await
+        .expect("org");
+    let (invoice_id, client_id, _) =
+        seed_issued_foreign_invoice_for_org(&state, org_id, 3, 2, 0.666666666667).await;
+
+    let issue = |invoice_id: Uuid, client_id: Uuid, total_minor: i64| {
+        let app = app.clone();
+        let owner = owner.clone();
+        async move {
+            send(
+                &app,
+                axum::http::Method::POST,
+                "/api/v1/credit-notes",
+                Some(&owner),
+                Some(json!({
+                    "client_id": client_id,
+                    "invoice_id": invoice_id,
+                    "total_minor": total_minor,
+                    "idempotency_key": format!("cround-{}", Uuid::now_v7().simple()),
+                })),
+            )
+            .await
+        }
+    };
+
+    // Three 1-minor credits allocate the cumulative rounded base: 1, 0, 1.
+    for expected_base in [1_i64, 0, 1] {
+        let response = issue(invoice_id, client_id, 1).await;
+        assert_eq!(response.status(), 200);
+        let body = body_json(response).await;
+        assert_eq!(body["base_total_minor"], json!(expected_base));
+    }
+    let over = issue(invoice_id, client_id, 1).await;
+    assert_eq!(
+        over.status(),
+        422,
+        "credits cannot exceed the invoice total"
+    );
+    let over_body = body_json(over).await;
+    assert!(over_body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("exceeding the invoice total"));
+
+    // A full document-total credit carries its locked base through the
+    // application receipt: the receipt books the invoice's locked base of 2,
+    // not a fresh conversion at the raw rate.
+    let (invoice_id, client_id, _) =
+        seed_issued_foreign_invoice_for_org(&state, org_id, 3, 2, 0.666666666667).await;
+    let issued = issue(invoice_id, client_id, 3).await;
+    assert_eq!(issued.status(), 200);
+    let issued_body = body_json(issued).await;
+    assert_eq!(issued_body["base_total_minor"], json!(2));
+    let credit_id = Uuid::parse_str(issued_body["id"].as_str().expect("credit id")).expect("uuid");
+    let applied = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/credit-notes/{credit_id}/apply"),
+        Some(&owner),
+        Some(json!({
+            "invoice_id": invoice_id,
+            "amount_minor": 3,
+            "idempotency_key": format!("capply-{}", Uuid::now_v7().simple()),
+        })),
+    )
+    .await;
+    let applied_status = applied.status();
+    let applied_body = body_json(applied).await;
+    assert_eq!(applied_status, 200, "apply body: {applied_body}");
+    assert_eq!(applied_body["payment"]["base_amount_minor"], json!(2));
+}
+
+#[tokio::test]
 async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it() {
     let (state, app) = test_state().await;
     let slug = format!("money-credit-inherit-{}", Uuid::now_v7().simple());
@@ -464,7 +543,7 @@ async fn invoice_linked_credit_inherits_the_invoice_snapshot_and_apply_reuses_it
         .await
         .expect("org");
     let (invoice_id, client_id, contract_id) =
-        seed_issued_foreign_invoice_for_org(&state, org_id, 10_000, 5_000).await;
+        seed_issued_foreign_invoice_for_org(&state, org_id, 10_000, 5_000, 0.5).await;
 
     // Invoice-linked credits inherit the invoice's snapshot; supplying a rate
     // is refused rather than silently competing with the invoice lock.
@@ -725,6 +804,7 @@ async fn seed_issued_foreign_invoice_for_org(
     org_id: Uuid,
     total_minor: i64,
     base_total_minor: i64,
+    rate: f64,
 ) -> (Uuid, Uuid, Uuid) {
     let client_id = Uuid::now_v7();
     let contract_id = Uuid::now_v7();
@@ -755,7 +835,7 @@ async fn seed_issued_foreign_invoice_for_org(
                                  issued_at, due_on, total_minor, total_paid_minor, fx_rate_used,
                                  fx_rate_date, fx_source, base_total_minor)
            VALUES ($1, $2, $3, $4, $5, 'issued', 'EUR', CURRENT_DATE, CURRENT_DATE + 30,
-                   $6, 0, 0.5, CURRENT_DATE - 1, 'manual', $7)"#,
+                   $6, 0, $8::float8::numeric, CURRENT_DATE - 1, 'manual', $7)"#,
         invoice_id,
         org_id,
         client_id,
@@ -763,6 +843,7 @@ async fn seed_issued_foreign_invoice_for_org(
         format!("INV-CFX-{}", &invoice_id.simple().to_string()[24..32]),
         total_minor,
         base_total_minor,
+        rate,
     )
     .execute(&state.pool)
     .await

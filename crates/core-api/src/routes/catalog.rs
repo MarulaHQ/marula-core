@@ -513,10 +513,12 @@ pub async fn update(
             item.unit = unit.clone();
         }
         if let Some(currency) = &req.currency {
-            item.currency = core_domain::money::CurrencyCode::new_document(currency)
-                .map_err(ApiError::from)?
-                .as_str()
-                .to_string();
+            if !currency.trim().eq_ignore_ascii_case(&before.currency) {
+                item.currency = core_domain::money::CurrencyCode::new_document(currency.trim())
+                    .map_err(ApiError::from)?
+                    .as_str()
+                    .to_string();
+            }
         }
         if let Some(unit_price_minor) = req.unit_price_minor {
             item.unit_price_minor = unit_price_minor;

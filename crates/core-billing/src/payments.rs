@@ -235,6 +235,17 @@ fn stripe_amount(amount_minor: i64, currency: &str) -> Result<i64, PaymentError>
             code: PaymentDeclinedCode::CurrencyNotSupported,
         }
     })?;
+    if code.as_str() == "MGA" {
+        if amount_minor % 100 != 0 {
+            return Err(PaymentError::Declined {
+                reason: format!(
+                    "amount {amount_minor} MGA minor units is not a whole ariary amount"
+                ),
+                code: PaymentDeclinedCode::Generic,
+            });
+        }
+        return Ok(amount_minor / 100);
+    }
     amount_minor
         .checked_mul(stripe_wire_multiplier(&code))
         .ok_or_else(|| PaymentError::Declined {
@@ -254,6 +265,14 @@ pub fn stripe_minor_from_wire(amount_wire: i64, currency: &str) -> Result<i64, P
             code: PaymentDeclinedCode::CurrencyNotSupported,
         }
     })?;
+    if code.as_str() == "MGA" {
+        return amount_wire
+            .checked_mul(100)
+            .ok_or_else(|| PaymentError::Declined {
+                reason: "Stripe amount is too large for the ISO minor representation".into(),
+                code: PaymentDeclinedCode::Generic,
+            });
+    }
     let multiplier = stripe_wire_multiplier(&code);
     if amount_wire % multiplier != 0 {
         return Err(PaymentError::Declined {
@@ -475,6 +494,10 @@ mod stripe_tests {
         assert_eq!(stripe_minor_from_wire(1_990, "JPY").unwrap(), 1_990);
         assert_eq!(stripe_minor_from_wire(50_000, "ugx").unwrap(), 500);
         assert_eq!(stripe_minor_from_wire(50_000, "ISK").unwrap(), 500);
+        assert_eq!(stripe_amount(100_000, "MGA").unwrap(), 1_000);
+        assert!(stripe_amount(100_001, "MGA").is_err());
+        assert_eq!(stripe_minor_from_wire(1_000, "MGA").unwrap(), 100_000);
+        assert!(stripe_minor_from_wire(i64::MAX, "MGA").is_err());
         assert!(stripe_minor_from_wire(50_001, "UGX").is_err());
         assert!(stripe_minor_from_wire(50_001, "ISK").is_err());
         assert!(stripe_minor_from_wire(500, "CLF").is_err());

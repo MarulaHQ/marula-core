@@ -110,9 +110,10 @@ explainable.
   `v1_client_margin` view keeps its earlier contract: missing cost makes its
   margin NULL. `unconverted_credit_minor` and `unconverted_invoice_minor`
   report unconvertible credit and invoice amounts, with
-  `unconverted_currency` naming the currency on that row. An aggregated client
+  `unconverted_currency` naming the currency on that row, and
+  `unconverted_invoice_count` counts unconverted invoices. An aggregated client
   margin is unknown when summed `uncosted_minutes`, `unconverted_credit_minor`
-  or `unconverted_invoice_minor` is non-zero.
+  or `unconverted_invoice_count` is non-zero.
 - Revenue is shown **net of credits** and without tax computation, and this mart
   makes no tax or revenue-recognition judgement.
 

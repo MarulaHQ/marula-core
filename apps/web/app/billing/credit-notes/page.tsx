@@ -52,7 +52,7 @@ import { LocalTime } from "../../../components/local-time";
 import type { components } from "@marula-core/sdk";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation, isUnsupportedEndpoint } from "../../../lib/envelope-write";
@@ -314,6 +314,13 @@ function CreditNotesInner() {
     if (issueInvoiceId === "none") return issueCurrency;
     return invoices.find((i) => i.id === issueInvoiceId)?.currency ?? issueCurrency;
   }, [issueInvoiceId, invoices, issueCurrency]);
+
+  const previousIssueLineCurrency = useRef(issueLineCurrency);
+  useEffect(() => {
+    if (previousIssueLineCurrency.current === issueLineCurrency) return;
+    previousIssueLineCurrency.current = issueLineCurrency;
+    setIssueLines([]);
+  }, [issueLineCurrency]);
 
   const addIssueLine = () => {
     setIssueError(null);

@@ -65,6 +65,36 @@ const COLUMNS: &str = "id, org_id, number, client_id, issued_against_invoice_id,
                         fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source,
                         base_total_minor, created_by, created_at, updated_at";
 
+/// Serializes credit-issue and credit-application work for one credit row.
+pub async fn lock_credit_note(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
+    let _: Option<Uuid> = sqlx::query_scalar!(
+        r#"SELECT id FROM credit_notes WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(())
+}
+
+/// Total face value of issued credits already raised against one invoice.
+pub async fn issued_credit_total_for_invoice(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    invoice_id: Uuid,
+) -> DbResult<i64> {
+    let total = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(total_minor), 0)::bigint AS "total!"
+           FROM credit_notes
+           WHERE org_id = $1 AND issued_against_invoice_id = $2 AND status = 'issued'"#,
+        org_id,
+        invoice_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(total)
+}
+
 pub async fn insert_credit_note<'e, E>(executor: E, note: &CreditNote) -> DbResult<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,

@@ -430,6 +430,14 @@ async fn issue_inner(
                     .into(),
             ));
         }
+        // Match invoice issuance's lock order: lock the linked invoice row
+        // before the organization row. The invoice lock also serializes
+        // concurrent credits against the same invoice for cumulative rounding.
+        if let Some(invoice_id) = req.invoice_id {
+            core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, ctx.org_id, invoice_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        }
         // The base read, explicit rate conversion and INSERT must share one
         // exclusive organization lock: the credit also updates the org
         // number sequence, and two concurrent issues must serialize before
@@ -473,9 +481,17 @@ async fn issue_inner(
                                         .into(),
                                 )
                             })?;
+                            let prior_credit_minor =
+                                core_db::credit_notes::issued_credit_total_for_invoice(
+                                    &mut ctx.tx,
+                                    ctx.org_id,
+                                    invoice.id,
+                                )
+                                .await
+                                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
                             (
                                 Some((rate, date, source)),
-                                Some((invoice.total_minor, base_total)),
+                                Some((invoice.total_minor, base_total, prior_credit_minor)),
                             )
                         }
                         _ => {
@@ -908,24 +924,57 @@ async fn issue_inner(
             });
         }
 
+        if !lines.is_empty() {
+            if let Some((invoice_total, _, prior_credit_minor)) = invoice_allocation {
+                let Some(cumulative_credit) = prior_credit_minor.checked_add(req.total_minor) else {
+                    return Err(ApiError::Validation(
+                        "credit total exceeds the money range".into(),
+                    ));
+                };
+                if invoice_total > 0 && cumulative_credit > invoice_total {
+                    return Err(ApiError::Validation(format!(
+                        "credit notes against this invoice would total {cumulative_credit}, exceeding the invoice total {invoice_total}"
+                    )));
+                }
+            }
+        }
         let base_total_minor = match invoice_snapshot.as_ref() {
             Some(snapshot) => {
                 if lines.is_empty() {
-                    if let Some((invoice_total, invoice_base_total)) = invoice_allocation {
+                    if let Some((invoice_total, invoice_base_total, prior_credit_minor)) =
+                        invoice_allocation
+                    {
                         if invoice_total <= 0 {
                             return Err(ApiError::Validation(
                                 "originating invoice total must be positive to allocate a credit"
                                     .into(),
                             ));
                         }
-                        // Allocate the document-total credit from the invoice's
-                        // locked base total, so a full credit reverses exactly
-                        // what the invoice booked (no re-rounding drift).
-                        let allocated = core_domain::fx::div_half_even(
-                            req.total_minor as i128 * invoice_base_total as i128,
+                        let Some(cumulative_credit) =
+                            prior_credit_minor.checked_add(req.total_minor)
+                        else {
+                            return Err(ApiError::Validation(
+                                "credit total exceeds the money range".into(),
+                            ));
+                        };
+                        if cumulative_credit > invoice_total {
+                            return Err(ApiError::Validation(format!(
+                                "credit notes against this invoice would total {cumulative_credit}, exceeding the invoice total {invoice_total}"
+                            )));
+                        }
+                        // Allocate the change in cumulative rounded base from
+                        // the invoice's locked base total, so partial credits
+                        // never reverse more base currency than booked and a
+                        // full credit lands exactly on that base total.
+                        let before = core_domain::fx::div_half_even(
+                            prior_credit_minor as i128 * invoice_base_total as i128,
                             invoice_total as i128,
                         );
-                        Some(i64::try_from(allocated).map_err(|_| {
+                        let after = core_domain::fx::div_half_even(
+                            cumulative_credit as i128 * invoice_base_total as i128,
+                            invoice_total as i128,
+                        );
+                        Some(i64::try_from(after - before).map_err(|_| {
                             ApiError::Validation(
                                 "credit base total exceeds the money range".into(),
                             )
@@ -1194,6 +1243,9 @@ pub async fn apply(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::credit_notes::lock_credit_note(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let note = core_db::credit_notes::get_credit_note(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1263,12 +1315,39 @@ pub async fn apply(
                 (Some(rate_text), Some(date), Some(source)) => {
                     let from = CurrencyCode::new_document(&note.currency)?;
                     let to = CurrencyCode::new_document(&base)?;
-                    let rate = FxRate::from_db_text(from.clone(), to, rate_text)
+                    let _rate = FxRate::from_db_text(from, to, rate_text)
                         .map_err(|e| ApiError::Validation(e.to_string()))?;
-                    let base_amount = Money::new(req.amount_minor, from)
-                        .convert(&rate)
-                        .map_err(|e| ApiError::Validation(e.to_string()))?
-                        .minor;
+                    let locked_base_total = note.base_total_minor.ok_or_else(|| {
+                        ApiError::Validation(
+                            "credit note has no locked base total; cannot apply without one".into(),
+                        )
+                    })?;
+                    if note.total_minor <= 0 {
+                        return Err(ApiError::Validation(
+                            "credit note total must be positive to allocate a receipt".into(),
+                        ));
+                    }
+                    let applied_after = note
+                        .applied_minor
+                        .checked_add(req.amount_minor)
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "credit application exceeds the money range".into(),
+                            )
+                        })?;
+                    let before = core_domain::fx::div_half_even(
+                        note.applied_minor as i128 * locked_base_total as i128,
+                        note.total_minor as i128,
+                    );
+                    let after = core_domain::fx::div_half_even(
+                        applied_after as i128 * locked_base_total as i128,
+                        note.total_minor as i128,
+                    );
+                    let base_amount = i64::try_from(after - before).map_err(|_| {
+                        ApiError::Validation(
+                            "credit application base amount exceeds the money range".into(),
+                        )
+                    })?;
                     (
                         Some(rate_text.to_string()),
                         Some(date),

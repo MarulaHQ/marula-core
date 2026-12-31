@@ -227,6 +227,7 @@ const TRANCHE_CONTRACTS: &[(&str, &[(&str, &str)])] = &[
             ("unconverted_credit_minor", "bigint"),
             ("unconverted_invoice_minor", "bigint"),
             ("unconverted_currency", "text"),
+            ("unconverted_invoice_count", "integer"),
         ],
     ),
     (

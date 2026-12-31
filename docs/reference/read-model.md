@@ -76,7 +76,7 @@ the conscious act. Review per scope before sharing credentials.
 | [`ops.v1_invoices`](read-model/v1-invoices.md) | invoice document (with org base currency and locked FX snapshot, appended 0283) | 0059 |
 | [`ops.v1_invoice_lines`](read-model/v1-invoice-lines.md) | invoice line (with org base currency and locked FX snapshot, appended 0283) | 0059 |
 | [`ops.v1_fx_reconciliation`](read-model/v1-fx-reconciliation.md) | cross-currency fact with its immutable conversion snapshot (ADR 0002, five lock moments, NOT additive across `kind`) | 0067 |
-| [`ops.v1_client_margin`](read-model/v1-client-margin.md) | per client per money event: invoiced revenue, costed labour, margin, explicit unconverted buckets and currency; no personal dimension (financial, permission-gated) | 0188 (unconverted invoice and currency append 0284) |
+| [`ops.v1_client_margin`](read-model/v1-client-margin.md) | per client per money event: invoiced revenue, costed labour, margin, explicit unconverted buckets with currency and invoice count; no personal dimension (financial, permission-gated) | 0188 (unconverted invoice, currency and count append 0284) |
 | [`ops.v1_client_lifecycle`](read-model/v1-client-lifecycle.md) | client company with current lifecycle state and dates | 0278 |
 | [`ops.v1_client_lifecycle_events`](read-model/v1-client-lifecycle-events.md) | append-only client lifecycle event | 0278 |
 | [`ops.v1_contract_revenue_versions`](read-model/v1-contract-revenue-versions.md) | append-only recurring-revenue contract version | 0279 |

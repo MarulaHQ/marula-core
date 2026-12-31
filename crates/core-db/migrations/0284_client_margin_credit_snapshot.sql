@@ -8,9 +8,10 @@
 -- immutable snapshot (0282), so the view uses that; a foreign row without a
 -- snapshot contributes 0 to revenue and its original amount lands in an
 -- explicit unconverted bucket. Existing columns keep their order and types;
--- `unconverted_invoice_minor` and the accompanying `unconverted_currency`
--- append at the end (v1 additive policy) so consumers can keep the original
--- unconverted amounts separate by currency.
+-- `unconverted_invoice_minor`, `unconverted_currency` and
+-- `unconverted_invoice_count` append at the end (v1 additive policy) so
+-- consumers can keep the original unconverted amounts separate by currency
+-- and count unconverted invoices without summing money across currencies.
 
 CREATE OR REPLACE VIEW ops.v1_client_margin WITH (security_invoker = true) AS
 SELECT f.org_id,
@@ -21,10 +22,14 @@ SELECT f.org_id,
        f.cost_minor,
        f.costed_minutes,
        f.uncosted_minutes,
-       f.revenue_minor - COALESCE(f.cost_minor, 0) AS margin_minor,
+       CASE
+         WHEN f.unconverted_credit_minor = 0 AND f.unconverted_invoice_minor = 0
+           THEN f.revenue_minor - COALESCE(f.cost_minor, 0)
+       END AS margin_minor,
        f.unconverted_credit_minor,
        f.unconverted_invoice_minor,
-       f.unconverted_currency
+       f.unconverted_currency,
+       f.unconverted_invoice_count
 FROM (
   -- Invoiced revenue: issued or paid documents, base-currency amount from
   -- the locked snapshot. A foreign document with no snapshot is not base
@@ -50,7 +55,12 @@ FROM (
            WHEN i.currency <> o.base_currency AND i.base_total_minor IS NULL
              THEN i.currency
            ELSE NULL::text
-         END AS unconverted_currency
+         END AS unconverted_currency,
+         CASE
+           WHEN i.currency <> o.base_currency AND i.base_total_minor IS NULL
+             THEN 1
+           ELSE 0
+         END AS unconverted_invoice_count
   FROM invoices i
   JOIN orgs o ON o.id = i.org_id
   WHERE i.status IN ('issued', 'paid')
@@ -79,7 +89,8 @@ FROM (
            WHEN cn.currency <> o.base_currency AND cn.base_total_minor IS NULL
              THEN cn.currency
            ELSE NULL::text
-         END AS unconverted_currency
+         END AS unconverted_currency,
+         0 AS unconverted_invoice_count
   FROM credit_notes cn
   JOIN orgs o ON o.id = cn.org_id
   WHERE cn.status = 'issued'
@@ -100,7 +111,8 @@ FROM (
          CASE WHEN r.rate_minor IS NULL THEN te.minutes ELSE 0 END AS uncosted_minutes,
          0::bigint AS unconverted_credit_minor,
          0::bigint AS unconverted_invoice_minor,
-         NULL::text AS unconverted_currency
+         NULL::text AS unconverted_currency,
+         0 AS unconverted_invoice_count
   FROM ops.v1_time_entries te
   LEFT JOIN users u ON u.id = te.user_id
   LEFT JOIN orgs o ON o.id = te.org_id

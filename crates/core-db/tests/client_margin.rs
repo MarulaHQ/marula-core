@@ -28,7 +28,7 @@ struct MarginRow {
     costed_minutes: i64,
     uncosted_minutes: i64,
     unconverted_credit_minor: i64,
-    unconverted_invoice_minor: i64,
+    unconverted_invoice_count: i64,
     margin_minor: Option<i64>,
 }
 
@@ -362,9 +362,9 @@ async fn run_margin(
             unconverted_credit_minor: r
                 .try_get("unconverted_credit_minor")
                 .expect("unconverted_credit_minor"),
-            unconverted_invoice_minor: r
-                .try_get("unconverted_invoice_minor")
-                .expect("unconverted_invoice_minor"),
+            unconverted_invoice_count: r
+                .try_get("unconverted_invoice_count")
+                .expect("unconverted_invoice_count"),
             margin_minor: r.try_get("margin_minor").expect("margin_minor"),
         })
         .collect()
@@ -658,8 +658,8 @@ async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_expli
     );
     assert_eq!(r.unconverted_credit_minor, 2_000);
     assert_eq!(
-        r.unconverted_invoice_minor, 5_000,
-        "the report row exposes the unconverted invoice bucket"
+        r.unconverted_invoice_count, 1,
+        "the report row counts the unconverted invoice without summing money"
     );
     assert_eq!(
         r.margin_minor, None,
@@ -669,7 +669,10 @@ async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_expli
     let unconverted = sqlx::query!(
         r#"SELECT COALESCE(SUM(unconverted_invoice_minor), 0)::bigint
                   AS "unconverted_invoice!",
-                  max(unconverted_currency) AS unconverted_currency
+                  COALESCE(SUM(unconverted_invoice_count), 0)::bigint
+                  AS "unconverted_invoice_count!",
+                  max(unconverted_currency) AS unconverted_currency,
+                  bool_or(margin_minor IS NULL) AS "has_null_margin!"
            FROM ops.v1_client_margin WHERE org_id = $1 AND client_id = $2"#,
         org,
         client,
@@ -678,19 +681,24 @@ async fn foreign_credit_uses_its_own_snapshot_and_unconverted_invoices_are_expli
     .await
     .expect("unconverted invoice");
     assert_eq!(unconverted.unconverted_invoice, 5_000);
+    assert_eq!(unconverted.unconverted_invoice_count, 1);
     assert_eq!(unconverted.unconverted_currency.as_deref(), Some("EUR"));
+    assert!(
+        unconverted.has_null_margin,
+        "an unconverted row's direct view margin is NULL"
+    );
 
     let summary = run_summary(&mut tx, day(1), day(30)).await;
     let total_unconverted_invoice: i64 = summary
-        .try_get("total_unconverted_invoice_minor")
-        .expect("summary unconverted invoice");
+        .try_get("total_unconverted_invoice_count")
+        .expect("summary unconverted invoice count");
     let total_unconverted_credit: i64 = summary
         .try_get("total_unconverted_credit_minor")
         .expect("summary unconverted credit");
     let total_margin: Option<i64> = summary
         .try_get("total_margin_minor")
         .expect("summary margin");
-    assert_eq!(total_unconverted_invoice, 5_000);
+    assert_eq!(total_unconverted_invoice, 1);
     assert_eq!(total_unconverted_credit, 2_000);
     assert_eq!(total_margin, None);
 }

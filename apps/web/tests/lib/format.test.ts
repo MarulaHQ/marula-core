@@ -72,6 +72,9 @@ describe("money", () => {
     expect(parseMajorToMinor("12.34", "USD")).toBe(1234);
     expect(parseMajorToMinor("1234", "JPY")).toBe(1234);
     expect(parseMajorToMinor("1.234", "KWD")).toBe(1234);
+    expect(parseMajorToMinor("", "USD")).toBe(0);
+    expect(parseMajorToMinor("   ", "USD")).toBe(0);
+    expect(Number.isNaN(parseMajorToMinor("not-a-number", "USD"))).toBe(true);
     expect(currencyStep("USD")).toBe("0.01");
     expect(currencyStep("JPY")).toBe("1");
     expect(currencyStep("KWD")).toBe("0.001");
