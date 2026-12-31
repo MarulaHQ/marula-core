@@ -35,7 +35,7 @@ pub use dataset::{
     WorkerTotal, DATASET_SCHEMA_VERSION, STANDARD_PAY_CODE_KEYS,
 };
 pub use error::{PayrollError, ProviderError};
-pub use fixture::{FixtureMode, FixturePayrollProvider};
+pub use fixture::{FixtureMode, FixturePayrollProvider, FixtureSubmitGate};
 pub use generic_csv::GenericCsvProvider;
 pub use mappings::{
     offered_pay_code_keys, validate_mappings, MappingRefusal, PayCodeMapping, UnmappedPayCode,

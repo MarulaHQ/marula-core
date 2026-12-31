@@ -171,7 +171,8 @@ CREATE TABLE payroll_export_submission_attempts (
   error_detail text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, request_key)
+  CONSTRAINT uq_payroll_export_submission_attempts_request_key
+    UNIQUE (org_id, request_key)
 );
 CREATE INDEX idx_payroll_export_submission_attempts_run
   ON payroll_export_submission_attempts (org_id, run_id);

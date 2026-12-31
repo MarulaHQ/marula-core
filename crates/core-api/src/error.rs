@@ -773,6 +773,10 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "payroll_export_artifact_exists",
             "this export already has a generated artifact",
         )),
+        "uq_payroll_export_submission_attempts_request_key" => Some((
+            "payroll_submission_exists",
+            "a payroll submission with this request key already exists",
+        )),
         _ => None,
     }
 }
@@ -1574,6 +1578,7 @@ mod tests {
             "uq_payroll_pay_code_mappings_connection_key",
             "uq_payroll_export_runs_period_version",
             "uq_payroll_export_artifacts_run",
+            "uq_payroll_export_submission_attempts_request_key",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1589,9 +1594,9 @@ mod tests {
         // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
         // a deployment-wide collision of the same name are the same answer to
         // the admin), and the two credit-disposition indexes (same promise: one
-        // physical disposition per charge). So 37 constraints map to 32
+        // physical disposition per charge). So 38 constraints map to 33
         // distinct codes.
-        assert_eq!(seen.len(), 32, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 33, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

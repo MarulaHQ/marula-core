@@ -760,6 +760,27 @@ pub async fn get_run(
     row_to_run(&row)
 }
 
+/// Lock one export run for the rest of the transaction. Submission phase one
+/// and phase two both take this lock before touching attempts, so a new
+/// reservation cannot slip between the unresolved-attempt check and a
+/// terminal update.
+pub async fn lock_run(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<PayrollRunRow> {
+    // Runtime SQL: closed constant projection fragment with a fixed predicate.
+    let row = sqlx::query(&format!(
+        "{SELECT_RUN} WHERE r.org_id = $1 AND r.id = $2 FOR UPDATE OF r"
+    ))
+    .bind(org_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    row_to_run(&row)
+}
+
 /// The latest run for the same connection + period, used to compute the
 /// re-export diff and to order `run_version`.
 pub async fn latest_run_for_period(

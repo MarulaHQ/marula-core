@@ -552,6 +552,107 @@ describe("/settings/payroll", () => {
     expect(mock.callsTo("GET", "/api/v1/org/payroll/runs").length).toBeGreaterThan(historyBefore);
   });
 
+  it("keeps a newer history selection when an uncertain submit recovery resolves late", async () => {
+    const stubConn = connection({
+      id: STUB_CONN_ID,
+      provider_key: "stub_api",
+      provider_name: "Stub API (test provider)",
+      label: "Stub API",
+      secrets_set: ["api_key"],
+      run_count: 0,
+    });
+    baseRoutes(OWNER_ME, [connection(), stubConn]);
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/mappings/health`, () => ({
+      json: { mapping_version: 0, unmapped_workers: [], unmapped_pay_codes: [], pay_code_options: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/worker-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/pay-code-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    const ready = runDetail({
+      connection_id: STUB_CONN_ID,
+      connection_label: "Stub API",
+      provider_key: "stub_api",
+    });
+    const submitted = runDetail({
+      connection_id: STUB_CONN_ID,
+      connection_label: "Stub API",
+      provider_key: "stub_api",
+      status: "submitted",
+      error_code: "network_failed",
+      error_detail: "provider did not answer",
+      has_artifact: false,
+    });
+    const runBId = "91000000-0000-4000-8000-000000000002";
+    const runB = runDetail({
+      id: runBId,
+      connection_id: STUB_CONN_ID,
+      connection_label: "Run B",
+      provider_key: "stub_api",
+      status: "succeeded",
+      provider_reference: "stub-run-b",
+    });
+    const runBSummary = runSummary({
+      id: runBId,
+      connection_id: STUB_CONN_ID,
+      connection_label: "Run B",
+      provider_key: "stub_api",
+      status: "succeeded",
+      provider_reference: "stub-run-b",
+    });
+    let releaseRecovery: () => void = () => {};
+    const recoveryGate = new Promise<void>((resolve) => {
+      releaseRecovery = resolve;
+    });
+    let markRecoveryReturned: () => void = () => {};
+    const recoveryReturned = new Promise<void>((resolve) => {
+      markRecoveryReturned = resolve;
+    });
+    mock.on("POST", "/api/v1/org/payroll/runs", () => ({ json: ready }));
+    mock.on("POST", `/api/v1/org/payroll/runs/${RUN_ID}/submit`, () => ({
+      status: 503,
+      json: { error: { message: "payroll submission outcome is unknown (network_failed)" } },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/runs/${RUN_ID}`, async () => {
+      await recoveryGate;
+      markRecoveryReturned();
+      return { json: submitted };
+    });
+    mock.on("GET", "/api/v1/org/payroll/runs", () => ({
+      json: { runs: [runBSummary, runSummary()], total: 2, limit: 50, offset: 0 },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/runs/${runBId}`, () => ({ json: runB }));
+
+    renderPage();
+    await screen.findByTestId("payroll-connection-list");
+    await screen.findByTestId("payroll-export-connection");
+    fireEvent.change(screen.getByTestId("payroll-export-connection"), {
+      target: { value: STUB_CONN_ID },
+    });
+    fireEvent.change(screen.getByTestId("payroll-period-from"), { target: { value: "2026-03-01" } });
+    fireEvent.change(screen.getByTestId("payroll-period-to"), { target: { value: "2026-03-07" } });
+    fireEvent.click(screen.getByTestId("payroll-generate-button"));
+    expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Ready");
+
+    fireEvent.click(screen.getByTestId("payroll-run-submit"));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", `/api/v1/org/payroll/runs/${RUN_ID}`)).toHaveLength(1),
+    );
+    fireEvent.click(await screen.findByTestId(`payroll-history-view-${runBId}`));
+    expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Succeeded");
+    expect(screen.getByTestId("payroll-run-provider-reference")).toHaveTextContent("stub-run-b");
+
+    releaseRecovery();
+    await recoveryReturned;
+    await waitFor(() =>
+      expect(screen.getByTestId("payroll-run-provider-reference")).toHaveTextContent("stub-run-b"),
+    );
+    expect(screen.getByTestId("payroll-run-status")).toHaveTextContent("Succeeded");
+    expect(screen.queryByTestId("payroll-run-error")).toBeNull();
+  });
+
   it("replaces and clears write-only credentials without echoing the value", async () => {
     const stubConn = connection({
       id: STUB_CONN_ID,

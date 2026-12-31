@@ -180,6 +180,7 @@ export default function PayrollSettingsPage() {
   const mappingRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const previewRequestRef = useRef(0);
+  const runRequestRef = useRef(0);
   const mappingConnectionIdRef = useRef(mappingConnectionId);
   const historyStatusRef = useRef(historyStatus);
   const historyOffsetRef = useRef(historyOffset);
@@ -667,6 +668,7 @@ export default function PayrollSettingsPage() {
       setRunError("Choose a connection and both period dates to generate an export.");
       return;
     }
+    const requestId = ++runRequestRef.current;
     setGenerating(true);
     setRunError(null);
     const signature = JSON.stringify({
@@ -692,11 +694,11 @@ export default function PayrollSettingsPage() {
       // create replays instead of creating a second immutable run.
       const ambiguous = result.status === 0 || result.status >= 500;
       if (!ambiguous) createKeyRef.current = null;
-      setRunError(result.message);
+      if (runRequestRef.current === requestId) setRunError(result.message);
       return;
     }
     createKeyRef.current = null;
-    setRunResult(result.data);
+    if (runRequestRef.current === requestId) setRunResult(result.data);
     if (historyOffsetRef.current === 0) {
       await loadHistory();
     } else {
@@ -707,6 +709,7 @@ export default function PayrollSettingsPage() {
   }
 
   async function submitRun(id: string) {
+    const requestId = ++runRequestRef.current;
     setRunBusy(true);
     setRunError(null);
     const result = await payrollApi.submitRun(id, newPayrollKey());
@@ -718,16 +721,20 @@ export default function PayrollSettingsPage() {
       // keep showing Ready while preserving the error message and resend path.
       if (result.status === 503) {
         const [freshRun] = await Promise.all([payrollApi.getRun(id), loadHistory()]);
+        if (runRequestRef.current !== requestId) return;
         if (freshRun.ok) setRunResult(freshRun.data);
+        setRunError(message);
+        return;
       }
-      setRunError(message);
+      if (runRequestRef.current === requestId) setRunError(message);
       return;
     }
-    setRunResult(result.data);
+    if (runRequestRef.current === requestId) setRunResult(result.data);
     await loadHistory();
   }
 
   async function retryRun(id: string) {
+    const requestId = ++runRequestRef.current;
     setRunBusy(true);
     setRunError(null);
     const requestKey = retryKeyRef.current[id] ?? newPayrollKey();
@@ -737,11 +744,11 @@ export default function PayrollSettingsPage() {
     if (!result.ok) {
       const ambiguous = result.status === 0 || result.status >= 500;
       if (!ambiguous) delete retryKeyRef.current[id];
-      setRunError(result.message);
+      if (runRequestRef.current === requestId) setRunError(result.message);
       return;
     }
     delete retryKeyRef.current[id];
-    setRunResult(result.data);
+    if (runRequestRef.current === requestId) setRunResult(result.data);
     await loadHistory();
   }
 
@@ -754,8 +761,10 @@ export default function PayrollSettingsPage() {
   }
 
   async function viewRun(id: string) {
+    const requestId = ++runRequestRef.current;
     setRunError(null);
     const result = await payrollApi.getRun(id);
+    if (runRequestRef.current !== requestId) return;
     if (!result.ok) {
       setRunError(result.message);
       return;

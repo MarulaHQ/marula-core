@@ -95,7 +95,7 @@ Adapters map every failure onto one shared vocabulary so the run stores a stable
 | `provider_unavailable` | Yes | Provider reachable but unavailable; acceptance is unknown, so the run stays `submitted`. |
 | `network_failed` | Yes | DNS, connect, TLS or timeout failure; acceptance is unknown, so the run stays `submitted`. |
 
-The adapter contract defines constants for a 10 second connect timeout, a 30 second request timeout, up to 3 submit attempts and bounded exponential backoff. The foundation makes one submit attempt per explicit action. A run whose acceptance is unknown stays `submitted` and is resent under the same run id; a definitive failure is retried as a new run. The provider idempotency key is the run id. An in-flight submission attempt holds a five-minute lease; resuming an attempt whose lease expired without a recorded outcome keeps the run `submitted` and blocks retry as a new run.
+The adapter contract defines constants for a 10-second connect timeout, a 30-second request timeout, up to 3 submit attempts and bounded exponential backoff. The foundation makes one submit attempt per explicit action. A run whose acceptance is unknown stays `submitted` and is resent under the same run id; a definitive failure is retried as a new run. The provider idempotency key is the run id. An in-flight submission attempt holds a five-minute lease. Resuming an attempt whose lease expired without a recorded outcome keeps the run `submitted` only until the resend resolves acceptance: a successful resend moves the run to `succeeded`, while an unresolved resend leaves it `submitted` and blocks retry as a new run.
 
 ## Provider connection contract
 

@@ -11,7 +11,7 @@ use crate::provider::{
 };
 use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Provider key stored on connections.
 pub const PROVIDER_KEY: &str = "stub_api";
@@ -48,6 +48,40 @@ struct SubmissionRecord {
     mode: FixtureMode,
 }
 
+/// A one-shot test-controlled barrier for one provider submission. The flow
+/// test registers it by the provider idempotency key (the run id), waits for
+/// `wait_entered`, runs its assertions, then calls `release`.
+pub struct FixtureSubmitGate {
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+impl FixtureSubmitGate {
+    fn new() -> Self {
+        Self {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    /// Wait until the provider call has reached this gate.
+    pub async fn wait_entered(&self) {
+        if let Ok(permit) = self.entered.acquire().await {
+            permit.forget();
+        }
+    }
+
+    /// Let the held provider call continue.
+    pub fn release(&self) {
+        self.release.add_permits(1);
+    }
+
+    async fn pass(&self) {
+        self.entered.add_permits(1);
+        let _permit = self.release.acquire().await.ok();
+    }
+}
+
 /// In-memory fixture adapter. Holds the submission ledger keyed by the
 /// ledger's `idempotency_key`; a repeated submit with the same key returns
 /// the first receipt and does not count as a second call.
@@ -55,6 +89,7 @@ pub struct FixturePayrollProvider {
     mode: Mutex<FixtureMode>,
     submissions: Mutex<HashMap<String, SubmissionRecord>>,
     calls: Mutex<Vec<String>>,
+    gates: Mutex<HashMap<String, Arc<FixtureSubmitGate>>>,
 }
 
 impl Default for FixturePayrollProvider {
@@ -69,7 +104,18 @@ impl FixturePayrollProvider {
             mode: Mutex::new(FixtureMode::Succeed),
             submissions: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
+            gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Hold the next `submit` call for this provider idempotency key (the run
+    /// id) behind a test-controlled barrier.
+    pub fn hold_submit(&self, idempotency_key: &str) -> Arc<FixtureSubmitGate> {
+        let gate = Arc::new(FixtureSubmitGate::new());
+        if let Ok(mut gates) = self.gates.lock() {
+            gates.insert(idempotency_key.to_string(), gate.clone());
+        }
+        gate
     }
 
     /// Switch what `submit` does next (succeed by default).
@@ -110,6 +156,9 @@ impl FixturePayrollProvider {
             guard.clear();
         }
         if let Ok(mut guard) = self.calls.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.gates.lock() {
             guard.clear();
         }
     }
@@ -241,14 +290,13 @@ impl PayrollProvider for FixturePayrollProvider {
         if let Some(existing) = idempotency_record(self, req.idempotency_key)? {
             return Ok(existing);
         }
-        // Test-only knob so a flow test can hold one provider call in flight
-        // while another request tries to submit the same request key.
-        if let Some(delay_ms) = ctx
-            .settings
-            .get("fixture_delay_ms")
-            .and_then(|v| v.as_u64())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        let gate = self
+            .gates
+            .lock()
+            .ok()
+            .and_then(|mut gates| gates.remove(req.idempotency_key));
+        if let Some(gate) = gate {
+            gate.pass().await;
         }
         let mode = mode_from_settings(&ctx.settings)
             .unwrap_or_else(|| self.mode.lock().map(|m| *m).unwrap_or(FixtureMode::Succeed));
