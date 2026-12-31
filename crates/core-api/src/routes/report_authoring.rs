@@ -2125,8 +2125,12 @@ pub async fn run_authoring_loop(
                 }
             }
             // The first check is not a repair round: the cap counts the repairs
-            // after it. A transport that has already failed gets no further call.
-            if log.attempts.len() > verification.rounds || transport_error.is_some() {
+            // after it. A transport that has already failed or an exhausted
+            // step budget gets no further call.
+            if log.attempts.len() > verification.rounds
+                || transport_error.is_some()
+                || steps >= max_steps.max(1)
+            {
                 log.findings = findings.clone();
                 issues = merge_dashboard_issues(parsed.issues, &findings);
                 dashboard = Some(candidate);
@@ -2180,8 +2184,12 @@ pub async fn run_authoring_loop(
             break;
         }
         // The first check is not a repair round: the cap counts the repairs
-        // after it. A transport that has already failed gets no further call.
-        if log.attempts.len() > verification.rounds || transport_error.is_some() {
+        // after it. A transport that has already failed or an exhausted step
+        // budget gets no further call.
+        if log.attempts.len() > verification.rounds
+            || transport_error.is_some()
+            || steps >= max_steps.max(1)
+        {
             log.findings = findings.clone();
             issues = findings.iter().map(finding_as_issue).collect();
             draft = Some(candidate);

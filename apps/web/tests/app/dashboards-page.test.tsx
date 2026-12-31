@@ -4,7 +4,7 @@
 // fallback when the catalogue cannot be read, and clean empty states. Reports
 // run against SDK-typed mock routes mirroring the R1 API shapes.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AuthProvider } from "../../lib/api";
 import DashboardsPage from "../../app/dashboards/page";
 import { decodeSpecFromQuery } from "../../lib/report-spec-codec";
@@ -1395,5 +1395,44 @@ describe("/dashboards unavailable saved reports (Wave 46 lane 6 follow-up)", () 
       transcript: "Open tickets and a total count.",
     });
     cleanup();
+  });
+
+  it("keeps the dashboard dialog open while acceptance is running", async () => {
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({ json: DASHBOARD_AUTHORED }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = 0;
+    mock.on("POST", "/api/v1/report-definitions", async (ctx) => {
+      blocked += 1;
+      await gate;
+      const body = ctx.body as { name: string };
+      return { json: { id: `id-${body.name}`, name: body.name, mutation: {} } };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("My time", {}, { timeout: 5000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("dashboard-describe-dashboard-entry"));
+    const box = await screen.findByLabelText("What should this dashboard answer?");
+    fireEvent.change(box, { target: { value: "Open tickets and a total count." } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    await screen.findByTestId("dashboard-draft-row");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await waitFor(() => expect(blocked).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    act(() => release());
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(1),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });

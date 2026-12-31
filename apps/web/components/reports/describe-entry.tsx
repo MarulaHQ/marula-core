@@ -62,6 +62,7 @@ export function DescribeEntry({
   // Remounting the panel on each open keeps a rejected or accepted draft from
   // greeting the next visit as if it were still live.
   const [run, setRun] = useState(0);
+  const [dashboardAccepting, setDashboardAccepting] = useState(false);
   const isDashboard = target === "dashboard";
   const triggerLabel =
     label ??
@@ -80,6 +81,9 @@ export function DescribeEntry({
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        // Closing mid-save would unmount the panel and its attempt state while
+        // the requests continue; keep the dialog open until the save settles.
+        if (!next && isDashboard && dashboardAccepting) return;
         setOpen(next);
         if (next) setRun((n) => n + 1);
       }}
@@ -104,6 +108,7 @@ export function DescribeEntry({
               key={run}
               vocabulary={vocabulary}
               onDashboardAccepted={onDashboardAccepted}
+              onAcceptingChange={setDashboardAccepting}
               onOpenDashboard={() => setOpen(false)}
             />
           ) : (

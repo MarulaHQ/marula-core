@@ -140,6 +140,7 @@ test("report authoring: on-device speech becomes editable text and reaches the a
       lang = "";
       continuous = false;
       interimResults = false;
+      processLocally = false;
       onresult: ((event: unknown) => void) | null = null;
       onerror: ((event: unknown) => void) | null = null;
       onend: (() => void) | null = null;

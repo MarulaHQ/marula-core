@@ -1492,6 +1492,70 @@ async fn a_dashboard_repair_that_does_not_parse_keeps_the_previous_finding() {
 }
 
 #[tokio::test]
+async fn an_exhausted_step_budget_returns_the_invalid_checked_draft() {
+    let dashboard_transport = RecordingTransport::new(vec![ModelTurn {
+        content: json!({
+            "cards": [
+                dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+                dashboard_card("hours", "Hours", ticket_spec_json(), card_json()),
+            ]
+        })
+        .to_string(),
+        tool_calls: Vec::new(),
+        prompt_tokens: 10,
+        completion_tokens: 5,
+    }]);
+    let dashboard_verifier = FakeVerifier::scripted(vec![Vec::new(), vec![no_rows(Some(1))]]);
+    let dashboard = run_authoring_loop(
+        &dashboard_transport,
+        "marula-test",
+        AuthoringRun {
+            target: AuthoringTarget::Dashboard,
+            transcript: "Two cards.",
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: 1,
+            verification: Verification::with_rounds(&dashboard_verifier, 2),
+        },
+    )
+    .await;
+    assert!(dashboard.dashboard.is_some());
+    assert!(!dashboard.valid());
+    assert_eq!(dashboard.verification.attempts.len(), 1);
+    assert_eq!(dashboard.verification.findings, vec![no_rows(Some(1))]);
+    assert!(dashboard.issues.iter().any(|issue| issue.code == "no_rows"));
+    assert!(dashboard.transport_error.is_none());
+
+    let report_transport = RecordingTransport::new(vec![ModelTurn {
+        content: envelope(ticket_spec_json(), card_json()),
+        tool_calls: Vec::new(),
+        prompt_tokens: 10,
+        completion_tokens: 5,
+    }]);
+    let report_verifier = FakeVerifier::always(vec![no_rows(None)]);
+    let report = run_authoring_loop(
+        &report_transport,
+        "marula-test",
+        AuthoringRun {
+            target: AuthoringTarget::Report,
+            transcript: "Tickets by priority.",
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: 1,
+            verification: Verification::with_rounds(&report_verifier, 2),
+        },
+    )
+    .await;
+    assert!(report.draft.is_some());
+    assert!(!report.valid());
+    assert_eq!(report.verification.findings, vec![no_rows(None)]);
+    assert!(report.issues.iter().any(|issue| issue.code == "no_rows"));
+    assert!(report.transport_error.is_none());
+}
+
+#[tokio::test]
 async fn an_unchecked_draft_is_never_valid() {
     let transport = ScriptedTransport::new(vec![ModelTurn {
         content: envelope(ticket_spec_json(), card_json()),

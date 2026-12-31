@@ -10,7 +10,7 @@
  * duplicate reports.
  */
 import { Callout, Icon } from "@marula-core/ui/kit";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { aiGateCopy } from "../../lib/error-copy";
 import type { CardVocabulary } from "../../lib/dashboards";
 import {
@@ -33,12 +33,15 @@ export interface DescribeDashboardPanelProps {
   vocabulary?: CardVocabulary | null;
   onDashboardAccepted?: (result: DashboardAcceptResult) => void;
   onOpenDashboard?: () => void;
+  /** Lets the dialog owner block closing while a save request is in flight. */
+  onAcceptingChange?: (accepting: boolean) => void;
 }
 
 export function DescribeDashboardPanel({
   vocabulary = null,
   onDashboardAccepted,
   onOpenDashboard,
+  onAcceptingChange,
 }: DescribeDashboardPanelProps) {
   const [transcript, setTranscript] = useState("");
   const [status, setStatus] = useState<DraftStatus>("idle");
@@ -59,8 +62,30 @@ export function DescribeDashboardPanel({
   const [rejectedUnconfirmed, setRejectedUnconfirmed] = useState<string | null>(
     null,
   );
+  const acceptedOutcome =
+    acceptResult?.outcome === "accepted" ||
+    acceptResult?.outcome === "saved_unplaced";
+  const unfinishedSave =
+    !acceptedOutcome &&
+    ((acceptResult?.created.length ?? 0) > 0 ||
+      acceptResult?.failed != null ||
+      acceptResult?.outcome === "failed" ||
+      acceptResult?.outcome === "placement_failed" ||
+      (attempt?.pendingUnconfirmed ?? null) !== null);
+
+  useEffect(() => {
+    onAcceptingChange?.(accepting);
+  }, [accepting, onAcceptingChange]);
+
+  useEffect(
+    () => () => {
+      onAcceptingChange?.(false);
+    },
+    [onAcceptingChange],
+  );
 
   const generate = useCallback(async () => {
+    if (unfinishedSave) return;
     setStatus("drafting");
     setRefusal(null);
     setAcceptResult(null);
@@ -89,7 +114,7 @@ export function DescribeDashboardPanel({
         : null,
     );
     setStatus(dashboardStatusOf(outcome.result, false));
-  }, [transcript]);
+  }, [transcript, unfinishedSave]);
 
   const onNameChange = useCallback(
     (cardIndex: number, next: string) => {
@@ -178,8 +203,15 @@ export function DescribeDashboardPanel({
         onChange={setTranscript}
         onGenerate={() => void generate()}
         busy={status === "drafting" || accepting}
-        disabled={transcript.trim() === ""}
+        disabled={transcript.trim() === "" || unfinishedSave}
       />
+
+      {unfinishedSave ? (
+        <p role="status" className="text-[12px] text-muted-foreground">
+          Finish saving this draft, retry it, or discard it before describing
+          another.
+        </p>
+      ) : null}
 
       {status === "refused" && refusal !== null && noAiGate ? (
         <AiGateNotice
