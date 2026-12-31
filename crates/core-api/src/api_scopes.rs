@@ -414,9 +414,11 @@ pub const RULES: &[MachineRule] = &[
         scopes: &["migration:write"],
     },
     MachineRule {
+        // The field-service write scope also reads its schedule back, the
+        // same way the migration connector's write scope pulls.
         prefix: "/api/v1/dispatch-connector",
         methods: &["get"],
-        scopes: &["dispatch:read"],
+        scopes: &["dispatch:read", "dispatch:write"],
     },
     MachineRule {
         prefix: "/api/v1/dispatch-connector",
