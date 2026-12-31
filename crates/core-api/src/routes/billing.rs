@@ -627,6 +627,10 @@ pub async fn create(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        // New contracts enforce the document-currency rule after the replay
+        // check, so a stored response is still returned for an old key.
+        core_domain::money::CurrencyCode::new_document(&contract.currency)
+            .map_err(ApiError::from)?;
         // The client must be visible in the caller's scope: under RLS a
         // foreign client id is indistinguishable from a missing one.
         core_db::clients::get_client(&mut *ctx.tx, org_id, contract.client_id)
@@ -810,6 +814,16 @@ pub async fn patch(
         let before = core_db::contracts::get_contract(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let currency = match req.currency.as_deref() {
+            Some(code) if !code.trim().eq_ignore_ascii_case(&before.currency) => {
+                core_domain::money::CurrencyCode::new_document(code.trim())
+                    .map_err(ApiError::from)?
+                    .as_str()
+                    .to_string()
+            }
+            Some(_) => before.currency.clone(),
+            None => before.currency.clone(),
+        };
         // Resolve the patched entity, then validate the WHOLE thing: a
         // partial change can never smuggle the aggregate out of invariant.
         let resolved = Contract {
@@ -824,10 +838,7 @@ pub async fn patch(
                 .unwrap_or(before.name.clone()),
             contract_type: req.contract_type.unwrap_or(before.contract_type),
             status: req.status.unwrap_or(before.status),
-            currency: req
-                .currency
-                .map(|c| c.trim().to_uppercase())
-                .unwrap_or(before.currency.clone()),
+            currency,
             effective_from: req.effective_from.unwrap_or(before.effective_from),
             effective_until: req.effective_until.or(before.effective_until),
             billing_frequency: req.billing_frequency.or(before.billing_frequency),
@@ -1498,7 +1509,7 @@ pub async fn create_sla_credit(
             "amount_minor must be positive (direction is the line kind's meaning)".into(),
         ));
     }
-    core_domain::money::CurrencyCode::new(&req.currency)?;
+    core_domain::money::CurrencyCode::new_document(&req.currency)?;
     let credit = ContractSlaCredit {
         id: Uuid::now_v7(),
         org_id,

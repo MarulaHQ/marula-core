@@ -5,7 +5,7 @@
 //! upgraded orgs, install snapshots used by update previews, dismissal,
 //! setup confirmation and fork lineage.
 //!
-//! Runtime SQL only: migration 0282 added the install/state tables and new
+//! Runtime SQL only: migration 0286 added the install/state tables and new
 //! nullable lineage columns to `automation_rules`, and runtime `sqlx::query`
 //! statements keep this module buildable without regenerating the offline
 //! `.sqlx` query cache for those schema additions. Every call runs inside an

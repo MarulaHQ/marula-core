@@ -38,7 +38,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { runEnvelopeMutation } from "../lib/envelope-write";
 import { LocalTime } from "./local-time";
-import { money } from "../lib/format";
+import {
+  currencyStep,
+  money,
+  parseMajorToMinor,
+} from "../lib/format";
 import { ticketPartDraft } from "../lib/scan/routing";
 import { ScanBar } from "./scan/scan-bar";
 
@@ -96,7 +100,7 @@ export function TicketMoney({ ticketId }: { ticketId: string }) {
 
   const addCostLine = async () => {
     setClError(null);
-    const unit = Math.round(Number(clUnit) * 100);
+    const unit = parseMajorToMinor(clUnit, clCurrency || "USD");
     const qty = Number(clQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       setClError("Quantity must be greater than zero.");
@@ -180,7 +184,7 @@ export function TicketMoney({ ticketId }: { ticketId: string }) {
   };
 
   const addExpense = async () => {    setExError(null);
-    const amount = Math.round(Number(exAmount) * 100);
+    const amount = parseMajorToMinor(exAmount, exCurrency || "USD");
     if (!Number.isFinite(amount) || amount <= 0) {
       setExError("Amount must be greater than zero.");
       return;
@@ -449,7 +453,7 @@ export function TicketMoney({ ticketId }: { ticketId: string }) {
           </div>
           <div className="w-24">
             <Label htmlFor="cl-unit">Unit cost</Label>
-            <Input id="cl-unit" type="number" min="0" step="0.01" value={clUnit} onChange={(e) => setClUnit(e.target.value)} />
+            <Input id="cl-unit" type="number" min="0" step={currencyStep(clCurrency || "USD")} value={clUnit} onChange={(e) => setClUnit(e.target.value)} />
           </div>
           <div className="w-20">
             <Label htmlFor="cl-cur">Cur.</Label>
@@ -539,7 +543,7 @@ export function TicketMoney({ ticketId }: { ticketId: string }) {
           </div>
           <div className="w-24">
             <Label htmlFor="ex-amount">Amount</Label>
-            <Input id="ex-amount" type="number" min="0" step="0.01" value={exAmount} onChange={(e) => setExAmount(e.target.value)} />
+            <Input id="ex-amount" type="number" min="0" step={currencyStep(exCurrency || "USD")} value={exAmount} onChange={(e) => setExAmount(e.target.value)} />
           </div>
           <div className="w-20">
             <Label htmlFor="ex-cur">Cur.</Label>

@@ -55,6 +55,23 @@ Option 3.
 - **`FxRateProvider` is a core adapter trait.** The built-in provider is
   manual entry; managed daily feeds are commercial or community bundles on
   the trait (ECB/OFX/OpenExchangeRates-class sources).
+- **Currency vocabulary is the versioned ISO 4217 table.** `CurrencyCode`
+  validates against the pinned table in `core-domain`. Non-ISO codes are
+  refused with a typed error, and four-decimal fund codes (`CLF`, `UYW`) are
+  not invoiceable document currencies. Persisted codes remain uppercase
+  three-letter ISO codes. Existing documents keep their stored amounts and
+  codes without retroactive conversion.
+- **Draft invoices lock at issue.** Accepted quotes convert to a draft with no
+  FX snapshot. Issuing the draft validates the document and locks one
+  invoice-level and line-level snapshot through `fx::lock_snapshot`.
+  Base-currency invoices keep NULL snapshots, and missing rate coverage fails
+  closed with a typed refusal. Drafts remain voidable before issue.
+- **Credits inherit the original snapshot.** A credit note correcting a
+  foreign-currency invoice copies that invoice's locked rate, rate date and
+  source and computes line base amounts pro rata with half-even rounding.
+  Applying a credit never resolves a fresh rate. A free-standing credit in a
+  foreign currency requires an explicit source rate. Assuming 1:1 is
+  refused.
 - **Conversion is explicit, never implicit.** One core-domain conversion
   operation, direction-stated, rounding pinned to half-even (consistent with
   `Money::percent`), and no implicit conversion in the type system, API, or

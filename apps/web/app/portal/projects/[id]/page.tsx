@@ -11,7 +11,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useRequirePortalAuth } from "../../../../lib/portal-api";
-import { longDate } from "../../../../lib/portal-copy";
+import { longDate, money } from "../../../../lib/portal-copy";
 import { useTimeFormat } from "../../../../lib/use-time-format";
 import { PortalCard, PortalEmpty } from "../../../../components/portal/portal-ui";
 import {
@@ -19,10 +19,6 @@ import {
   getPortalProject,
   type PortalProjectDetail,
 } from "../portal-projects-api";
-
-function money(minor: number, currency: string): string {
-  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(minor / 100);
-}
 
 export default function PortalProjectPage() {
   useRequirePortalAuth();

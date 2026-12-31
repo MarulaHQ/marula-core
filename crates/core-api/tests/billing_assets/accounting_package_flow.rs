@@ -40,6 +40,77 @@ fn key() -> String {
 }
 
 #[tokio::test]
+async fn package_uses_a_credit_notes_own_locked_snapshot_and_counts_unconverted_credits() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([38; 32])).await;
+    let slug = format!("acct-credit-fx-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Credit FX Co", &slug).await;
+    let org_id: Uuid = sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE slug = $1"#, &slug)
+        .fetch_one(&state.pool)
+        .await
+        .expect("org");
+    let client_id = Uuid::now_v7();
+    sqlx::query!(
+        r#"INSERT INTO clients (id, org_id, name) VALUES ($1, $2, 'FX Client')"#,
+        client_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("client");
+    let with_snapshot = Uuid::now_v7();
+    let without_snapshot = Uuid::now_v7();
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor,
+                                     fx_rate_used, fx_rate_date, fx_source, base_total_minor)
+           VALUES ($1, $2, 'CN-FX-A', $3, 'EUR', 10000, 0.900000000000, CURRENT_DATE,
+                   'manual', 9000)"#,
+        with_snapshot,
+        org_id,
+        client_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("credit with snapshot");
+    sqlx::query!(
+        r#"INSERT INTO credit_notes (id, org_id, number, client_id, currency, total_minor)
+           VALUES ($1, $2, 'CN-FX-B', $3, 'EUR', 2000)"#,
+        without_snapshot,
+        org_id,
+        client_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("credit without snapshot");
+
+    let (status, package) = get(
+        &app,
+        &token,
+        "/api/v1/accounting/package?from=2020-01-01&to=2035-12-31",
+    )
+    .await;
+    assert_eq!(status, 200, "package: {package}");
+    let records = package["records"].as_array().expect("records");
+    let with_row = records
+        .iter()
+        .find(|r| r["stable_ref"] == json!(format!("credit_note:{with_snapshot}")))
+        .expect("snapshotted credit");
+    assert_eq!(with_row["amount_minor"], json!(-10_000));
+    assert_eq!(with_row["base_amount_minor"], json!(-9_000));
+    let without_row = records
+        .iter()
+        .find(|r| r["stable_ref"] == json!(format!("credit_note:{without_snapshot}")))
+        .expect("unsnapshotted credit");
+    assert_eq!(without_row["amount_minor"], json!(-2_000));
+    assert!(without_row["base_amount_minor"].is_null());
+    assert_eq!(
+        package["unconverted_rows"],
+        json!(1),
+        "the foreign credit without a snapshot is counted, not converted"
+    );
+}
+
+#[tokio::test]
 async fn a_package_resolves_every_class_without_a_mapping_meeting() {
     let (_state, app) =
         boot_with(|config| config.secret_key = core_api::config::SecretKey::new([37; 32])).await;

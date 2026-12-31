@@ -11,7 +11,7 @@ node against it before building anything.
 
 ## The rule that shapes everything else
 
-**Do not enumerate two hundred actions.** The domain has 286 published events and at
+**Do not enumerate two hundred actions.** The domain has 287 published events and at
 least that many operations. A flat catalogue that size is unnavigable, and the
 failure mode is a power user hunting through a palette while a dispatcher never
 finds the one node they needed.
@@ -107,11 +107,11 @@ places a switched-off kind is refused at publish and at run, naming the node.
 ## Triggers
 
 The trigger catalogue is the **event-type registry**, not a hand-written list
-(Wave 43 lane 2). `crates/core-events/src/contract.rs:523` holds the 286
-published events; `crates/core-domain/src/events.rs:14-609` holds the constants.
+(Wave 43 lane 2). `crates/core-events/src/contract.rs` holds the 287
+published events; `crates/core-domain/src/events.rs` holds the constants.
 
 A trigger node is `event_type` plus an optional board filter. Not every one of
-the 286 events should be offered to a workflow author, and that is a decision
+the 287 events should be offered to a workflow author, and that is a decision
 lane 13 must make explicitly rather than by exposing the whole registry. The
 proposed cut, and the reasoning:
 
@@ -122,7 +122,7 @@ proposed cut, and the reasoning:
 | Ticket lifecycle | `ticket.created`, `ticket.status_changed`, `ticket.assigned`, `ticket.closed`, `ticket.reverted`, `ticket.board_moved`, `ticket.priority` (derived), `ticket.tags_changed`, `ticket.comment_added`, `ticket.field_set` |
 | Client and site | `client.created`, `client.updated`, `site.created`, `contact.created` |
 | Time and attendance | `timer.started`, `timer.stopped`, `time_entry.created`, `time_entry.approval_submitted`, `time_entry.approval_approved`, `time_entry.approval_rejected` |
-| Money | `quote.accepted`, `quote.converted`, `quote.declined`, `invoice.created`, `invoice.payment_recorded`, `invoice.voided`, `invoice.dunning_changed`, `invoice_run.completed`, `credit_note.issued`, `contract.created` |
+| Money | `quote.accepted`, `quote.converted`, `quote.declined`, `invoice.created`, `invoice.issued`, `invoice.payment_recorded`, `invoice.voided`, `invoice.dunning_changed`, `invoice_run.completed`, `credit_note.issued`, `contract.created` |
 | Scheduling | `appointment.created`, `appointment.cancelled`, `appointment_request.created`, `appointment_request.approved`, `appointment_request.declined`, `dispatch.status_updated`, `dispatch.queue_updated`, `on_call.updated` |
 | Field service | `alert.ingested`, `alert.acknowledged`, `alert.resolved`, `travel_draft.submitted` |
 | Quality | `csat.response_recorded`, `sla.escalation_fired` |

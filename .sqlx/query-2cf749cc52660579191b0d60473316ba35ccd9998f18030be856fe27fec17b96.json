@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, number, created_at::date AS issued_on, client_id, currency,\n                  total_minor\n             FROM credit_notes\n            WHERE org_id = $1 AND created_at::date BETWEEN $2 AND $3 AND status <> 'void'",
+  "query": "SELECT id, number, created_at::date AS issued_on, client_id, currency,\n                  total_minor, base_total_minor\n             FROM credit_notes\n            WHERE org_id = $1 AND created_at::date BETWEEN $2 AND $3 AND status <> 'void'",
   "describe": {
     "columns": [
       {
@@ -32,6 +32,11 @@
         "ordinal": 5,
         "name": "total_minor",
         "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "base_total_minor",
+        "type_info": "Int8"
       }
     ],
     "parameters": {
@@ -47,8 +52,9 @@
       null,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "c5f62159c8e3ff69f08a1c5c5b3c0bf5e0fb96e976084a0cb943f7c646bf1796"
+  "hash": "2cf749cc52660579191b0d60473316ba35ccd9998f18030be856fe27fec17b96"
 }

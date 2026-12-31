@@ -628,7 +628,7 @@ pub async fn org_profile_patch(
     let base_currency = match req.base_currency.as_deref().map(str::trim) {
         None => None,
         Some(code) => Some(
-            CurrencyCode::new(code)
+            CurrencyCode::new_document(code)
                 .map_err(|_| ApiError::Validation("base_currency must be an ISO 4217 code".into()))?
                 .to_string(),
         ),

@@ -341,8 +341,26 @@ async fn portal_invoices_view_pay_document_and_provenance() {
     );
 
     // --- pay: ledger-only, partial then settle ---------------------------------
+    // A mismatched payment currency is a typed validation failure and writes
+    // nothing; a matching currency is accepted.
+    let wrong_currency = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/portal/invoices/{invoice_a_id}/pay"),
+        Some(&portal_token),
+        Some(json!({"amount_minor": 1_000, "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(wrong_currency.status(), 422);
+    let wrong_body = body_json(wrong_currency).await;
+    let wrong_message = wrong_body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        wrong_message.contains("EUR") && wrong_message.contains("USD"),
+        "the refusal names both currencies: {wrong_message}"
+    );
     let pay_body = json!({
         "amount_minor": 50_000,
+        "currency": "usd",
         "notes": "Check #101 arrived",
         "idempotency_key": format!("portal-pay-{}", Uuid::now_v7().simple()),
     });

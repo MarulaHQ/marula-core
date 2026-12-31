@@ -271,9 +271,11 @@ pub async fn create_cost_line(
     if req.unit_cost_minor < 0 {
         return Err(ApiError::Validation("unit_cost_minor must be >= 0".into()));
     }
-    if req.currency.len() != 3 || !req.currency.chars().all(|c| c.is_ascii_uppercase()) {
+    let currency = core_domain::money::CurrencyCode::new_document(&req.currency)
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
+    if currency.as_str() != req.currency {
         return Err(ApiError::Validation(
-            "currency must be a 3-letter ISO 4217 code".into(),
+            "currency must be an uppercase ISO 4217 code".into(),
         ));
     }
     let fingerprint = serde_json::to_value(&req).unwrap_or(serde_json::Value::Null);
@@ -787,9 +789,11 @@ pub async fn create_expense(
     if req.amount_minor < 0 {
         return Err(ApiError::Validation("amount_minor must be >= 0".into()));
     }
-    if req.currency.len() != 3 || !req.currency.chars().all(|c| c.is_ascii_uppercase()) {
+    let currency = core_domain::money::CurrencyCode::new_document(&req.currency)
+        .map_err(|e| ApiError::Validation(e.to_string()))?;
+    if currency.as_str() != req.currency {
         return Err(ApiError::Validation(
-            "currency must be a 3-letter ISO 4217 code".into(),
+            "currency must be an uppercase ISO 4217 code".into(),
         ));
     }
     let fingerprint = serde_json::to_value(&req).unwrap_or(serde_json::Value::Null);

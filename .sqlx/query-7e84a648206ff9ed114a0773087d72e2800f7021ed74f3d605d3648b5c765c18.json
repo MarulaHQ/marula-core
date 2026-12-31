@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credit_note_lines\n                 (id, org_id, credit_note_id, source_kind, source_id, invoice_line_id,\n                  description, quantity_minutes, amount_minor, base_amount_minor,\n                  fx_rate_used, fx_rate_date, fx_source,\n                  physical, disposition, position)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,\n                       $11::text::numeric, $12, $13, $14, $15, $16)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Date",
+        "Text",
+        "Bool",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e84a648206ff9ed114a0773087d72e2800f7021ed74f3d605d3648b5c765c18"
+}

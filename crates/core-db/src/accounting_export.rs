@@ -1001,7 +1001,7 @@ pub async fn package_records(
     }));
     let credits = sqlx::query!(
         r#"SELECT id, number, created_at::date AS issued_on, client_id, currency,
-                  total_minor
+                  total_minor, base_total_minor
              FROM credit_notes
             WHERE org_id = $1 AND created_at::date BETWEEN $2 AND $3 AND status <> 'void'"#,
         org_id,
@@ -1018,9 +1018,10 @@ pub async fn package_records(
         client_id: Some(r.client_id),
         currency: r.currency,
         amount_minor: -r.total_minor,
-        // A credit note carries no base snapshot of its own; the package
-        // names the document currency and leaves conversion to the books.
-        base_amount_minor: None,
+        // A credit note uses its own locked snapshot; a foreign credit
+        // without one leaves base_amount_minor NULL and is reported as
+        // unconverted rather than converted at a fresh rate.
+        base_amount_minor: r.base_total_minor.map(|base| -base),
         reporting_class: Some("sales".into()),
         memo: None,
     }));

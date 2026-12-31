@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credit_notes (id, org_id, number, client_id, issued_against_invoice_id,\n                                    currency, total_minor, created_at,\n                                    fx_rate_used, fx_rate_date, fx_source, base_total_minor)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::float8::numeric, $10, 'test', $11)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Timestamptz",
+        "Float8",
+        "Date",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba5e4e0c4be1fc8fce94a492ec4026e2421f9e6175069f4889d9bb70647b3c5a"
+}

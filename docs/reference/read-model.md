@@ -73,10 +73,10 @@ the conscious act. Review per scope before sharing credentials.
 | [`ops.v1_sites`](read-model/v1-sites.md) | client site | 0059 |
 | [`ops.v1_contacts`](read-model/v1-contacts.md) | client contact | 0059 |
 | [`ops.v1_board_statuses`](read-model/v1-board-statuses.md) | board status (workflow customization) | 0059 |
-| [`ops.v1_invoices`](read-model/v1-invoices.md) | invoice document | 0059 |
-| [`ops.v1_invoice_lines`](read-model/v1-invoice-lines.md) | invoice line | 0059 |
+| [`ops.v1_invoices`](read-model/v1-invoices.md) | invoice document (with org base currency and locked FX snapshot, appended 0283) | 0059 |
+| [`ops.v1_invoice_lines`](read-model/v1-invoice-lines.md) | invoice line (with org base currency and locked FX snapshot, appended 0283) | 0059 |
 | [`ops.v1_fx_reconciliation`](read-model/v1-fx-reconciliation.md) | cross-currency fact with its immutable conversion snapshot (ADR 0002, five lock moments, NOT additive across `kind`) | 0067 |
-| [`ops.v1_client_margin`](read-model/v1-client-margin.md) | per client per money event: invoiced revenue, costed labour, margin; no personal dimension (financial, permission-gated) | 0188 |
+| [`ops.v1_client_margin`](read-model/v1-client-margin.md) | per client per money event: invoiced revenue, costed labour, margin, explicit unconverted buckets with currency, invoice count and credit count; no personal dimension (financial, permission-gated) | 0188 (unconverted invoice, currency, invoice count and credit count append 0284) |
 | [`ops.v1_client_lifecycle`](read-model/v1-client-lifecycle.md) | client company with current lifecycle state and dates | 0278 |
 | [`ops.v1_client_lifecycle_events`](read-model/v1-client-lifecycle-events.md) | append-only client lifecycle event | 0278 |
 | [`ops.v1_contract_revenue_versions`](read-model/v1-contract-revenue-versions.md) | append-only recurring-revenue contract version | 0279 |
@@ -95,7 +95,7 @@ the conscious act. Review per scope before sharing credentials.
 
 - Policy: [upgrade-compatibility-policy.md §2](../upgrade-compatibility-policy.md) (read model), §4.4 (compat views), §9 (honest limits)
 - ADR 0001 — reporting stack (thin builder over the field catalog + external BI)
-- ADR 0040 — curated analytics marts (`docs/adr/0040-analytics-marts.md`) and the shared [analytics metric definitions](analytics-metrics.md)
+- ADR 0040 — analytics marts (`docs/adr/0040-analytics-marts.md`) and the shared [analytics metric definitions](analytics-metrics.md)
 - Dataset manifest: `GET /api/report-catalog/datasets` (version 1) exposes the same catalog metadata for BI export (#424)
 - Report definitions (0034) store `kind` = view slug, so saved specs ride this contract
 - Smoke tests: `crates/core-db/tests/ops_read_model.rs` (existence, security_invoker, queryability, RLS scoping, column contracts, taxonomy resolution)

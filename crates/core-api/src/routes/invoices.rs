@@ -47,13 +47,15 @@ use axum::{
 };
 use core_billing::ChargeRequest;
 use core_domain::entities::{
-    BillingCandidateLine, BillingLineKind, ContractType, DunningState, Invoice, InvoiceLine,
-    InvoicePayment, InvoiceRun, InvoiceStatus, Principal,
+    Actor, AuditEvent, BillingCandidateLine, BillingLineKind, ContractType, DunningState, Invoice,
+    InvoiceLine, InvoicePayment, InvoiceRun, InvoiceStatus, Principal,
 };
 use core_domain::events::{
-    types, InvoiceCreated, InvoiceDunningChanged, InvoicePaymentRecorded, InvoiceRunCompleted,
-    InvoiceVoided,
+    types, InvoiceCreated, InvoiceDunningChanged, InvoiceIssued, InvoicePaymentRecorded,
+    InvoiceRunCompleted, InvoiceVoided,
 };
+use core_domain::fx::FxRate;
+use core_domain::money::{CurrencyCode, Money};
 use core_domain::policy::{Action, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -174,11 +176,41 @@ pub struct VoidInvoiceRequest {
     pub instant: instant::MutationParams,
 }
 
+/// POST /api/invoices/{id}/issue body: optional issue/due dates (default:
+/// today and today + 30 days; the draft's stale due date is never reused).
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct IssueInvoiceRequest {
+    /// Issue date, ISO date. Defaults to today (UTC).
+    pub issued_at: Option<chrono::NaiveDate>,
+    /// Due date, ISO date. Defaults to issued_at + 30 days.
+    pub due_on: Option<chrono::NaiveDate>,
+    /// Instant-first autosave parameters (IF1): idempotency key +
+    /// If-Match `version`.
+    #[serde(flatten, default)]
+    pub instant: instant::MutationParams,
+}
+
+/// POST /api/invoices/{id}/issue response: the issued document, its lines
+/// (now carrying the locked FX snapshot when foreign currency), and the
+/// instant-first mutation metadata.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct IssueInvoiceResponse {
+    #[serde(flatten)]
+    pub invoice: Invoice,
+    pub lines: Vec<InvoiceLine>,
+    pub mutation: instant::MutationMeta,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct RecordPaymentRequest {
     /// Amount to collect, minor units; must not exceed the outstanding
-    /// balance. Currency is always the invoice's own.
+    /// balance.
     pub amount_minor: i64,
+    /// Optional currency assertion; when present it must match the
+    /// invoice's currency (the default and only accepted value). Never
+    /// accepts a mismatched currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     pub notes: Option<String>,
     /// Instant-first autosave parameters (IF1): idempotency key +
     /// If-Match `version` on the invoice.
@@ -287,12 +319,25 @@ fn engine_error(e: core_billing::BillingError) -> ApiError {
     }
 }
 
-/// Formats minor units with an assumed two-decimal exponent for the
-/// print document (the currency code is always rendered alongside).
-fn format_minor(minor: i64) -> String {
+/// Formats minor units using the currency's ISO 4217 exponent for the print
+/// document (the currency code is always rendered alongside). Exponent 0
+/// prints no decimal point; 2/3/4 print that many fractional digits.
+fn format_minor(minor: i64, currency: &str) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+    let exponent = CurrencyCode::new_document(currency)
+        .map(|code| code.exponent())
+        .unwrap_or(2);
+    if exponent == 0 {
+        return format!("{sign}{abs}");
+    }
+    let scale = 10_u64.pow(exponent);
+    format!(
+        "{sign}{}.{:0width$}",
+        abs / scale,
+        abs % scale,
+        width = exponent as usize
+    )
 }
 
 /// Minimal HTML escaping for the print document.
@@ -900,7 +945,8 @@ pub async fn create_run(
                 .await
                 .map_err(ApiError::from)?;
             let provider = crate::routes::fx::ManualFxRateProvider::new();
-            let issue_rate: Option<core_domain::fx::FxRate> = if contract.currency != base {
+            let issue_rate: Option<(core_domain::fx::FxRate, chrono::NaiveDate)> =
+                if contract.currency != base {
                 Some(
                     provider
                         .resolve_in_tx(
@@ -922,7 +968,7 @@ pub async fn create_run(
             };
             let issue_rate_columns = issue_rate
                 .as_ref()
-                .map(|rate| {
+                .map(|(rate, rate_date)| {
                     let original = core_domain::money::Money::new(
                         invoice_total_minor,
                         core_domain::money::CurrencyCode::new(&contract.currency)
@@ -932,7 +978,7 @@ pub async fn create_run(
                         &original,
                         &core_domain::money::CurrencyCode::new(&base).map_err(ApiError::from)?,
                         rate.clone(),
-                        today,
+                        *rate_date,
                         provider.name(),
                     )
                     .map_err(ApiError::from)
@@ -940,7 +986,7 @@ pub async fn create_run(
                 .transpose()?;
             let base_of = |minor: i64| -> ApiResult<i64> {
                 match &issue_rate {
-                    Some(rate) => {
+                    Some((rate, _)) => {
                         let m = core_domain::money::Money::new(
                             minor,
                             core_domain::money::CurrencyCode::new(&contract.currency)
@@ -1449,7 +1495,7 @@ pub(crate) async fn render_invoice_html(
             if invoice.total_paid_minor > 0 {
                 format!(
                     "PARTIALLY PAID ({})",
-                    format_minor(invoice.total_paid_minor)
+                    format_minor(invoice.total_paid_minor, &invoice.currency)
                 )
             } else {
                 other.as_str().to_uppercase()
@@ -1468,8 +1514,8 @@ pub(crate) async fn render_invoice_html(
                 } else {
                     String::new()
                 },
-                unit = format_minor(l.unit_amount_minor),
-                amount = format_minor(l.amount_minor),
+                unit = format_minor(l.unit_amount_minor, &invoice.currency),
+                amount = format_minor(l.amount_minor, &invoice.currency),
             )
         })
         .collect();
@@ -1504,7 +1550,7 @@ pub(crate) async fn render_invoice_html(
         client = esc(client_name),
         rows = rows,
         currency = esc(&invoice.currency),
-        total = format_minor(invoice.total_minor),
+        total = format_minor(invoice.total_minor, &invoice.currency),
         payments = payments,
         now = chrono::Utc::now().date_naive(),
     )
@@ -1527,7 +1573,7 @@ async fn invoice_payments_html(
             format!(
                 "<tr><td>{}</td><td class=\"num\">{}</td><td class=\"muted\">{}</td></tr>",
                 p.received_at.date_naive(),
-                format_minor(p.amount_minor),
+                format_minor(p.amount_minor, &p.currency),
                 esc(&p.provider),
             )
         })
@@ -1538,7 +1584,266 @@ async fn invoice_payments_html(
     )
 }
 
-/// POST /api/invoices/{id}/void — withdraw an ISSUED invoice. Terminal:
+/// POST /api/invoices/{id}/issue — issue a DRAFT invoice: set the issue/due
+/// dates, lock the FX snapshot exactly once when the currency differs from
+/// the org base (lines first, then the header), emit `invoice.issued`, and
+/// return the fresh invoice + lines. Instant-first gated (IF1/IF2).
+#[utoipa::path(operation_id = "invoices_issue", post, path = "/api/invoices/{id}/issue", tag = "billing", security(("bearer" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = IssueInvoiceRequest,
+    responses((status = 200, body = IssueInvoiceResponse),
+              (status = 404, description = "invoice not visible in scope"),
+              (status = 409, description = "invoice not draft, version conflict, or idempotency key reused"),
+              (status = 422, description = "validation failure")))]
+pub async fn issue_invoice(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(id): Path<Uuid>,
+    Json(req): Json<IssueInvoiceRequest>,
+) -> ApiResult<Json<IssueInvoiceResponse>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_invoice_run(&authed.principal)?;
+    let org_id = authed.principal.user.org_id;
+    let user_id = authed.principal.user.id;
+
+    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let key = req.instant.idempotency_key.clone();
+
+    let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        if let InstantClaim::Replay(stored) = instant::claim(
+            &mut ctx,
+            instant::ClaimSpec {
+                entity: "invoice",
+                entity_id: Some(id),
+                key: key.as_deref(),
+                fingerprint: &fingerprint,
+            },
+        )
+        .await?
+        {
+            return Ok((ctx, MutationOutcome::Replayed(stored)));
+        }
+
+        // Serialize with another issue/void/edit before reading the header
+        // and lines, so the snapshot is computed from the rows this
+        // transaction will actually update.
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        if before.status != InvoiceStatus::Draft {
+            return Err(ApiError::Conflict(format!(
+                "only draft invoices can be issued; this one is {}",
+                before.status.as_str()
+            )));
+        }
+        let lines = core_db::invoices::list_lines(&mut *ctx.tx, org_id, id).await?;
+
+        // Scope checks: the client must be visible to the caller, and the
+        // contract must be this org's contract for this client in the same
+        // currency. Cross-org rows are already filtered by RLS and map to
+        // the sparse-scope refusal.
+        crate::routes::clients::require_client_visible(
+            &mut ctx.tx,
+            org_id,
+            before.client_id,
+            &authed.principal,
+        )
+        .await
+        .map_err(instant::mutation_scope_err)?;
+        if before.contract_id.is_nil() {
+            return Err(ApiError::Validation(
+                "invoice contract_id is required".into(),
+            ));
+        }
+        let contract = core_db::contracts::get_contract(&mut *ctx.tx, org_id, before.contract_id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        if contract.org_id != org_id || contract.client_id != before.client_id {
+            return Err(ApiError::Validation(
+                "invoice contract does not belong to this client".into(),
+            ));
+        }
+        if contract.currency != before.currency {
+            return Err(ApiError::Validation(format!(
+                "invoice currency {} does not match contract currency {}",
+                before.currency, contract.currency
+            )));
+        }
+
+        let today = chrono::Utc::now().date_naive();
+        let issued_at = req.issued_at.unwrap_or(today);
+        let due_on = req
+            .due_on
+            .unwrap_or(issued_at + chrono::Duration::days(DEFAULT_DUE_IN_DAYS as i64));
+        if due_on < issued_at {
+            return Err(ApiError::Validation(
+                "due_on must not precede issued_at".into(),
+            ));
+        }
+        let mut invoice = before.clone();
+        invoice.issued_at = issued_at;
+        invoice.due_on = due_on;
+        invoice.validate_for_issue(&lines).map_err(ApiError::from)?;
+
+        // ADR 0002 lock moment: one snapshot for the document. The line base
+        // amounts are derived from the SAME locked rate, and the header base
+        // total is their sum. Base-currency invoices keep every snapshot NULL.
+        let locked = crate::routes::fx::lock_snapshot(
+            &mut ctx.tx,
+            org_id,
+            invoice.total_minor,
+            &invoice.currency,
+            issued_at,
+        )
+        .await?;
+        let mut line_bases: Vec<(Uuid, i64)> = Vec::new();
+        let base_total_minor: Option<i64> = match locked.as_ref() {
+            Some(snap) => {
+                let base = core_db::fx::base_currency(&mut *ctx.tx, org_id)
+                    .await
+                    .map_err(ApiError::from)?;
+                let rate = FxRate::from_db_text(
+                    CurrencyCode::new_document(&invoice.currency).map_err(ApiError::from)?,
+                    CurrencyCode::new_document(&base).map_err(ApiError::from)?,
+                    &snap.rate_used,
+                )
+                .map_err(ApiError::from)?;
+                let mut total: i64 = 0;
+                line_bases.reserve(lines.len());
+                for line in &lines {
+                    let converted = Money::new(line.amount_minor, rate.from.clone())
+                        .convert(&rate)
+                        .map_err(ApiError::from)?;
+                    total = total.checked_add(converted.minor).ok_or_else(|| {
+                        ApiError::Conflict("base total overflows on issue".into())
+                    })?;
+                    line_bases.push((line.id, converted.minor));
+                }
+                Some(total)
+            }
+            None => None,
+        };
+        let fx_arg = match locked.as_ref() {
+            Some(snap) => Some(core_db::invoices::IssueInvoiceFx {
+                rate_used: &snap.rate_used,
+                rate_date: snap.rate_date,
+                source: &snap.source,
+                base_total_minor: base_total_minor.ok_or_else(|| {
+                    ApiError::Internal(anyhow::anyhow!(
+                        "base total missing for a locked FX snapshot"
+                    ))
+                })?,
+                line_bases: &line_bases,
+            }),
+            None => None,
+        };
+
+        let write_seq = instant::entity_seq(
+            &mut ctx,
+            instant::SeqSpec {
+                entity: "invoice",
+                entity_id: id,
+                version: req.instant.version,
+            },
+        )
+        .await?;
+
+        let issued =
+            core_db::invoices::issue_invoice(&mut ctx.tx, org_id, id, issued_at, due_on, fx_arg)
+                .await?
+                .ok_or_else(|| ApiError::Conflict("invoice left its draft state; retry".into()))?;
+        let updated_lines = core_db::invoices::list_lines(&mut *ctx.tx, org_id, id).await?;
+
+        ctx.emit(
+            types::INVOICE_ISSUED,
+            "invoice",
+            Some(id.to_string().as_str()),
+            &serde_json::to_value(InvoiceIssued {
+                invoice_id: id,
+                number: issued.number.clone(),
+                client_id: issued.client_id,
+                currency: issued.currency.clone(),
+                total_minor: issued.total_minor,
+                base_total_minor: issued.base_total_minor,
+                fx_rate_used: issued.fx_rate_used.clone(),
+                fx_rate_date: issued.fx_rate_date,
+                fx_source: issued.fx_source.clone(),
+                issued_at: issued.issued_at,
+                due_on: issued.due_on,
+            })
+            .unwrap_or_else(|_| serde_json::json!({})),
+        )
+        .await?;
+        core_db::audit::insert(
+            &mut *ctx.tx,
+            &AuditEvent {
+                id: Uuid::now_v7(),
+                org_id,
+                actor: Actor::Human(user_id),
+                action: "invoice.issued".into(),
+                entity_type: Some("invoice".into()),
+                entity_id: Some(id.to_string()),
+                detail: serde_json::json!({
+                    "number": issued.number,
+                    "client_id": issued.client_id,
+                    "currency": issued.currency,
+                    "total_minor": issued.total_minor,
+                    "base_total_minor": issued.base_total_minor,
+                    "issued_at": issued.issued_at,
+                    "due_on": issued.due_on,
+                }),
+                ip: None,
+                occurred_at: chrono::Utc::now(),
+            },
+        )
+        .await?;
+        let payload = IssueInvoicePayload {
+            invoice: &issued,
+            lines: &updated_lines,
+        };
+        let meta = instant::record(
+            &mut ctx,
+            instant::RecordSpec {
+                entity: "invoice",
+                entity_id: id,
+                op: "issue",
+                seq: write_seq,
+                before: Some(serde_json::to_value(&before).unwrap_or(Value::Null)),
+                after: serde_json::to_value(&payload).unwrap_or(Value::Null),
+                updated_at: issued.updated_at,
+                key: key.as_deref(),
+                payload: &payload,
+                provenance: Default::default(),
+            },
+        )
+        .await?;
+        Ok((
+            ctx,
+            MutationOutcome::Applied(IssueInvoiceResponse {
+                invoice: issued,
+                lines: updated_lines,
+                mutation: meta,
+            }),
+        ))
+    })
+    .await?;
+
+    Ok(Json(outcome.into_response()?))
+}
+
+/// The stored issue payload (mutation metadata merges in on record) so a
+/// replay deserializes into [`IssueInvoiceResponse`] verbatim.
+#[derive(Debug, Serialize)]
+struct IssueInvoicePayload<'a> {
+    #[serde(flatten)]
+    invoice: &'a Invoice,
+    lines: &'a [InvoiceLine],
+}
+
+/// POST /api/invoices/{id}/void — withdraw a DRAFT or ISSUED invoice. Terminal:
 /// consumption markers stay, so re-running the window can never
 /// double-bill. Instant-first gated (IF1/IF2).
 #[utoipa::path(operation_id = "invoices_void", post, path = "/api/invoices/{id}/void", tag = "billing", security(("bearer" = [])),
@@ -1576,12 +1881,17 @@ pub async fn void_invoice(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        // Lock the invoice row before the version counter, the same order
+        // issue_invoice uses, so a concurrent issue and void cannot deadlock.
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        if before.status != InvoiceStatus::Issued {
+        if !matches!(before.status, InvoiceStatus::Draft | InvoiceStatus::Issued) {
             return Err(ApiError::Conflict(format!(
-                "only issued invoices can be voided; this one is {}",
+                "only draft or issued invoices can be voided; this one is {}",
                 before.status.as_str()
             )));
         }
@@ -1685,6 +1995,15 @@ pub async fn record_payment(
         let invoice = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        if let Some(named) = req.currency.as_deref() {
+            let parsed = CurrencyCode::new_document(named).map_err(ApiError::from)?;
+            if !parsed.as_str().eq_ignore_ascii_case(&invoice.currency) {
+                return Err(ApiError::Validation(format!(
+                    "currency {named} does not match the invoice's currency {}",
+                    invoice.currency
+                )));
+            }
+        }
         match invoice.status {
             InvoiceStatus::Issued => {}
             InvoiceStatus::Paid => {
@@ -1903,6 +2222,9 @@ pub async fn transition_dunning(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        core_db::invoices::lock_invoice_for_issue(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let before = core_db::invoices::get_invoice(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
@@ -2030,23 +2352,18 @@ pub async fn send_statement(
                 invoice.status.as_str()
             )));
         }
-        // The statement covers the client's whole open account, not just
-        // the triggering invoice (PSA-standard statement semantics).
-        let open = core_db::invoices::list_invoices(
+        // The statement covers the client's open account in the triggering
+        // invoice's currency. Filtering in SQL keeps older open invoices in
+        // that currency eligible even when newer invoices in other currencies
+        // exceed the row limit.
+        let open = core_db::invoices::list_open_invoices_by_currency(
             &mut *ctx.tx,
             org_id,
-            &core_db::invoices::InvoiceFilters {
-                client_id: Some(invoice.client_id),
-                contract_id: None,
-                status: Some("issued".into()),
-                dunning_state: None,
-            },
+            invoice.client_id,
+            &invoice.currency,
             200,
         )
-        .await?
-        .into_iter()
-        .filter(|i| i.total_minor > i.total_paid_minor)
-        .collect::<Vec<_>>();
+        .await?;
         if open.is_empty() {
             return Err(ApiError::Conflict(
                 "the client has no open invoices; nothing to state".into(),
@@ -2087,8 +2404,8 @@ pub async fn send_statement(
                 "{} · due {} · total {} · outstanding {}",
                 line.number,
                 line.due_on,
-                format_minor(line.total_minor),
-                format_minor(line.outstanding_minor),
+                format_minor(line.total_minor, &invoice.currency),
+                format_minor(line.outstanding_minor, &invoice.currency),
             ));
         }
         enqueue_outbound(

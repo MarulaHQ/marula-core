@@ -28,7 +28,11 @@ So the paths forward are all forward:
 
 - **Credit notes** derive from the invoice and live in their own
   lifecycle. Applying or refunding one leaves a usage trail, and voiding
-  one is a recorded state on the note.
+  one is a recorded state on the note. A credit correcting a foreign invoice
+  inherits that invoice's locked FX snapshot; a free-standing foreign credit
+  carries an explicit source rate. Applying a credit uses the credit's own
+  locked snapshot, never a fresh rate over an older document, and the
+  snapshot is never rewritten by apply, refund or void.
 - **Physical credits** name what happened to the returned unit: sale-stock
   restock, pool commission, refurbishment hold, parts use or e-waste custody.
   The credit line and its movement or custody record cite each other; when the

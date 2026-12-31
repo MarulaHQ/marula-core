@@ -342,10 +342,7 @@ pub async fn create(
         sku: req.sku.clone(),
         description: req.description.clone(),
         unit: req.unit.clone(),
-        currency: core_domain::money::CurrencyCode::new(&req.currency)
-            .map_err(ApiError::from)?
-            .as_str()
-            .to_string(),
+        currency: req.currency.clone(),
         unit_price_minor: req.unit_price_minor,
         cost_minor: req.cost_minor,
         taxable: req.taxable,
@@ -356,7 +353,6 @@ pub async fn create(
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     };
-    item.validate().map_err(ApiError::from)?;
     let financial =
         core_domain::policy::check(&authed.principal.permissions, Permission::ViewFinancials)
             .is_allowed();
@@ -377,6 +373,14 @@ pub async fn create(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        // Validate the new-document currency rule after the replay check so a
+        // pre-upgrade keyed create can still return its stored response.
+        let mut item = item;
+        item.currency = core_domain::money::CurrencyCode::new_document(&item.currency)
+            .map_err(ApiError::from)?
+            .as_str()
+            .to_string();
+        item.validate().map_err(ApiError::from)?;
         core_db::catalog::insert_catalog_item(&mut *ctx.tx, &item)
             .await
             .map_err(map_unique_conflict)?;
@@ -509,10 +513,12 @@ pub async fn update(
             item.unit = unit.clone();
         }
         if let Some(currency) = &req.currency {
-            item.currency = core_domain::money::CurrencyCode::new(currency)
-                .map_err(ApiError::from)?
-                .as_str()
-                .to_string();
+            if !currency.trim().eq_ignore_ascii_case(&before.currency) {
+                item.currency = core_domain::money::CurrencyCode::new_document(currency.trim())
+                    .map_err(ApiError::from)?
+                    .as_str()
+                    .to_string();
+            }
         }
         if let Some(unit_price_minor) = req.unit_price_minor {
             item.unit_price_minor = unit_price_minor;

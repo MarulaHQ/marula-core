@@ -284,7 +284,8 @@ async fn issue_adopts_invoice_currency_and_replays() {
     let replay = body_json(response).await;
     assert_eq!(replay["id"], note["id"], "replay returns the same note");
 
-    // Free-standing credit names its own currency.
+    // A free-standing foreign credit names its own currency and must carry
+    // an explicit source rate; without one it is refused before any write.
     let response = issue_credit(
         &app,
         &org,
@@ -295,9 +296,27 @@ async fn issue_adopts_invoice_currency_and_replays() {
         }),
     )
     .await;
+    assert_eq!(
+        response.status(),
+        422,
+        "free-standing foreign credit needs an explicit fx_rate"
+    );
+    let response = issue_credit(
+        &app,
+        &org,
+        json!({
+            "client_id": client_id,
+            "total_minor": 5_000,
+            "currency": "EUR",
+            "fx_rate": "1.10",
+        }),
+    )
+    .await;
     assert_eq!(response.status(), 200, "free-standing credit accepted");
     let freestanding = body_json(response).await;
     assert_eq!(freestanding["currency"], "EUR");
+    assert_eq!(freestanding["fx_rate_used"], "1.100000000000");
+    assert_eq!(freestanding["base_total_minor"], 5_500);
 
     // A credit without a currency and without an invoice is a typed 422.
     let response = issue_credit(

@@ -142,7 +142,7 @@ impl ClientLoan {
             ));
         }
         if let Some(currency) = &self.lease_currency {
-            crate::money::CurrencyCode::new(currency)?;
+            crate::money::CurrencyCode::parse_historical(currency)?;
         }
         for text in [
             self.agreement_ref.as_deref(),

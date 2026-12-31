@@ -52,6 +52,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { dateInputValue } from "../../../lib/stock-format";
+import { currencyStep, parseMajorToMinor } from "../../../lib/format";
 import type { FilterClause } from "@marula-core/ui";
 import { SurfaceSubnav } from "../../../components/shell/surface-subnav";
 import { getClients, getStockItems } from "../../../lib/directory-cache";
@@ -322,7 +323,9 @@ export default function StockLoansPage(): ReactNode {
       return;
     }
     const leaseCostMinor =
-      isLease && leaseCost.trim() !== "" ? Math.round(Number(leaseCost) * 100) : null;
+      isLease && leaseCost.trim() !== ""
+        ? parseMajorToMinor(leaseCost, leaseCurrency)
+        : null;
     if (isLease && leaseCost.trim() !== "" && (leaseCostMinor === null || Number.isNaN(leaseCostMinor))) {
       setIssueError("Lease cost must be a number.");
       return;
@@ -394,10 +397,11 @@ export default function StockLoansPage(): ReactNode {
       setReturnError("Pick where the stock-sourced units land.");
       return;
     }
+    const damageCurrency = detail.loan.lease_currency ?? "USD";
     const badDamage = openLines.find((line) => {
       const raw = returnDamage[line.id];
       if (raw === undefined || raw.trim() === "") return false;
-      const minor = Math.round(Number(raw) * 100);
+      const minor = parseMajorToMinor(raw, damageCurrency);
       return !Number.isFinite(minor) || minor <= 0;
     });
     if (badDamage !== undefined) {
@@ -420,7 +424,10 @@ export default function StockLoansPage(): ReactNode {
       buildBody: (base) => ({
         lines: openLines.map((line) => {
           const rawDamage = returnDamage[line.id] ?? "";
-          const damage = rawDamage.trim() === "" ? null : Math.round(Number(rawDamage) * 100);
+          const damage =
+            rawDamage.trim() === ""
+              ? null
+              : parseMajorToMinor(rawDamage, damageCurrency);
           const disposition = returnDispositions[line.id] ?? "issued";
           const note = (returnDamageNote[line.id] ?? "").trim();
           return {
@@ -887,7 +894,7 @@ export default function StockLoansPage(): ReactNode {
                               id={`return-damage-${line.id}`}
                               type="number"
                               min="0"
-                              step="0.01"
+                              step={currencyStep(returnLoan.loan.lease_currency ?? "USD")}
                               value={returnDamage[line.id] ?? ""}
                               onChange={(e) =>
                                 setReturnDamage((cur) => ({ ...cur, [line.id]: e.target.value }))

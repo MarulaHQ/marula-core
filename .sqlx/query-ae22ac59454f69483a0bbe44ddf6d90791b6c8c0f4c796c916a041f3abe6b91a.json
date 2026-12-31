@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT base_amount_minor, fx_rate_used::text AS \"fx_rate_used\", fx_source,\n                  fx_rate_date::text AS \"fx_rate_date\"\n           FROM invoice_payments WHERE invoice_id = $1 AND provider = 'credit_note'\n           ORDER BY received_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "base_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "fx_rate_used",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "fx_source",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "fx_rate_date",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "ae22ac59454f69483a0bbe44ddf6d90791b6c8c0f4c796c916a041f3abe6b91a"
+}

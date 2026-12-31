@@ -25,20 +25,30 @@ report builder refuses stored specs on this view.
 | 6 | `cost_minor` | bigint | yes | costed labour for the event. NULL when no rate resolved |
 | 7 | `costed_minutes` | integer | no | minutes priced into `cost_minor` |
 | 8 | `uncosted_minutes` | integer | no | minutes with no rate. Never priced at zero |
-| 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL exactly when `cost_minor` is NULL |
-| 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no issuing invoice to borrow a rate from |
+| 9 | `margin_minor` | bigint | yes | `revenue_minor − COALESCE(cost_minor, 0)`. NULL when `cost_minor` is NULL or either unconverted bucket is non-zero |
+| 10 | `unconverted_credit_minor` | bigint | no | credit notes in a non-base currency with no locked snapshot of their own |
+| 11 | `unconverted_invoice_minor` | bigint | no | invoices in a non-base currency with no locked snapshot |
+| 12 | `unconverted_currency` | text | yes | original currency of the unconverted amount on this row, NULL when neither bucket is non-zero |
+| 13 | `unconverted_invoice_count` | integer | no | 1 for an invoice row with no locked snapshot, else 0; safe to sum as a count |
+| 14 | `unconverted_credit_count` | integer | no | 1 for a credit-note row with no locked snapshot, else 0; safe to sum as a count |
 
 ## What counts
 
 - **Revenue**: invoices with status `issued` or `paid`, dated by `issued_at`.
-  `draft` is not revenue yet and `void` never was. The amount is
-  `COALESCE(base_total_minor, total_minor)`: a document issued in the org base
-  currency carries no conversion snapshot and its own amount is the base
-  amount (0065).
-- **Credit notes**: status `issued`, dated by `created_at`, subtracted. A
-  non-base credit converts through its issuing invoice's locked rate
-  (`fx_half_even_div`, 0067). If there is no invoice to borrow a rate from the
-  amount lands in `unconverted_credit_minor` instead of being dropped.
+  `draft` is not revenue yet and `void` never was. A base-currency document
+  contributes `total_minor`. A foreign document contributes its locked
+  `base_total_minor`. A foreign document with no snapshot contributes 0 to
+  revenue and its original amount lands in `unconverted_invoice_minor`.
+- **Credit notes**: status `issued`, dated by `created_at`, subtracted. A base
+  credit contributes `-total_minor`. A foreign credit contributes the negation
+  of its own locked `base_total_minor`. A foreign credit with no snapshot
+  contributes 0 to revenue and its original amount lands in
+  `unconverted_credit_minor`. The view never borrows the issuing invoice's rate
+  and never mixes original and base amounts in one sum. Each unconverted bucket
+  is the original-currency amount of one event, and `unconverted_currency`
+  names its currency on the same row. Keep currencies separate when
+  aggregating and never add those amounts across currencies or into a base
+  total. `margin_minor` is NULL when either unconverted bucket is non-zero.
 - **Time**: every entry attributed to a client, billable or not. Cost is
   incurred by the work, not by its billing classification or by an approval
   having been recorded. Entries with no client (internal work, or project time
@@ -71,7 +81,11 @@ SELECT client_name,
        SUM(revenue_minor)   AS revenue_minor,
        SUM(cost_minor)      AS cost_minor,
        SUM(uncosted_minutes) AS uncosted_minutes,
+       SUM(unconverted_credit_count) AS unconverted_credit_count,
+       SUM(unconverted_invoice_count) AS unconverted_invoice_count,
        CASE WHEN SUM(uncosted_minutes) = 0
+              AND SUM(unconverted_credit_count) = 0
+              AND SUM(unconverted_invoice_count) = 0
             THEN SUM(revenue_minor) - SUM(cost_minor) END AS margin_minor
 FROM ops.v1_client_margin
 WHERE org_id = $1
@@ -80,6 +94,10 @@ WHERE org_id = $1
 GROUP BY client_id, client_name
 ORDER BY margin_minor DESC NULLS LAST;
 ```
+
+To inspect original-currency amounts, group by `unconverted_currency` instead of summing
+the amounts across currencies. `unconverted_credit_count` and
+`unconverted_invoice_count` give currency-safe counts for credit and invoice rows.
 
 A client with cost and no invoice appears with a negative `margin_minor`. That
 is the point of the view: starting from the invoice list would hide it.
