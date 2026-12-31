@@ -203,6 +203,7 @@ describe("Ticket triage & routing on the ticket record panel", () => {
     );
 
     fireEvent.click(within(panel).getByRole("button", { name: "Run now" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Start run" }));
     await waitFor(() => {
       expect(mock.callsTo("POST", "/api/v1/workflows/documents/wf-triage/run").length).toBe(1);
     });

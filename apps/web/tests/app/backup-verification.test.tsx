@@ -222,7 +222,9 @@ describe("backup verification panel", () => {
     // The schedule form is hydrated from the existing schedule and inputs.
     expect(screen.getByLabelText("Cadence")).toHaveValue("daily");
     expect(screen.getByLabelText("Check time")).toHaveValue("08:30");
-    expect(screen.getByLabelText("Timezone")).toHaveValue("America/New_York");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Timezone")).toHaveValue("America/New_York"),
+    );
     expect(screen.getByLabelText("Responsible team")).toHaveValue("Network operations");
     expect(screen.getByLabelText("Backup sources or labels")).toHaveValue(
       "Veeam nightly + M365 mailbox",
@@ -238,8 +240,8 @@ describe("backup verification panel", () => {
     expect(mock.callsTo("GET", "/api/v1/workflows/backup-verification/queue")).toHaveLength(1);
     const scheduleCalls = mock.callsTo("GET", "/api/v1/workflows/schedules");
     expect(scheduleCalls).toHaveLength(1);
-    expect(scheduleCalls[0].query.subject_kind).toBe("client");
-    expect(scheduleCalls[0].query.subject_id).toBe(CLIENT_ID);
+    expect(scheduleCalls[0]?.query.subject_kind).toBe("client");
+    expect(scheduleCalls[0]?.query.subject_id).toBe(CLIENT_ID);
   });
 
   it("saves schedule edits with typed inputs and validates the restore cadence", async () => {
@@ -258,6 +260,7 @@ describe("backup verification panel", () => {
     );
     await screen.findByLabelText("Restore check every N periods");
     await waitFor(() => expect(screen.getByTestId("backup-schedule-save")).toBeEnabled());
+    await waitFor(() => expect(screen.getByLabelText("Timezone")).toHaveValue("America/New_York"));
 
     // Validation refuses a bad cadence before any request.
     fireEvent.change(screen.getByLabelText("Restore check every N periods"), {

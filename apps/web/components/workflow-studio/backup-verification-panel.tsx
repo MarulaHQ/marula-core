@@ -322,9 +322,11 @@ export function BackupVerificationPanel({
     const errors: string[] = [];
     const value = <T,>(index: number): T | null => {
       const result = results[index];
+      if (!result) return null;
       if (result.status === "fulfilled") return result.value as T;
+      const rejected = result as PromiseRejectedResult;
       errors.push(
-        result.reason instanceof Error ? result.reason.message : "Request failed.",
+        rejected.reason instanceof Error ? rejected.reason.message : "Request failed.",
       );
       return null;
     };
@@ -349,7 +351,7 @@ export function BackupVerificationPanel({
       setSchedules(null);
       setWorkflowId(null);
     }
-    setError(errors.length > 0 ? errors[0] : null);
+    setError(errors[0] ?? null);
     setLoading(false);
   }, [clientId]);
 
@@ -609,6 +611,7 @@ export function BackupVerificationPanel({
             <form
               id={formId}
               aria-label="Backup verification schedule"
+              noValidate
               onSubmit={(event) => {
                 event.preventDefault();
                 void saveSchedule();

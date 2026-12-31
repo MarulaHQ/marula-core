@@ -108,7 +108,7 @@ describe("new-client onboarding template", () => {
     expect(card).toHaveTextContent("Default");
     expect(card).toHaveTextContent("Clients");
     expect(card).toHaveTextContent("Run manually from a record");
-    expect(card).toHaveTextContent("Onboarding (paused)");
+    expect(card).toHaveTextContent("New-client onboarding (paused)");
 
     fireEvent.click(screen.getByTestId("template-preview-new-client-onboarding"));
     const dialog = await screen.findByTestId("template-preview-dialog");
@@ -188,6 +188,7 @@ describe("new-client onboarding template", () => {
     expect(screen.getByText("Prepare portal access")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run now" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
     await waitFor(() => {
       expect(mock.callsTo("POST", "/api/v1/workflows/documents/wf-onboard/run").length).toBe(1);
     });
