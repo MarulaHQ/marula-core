@@ -74,10 +74,10 @@ for f in "$migrations_dir"/*.sql; do
     # Every existing value stays admitted; no rows touched.
     '0126_plugin_outbound_surface_kinds.sql:DROP CONSTRAINT IF EXISTS plugin_surface_entries_surface_check;'
 
-    # 0288: same drop-and-re-add when the plugin surface vocabulary gains the
+    # 0289: same drop-and-re-add when the plugin surface vocabulary gains the
     # wasm-only payroll_provider kind. Every existing value stays admitted; no
     # rows touched.
-    '0288_plugin_payroll_provider_surface.sql:DROP CONSTRAINT IF EXISTS plugin_surface_entries_surface_check;'
+    '0289_plugin_payroll_provider_surface.sql:DROP CONSTRAINT IF EXISTS plugin_surface_entries_surface_check;'
 
     # 0224: narrowing contract_clauses_read from an implicit ALL policy to
     # SELECT. PG has no ALTER POLICY for the command, so the policy is dropped

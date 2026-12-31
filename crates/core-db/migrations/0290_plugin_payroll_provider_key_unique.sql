@@ -6,7 +6,7 @@
 -- silently resolve that connection to the other plugin and its mappings.
 -- Enforce the provider key as an organization-wide namespace at registration.
 --
--- Additive: the `payroll_provider` surface kind is new in 0288, so no existing
+-- Additive: the `payroll_provider` surface kind is new in 0289, so no existing
 -- rows exist for this partial index to reject.
 
 CREATE UNIQUE INDEX uq_plugin_surface_entries_payroll_provider_key

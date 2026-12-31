@@ -796,7 +796,7 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "payroll_submission_exists",
             "a payroll submission with this request key already exists",
         )),
-        // Migration 0289: a payroll provider key is an organization-wide
+        // Migration 0290: a payroll provider key is an organization-wide
         // namespace across plugin installs; a racing install gets a typed 409.
         "uq_plugin_surface_entries_payroll_provider_key" => Some((
             "payroll_provider_key_taken",
