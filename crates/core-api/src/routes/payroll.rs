@@ -1858,6 +1858,8 @@ pub async fn mapping_health(
         core_db::payroll::lock_connection_for_mapping_snapshot(&mut tx.tx, org_id, id).await?;
     let staff = core_db::payroll::list_mappable_staff(&mut tx.tx, org_id).await?;
     let categories = core_db::payroll::list_time_category_keys(&mut tx.tx, org_id).await?;
+    let historical_work_types =
+        core_db::payroll::list_approved_work_types(&mut tx.tx, org_id).await?;
     let worker_rows = core_db::payroll::list_worker_mappings(&mut tx.tx, org_id, id, None).await?;
     let code_rows = core_db::payroll::list_pay_code_mappings(&mut tx.tx, org_id, id).await?;
     tx.commit().await?;
@@ -1873,11 +1875,16 @@ pub async fn mapping_health(
         })
         .collect();
 
-    let category_slugs: Vec<String> = categories.iter().map(|(slug, _)| slug.clone()).collect();
-    let offered_keys = offered_pay_code_keys(&category_slugs);
+    let mut mapping_keys: Vec<String> = categories
+        .iter()
+        .filter(|(_, _, retired)| !*retired)
+        .map(|(slug, _, _)| slug.clone())
+        .collect();
+    mapping_keys.extend(historical_work_types);
+    let offered_keys = offered_pay_code_keys(&mapping_keys);
     let mapped_codes: HashSet<String> = code_rows.iter().map(|r| r.source_key.clone()).collect();
     let label_for = |key: &str| -> String {
-        if let Some((_, label)) = categories.iter().find(|(slug, _)| slug == key) {
+        if let Some((_, label, _)) = categories.iter().find(|(slug, _, _)| slug == key) {
             return label.clone();
         }
         match key {

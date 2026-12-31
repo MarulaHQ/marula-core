@@ -595,20 +595,42 @@ pub async fn list_mappable_staff(
         .collect())
 }
 
-/// Org time categories (slug, label), for the mapping surface.
+/// Org time categories (slug, label, retired), for the mapping surface.
 pub async fn list_time_category_keys(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
-) -> DbResult<Vec<(String, String)>> {
+) -> DbResult<Vec<(String, String, bool)>> {
     let rows = sqlx::query!(
-        "SELECT slug, label FROM time_categories
-          WHERE org_id = $1 AND NOT retired
+        "SELECT slug, label, retired FROM time_categories
+          WHERE org_id = $1
           ORDER BY position, slug",
         org_id,
     )
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows.into_iter().map(|r| (r.slug, r.label)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.slug, r.label, r.retired))
+        .collect())
+}
+
+/// Distinct work-type keys still present on approved entries, including
+/// retired category slugs and uncatalogued historical free text.
+pub async fn list_approved_work_types(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+) -> DbResult<Vec<String>> {
+    let rows = sqlx::query_scalar!(
+        r#"SELECT DISTINCT btrim(work_type) AS "work_type!"
+             FROM time_entries
+            WHERE org_id = $1 AND approval_status = 'approved'
+              AND work_type IS NOT NULL AND btrim(work_type) <> ''
+            ORDER BY 1"#,
+        org_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
 }
 
 /// Load every time entry whose `started_at` falls in the half-open UTC

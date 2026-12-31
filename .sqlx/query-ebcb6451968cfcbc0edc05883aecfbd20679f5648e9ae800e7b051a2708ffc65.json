@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE time_categories SET retired = true WHERE org_id = $1 AND slug = 'remote'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ebcb6451968cfcbc0edc05883aecfbd20679f5648e9ae800e7b051a2708ffc65"
+}

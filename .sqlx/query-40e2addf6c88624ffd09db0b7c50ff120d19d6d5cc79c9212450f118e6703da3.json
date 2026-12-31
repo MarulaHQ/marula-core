@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT slug, label FROM time_categories\n          WHERE org_id = $1 AND NOT retired\n          ORDER BY position, slug",
+  "query": "SELECT slug, label, retired FROM time_categories\n          WHERE org_id = $1\n          ORDER BY position, slug",
   "describe": {
     "columns": [
       {
@@ -12,6 +12,11 @@
         "ordinal": 1,
         "name": "label",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "retired",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -21,8 +26,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "b730eba06993be573398adaef90b3f5c5d7cd84f1e70b1962d080b16a858aea8"
+  "hash": "40e2addf6c88624ffd09db0b7c50ff120d19d6d5cc79c9212450f118e6703da3"
 }

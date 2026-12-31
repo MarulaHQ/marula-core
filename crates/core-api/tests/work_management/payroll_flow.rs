@@ -1935,6 +1935,104 @@ async fn payroll_inactive_worker_with_approved_time_can_be_mapped() {
 }
 
 #[tokio::test]
+async fn payroll_mapping_health_offers_historical_pay_code_keys() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    let slug = format!("payroll-history-keys-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Payroll History Keys Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        30,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started + Duration::minutes(5),
+        30,
+        true,
+        Some("legacy_free_text"),
+        "approved",
+    )
+    .await;
+    sqlx::query!(
+        "UPDATE time_categories SET retired = true WHERE org_id = $1 AND slug = 'remote'",
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("retire remote category");
+
+    let conn_id = create_stub_connection(&app, &owner, json!({})).await;
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(run["status"], json!("held"));
+    let refused_keys: Vec<String> = run["refusal"]["unmapped_pay_codes"]
+        .as_array()
+        .expect("refusal codes")
+        .iter()
+        .map(|item| item["source_key"].as_str().expect("source key").to_string())
+        .collect();
+    assert!(refused_keys.contains(&"remote".to_string()));
+    assert!(refused_keys.contains(&"legacy_free_text".to_string()));
+
+    let health = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/connections/{conn_id}/mappings/health"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let options = health["pay_code_options"]
+        .as_array()
+        .expect("pay code options");
+    for key in ["remote", "legacy_free_text"] {
+        let option = options
+            .iter()
+            .find(|option| option["key"] == json!(key))
+            .unwrap_or_else(|| panic!("mapping option missing historical key {key}"));
+        if key == "remote" {
+            assert_eq!(option["label"], json!("Remote"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn payroll_service_account_attribution_uses_machine_actor() {
     let (state, app) = test_state_with(|config| config.dev_tools = true).await;
     let slug = format!("payroll-bot-{}", Uuid::now_v7().simple());
