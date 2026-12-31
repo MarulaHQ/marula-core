@@ -423,7 +423,7 @@ async fn email_send(
     let ticket_id = param_uuid(params, "ticketId")
         .or_else(|| context_subject_id(context, "ticket"))
         .or_else(|| context_id(context, "event.ticket_id"));
-    let caps = crate::routes::workflow_templates::org_capability_map(&mut *ctx.tx, org_id).await?;
+    let caps = crate::routes::workflow_templates::org_capability_map(&mut ctx.tx, org_id).await?;
     let configured = caps
         .get("email_transport")
         .and_then(Value::as_bool)
@@ -920,7 +920,7 @@ async fn ticket_apply_sla(
 ) -> ApiResult<Value> {
     let ticket = workflow_ticket(ctx, org_id, params, context).await?;
     let policy = if let Some(policy_id) = param_uuid(params, "policyId") {
-        core_db::sla::get_policy_by_id(&mut *ctx.tx, org_id, policy_id)
+        core_db::sla::get_policy_by_id(&mut ctx.tx, org_id, policy_id)
             .await
             .map_err(|_| {
                 ApiError::Validation("ticket.applySla: policyId is not a policy in this org".into())
@@ -998,7 +998,7 @@ async fn ticket_verify_first_response(
 ) -> ApiResult<Value> {
     let ticket = workflow_ticket(ctx, org_id, params, context).await?;
     let Some((comment_id, responded_at)) =
-        core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket.id).await?
+        core_db::tickets::earliest_staff_comment(&mut ctx.tx, org_id, ticket.id).await?
     else {
         return Err(ApiError::Validation(format!(
             "ticket.verifyFirstResponse: ticket {} has no real staff-authored response to link",
@@ -1304,7 +1304,7 @@ async fn user_offboarding_inventory(
             })
         })
         .collect();
-    let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
+    let tickets = core_db::tickets::open_for_assignee(&mut ctx.tx, org_id, target_id).await?;
     let mut open_tickets = Vec::new();
     for t in tickets {
         if !client_visible(ctx, org_id, principal, t.client_id).await {
@@ -1320,7 +1320,7 @@ async fn user_offboarding_inventory(
             "due_at": t.due_at,
         }));
     }
-    let tasks = core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, target_id).await?;
+    let tasks = core_db::projects::open_tasks_for_assignee(&mut ctx.tx, org_id, target_id).await?;
     let mut project_tasks = Vec::new();
     for t in tasks {
         let client_id = core_db::projects::get_project(&mut *ctx.tx, org_id, t.project_id)
@@ -1339,7 +1339,7 @@ async fn user_offboarding_inventory(
         }));
     }
     let checkouts = core_db::tools::list_checkouts(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         &core_db::tools::CheckoutFilter {
             status: Some("open"),
@@ -1362,7 +1362,7 @@ async fn user_offboarding_inventory(
         })
         .collect();
     let shares =
-        core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+        core_db::share_links::list_active_created_by(&mut ctx.tx, org_id, target_id).await?;
     let share_links: Vec<Value> = shares
         .into_iter()
         .map(|s| {
@@ -1436,7 +1436,7 @@ async fn user_reassign_open_work(
         .unwrap_or(true);
     let mut ticket_ids = Vec::new();
     if include_tickets {
-        let tickets = core_db::tickets::open_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
+        let tickets = core_db::tickets::open_for_assignee(&mut ctx.tx, org_id, from_id).await?;
         for ticket in tickets {
             if !client_visible(ctx, org_id, principal, ticket.client_id).await {
                 continue;
@@ -1478,7 +1478,7 @@ async fn user_reassign_open_work(
     let mut task_ids = Vec::new();
     if include_tasks {
         let tasks =
-            core_db::projects::open_tasks_for_assignee(&mut *ctx.tx, org_id, from_id).await?;
+            core_db::projects::open_tasks_for_assignee(&mut ctx.tx, org_id, from_id).await?;
         for task in tasks {
             let client_id = core_db::projects::get_project(&mut *ctx.tx, org_id, task.project_id)
                 .await
@@ -1549,7 +1549,7 @@ async fn secret_revoke_owned_shares(
             ApiError::Validation("secret.revokeOwnedShares: userId is required".into())
         })?;
     let links =
-        core_db::share_links::list_active_created_by(&mut *ctx.tx, org_id, target_id).await?;
+        core_db::share_links::list_active_created_by(&mut ctx.tx, org_id, target_id).await?;
     let mut revoked = Vec::new();
     for link in links {
         if core_db::share_links::revoke(&mut ctx.tx, org_id, link.id)
@@ -1602,7 +1602,7 @@ async fn backup_verification_open(
         .ok_or_else(|| {
             ApiError::Validation("backupVerification.open: the run subject is not a client".into())
         })?;
-    crate::routes::clients::require_client_visible(&mut *ctx.tx, org_id, client_id, principal)
+    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
         .await?;
     let slot = run.schedule_slot;
     let fallback_key = slot.unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string();
@@ -1633,7 +1633,7 @@ async fn backup_verification_open(
         .unwrap_or(4)
         .clamp(1, 365);
     let (period, created) = core_db::backup_verification::open_period(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         workflow_id,
         Some(run_id),
@@ -1672,7 +1672,7 @@ async fn backup_verification_open(
         .await?;
     }
     let previous_restore_at = core_db::backup_verification::latest_restore_at(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         workflow_id,
         client_id,
@@ -1708,7 +1708,7 @@ async fn backup_verification_record(
         None => None,
     };
     let period = if let Some(period_id) = param_uuid(params, "periodId") {
-        core_db::backup_verification::get_period(&mut *ctx.tx, org_id, period_id)
+        core_db::backup_verification::get_period(&mut ctx.tx, org_id, period_id)
             .await
             .map_err(|_| ApiError::NotFound)?
     } else {
@@ -1730,7 +1730,7 @@ async fn backup_verification_record(
             .map(str::to_string)
             .unwrap_or_else(|| slot.unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string());
         core_db::backup_verification::find_period(
-            &mut *ctx.tx,
+            &mut ctx.tx,
             org_id,
             workflow_id,
             client_id,
@@ -1745,7 +1745,7 @@ async fn backup_verification_record(
         })?
     };
     crate::routes::clients::require_client_visible(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         period.client_id,
         principal,
@@ -1763,7 +1763,7 @@ async fn backup_verification_record(
         _ => "Backup verification result recorded",
     };
     let outcome = core_db::backup_verification::record_result(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         period.id,
         kind,
@@ -1849,7 +1849,7 @@ pub async fn has_staff_response(
     ticket_id: Uuid,
 ) -> ApiResult<bool> {
     Ok(
-        core_db::tickets::earliest_staff_comment(&mut *ctx.tx, org_id, ticket_id)
+        core_db::tickets::earliest_staff_comment(&mut ctx.tx, org_id, ticket_id)
             .await?
             .is_some(),
     )

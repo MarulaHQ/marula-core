@@ -19,10 +19,10 @@ async fn seed_org(db: &TestDb, n: u64, slug: &str) -> Uuid {
     core_db::orgs::insert_org(&mut *tx, org, "Backup Co", slug, "BKP")
         .await
         .expect("org");
-    core_db::orgs::seed_default_roles(&mut *tx, org)
+    core_db::orgs::seed_default_roles(&mut tx, org)
         .await
         .expect("roles");
-    core_db::orgs::seed_default_board(&mut *tx, org)
+    core_db::orgs::seed_default_board(&mut tx, org)
         .await
         .expect("board");
     tx.commit().await.expect("commit org");

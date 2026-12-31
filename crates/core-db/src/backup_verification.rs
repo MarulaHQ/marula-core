@@ -173,12 +173,12 @@ pub async fn open_period(
     let restore_due = pending_restore > 0 || prior % every == 0;
 
     let id = Uuid::now_v7();
-    let inserted = sqlx::query(&format!(
+    let inserted = sqlx::query(
         "INSERT INTO workflow_verification_results
            (id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at, restore_due)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (org_id, workflow_id, client_id, period_key) DO NOTHING"
-    ))
+         ON CONFLICT (org_id, workflow_id, client_id, period_key) DO NOTHING",
+    )
     .bind(id)
     .bind(org_id)
     .bind(workflow_id)

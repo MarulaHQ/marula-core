@@ -183,6 +183,7 @@ async fn seam_node(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn open_period(
     app: &axum::Router,
     org_id: Uuid,

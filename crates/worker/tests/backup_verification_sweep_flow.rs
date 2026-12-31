@@ -62,10 +62,10 @@ async fn seed_org(pool: &PgPool, prefix: &str) -> Seeded {
     core_db::orgs::insert_org(&mut *tx, org_id, "Backup Worker Co", &slug, "BKW")
         .await
         .expect("org");
-    core_db::orgs::seed_default_roles(&mut *tx, org_id)
+    core_db::orgs::seed_default_roles(&mut tx, org_id)
         .await
         .expect("roles");
-    core_db::orgs::seed_default_board(&mut *tx, org_id)
+    core_db::orgs::seed_default_board(&mut tx, org_id)
         .await
         .expect("board");
     core_db::users::create_user(

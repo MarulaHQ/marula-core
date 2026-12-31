@@ -605,7 +605,7 @@ async fn inventory_reassignment_revocations_and_portal_disable_are_real_and_idem
     // Real records associated with the leaver: an API key, share link, ticket
     // and project task.
     let api_key_id = Uuid::now_v7();
-    let key_hash = "f".repeat(64);
+    let key_hash = format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple());
     let share_id = Uuid::now_v7();
     let token_hash = format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple());
     {
@@ -985,7 +985,7 @@ async fn offboarding_task_evidence_waiver_gating_and_org_isolation() {
                 resumed_from: None,
                 resume_cursor: None,
             },
-            core_domain::workflow_runs::RunStatus::Waiting,
+            core_domain::workflow_runs::RunStatus::Running,
         )
         .await
         .expect("run insert");
