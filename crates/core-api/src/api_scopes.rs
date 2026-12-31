@@ -401,9 +401,12 @@ pub const RULES: &[MachineRule] = &[
         scopes: &["clients:write", "migration:write"],
     },
     MachineRule {
+        // The migration connector's write scope includes the pull half: a
+        // tool that pushes families also reads back its checkpoint and pulls
+        // the reference families. Read-only keys still cannot push.
         prefix: "/api/v1/migration",
         methods: &["get"],
-        scopes: &["migration:read"],
+        scopes: &["migration:read", "migration:write"],
     },
     MachineRule {
         prefix: "/api/v1/migration",
