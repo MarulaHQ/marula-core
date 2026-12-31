@@ -4,7 +4,7 @@ use serde_json::Value;
 
 const DOCUMENT_JSON: &str = r###"{
     "version": "1",
-    "loop_max_depth": 1,
+    "loop_max_depth": 2,
     "execution_mode": "deterministic",
     "subject_kinds": [
         "ticket"

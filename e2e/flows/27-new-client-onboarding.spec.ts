@@ -92,6 +92,7 @@ test.describe("new-client onboarding", { tag: "@surface:sweep" }, () => {
           res.request().method() === "POST",
       );
       await row.getByRole("button", { name: "Run now" }).click();
+      await panel.getByRole("button", { name: "Start run" }).click();
       const runResponse = await runPost;
       expect(runResponse.status()).toBe(200);
       const started = (await runResponse.json()) as { subject_id?: string };

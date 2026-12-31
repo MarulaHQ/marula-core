@@ -106,8 +106,9 @@ test.describe("backup verification", { tag: "@surface:sweep" }, () => {
       });
 
       const checkTask = await poll(
-        openTasks,
-        (tasks) => tasks.find((task) => task.title === "Check backups ran") ?? null,
+        async () =>
+          (await openTasks()).find((task) => task.title === "Check backups ran") ?? null,
+        (task) => task !== null,
         "verification task created",
       );
       expect(checkTask).not.toBeNull();
@@ -142,8 +143,9 @@ test.describe("backup verification", { tag: "@surface:sweep" }, () => {
       // The due restore check is created after the verification result is
       // recorded; complete it too.
       const restoreTask = await poll(
-        openTasks,
-        (tasks) => tasks.find((task) => task.title === "Run restore check") ?? null,
+        async () =>
+          (await openTasks()).find((task) => task.title === "Run restore check") ?? null,
+        (task) => task !== null,
         "restore task created",
         90_000,
       );

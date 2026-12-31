@@ -85,7 +85,7 @@ pub fn template() -> WorkflowTemplate {
         external_side_effects: true,
         document: json!({
             "version": "1",
-            "loop_max_depth": 1,
+            "loop_max_depth": 2,
             "execution_mode": "deterministic",
             "inputs": inputs,
             "nodes": [

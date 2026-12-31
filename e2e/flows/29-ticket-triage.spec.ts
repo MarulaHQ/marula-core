@@ -101,6 +101,7 @@ test.describe("ticket triage & routing", { tag: "@surface:tickets" }, () => {
           res.request().method() === "POST",
       );
       await row.getByRole("button", { name: "Run now" }).click();
+      await panel.getByRole("button", { name: "Start run" }).click();
       expect((await runPost).status()).toBe(200);
       await expect(row.getByRole("button", { name: /Started/ })).toBeVisible({
         timeout: 15_000,
