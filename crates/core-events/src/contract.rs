@@ -574,7 +574,8 @@ use core_domain::events::{
     SecretShareLinkClaimed, SecretShareLinkCreated, SignOffConsentCreated, SignOffCreated,
     SignOffRevoked, SignOffSuperseded, SiteCreated, SiteUpdated, StockItemArchived,
     StockItemCreated, StockItemUpdated, StockLevelLow, StockMovementRecorded, TagCreated,
-    TagDeleted, TagUpdated, TemplateCreated, TemplateRemoved, TemplateUpdated, TicketAssigned,
+    TagDeleted, TagUpdated, TaxCodeChanged, TaxExemptionChanged, TaxProfileChanged,
+    TaxReleaseChanged, TemplateCreated, TemplateRemoved, TemplateUpdated, TicketAssigned,
     TicketBoardMoved, TicketChecklistUpdated, TicketCommentAdded, TicketCostLineAdded,
     TicketCostLineRemoved, TicketCreated, TicketExpenseRecorded, TicketExpenseRemoved,
     TicketLinkChanged, TicketMerged, TicketReverted, TicketStatusChanged, TicketTagsChanged,
@@ -5217,6 +5218,61 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
             }
         ),
     },
+    // -- tax foundation (issue #426) ---------------------------------------
+    PublishedEvent {
+        event_type: types::TAX_PROFILE_UPDATED,
+        entity: "tax_profile",
+        variant: "default",
+        shape: typed_shape!(
+            TaxProfileChanged,
+            TaxProfileChanged {
+                profile_kind: "client_profile".into(),
+                profile_id: su(5).to_string(),
+                validation_status: Some("valid".into()),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::TAX_EXEMPTION_CHANGED,
+        entity: "tax_exemption",
+        variant: "default",
+        shape: typed_shape!(
+            TaxExemptionChanged,
+            TaxExemptionChanged {
+                exemption_id: su(7),
+                client_id: su(4),
+                status: "verified".into(),
+                action: "verified".into(),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::TAX_CODE_CHANGED,
+        entity: "tax_code",
+        variant: "default",
+        shape: typed_shape!(
+            TaxCodeChanged,
+            TaxCodeChanged {
+                tax_code_id: su(8),
+                code: "standard".into(),
+                active: true,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::TAX_RELEASE_CHANGED,
+        entity: "tax_release",
+        variant: "default",
+        shape: typed_shape!(
+            TaxReleaseChanged,
+            TaxReleaseChanged {
+                release_id: su(9),
+                label: "Starter 2026".into(),
+                status: "published".into(),
+                content_hash: Some("a".repeat(64)),
+            }
+        ),
+    },
 ];
 
 /// Representative catalog item for catalog samples (Wave 12 lane 2).
@@ -5232,6 +5288,8 @@ fn sample_catalog_item() -> CatalogItem {
         unit_price_minor: 9_900,
         cost_minor: 4_000,
         taxable: true,
+        default_sale_tax_code_id: None,
+        pricing_behavior: None,
         category: Some("Managed services".into()),
         group_name: None,
         active: true,

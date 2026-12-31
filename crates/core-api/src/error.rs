@@ -781,6 +781,36 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "payroll_submission_exists",
             "a payroll submission with this request key already exists",
         )),
+        // Migration 0340/0341: tax vocabulary, releases, registrations and
+        // profiles each surface a typed conflict.
+        "uq_tax_codes_org_code" | "uq_tax_codes_org_code_ci" | "uq_tax_codes_org_id" => Some((
+            "tax_code_exists",
+            "a tax code with this code already exists in the workspace",
+        )),
+        "uq_tax_code_mappings_target" => Some((
+            "tax_code_mapping_exists",
+            "that tax code already has a mapping for this target",
+        )),
+        "uq_tax_releases_org_label" | "uq_tax_releases_org_id" => Some((
+            "tax_release_exists",
+            "a tax release with this label already exists",
+        )),
+        "uq_tax_registrations_number" => Some((
+            "tax_registration_exists",
+            "this registration number already exists for that jurisdiction",
+        )),
+        "uq_client_tax_profiles_client" => Some((
+            "client_tax_profile_exists",
+            "this client already has a tax profile",
+        )),
+        "uq_vendor_tax_profiles_vendor" => Some((
+            "vendor_tax_profile_exists",
+            "this vendor already has a tax profile",
+        )),
+        "uq_tax_exemptions_attachment" => Some((
+            "tax_exemption_attachment_exists",
+            "this exemption already has a certificate attachment",
+        )),
         _ => None,
     }
 }
@@ -1583,6 +1613,15 @@ mod tests {
             "uq_payroll_export_runs_period_version",
             "uq_payroll_export_artifacts_run",
             "uq_payroll_export_submission_attempts_request_key",
+            // Migration 0340/0341: tax foundation constraints.
+            "uq_tax_codes_org_code",
+            "uq_tax_codes_org_code_ci",
+            "uq_tax_code_mappings_target",
+            "uq_tax_releases_org_label",
+            "uq_tax_registrations_number",
+            "uq_client_tax_profiles_client",
+            "uq_vendor_tax_profiles_vendor",
+            "uq_tax_exemptions_attachment",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1600,7 +1639,7 @@ mod tests {
         // the admin), and the two credit-disposition indexes (same promise: one
         // physical disposition per charge). So 38 constraints map to 33
         // distinct codes.
-        assert_eq!(seen.len(), 33, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 40, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

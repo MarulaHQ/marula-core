@@ -151,10 +151,12 @@ correction can now name the unit and dispose of it.
 
 ### 7. The accounting boundary stays where it is
 
-Marula is not a general ledger. It does not compute tax, post journals, or
-close periods. It produces accurate documents, cost layers, and custody
-records, each with a stable reference and its FX snapshot, and exports them to
-the accounting system or as a parseable package for an accountant.
+Marula is not a general ledger. It does not post journals or close periods.
+It records tax facts on its own documents through the tax foundation (ADR
+0041) without posting them to a ledger, filing returns or remitting tax. It
+produces accurate documents, cost layers, and custody records, each with a
+stable reference and its FX snapshot, and exports them to the accounting
+system or as a parseable package for an accountant.
 
 ### 8. One line vocabulary on both sides of the money
 

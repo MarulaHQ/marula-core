@@ -14912,6 +14912,406 @@ export interface paths {
         patch: operations["tags_update"];
         trace?: never;
     };
+    "/api/v1/tax/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_calculate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/clients/{client_id}/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_client_profile_get"];
+        put: operations["tax_client_profile_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_codes_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/codes/from-starter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_codes_from_starter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/codes/{id}/mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_code_mappings_list"];
+        put: operations["tax_code_mappings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/codes/{id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_codes_retire"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/exemptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_exemptions_list"];
+        put?: never;
+        post: operations["tax_exemptions_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/exemptions/{id}/attachment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_exemption_attachment_get"];
+        put?: never;
+        post: operations["tax_exemption_attachment_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/exemptions/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_exemptions_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/exemptions/{id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_exemptions_void"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/nexus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_nexus_list"];
+        put?: never;
+        post: operations["tax_nexus_upsert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/org-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_org_profile_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["tax_org_profile_update"];
+        trace?: never;
+    };
+    "/api/v1/tax/registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_registrations_list"];
+        put?: never;
+        post: operations["tax_registrations_upsert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_releases_list"];
+        put?: never;
+        post: operations["tax_release_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/releases/from-starter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_release_from_starter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/releases/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_release_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["tax_release_update_draft"];
+        trace?: never;
+    };
+    "/api/v1/tax/releases/{id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_release_activate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/releases/{id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_release_publish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/releases/{id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_release_retire"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/starter-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_starter_codes_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/starter-releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_starter_releases_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/validate-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_validate_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/validate-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_validate_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/validate-tax-id": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tax_validate_id"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tax/vendors/{vendor_id}/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tax_vendor_profile_get"];
+        put: operations["tax_vendor_profile_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/taxonomy/categories": {
         parameters: {
             query?: never;
@@ -19905,6 +20305,31 @@ export interface components {
             /** @description IANA zone the wall clock reads in. */
             timezone?: string;
         };
+        CalculateLineRequest: {
+            description?: string;
+            /** Format: int64 */
+            discount_minor?: number;
+            id?: string | null;
+            pricing_behavior?: string | null;
+            /** Format: int64 */
+            quantity_milli: number;
+            /** Format: uuid */
+            tax_code_id: string;
+            /** Format: int64 */
+            unit_amount_minor: number;
+        };
+        CalculateRequest: {
+            client_id?: string | null;
+            currency: string;
+            document_kind?: string;
+            lines: components["schemas"]["CalculateLineRequest"][];
+            release_id?: string | null;
+            rounding_policy?: string;
+            ship_to?: components["schemas"]["TaxLocation"] | null;
+            source_assessment?: components["schemas"]["TaxAssessment"] | null;
+            /** Format: date */
+            tax_point: string;
+        };
         /** @description One deadline the overlay renders. Hydration lives in the row. */
         CalendarDeadlineEntry: {
             /** Format: uuid */
@@ -20396,6 +20821,8 @@ export interface components {
             /** Format: uuid */
             created_by?: string | null;
             currency: string;
+            /** Format: uuid */
+            default_sale_tax_code_id?: string | null;
             description?: string | null;
             group_name?: string | null;
             /** Format: uuid */
@@ -20403,6 +20830,7 @@ export interface components {
             name: string;
             /** Format: uuid */
             org_id: string;
+            pricing_behavior?: string | null;
             sku?: string | null;
             taxable: boolean;
             unit: string;
@@ -21359,6 +21787,19 @@ export interface components {
             pinned_document_ids?: string[];
             review_note?: string | null;
         };
+        ClientTaxProfileRequest: components["schemas"]["MutationParams"] & {
+            address_line1?: string | null;
+            address_line2?: string | null;
+            city?: string | null;
+            country?: string | null;
+            default_tax_code_id?: string | null;
+            legal_name?: string | null;
+            notes?: string | null;
+            postal_code?: string | null;
+            region?: string | null;
+            tax_id_type?: string | null;
+            tax_id_value?: string | null;
+        };
         ClientUpdateView: {
             /** Format: date-time */
             approved_at?: string | null;
@@ -21403,6 +21844,12 @@ export interface components {
         /** @enum {string} */
         CloseKind: "full" | "short";
         CloseOrderRequest: components["schemas"]["MutationParams"];
+        CodeMappingRequest: components["schemas"]["MutationParams"] & {
+            external_code: string;
+            external_label?: string | null;
+            target_key: string;
+            target_kind: string;
+        };
         CommentListQuery: {
             kind?: components["schemas"]["NoteKind"] | null;
         };
@@ -22711,10 +23158,14 @@ export interface components {
              *     accepted and normalized before the write.
              */
             currency: string;
+            /** @description Nullable default sale tax code (issue #426). */
+            default_sale_tax_code_id?: string | null;
             description?: string | null;
             group_name?: string | null;
             /** @description Trimmed; at most 200 characters, the unit the pattern bounds. */
             name: string;
+            /** @description `exclusive` | `inclusive`; absent/null inherits the org default. */
+            pricing_behavior?: string | null;
             sku?: string | null;
             taxable?: boolean;
             /**
@@ -24179,6 +24630,11 @@ export interface components {
             /** @description Per-field human values; a `null` value un-curates the field. */
             fields: unknown;
         };
+        /**
+         * @description ISO 4217 code, always uppercase, three letters, and present in the pinned
+         *     [`crate::iso4217`] table.
+         */
+        CurrencyCode: string;
         /** @enum {string} */
         CustodyClass: "sale_stock" | "internal_fleet" | "rental_in" | "rental_out" | "client_custody" | "ewaste_custody" | "tools" | "sold" | "recycled" | "destroyed" | "returned";
         /** @description One class and how many units sit in it. */
@@ -24228,6 +24684,8 @@ export interface components {
              */
             verified_at?: string | null;
         };
+        /** @enum {string} */
+        CustomerType: "b2b" | "b2c" | "any";
         /** @description The customization manifest envelope, `manifest_version` 1. */
         CustomizationManifest: {
             /**
@@ -26534,6 +26992,13 @@ export interface components {
             /** Format: int64 */
             minutes: number;
         };
+        ExemptionActionRequest: components["schemas"]["MutationParams"] & {
+            reason?: string | null;
+        };
+        ExemptionListQuery: {
+            /** Format: uuid */
+            client_id?: string | null;
+        };
         ExpenseMutationResponse: {
             expense: components["schemas"]["TicketExpense"];
             mutation: components["schemas"]["MutationMeta"];
@@ -27954,6 +28419,10 @@ export interface components {
         };
         ForkWorkflowRequest: {
             name?: string | null;
+        };
+        FromStarterRequest: components["schemas"]["MutationParams"] & {
+            label?: string | null;
+            starter_key: string;
         };
         /** @description One `fx_rates` row: append-only; corrections add rows, never rewrite. */
         FxRateEntry: {
@@ -30311,6 +30780,15 @@ export interface components {
              */
             trust_device?: boolean;
         };
+        /**
+         * @description An amount of money in minor units (e.g. cents). `i128` internally to make
+         *     accumulation overflow implausible; serializes as `{ minor, currency }`.
+         */
+        Money: {
+            currency: components["schemas"]["CurrencyCode"];
+            /** Format: int64 */
+            minor: number;
+        };
         MoneyAuthorModel: {
             model: string;
             provider: string;
@@ -30533,6 +31011,31 @@ export interface components {
             notes?: string | null;
             site_id?: string | null;
             vlan_zone?: string | null;
+        };
+        NewExemptionRequest: components["schemas"]["MutationParams"] & {
+            certificate_number: string;
+            /** Format: uuid */
+            client_id: string;
+            exemption_type: string;
+            expires_on?: string | null;
+            issued_on?: string | null;
+            jurisdiction_country: string;
+            jurisdiction_region?: string | null;
+            notes?: string | null;
+            scope?: string | null;
+            supersedes_id?: string | null;
+        };
+        NexusRequest: components["schemas"]["MutationParams"] & {
+            country: string;
+            id?: string | null;
+            kind: string;
+            next_review_on?: string | null;
+            notes?: string | null;
+            region?: string | null;
+            review_on?: string | null;
+            threshold_amount_minor?: number | null;
+            threshold_currency?: string | null;
+            threshold_source?: string | null;
         };
         /**
          * @description Who a node is for. Decides palette visibility against the LLM tool
@@ -35757,6 +36260,19 @@ export interface components {
             /** @default UTC */
             timezone: string | null;
         };
+        RegistrationRequest: components["schemas"]["MutationParams"] & {
+            country: string;
+            effective_from?: string | null;
+            effective_to?: string | null;
+            id?: string | null;
+            kind: string;
+            notes?: string | null;
+            region?: string | null;
+            registration_number: string;
+            scheme?: string | null;
+            source?: string | null;
+            status?: string;
+        };
         RegistryResponse: {
             settings: components["schemas"]["DeclarationView"][];
         };
@@ -35772,6 +36288,12 @@ export interface components {
              *     bounds the trimmed content.
              */
             reason: string;
+        };
+        ReleaseRequest: components["schemas"]["MutationParams"] & {
+            label: string;
+            operator_verify_required?: boolean;
+            rules: components["schemas"]["TaxRule"][];
+            source_notes?: string | null;
         };
         /**
          * @description Release lifecycle: `pending` (released, not yet invoiced), `billed`
@@ -38646,6 +39168,9 @@ export interface components {
             /** Format: uuid */
             ticket_id: string;
         };
+        StarterCodeRequest: components["schemas"]["MutationParams"] & {
+            code: string;
+        };
         /** @description One open invoice on the statement. */
         StatementLine: {
             due_on: string;
@@ -39294,6 +39819,34 @@ export interface components {
             updated_at: string;
             waiver_reason?: string | null;
         };
+        TaxAssessment: {
+            currency: components["schemas"]["CurrencyCode"];
+            gross_total: components["schemas"]["Money"];
+            is_credit: boolean;
+            jurisdictions: components["schemas"]["TaxJurisdictionTotal"][];
+            legal_mentions: string[];
+            lines: components["schemas"]["TaxLineAssessment"][];
+            missing_facts: components["schemas"]["TaxMissingFact"][];
+            provider: string;
+            release_hash?: string | null;
+            release_id?: string | null;
+            rounding_adjustment: components["schemas"]["Money"];
+            rounding_policy: components["schemas"]["TaxRoundingPolicy"];
+            status: components["schemas"]["TaxStatus"];
+            subtotal_net: components["schemas"]["Money"];
+            tax_total: components["schemas"]["Money"];
+        };
+        /** @enum {string} */
+        TaxBaseKind: "net" | "net_plus_prior";
+        TaxCodeRequest: components["schemas"]["MutationParams"] & {
+            category: string;
+            code: string;
+            default_pricing_behavior: string;
+            default_treatment: string;
+            /** Format: uuid */
+            id?: string | null;
+            label: string;
+        };
         /** @description One tax code in the customer's books, neutral-shaped (G2). */
         TaxCodeView: {
             active: boolean;
@@ -39309,6 +39862,60 @@ export interface components {
              *     publishes no single rate.
              */
             rate_bps?: number | null;
+        };
+        TaxIdValidation: {
+            format: string;
+            normalized?: string | null;
+            reason?: string | null;
+            source: string;
+            valid: boolean;
+        };
+        TaxJurisdiction: {
+            city?: string | null;
+            country: string;
+            county?: string | null;
+            district?: string | null;
+            region?: string | null;
+        };
+        /** @enum {string} */
+        TaxJurisdictionLevel: "country" | "region" | "county" | "city" | "district";
+        TaxJurisdictionTotal: {
+            authority: string;
+            base: components["schemas"]["Money"];
+            level: components["schemas"]["TaxJurisdictionLevel"];
+            tax: components["schemas"]["Money"];
+            treatment: components["schemas"]["TaxTreatment"];
+        };
+        TaxLineAssessment: {
+            base: components["schemas"]["Money"];
+            components: components["schemas"]["TaxLineComponent"][];
+            description: string;
+            exemption_id?: string | null;
+            gross: components["schemas"]["Money"];
+            included_in_price: boolean;
+            legal_mention?: string | null;
+            line_id: string;
+            pricing_behavior: components["schemas"]["TaxPricingBehavior"];
+            /** Format: int64 */
+            rate_e8: number;
+            rounding_adjustment: components["schemas"]["Money"];
+            tax: components["schemas"]["Money"];
+            treatment: components["schemas"]["TaxTreatment"];
+        };
+        TaxLineComponent: {
+            authority: string;
+            base: components["schemas"]["Money"];
+            base_kind: components["schemas"]["TaxBaseKind"];
+            level: components["schemas"]["TaxJurisdictionLevel"];
+            /** Format: int64 */
+            rate_e8: number;
+            tax: components["schemas"]["Money"];
+            treatment: components["schemas"]["TaxTreatment"];
+        };
+        TaxLocation: {
+            country: string;
+            postal_code?: string | null;
+            region?: string | null;
         };
         /** @description GET /accounting/tax-mappings query. */
         TaxMappingListQuery: {
@@ -39329,6 +39936,50 @@ export interface components {
             vendor_tax_code: string;
             vendor_tax_code_name?: string | null;
         };
+        TaxMissingFact: {
+            code: string;
+            detail: string;
+            line_id?: string | null;
+        };
+        /** @enum {string} */
+        TaxPricingBehavior: "exclusive" | "inclusive" | "inherit";
+        TaxRateComponent: {
+            authority: string;
+            base_kind: components["schemas"]["TaxBaseKind"];
+            /** Format: int32 */
+            component_order: number;
+            effective_from?: string | null;
+            effective_to?: string | null;
+            level: components["schemas"]["TaxJurisdictionLevel"];
+            /**
+             * Format: int64
+             * @description Integer parts per 1e8 (20% = 20_000_000).
+             */
+            rate_e8: number;
+            rounding_policy: components["schemas"]["TaxRoundingPolicy"];
+        };
+        /** @enum {string} */
+        TaxRoundingPolicy: "per_line" | "per_group" | "per_document";
+        TaxRule: {
+            code_category?: string | null;
+            customer_type: components["schemas"]["CustomerType"];
+            effective_from?: string | null;
+            effective_to?: string | null;
+            /** Format: uuid */
+            id: string;
+            jurisdiction: components["schemas"]["TaxJurisdiction"];
+            legal_mention?: string | null;
+            /** Format: int32 */
+            priority: number;
+            rates: components["schemas"]["TaxRateComponent"][];
+            requested_treatment?: components["schemas"]["TaxTreatment"] | null;
+            requires_cross_border: boolean;
+            treatment: components["schemas"]["TaxTreatment"];
+        };
+        /** @enum {string} */
+        TaxStatus: "final" | "estimated" | "needs_review";
+        /** @enum {string} */
+        TaxTreatment: "standard" | "reduced" | "zero" | "exempt" | "reverse_charge" | "outside_scope";
         /**
          * @description Instant-first mutation response (IF2): the node plus read-your-write
          *     metadata.
@@ -41119,9 +41770,11 @@ export interface components {
             category?: string | null;
             cost_minor?: number | null;
             currency?: string | null;
+            default_sale_tax_code_id?: string | null;
             description?: string | null;
             group_name?: string | null;
             name?: string | null;
+            pricing_behavior?: string | null;
             /** @description Some → set (null clears); absent → no change. */
             sku?: string | null;
             taxable?: boolean | null;
@@ -41314,6 +41967,16 @@ export interface components {
             quiet_until?: string | null;
             timezone?: string | null;
         } & (unknown & unknown);
+        UpdateOrgTaxProfileRequest: components["schemas"]["MutationParams"] & {
+            legal_address_line1?: string | null;
+            legal_address_line2?: string | null;
+            legal_city?: string | null;
+            legal_country?: string | null;
+            legal_name?: string | null;
+            legal_postal_code?: string | null;
+            legal_region?: string | null;
+            tax_contact_email?: string | null;
+        };
         UpdatePasswordRequest: components["schemas"]["MutationParams"] & {
             /** @description absent = keep; null = clear; value = set. */
             expires_at?: string | null;
@@ -41737,6 +42400,19 @@ export interface components {
             /** Format: uuid */
             user_id: string;
         };
+        ValidateCodeRequest: {
+            /** Format: uuid */
+            tax_code_id: string;
+        };
+        ValidateProfileRequest: {
+            /** Format: uuid */
+            client_id: string;
+        };
+        ValidateTaxIdRequest: {
+            country: string;
+            tax_id_type: string;
+            value: string;
+        };
         ValidationIssue: {
             /**
              * @description A stable code for the UI to group by: `role_unheld`, `skill_unowned`,
@@ -41921,6 +42597,19 @@ export interface components {
             /** Format: uuid */
             vendor_id?: string | null;
             vendor_name?: string | null;
+        };
+        VendorTaxProfileRequest: components["schemas"]["MutationParams"] & {
+            address_line1?: string | null;
+            address_line2?: string | null;
+            city?: string | null;
+            country?: string | null;
+            default_tax_treatment?: string | null;
+            legal_name?: string | null;
+            notes?: string | null;
+            postal_code?: string | null;
+            region?: string | null;
+            tax_id_type?: string | null;
+            tax_id_value?: string | null;
         };
         VerdictResponse: {
             /**
@@ -75977,6 +76666,934 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_calculate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalculateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxAssessment"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description validation failure */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    tax_client_profile_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_client_profile_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientTaxProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_codes_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_codes_from_starter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StarterCodeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_code_mappings_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_code_mappings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CodeMappingRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_codes_retire: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemptions_list: {
+        parameters: {
+            query?: {
+                client_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemptions_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewExemptionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemption_attachment_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description certificate bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemption_attachment_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemptions_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_exemptions_void: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_nexus_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_nexus_upsert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NexusRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_org_profile_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_org_profile_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrgTaxProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_registrations_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_registrations_upsert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_releases_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_release_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_from_starter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FromStarterRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_update_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_activate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_publish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_release_retire: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExemptionActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_starter_codes_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_starter_releases_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    tax_validate_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateCodeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_validate_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_validate_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateTaxIdRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxIdValidation"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_vendor_profile_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vendor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    tax_vendor_profile_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vendor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VendorTaxProfileRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };

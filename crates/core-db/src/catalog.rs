@@ -23,6 +23,8 @@ struct CatalogItemRow {
     unit_price_minor: i64,
     cost_minor: i64,
     taxable: bool,
+    default_sale_tax_code_id: Option<Uuid>,
+    pricing_behavior: Option<String>,
     category: Option<String>,
     group_name: Option<String>,
     active: bool,
@@ -43,6 +45,8 @@ fn item_row(r: CatalogItemRow) -> CatalogItem {
         unit_price_minor: r.unit_price_minor,
         cost_minor: r.cost_minor,
         taxable: r.taxable,
+        default_sale_tax_code_id: r.default_sale_tax_code_id,
+        pricing_behavior: r.pricing_behavior,
         category: r.category,
         group_name: r.group_name,
         active: r.active,
@@ -53,7 +57,8 @@ fn item_row(r: CatalogItemRow) -> CatalogItem {
 }
 
 const COLUMNS: &str = "id, org_id, name, sku, description, unit, currency, unit_price_minor,
-                        cost_minor, taxable, category, group_name, active, created_by,
+                        cost_minor, taxable, default_sale_tax_code_id, pricing_behavior,
+                        category, group_name, active, created_by,
                         created_at, updated_at";
 
 pub async fn insert_catalog_item<'e, E>(executor: E, item: &CatalogItem) -> DbResult<()>
@@ -62,9 +67,10 @@ where
 {
     sqlx::query(
         r#"INSERT INTO catalog_items (id, org_id, name, sku, description, unit, currency,
-                                      unit_price_minor, cost_minor, taxable, category,
+                                      unit_price_minor, cost_minor, taxable,
+                                      default_sale_tax_code_id, pricing_behavior, category,
                                       group_name, active, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
     )
     .bind(item.id)
     .bind(item.org_id)
@@ -76,6 +82,8 @@ where
     .bind(item.unit_price_minor)
     .bind(item.cost_minor)
     .bind(item.taxable)
+    .bind(item.default_sale_tax_code_id)
+    .bind(item.pricing_behavior.as_deref())
     .bind(item.category.as_deref())
     .bind(item.group_name.as_deref())
     .bind(item.active)
@@ -154,8 +162,9 @@ where
     let sql = format!(
         "UPDATE catalog_items SET name = $3, sku = $4, description = $5, unit = $6,
                                   currency = $7, unit_price_minor = $8, cost_minor = $9,
-                                  taxable = $10, category = $11, group_name = $12,
-                                  active = $13, updated_at = now()
+                                  taxable = $10, default_sale_tax_code_id = $11,
+                                  pricing_behavior = $12, category = $13, group_name = $14,
+                                  active = $15, updated_at = now()
          WHERE org_id = $1 AND id = $2
          RETURNING {COLUMNS}"
     );

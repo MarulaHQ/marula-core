@@ -72,6 +72,7 @@ surface: 835 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Credit notes | Inherit the original invoice's FX snapshot, apply, refund and void | Web, API | Shipped | `crates/core-api/src/routes/credit_notes.rs` |
 | Contracts | Types, billing preview, change orders and SLA credits | Web, API | Shipped | `crates/core-api/src/routes/billing.rs` |
 | FX | Versioned ISO 4217 table, append-only rate book, resolution, reconciliation | Web, API | Shipped | `crates/core-api/src/routes/fx.rs` |
+| Tax foundation | Legal profiles, registrations and nexus, client/vendor tax profiles, exemption certificates, tax codes, versioned effective-dated releases and a deterministic offline calculation engine with preview | Web, API | Built | `crates/core-api/src/routes/tax.rs`, `crates/core-domain/src/tax/` |
 | Payments | A payment provider seam, a Stripe adapter and typed declines | Web, API | Shipped | `crates/core-api/src/routes/billing_provider.rs` |
 | Accountant package | One period of money rows with their references, mapped to accounts, as JSON or CSV; holds when a class has no account | API | Shipped | `crates/core-api/src/routes/accounting_export.rs` |
 | Project billing | Phase and milestone releases with cost rollup | Web, API | Shipped | `crates/core-api/src/routes/projects.rs` |

@@ -83,6 +83,8 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Customize without code](customize.md) — Add typed custom fields, reshape boards, and keep your changes safe across version upgrades.
 - [Export your organization's data](export-data.md) — Build a versioned JSON bundle of the org's records, download it through a signed link, and track past bundles.
 
+- [Configure tax profiles, codes and releases](admin-tax-configuration.md) — Set up the legal profile, registrations and nexus, tax codes, versioned releases, party tax profiles, exemption certificates and preview calculations.
+
 ## AI, plugins, API, and self-hosting guides (admins and developers)
 
 - [Manage AI access](admin-ai-access.md) — Control the master AI switch, grant specific AI helpers to individual roles, and set usage caps.

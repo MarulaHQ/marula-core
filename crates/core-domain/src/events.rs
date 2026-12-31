@@ -156,6 +156,12 @@ pub mod types {
     pub const PAYROLL_EXPORT_CREATED: &str = "payroll.export_created";
     pub const PAYROLL_EXPORT_STATE_CHANGED: &str = "payroll.export_state_changed";
     pub const PAYROLL_EXPORT_DOWNLOADED: &str = "payroll.export_downloaded";
+    // Tax foundation (issue #426): configuration and exemption lifecycle
+    // events carry ids/status only — never a raw tax ID or certificate number.
+    pub const TAX_PROFILE_UPDATED: &str = "tax.profile_updated";
+    pub const TAX_EXEMPTION_CHANGED: &str = "tax.exemption_changed";
+    pub const TAX_CODE_CHANGED: &str = "tax.code_changed";
+    pub const TAX_RELEASE_CHANGED: &str = "tax.release_changed";
     // Workflow engine expansion (issue #525): explicit workflow lifecycle,
     // human task and schedule-origin events.
     pub const WORKFLOW_STARTED: &str = "workflow.started";
@@ -3473,6 +3479,50 @@ pub struct AgentSkillEnabledPayload {
     pub enabled: bool,
     #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
     pub updated_by: uuid::Uuid,
+}
+
+/// Tax profile/registration/nexus update payload (`tax.profile_updated`).
+/// Deliberately carries no raw tax ID or certificate number.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TaxProfileChanged {
+    /// `org_profile` | `registration` | `nexus` | `client_profile` | `vendor_profile`.
+    pub profile_kind: String,
+    pub profile_id: String,
+    pub validation_status: Option<String>,
+}
+
+/// Exemption certificate lifecycle payload (`tax.exemption_changed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TaxExemptionChanged {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub exemption_id: uuid::Uuid,
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub client_id: uuid::Uuid,
+    pub status: String,
+    pub action: String,
+}
+
+/// Tax-code vocabulary change (`tax.code_changed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TaxCodeChanged {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub tax_code_id: uuid::Uuid,
+    pub code: String,
+    pub active: bool,
+}
+
+/// Tax release lifecycle change (`tax.release_changed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TaxReleaseChanged {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub release_id: uuid::Uuid,
+    pub label: String,
+    pub status: String,
+    pub content_hash: Option<String>,
 }
 
 #[cfg(test)]

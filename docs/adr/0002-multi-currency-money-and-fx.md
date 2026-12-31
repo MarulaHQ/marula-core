@@ -31,8 +31,11 @@ Constraints from doctrine and reality:
 - Standalone-first: the core cannot require a rate service. Manual entry is
   the "none" mode (mirroring `CompletionProvider` against the commercial
   managed router).
-- The PSA is not an accounting program: no general ledger, no FX revaluation
-  (realized/unrealized gain-loss belongs to the books), and no tax engine.
+- The PSA is not an accounting program: no general ledger and no FX
+  revaluation (realized/unrealized gain-loss belongs to the books). Tax is a
+  stored document fact computed by the deterministic tax foundation (ADR 0041);
+  ledger posting, filing, remittance and statutory e-invoicing clearance stay
+  outside Core.
 - Facts vs judgment is a first-class split. The core records deterministic
   facts, and intelligence layers explain on top.
 

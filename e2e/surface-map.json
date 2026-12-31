@@ -9,6 +9,7 @@
       "packages/**",
       "apps/web/lib/**",
       "apps/web/app/layout.tsx",
+      "apps/web/app/runtime-config.js/**",
       "apps/web/app/*.css",
       "apps/web/next.config.mjs",
       "apps/web/postcss.config.mjs",
@@ -117,6 +118,7 @@
         "apps/web/app/settings/**",
         "apps/web/components/settings/**",
         "apps/web/components/settings-pending-panel.tsx",
+        "apps/web/components/certificates/**",
         "apps/web/components/ai/**"
       ]
     },

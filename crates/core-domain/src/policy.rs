@@ -246,6 +246,12 @@ pub enum Permission {
     /// [`Permission::ViewPayrollExports`] because reading the surface is not
     /// the same authority as sending people's time out of the building.
     ManagePayrollExports,
+    /// Read tax configuration and assessments: org/client/vendor profiles,
+    /// codes, releases and exemption certificates (tax IDs are masked unless
+    /// the caller also holds `tax:manage`).
+    ViewTax,
+    /// Configure tax profiles, codes, releases, exemptions and attachments.
+    ManageTax,
 }
 
 impl Permission {
@@ -318,6 +324,8 @@ impl Permission {
                 // (no machine scope reaches payroll by default).
                 Permission::ViewPayrollExports => "payroll:read".into(),
                 Permission::ManagePayrollExports => "payroll:manage".into(),
+                Permission::ViewTax => "tax:read".into(),
+                Permission::ManageTax => "tax:manage".into(),
                 Permission::Matrix { .. } => unreachable!(),
             },
         }
@@ -437,6 +445,8 @@ impl BuiltinRole {
                     Permission::MoveStock,
                     Permission::ViewPayrollExports,
                     Permission::ManagePayrollExports,
+                    Permission::ViewTax,
+                    Permission::ManageTax,
                 ]));
                 p
             }
@@ -607,6 +617,7 @@ impl BuiltinRole {
                 p.extend(specials(&[
                     Permission::ViewFinancials,
                     Permission::ManageBilling,
+                    Permission::ViewTax,
                 ]));
                 p
             }
@@ -620,7 +631,7 @@ impl BuiltinRole {
                         action: Action::View,
                     })
                     .collect::<Vec<_>>();
-                p.extend(specials(&[Permission::ViewAuditLog]));
+                p.extend(specials(&[Permission::ViewAuditLog, Permission::ViewTax]));
                 p
             }
             BuiltinRole::ReadOnly => Module::ALL
@@ -1411,6 +1422,29 @@ mod tests {
     /// is NOT widened onto any other shipped preset — a technician,
     /// dispatcher, bookkeeper, auditor or read-only member does not gain
     /// payroll access on upgrade without someone deciding to grant it.
+    #[test]
+    fn tax_permissions_are_explicit_and_scoped() {
+        assert_eq!(Permission::ViewTax.key(), "tax:read");
+        assert_eq!(Permission::ManageTax.key(), "tax:manage");
+        for role in [BuiltinRole::Owner, BuiltinRole::Admin] {
+            assert!(check(&role.permissions(), Permission::ViewTax).is_allowed());
+            assert!(check(&role.permissions(), Permission::ManageTax).is_allowed());
+        }
+        for role in [BuiltinRole::Bookkeeper, BuiltinRole::Auditor] {
+            assert!(check(&role.permissions(), Permission::ViewTax).is_allowed());
+            assert!(!check(&role.permissions(), Permission::ManageTax).is_allowed());
+        }
+        for role in [
+            BuiltinRole::Dispatcher,
+            BuiltinRole::Technician,
+            BuiltinRole::SeniorTech,
+            BuiltinRole::ReadOnly,
+        ] {
+            assert!(!check(&role.permissions(), Permission::ViewTax).is_allowed());
+            assert!(!check(&role.permissions(), Permission::ManageTax).is_allowed());
+        }
+    }
+
     #[test]
     fn payroll_permissions_are_explicit_and_not_widened_across_presets() {
         assert_eq!(Permission::ViewPayrollExports.key(), "payroll:read");

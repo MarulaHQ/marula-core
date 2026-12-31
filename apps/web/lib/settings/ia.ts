@@ -189,6 +189,7 @@ export const SETTINGS_RAIL: Record<string, SettingsPage[]> = {
     { label: "Exports", description: "Take records out", href: "/settings/export" },
     { label: "Payroll", description: "Export approved time", href: "/settings/payroll" },
     { label: "FX rates", description: "The rate book", href: "/settings/fx" },
+    { label: "Tax", description: "Profiles, codes and releases", href: "/settings/tax" },
     { label: "Inventory merge", description: "Identity confidence", href: "/settings/inventory" },
   ],
   communication: [

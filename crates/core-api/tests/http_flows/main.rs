@@ -41,4 +41,5 @@ mod connector_inbound_flow;
 mod connector_install_flow;
 mod fx_flow;
 mod scorecards_flow;
+mod tax_flow;
 mod workspace_bootstrap_flow;

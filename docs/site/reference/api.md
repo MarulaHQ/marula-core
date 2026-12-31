@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**852 paths · 1122 operations · 1808 schemas.**
+**877 paths · 1157 operations · 1845 schemas.**
 
 ## accounting
 
@@ -1519,6 +1519,46 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `DELETE` | `/api/v1/tags/{id}` <a id="tags_delete"></a> | DELETE /api/tags/{id} — removes the tag and every ticket application. | `200`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/tags/{id}` <a id="tags_update"></a> | PATCH /api/tags/{id} — rename / recolor. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [UpdateTagRequest](#schema-updatetagrequest) |
 
+## tax
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `POST` | `/api/v1/tax/calculate` <a id="tax_calculate"></a> | tax_calculate | `200`, `400`, `401`, `415`, `422` | [CalculateRequest](#schema-calculaterequest) |
+| `GET` | `/api/v1/tax/clients/{client_id}/profile` <a id="tax_client_profile_get"></a> | tax_client_profile_get | `200`, `400`, `401`, `422` | — |
+| `PUT` | `/api/v1/tax/clients/{client_id}/profile` <a id="tax_client_profile_put"></a> | tax_client_profile_put | `200`, `400`, `401`, `409`, `415`, `422` | [ClientTaxProfileRequest](#schema-clienttaxprofilerequest) |
+| `GET` | `/api/v1/tax/codes` <a id="tax_codes_list"></a> | tax_codes_list | `200`, `401` | — |
+| `GET` | `/api/v1/tax/codes/{id}/mappings` <a id="tax_code_mappings_list"></a> | tax_code_mappings_list | `200`, `400`, `401`, `422` | — |
+| `PUT` | `/api/v1/tax/codes/{id}/mappings` <a id="tax_code_mappings_put"></a> | tax_code_mappings_put | `200`, `400`, `401`, `409`, `415`, `422` | [CodeMappingRequest](#schema-codemappingrequest) |
+| `POST` | `/api/v1/tax/codes/{id}/retire` <a id="tax_codes_retire"></a> | tax_codes_retire | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `POST` | `/api/v1/tax/codes/from-starter` <a id="tax_codes_from_starter"></a> | tax_codes_from_starter | `200`, `400`, `401`, `409`, `415`, `422` | [StarterCodeRequest](#schema-startercoderequest) |
+| `GET` | `/api/v1/tax/exemptions` <a id="tax_exemptions_list"></a> | tax_exemptions_list | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/tax/exemptions` <a id="tax_exemptions_create"></a> | tax_exemptions_create | `200`, `400`, `401`, `409`, `415`, `422` | [NewExemptionRequest](#schema-newexemptionrequest) |
+| `GET` | `/api/v1/tax/exemptions/{id}/attachment` <a id="tax_exemption_attachment_get"></a> | tax_exemption_attachment_get | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/tax/exemptions/{id}/attachment` <a id="tax_exemption_attachment_upload"></a> | tax_exemption_attachment_upload | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/tax/exemptions/{id}/verify` <a id="tax_exemptions_verify"></a> | tax_exemptions_verify | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `POST` | `/api/v1/tax/exemptions/{id}/void` <a id="tax_exemptions_void"></a> | tax_exemptions_void | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `GET` | `/api/v1/tax/nexus` <a id="tax_nexus_list"></a> | tax_nexus_list | `200`, `401` | — |
+| `POST` | `/api/v1/tax/nexus` <a id="tax_nexus_upsert"></a> | tax_nexus_upsert | `200`, `400`, `401`, `409`, `415`, `422` | [NexusRequest](#schema-nexusrequest) |
+| `GET` | `/api/v1/tax/org-profile` <a id="tax_org_profile_get"></a> | tax_org_profile_get | `200`, `401` | — |
+| `PATCH` | `/api/v1/tax/org-profile` <a id="tax_org_profile_update"></a> | tax_org_profile_update | `200`, `400`, `401`, `409`, `415`, `422` | [UpdateOrgTaxProfileRequest](#schema-updateorgtaxprofilerequest) |
+| `GET` | `/api/v1/tax/registrations` <a id="tax_registrations_list"></a> | tax_registrations_list | `200`, `401` | — |
+| `POST` | `/api/v1/tax/registrations` <a id="tax_registrations_upsert"></a> | tax_registrations_upsert | `200`, `400`, `401`, `409`, `415`, `422` | [RegistrationRequest](#schema-registrationrequest) |
+| `GET` | `/api/v1/tax/releases` <a id="tax_releases_list"></a> | tax_releases_list | `200`, `401` | — |
+| `POST` | `/api/v1/tax/releases` <a id="tax_release_create"></a> | tax_release_create | `200`, `400`, `401`, `409`, `415`, `422` | [ReleaseRequest](#schema-releaserequest) |
+| `GET` | `/api/v1/tax/releases/{id}` <a id="tax_release_get"></a> | tax_release_get | `200`, `400`, `401`, `404`, `422` | — |
+| `PATCH` | `/api/v1/tax/releases/{id}` <a id="tax_release_update_draft"></a> | tax_release_update_draft | `200`, `400`, `401`, `409`, `415`, `422` | [ReleaseRequest](#schema-releaserequest) |
+| `POST` | `/api/v1/tax/releases/{id}/activate` <a id="tax_release_activate"></a> | tax_release_activate | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `POST` | `/api/v1/tax/releases/{id}/publish` <a id="tax_release_publish"></a> | tax_release_publish | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `POST` | `/api/v1/tax/releases/{id}/retire` <a id="tax_release_retire"></a> | tax_release_retire | `200`, `400`, `401`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
+| `POST` | `/api/v1/tax/releases/from-starter` <a id="tax_release_from_starter"></a> | tax_release_from_starter | `200`, `400`, `401`, `409`, `415`, `422` | [FromStarterRequest](#schema-fromstarterrequest) |
+| `GET` | `/api/v1/tax/starter-codes` <a id="tax_starter_codes_list"></a> | tax_starter_codes_list | `200`, `401` | — |
+| `GET` | `/api/v1/tax/starter-releases` <a id="tax_starter_releases_list"></a> | tax_starter_releases_list | `200`, `401` | — |
+| `POST` | `/api/v1/tax/validate-code` <a id="tax_validate_code"></a> | tax_validate_code | `200`, `400`, `401`, `415`, `422` | [ValidateCodeRequest](#schema-validatecoderequest) |
+| `POST` | `/api/v1/tax/validate-profile` <a id="tax_validate_profile"></a> | tax_validate_profile | `200`, `400`, `401`, `415`, `422` | [ValidateProfileRequest](#schema-validateprofilerequest) |
+| `POST` | `/api/v1/tax/validate-tax-id` <a id="tax_validate_id"></a> | tax_validate_id | `200`, `400`, `401`, `415`, `422` | [ValidateTaxIdRequest](#schema-validatetaxidrequest) |
+| `GET` | `/api/v1/tax/vendors/{vendor_id}/profile` <a id="tax_vendor_profile_get"></a> | tax_vendor_profile_get | `200`, `400`, `401`, `422` | — |
+| `PUT` | `/api/v1/tax/vendors/{vendor_id}/profile` <a id="tax_vendor_profile_put"></a> | tax_vendor_profile_put | `200`, `400`, `401`, `409`, `415`, `422` | [VendorTaxProfileRequest](#schema-vendortaxprofilerequest) |
+
 ## taxonomy
 
 | Method | Path | Operation | Statuses | Request body |
@@ -1971,6 +2011,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-byoksecretstatus"></a>`ByokSecretStatus` | object | Non-secret status of a stored BYOK key (presence flags only — never key material). Flattened into mutation responses so a stored replay deserializes byte-identically. |
 | <a id="schema-cadence"></a>`Cadence` | string | The typed cadence of a schedule row (the stored slug's Rust shape). |
 | <a id="schema-cadencespec"></a>`CadenceSpec` | object | The typed cadence + wall-clock shape (same columns as report schedules; the DB CHECKs pin the same consistency rules). |
+| <a id="schema-calculatelinerequest"></a>`CalculateLineRequest` | object |  |
+| <a id="schema-calculaterequest"></a>`CalculateRequest` | object |  |
 | <a id="schema-calendardeadlineentry"></a>`CalendarDeadlineEntry` | object | One deadline the overlay renders. Hydration lives in the row. |
 | <a id="schema-calendardeadlinesresponse"></a>`CalendarDeadlinesResponse` | object |  |
 | <a id="schema-calendarexclusion"></a>`CalendarExclusion` | object | Absolute UTC time-off punching holes in availability. |
@@ -2074,11 +2116,13 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-clientoverriderow"></a>`ClientOverrideRow` | object | The stored client row, as provenance on a resolved entry (who last set it and when — the audit subject; the append-only trail keeps the full history). |
 | <a id="schema-clientsettingsrecord"></a>`ClientSettingsRecord` | object |  |
 | <a id="schema-clientsettingsrequest"></a>`ClientSettingsRequest` | object |  |
+| <a id="schema-clienttaxprofilerequest"></a>`ClientTaxProfileRequest` | composite |  |
 | <a id="schema-clientupdateview"></a>`ClientUpdateView` | object |  |
 | <a id="schema-clientworkflowresolution"></a>`ClientWorkflowResolution` | object | The client's full resolved workflow: one entry per registry declaration, registry order preserved. |
 | <a id="schema-closeintakerequest"></a>`CloseIntakeRequest` | composite | POST /api/ewaste/intakes/{id}/close. The body is optional: a caller that has not read a version may close without one, and a caller that has read the intake passes the version it saw. |
 | <a id="schema-closekind"></a>`CloseKind` | string |  |
 | <a id="schema-closeorderrequest"></a>`CloseOrderRequest` | composite |  |
+| <a id="schema-codemappingrequest"></a>`CodeMappingRequest` | composite |  |
 | <a id="schema-commentlistquery"></a>`CommentListQuery` | object |  |
 | <a id="schema-committedchunkref"></a>`CommittedChunkRef` | object | One committed chunk's position in the resume view. |
 | <a id="schema-completeallrequest"></a>`CompleteAllRequest` | composite | POST /api/tickets/{id}/checklist/complete-all request: the close gate's Option A batch — every listed item flips to `checked` and each lands its auto-append note, ALL in one transaction with per-item idempotency keys (duplicate-proof at the envelope, scored as REPORTED auto notes via `workflow_meta.auto = true`). |
@@ -2256,10 +2300,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-creditnotestatus"></a>`CreditNoteStatus` | string | Document lifecycle of a credit note. `applied` / `refunded` / `partially applied` are DERIVED from the counters, never stored — allocation moves continuously; only a void is a state. |
 | <a id="schema-csatsection"></a>`CsatSection` | object | CSAT inputs slot: `available` is the honest feature gate — true only once the org has real survey data, never fabricated from a zero-window. Scores are 1-5; "low" means score ≤ 2. |
 | <a id="schema-curatefieldsrequest"></a>`CurateFieldsRequest` | composite |  |
+| <a id="schema-currencycode"></a>`CurrencyCode` | string | ISO 4217 code, always uppercase, three letters, and present in the pinned [`crate::iso4217`] table. |
 | <a id="schema-custodyclass"></a>`CustodyClass` | string |  |
 | <a id="schema-custodyclassview"></a>`CustodyClassView` | object | One class and how many units sit in it. |
 | <a id="schema-customdomaininstructions"></a>`CustomDomainInstructions` | object | Manual DNS setup instructions (the seam's none-mode), ready to render. |
 | <a id="schema-customdomainview"></a>`CustomDomainView` | object | GET response: current state + verification status + whether a DNS-provider plugin is installed (A8 (F)). |
+| <a id="schema-customertype"></a>`CustomerType` | string |  |
 | <a id="schema-customizationmanifest"></a>`CustomizationManifest` | object | The customization manifest envelope, `manifest_version` 1. |
 | <a id="schema-dashboardsnapshot"></a>`DashboardSnapshot` | object | One dashboard as a JSON object keyed by widget id. |
 | <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
@@ -2427,6 +2473,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ewasteintakelineview"></a>`EwasteIntakeLineView` | object | One intake line with its weights rendered in the organisation unit and its canonical nanogram values alongside. |
 | <a id="schema-excludedcountsview"></a>`ExcludedCountsView` | object |  |
 | <a id="schema-excludedstatusview"></a>`ExcludedStatusView` | object |  |
+| <a id="schema-exemptionactionrequest"></a>`ExemptionActionRequest` | composite |  |
+| <a id="schema-exemptionlistquery"></a>`ExemptionListQuery` | object |  |
 | <a id="schema-expensemutationresponse"></a>`ExpenseMutationResponse` | object |  |
 | <a id="schema-expiryrow"></a>`ExpiryRow` | object | One expiring thing, with its date and who owns it. |
 | <a id="schema-exportarchiveupdate"></a>`ExportArchiveUpdate` | object |  |
@@ -2501,6 +2549,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-forksecretfolderrequest"></a>`ForkSecretFolderRequest` | object |  |
 | <a id="schema-forktemplaterequest"></a>`ForkTemplateRequest` | object |  |
 | <a id="schema-forkworkflowrequest"></a>`ForkWorkflowRequest` | object |  |
+| <a id="schema-fromstarterrequest"></a>`FromStarterRequest` | composite |  |
 | <a id="schema-fxrateentry"></a>`FxRateEntry` | object | One `fx_rates` row: append-only; corrections add rows, never rewrite. |
 | <a id="schema-fxreconciliationquery"></a>`FxReconciliationQuery` | object |  |
 | <a id="schema-fxreconciliationrow"></a>`FxReconciliationRow` | object | One `ops.v1_fx_reconciliation` row — the FX deliverable to the books (FX7): original amount, rate, source/date, base equivalent, sync target. The core records conversions that happened; realized/unrealized gain-loss stays in the accounting system. |
@@ -2669,6 +2718,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-mfastepupresponse"></a>`MfaStepUpResponse` | object |  |
 | <a id="schema-mfatokenrequest"></a>`MfaTokenRequest` | object |  |
 | <a id="schema-mfaverifyrequest"></a>`MfaVerifyRequest` | object |  |
+| <a id="schema-money"></a>`Money` | object | An amount of money in minor units (e.g. cents). `i128` internally to make accumulation overflow implausible; serializes as `{ minor, currency }`. |
 | <a id="schema-moneyauthoringissue"></a>`MoneyAuthoringIssue` | object |  |
 | <a id="schema-moneyauthormodel"></a>`MoneyAuthorModel` | object |  |
 | <a id="schema-moneyauthorusage"></a>`MoneyAuthorUsage` | object |  |
@@ -2686,6 +2736,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-networkdetailresponse"></a>`NetworkDetailResponse` | composite |  |
 | <a id="schema-networkrecord"></a>`NetworkRecord` | object |  |
 | <a id="schema-networkrequest"></a>`NetworkRequest` | object |  |
+| <a id="schema-newexemptionrequest"></a>`NewExemptionRequest` | composite |  |
+| <a id="schema-nexusrequest"></a>`NexusRequest` | composite |  |
 | <a id="schema-nodeaudience"></a>`NodeAudience` | string | Who a node is for. Decides palette visibility against the LLM tool catalogue — a power user and the authoring model should not see the same list. A plugin entry that declares nothing stays `human` until it says otherwise (an undeclared node never auto-joins the model's view). |
 | <a id="schema-nodecatalogueview"></a>`NodeCatalogueView` | object | The catalogue read: version, digest, and the nodes the caller asked for. The version and digest let a saved document say which release it was validated against, and make two builds claiming the same release with different declarations detectable. |
 | <a id="schema-nodefamily"></a>`NodeFamily` | string | Which part of the workflow surface a node belongs to. The palette groups by family; the properties panel and the LLM tool catalogue both filter on it. |
@@ -3048,8 +3100,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-refusestagedrequest"></a>`RefuseStagedRequest` | object |  |
 | <a id="schema-regeneraterecoveryrequest"></a>`RegenerateRecoveryRequest` | object |  |
 | <a id="schema-registerrequest"></a>`RegisterRequest` | object |  |
+| <a id="schema-registrationrequest"></a>`RegistrationRequest` | composite |  |
 | <a id="schema-registryresponse"></a>`RegistryResponse` | object |  |
 | <a id="schema-releasequarantinerequest"></a>`ReleaseQuarantineRequest` | object | The reason is the whole point of the override, so it is a required field rather than an optional one with a default. |
+| <a id="schema-releaserequest"></a>`ReleaseRequest` | composite |  |
 | <a id="schema-releasestatus"></a>`ReleaseStatus` | string | Release lifecycle: `pending` (released, not yet invoiced), `billed` (carried on an invoice line), `cancelled` (terminal — an admin correction; the same milestone may re-release afterwards). |
 | <a id="schema-renderedreplysnippet"></a>`RenderedReplySnippet` | object |  |
 | <a id="schema-renderedtemplate"></a>`RenderedTemplate` | object |  |
@@ -3268,6 +3322,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-stagemutationresponse"></a>`StageMutationResponse` | composite | Instant-first mutation responses (IF2). |
 | <a id="schema-stageskillrequest"></a>`StageSkillRequest` | object |  |
 | <a id="schema-stagetype"></a>`StageType` | string | The kind of a pipeline stage. `won` / `lost` are terminal outcomes; deals on such a stage are closed. |
+| <a id="schema-startercoderequest"></a>`StarterCodeRequest` | composite |  |
 | <a id="schema-startpointview"></a>`StartPointView` | object |  |
 | <a id="schema-starttimerrequest"></a>`StartTimerRequest` | composite |  |
 | <a id="schema-statementline"></a>`StatementLine` | object | One open invoice on the statement. |
@@ -3315,11 +3370,28 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-taskmutationresponse"></a>`TaskMutationResponse` | composite |  |
 | <a id="schema-taskstatus"></a>`TaskStatus` | string | Lifecycle of a task. `completed` is reached ONLY through the dedicated complete endpoint, which enforces dependency readiness and emits the completion (+ milestone billing seam) events. |
 | <a id="schema-taskview"></a>`TaskView` | object | One task as the inbox/detail surface reads it. |
+| <a id="schema-taxassessment"></a>`TaxAssessment` | object |  |
+| <a id="schema-taxbasekind"></a>`TaxBaseKind` | string |  |
+| <a id="schema-taxcoderequest"></a>`TaxCodeRequest` | composite |  |
 | <a id="schema-taxcodeview"></a>`TaxCodeView` | object | One tax code in the customer's books, neutral-shaped (G2). |
+| <a id="schema-taxidvalidation"></a>`TaxIdValidation` | object |  |
+| <a id="schema-taxjurisdiction"></a>`TaxJurisdiction` | object |  |
+| <a id="schema-taxjurisdictionlevel"></a>`TaxJurisdictionLevel` | string |  |
+| <a id="schema-taxjurisdictiontotal"></a>`TaxJurisdictionTotal` | object |  |
+| <a id="schema-taxlineassessment"></a>`TaxLineAssessment` | object |  |
+| <a id="schema-taxlinecomponent"></a>`TaxLineComponent` | object |  |
+| <a id="schema-taxlocation"></a>`TaxLocation` | object |  |
 | <a id="schema-taxmappinglistquery"></a>`TaxMappingListQuery` | object | GET /accounting/tax-mappings query. |
 | <a id="schema-taxmappingview"></a>`TaxMappingView` | object | One Marula→vendor tax code mapping. |
+| <a id="schema-taxmissingfact"></a>`TaxMissingFact` | object |  |
 | <a id="schema-taxonomymutationresponse"></a>`TaxonomyMutationResponse` | composite | Instant-first mutation response (IF2): the node plus read-your-write metadata. |
 | <a id="schema-taxonomynodeview"></a>`TaxonomyNodeView` | object | One taxonomy node (type or category). `parent_id` is null for types and root categories; subcategories carry their parent. |
+| <a id="schema-taxpricingbehavior"></a>`TaxPricingBehavior` | string |  |
+| <a id="schema-taxratecomponent"></a>`TaxRateComponent` | object |  |
+| <a id="schema-taxroundingpolicy"></a>`TaxRoundingPolicy` | string |  |
+| <a id="schema-taxrule"></a>`TaxRule` | object |  |
+| <a id="schema-taxstatus"></a>`TaxStatus` | string |  |
+| <a id="schema-taxtreatment"></a>`TaxTreatment` | string |  |
 | <a id="schema-teamrangequery"></a>`TeamRangeQuery` | object |  |
 | <a id="schema-teamscorecardsresponse"></a>`TeamScorecardsResponse` | object | The team view: one scorecard per staff member, owner/admin only. |
 | <a id="schema-techniciancapacity"></a>`TechnicianCapacity` | object | One technician across the whole horizon. |
@@ -3471,6 +3543,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-updateorderlinerequest"></a>`UpdateOrderLineRequest` | composite | PATCH /api/purchase-orders/{id}/lines/{line_id} body: the patch plus the instant-first mutation parameters. |
 | <a id="schema-updateorderrequest"></a>`UpdateOrderRequest` | composite | Every `Option<Option<T>>` field skips serialization when the outer option is `None`, while `Some(None)` still serializes as an explicit `null`. The idempotency fingerprint is that serialized body, so "keep this value" and "clear it" cannot share a key. |
 | <a id="schema-updateorgdefaultrequest"></a>`UpdateOrgDefaultRequest` | object | PUT /api/notification-org-defaults — replaces the org default ROW for one kind; the chain is user override → org default → built-in, so an untouched user's next email follows this policy. Quiet hours validate as a paired `HH:MM` window in a real IANA timezone (422 otherwise). |
+| <a id="schema-updateorgtaxprofilerequest"></a>`UpdateOrgTaxProfileRequest` | composite |  |
 | <a id="schema-updatepasswordrequest"></a>`UpdatePasswordRequest` | composite |  |
 | <a id="schema-updatepreferencerequest"></a>`UpdatePreferenceRequest` | object |  |
 | <a id="schema-updateproposalview"></a>`UpdateProposalView` | object |  |
@@ -3513,6 +3586,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-userskillsmutationresponse"></a>`UserSkillsMutationResponse` | composite | The full-replace mutation envelope (IF2). |
 | <a id="schema-userskillsview"></a>`UserSkillsView` | object |  |
 | <a id="schema-usetemplaterequest"></a>`UseTemplateRequest` | object |  |
+| <a id="schema-validatecoderequest"></a>`ValidateCodeRequest` | object |  |
+| <a id="schema-validateprofilerequest"></a>`ValidateProfileRequest` | object |  |
+| <a id="schema-validatetaxidrequest"></a>`ValidateTaxIdRequest` | object |  |
 | <a id="schema-validationissue"></a>`ValidationIssue` | object |  |
 | <a id="schema-validationreport"></a>`ValidationReport` | object |  |
 | <a id="schema-valueview"></a>`ValueView` | object | One effective value: registry default overlaid by any stored override. |
@@ -3529,6 +3605,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-vendorrentalmutationresponse"></a>`VendorRentalMutationResponse` | object |  |
 | <a id="schema-vendorrentalreturnrequest"></a>`VendorRentalReturnRequest` | composite |  |
 | <a id="schema-vendorrentalview"></a>`VendorRentalView` | object |  |
+| <a id="schema-vendortaxprofilerequest"></a>`VendorTaxProfileRequest` | composite |  |
 | <a id="schema-verdictresponse"></a>`VerdictResponse` | object |  |
 | <a id="schema-verificationattempt"></a>`VerificationAttempt` | object | One verification round: the findings the model's answer produced. |
 | <a id="schema-verificationcounters"></a>`VerificationCounters` | object | The workspace counters that gate the close checklist. |
@@ -3599,4 +3676,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1808 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1845 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

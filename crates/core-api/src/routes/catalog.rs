@@ -100,6 +100,10 @@ pub struct CreateCatalogItemRequest {
     pub cost_minor: i64,
     #[serde(default = "default_true")]
     pub taxable: bool,
+    /// Nullable default sale tax code (issue #426).
+    pub default_sale_tax_code_id: Option<Uuid>,
+    /// `exclusive` | `inclusive`; absent/null inherits the org default.
+    pub pricing_behavior: Option<String>,
     pub category: Option<String>,
     pub group_name: Option<String>,
     #[serde(flatten, default)]
@@ -140,6 +144,10 @@ pub struct UpdateCatalogItemRequest {
     #[schema(minimum = 0)]
     pub cost_minor: Option<i64>,
     pub taxable: Option<bool>,
+    #[serde(default)]
+    pub default_sale_tax_code_id: Option<Option<Uuid>>,
+    #[serde(default)]
+    pub pricing_behavior: Option<Option<String>>,
     #[serde(default)]
     pub category: Option<Option<String>>,
     #[serde(default)]
@@ -189,6 +197,10 @@ pub struct CatalogItemView {
     pub cost_minor: Option<i64>,
     pub taxable: bool,
     #[schema(nullable = true)]
+    pub default_sale_tax_code_id: Option<Uuid>,
+    #[schema(nullable = true)]
+    pub pricing_behavior: Option<String>,
+    #[schema(nullable = true)]
     pub category: Option<String>,
     #[schema(nullable = true)]
     pub group_name: Option<String>,
@@ -214,6 +226,8 @@ impl CatalogItemView {
             unit_price_minor: item.unit_price_minor,
             cost_minor: financial.then_some(item.cost_minor),
             taxable: item.taxable,
+            default_sale_tax_code_id: item.default_sale_tax_code_id,
+            pricing_behavior: item.pricing_behavior,
             category: item.category,
             group_name: item.group_name,
             active: item.active,
@@ -346,6 +360,8 @@ pub async fn create(
         unit_price_minor: req.unit_price_minor,
         cost_minor: req.cost_minor,
         taxable: req.taxable,
+        default_sale_tax_code_id: req.default_sale_tax_code_id,
+        pricing_behavior: req.pricing_behavior.clone(),
         category: req.category.clone(),
         group_name: req.group_name.clone(),
         active: true,
@@ -381,6 +397,11 @@ pub async fn create(
             .as_str()
             .to_string();
         item.validate().map_err(ApiError::from)?;
+        if let Some(code_id) = item.default_sale_tax_code_id {
+            core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        }
         core_db::catalog::insert_catalog_item(&mut *ctx.tx, &item)
             .await
             .map_err(map_unique_conflict)?;
@@ -529,6 +550,12 @@ pub async fn update(
         if let Some(taxable) = req.taxable {
             item.taxable = taxable;
         }
+        if let Some(code) = &req.default_sale_tax_code_id {
+            item.default_sale_tax_code_id = *code;
+        }
+        if let Some(behavior) = &req.pricing_behavior {
+            item.pricing_behavior = behavior.clone();
+        }
         if let Some(category) = &req.category {
             item.category = category.clone();
         }
@@ -539,6 +566,11 @@ pub async fn update(
             item.active = active;
         }
         item.validate().map_err(ApiError::from)?;
+        if let Some(code_id) = item.default_sale_tax_code_id {
+            core_db::tax::get_tax_code(&mut ctx.tx, org_id, code_id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        }
         let after = core_db::catalog::update_catalog_item(&mut *ctx.tx, &item)
             .await
             .map_err(map_unique_conflict)?

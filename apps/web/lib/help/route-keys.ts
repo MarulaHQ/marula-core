@@ -50,6 +50,7 @@ export const ROUTE_KEY_RULES: readonly (readonly [RegExp, string])[] = [
   [/^\/settings\/connectors/, "settings-integrations"],
   [/^\/settings\/plugins/, "settings-integrations"],
   [/^\/settings\/fx/, "settings-fx"],
+  [/^\/settings\/tax/, "settings-tax"],
   [/^\/settings\/portal/, "settings-portal"],
   [/^\/settings\/security/, "settings-security"],
   [/^\/settings\/sla/, "settings-sla"],
