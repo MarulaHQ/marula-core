@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_export_runs\n               (id, org_id, connection_id, provider_key, period_from, period_to, timezone,\n                status, dataset_snapshot, mapping_snapshot, mapping_version, total_minutes,\n                total_entries, total_workers, created_by)\n             VALUES ($1, $2, $3, 'generic_csv', '2026-03-01', '2026-03-07', 'UTC',\n                     'ready', '{}'::jsonb, '{}'::jsonb, 0, 60, 1, 1, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "95c9525699cba5e756e0a788f3aad31aeb4530d156ec65d9b59c75ee017079c6"
+}

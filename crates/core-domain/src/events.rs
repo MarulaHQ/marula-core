@@ -144,6 +144,18 @@ pub mod types {
     pub const TIME_ENTRY_FIXED: &str = "time_entry.fixed";
     pub const TIME_ENTRY_APPROVAL_REJECTED: &str = "time_entry.approval_rejected";
     pub const NOTIFICATION_CREATED: &str = "notification.created";
+    // Payroll export foundation (issue #526): connection, mapping and
+    // approved-time export ledger events. Payroll is people's hours and
+    // identifiers, so these events carry ids and typed state only — never a
+    // credential or a provider secret.
+    pub const PAYROLL_CONNECTION_CREATED: &str = "payroll.connection_created";
+    pub const PAYROLL_CONNECTION_UPDATED: &str = "payroll.connection_updated";
+    pub const PAYROLL_CONNECTION_DELETED: &str = "payroll.connection_deleted";
+    pub const PAYROLL_MAPPING_CHANGED: &str = "payroll.mapping_changed";
+    pub const PAYROLL_MAPPING_REMOVED: &str = "payroll.mapping_removed";
+    pub const PAYROLL_EXPORT_CREATED: &str = "payroll.export_created";
+    pub const PAYROLL_EXPORT_STATE_CHANGED: &str = "payroll.export_state_changed";
+    pub const PAYROLL_EXPORT_DOWNLOADED: &str = "payroll.export_downloaded";
     // Workflow engine expansion (issue #525): explicit workflow lifecycle,
     // human task and schedule-origin events.
     pub const WORKFLOW_STARTED: &str = "workflow.started";
@@ -889,6 +901,53 @@ pub struct TicketCommentAdded {
 pub struct ClientCreated {
     pub client_id: ClientId,
     pub name: String,
+}
+
+/// A payroll provider connection was created/updated/deleted (payload for
+/// `payroll.connection_created`, `payroll.connection_updated`,
+/// `payroll.connection_deleted`). Never carries credential values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollConnectionChanged {
+    pub connection_id: Uuid,
+    pub provider_key: String,
+    /// Whether a credential document is now configured (presence only).
+    pub secrets_configured: bool,
+}
+
+/// A worker or pay-code mapping changed for a connection (payload for
+/// `payroll.mapping_changed` and `payroll.mapping_removed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollMappingChanged {
+    pub connection_id: Uuid,
+    /// `worker` | `pay_code`.
+    pub mapping_kind: String,
+    /// The user id (worker mapping) or source key (pay-code mapping).
+    pub mapping_key: String,
+    pub mapping_version: i64,
+}
+
+/// A payroll export run was created or moved state (payload for
+/// `payroll.export_created` and `payroll.export_state_changed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollExportChanged {
+    pub run_id: Uuid,
+    pub connection_id: Uuid,
+    pub provider_key: String,
+    /// `draft` | `ready` | `submitted` | `succeeded` | `held` | `failed`.
+    pub status: String,
+    pub run_version: i32,
+    pub total_minutes: i64,
+    pub error_code: Option<String>,
+    pub retry_of_run_id: Option<Uuid>,
+}
+
+/// An authenticated operator downloaded an export artifact (payload for
+/// `payroll.export_downloaded`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollExportDownloaded {
+    pub run_id: Uuid,
+    pub connection_id: Uuid,
+    pub content_sha256: String,
 }
 
 /// A client lifecycle event was recorded (payload for `client.churned` and

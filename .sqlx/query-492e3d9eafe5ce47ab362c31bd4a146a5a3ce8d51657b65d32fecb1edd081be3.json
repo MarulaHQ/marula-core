@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_export_runs\n            SET status = 'succeeded', provider_reference = $3, error_code = NULL,\n                error_detail = NULL, submission_uncertain = false, updated_at = now()\n          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'failed', 'ready')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "492e3d9eafe5ce47ab362c31bd4a146a5a3ce8d51657b65d32fecb1edd081be3"
+}

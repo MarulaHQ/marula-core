@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT btrim(work_type) AS \"work_type!\"\n             FROM time_entries\n            WHERE org_id = $1 AND approval_status = 'approved'\n              AND work_type IS NOT NULL AND btrim(work_type) <> ''\n            ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "work_type!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "327c158b205f1c91a5bf516bbc22e3ee3ab3ea6baeda57662e36363d9b87ab46"
+}

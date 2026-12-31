@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_export_runs\n            SET status = 'submitted',\n                error_code = COALESCE(error_code, $3),\n                error_detail = COALESCE(error_detail, $4),\n                submission_uncertain = true,\n                updated_at = now()\n          WHERE org_id = $1 AND id = $2 AND status IN ('submitted', 'ready')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff2fa2359f7b8db7cb5e147063b07bc737d236037008a57a0ffb2f4ea1b6a340"
+}

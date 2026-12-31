@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_provider_connections\n            SET label = COALESCE($3, label),\n                base_url = CASE WHEN $4 THEN $5 ELSE base_url END,\n                settings = COALESCE($6, settings),\n                sealed_secrets = CASE WHEN $7 THEN $8\n                                      WHEN $9::boolean THEN NULL\n                                      ELSE sealed_secrets END,\n                secret_version = CASE WHEN $7 OR $9::boolean\n                                      THEN secret_version + 1\n                                      ELSE secret_version END,\n                updated_at = now()\n          WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Text",
+        "Jsonb",
+        "Bool",
+        "Bytea",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f0cc607b00cc49a71dea0f2d1b9d718a2789f2bb942d3c45365af2603e7d46d"
+}

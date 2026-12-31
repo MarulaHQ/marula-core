@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**836 paths · 1103 operations · 1792 schemas.**
+**851 paths · 1123 operations · 1831 schemas.**
 
 ## accounting
 
@@ -908,6 +908,26 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/org/exports/{export_id}/download-link` <a id="org_export_link"></a> | POST /api/org/exports/{export_id}/download-link — mints ONE fresh 15-minute signed link for a LEDGERED export (the link is never stored — this is the per-row download affordance the history surface uses). | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/org/exports/{org_id}/{export_id}/download` <a id="org_export_download"></a> | GET /api/org/exports/{org_id}/{export_id}/download — streams the stored bundle. Authenticated by the signed link alone (no JWT): an expired or forged token is an unauthorized request, indistinguishable between the two. The org id is IN the path (and inside the signature) so a token authorizes exactly one (org, export, expiry) triple. | `200`, `400`, `404`, `422` | — |
 | `GET` | `/api/v1/org/manifest` <a id="org_manifest"></a> | GET /api/org/manifest — the org's customization manifest. | `200`, `401` | — |
+| `GET` | `/api/v1/org/payroll/connections` <a id="payroll_connections_list"></a> | GET /api/v1/org/payroll/connections — org connections with credential presence only (never values). | `200`, `401`, `403` | — |
+| `POST` | `/api/v1/org/payroll/connections` <a id="payroll_connections_create"></a> | POST /api/v1/org/payroll/connections — create the org's connection for one provider. Credentials are write-only and sealed. | `200`, `400`, `401`, `403`, `409`, `415`, `422` | [PayrollCreateConnectionRequest](#schema-payrollcreateconnectionrequest) |
+| `DELETE` | `/api/v1/org/payroll/connections/{id}` <a id="payroll_connections_delete"></a> | DELETE /api/v1/org/payroll/connections/{id} — remove a connection that has no export history. A connection with runs is refused, so history cannot be erased by deleting its connection. | `204`, `400`, `401`, `403`, `404`, `409`, `422` | — |
+| `PATCH` | `/api/v1/org/payroll/connections/{id}` <a id="payroll_connections_update"></a> | PATCH /api/v1/org/payroll/connections/{id} — update label/base URL/ settings; optionally replace or clear the sealed credentials. | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [PayrollUpdateConnectionRequest](#schema-payrollupdateconnectionrequest) |
+| `GET` | `/api/v1/org/payroll/connections/{id}/mappings/health` <a id="payroll_mapping_health"></a> | GET /api/v1/org/payroll/connections/{id}/mappings/health — unmapped workers and pay codes on this connection, plus the offered pay-code keys. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `GET` | `/api/v1/org/payroll/connections/{id}/pay-code-mappings` <a id="payroll_pay_code_mappings_list"></a> | GET /api/v1/org/payroll/connections/{id}/pay-code-mappings | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `DELETE` | `/api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key}` <a id="payroll_pay_code_mappings_delete"></a> | DELETE /api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key} | `204`, `400`, `401`, `403`, `404`, `422` | — |
+| `PUT` | `/api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key}` <a id="payroll_pay_code_mappings_put"></a> | PUT /api/v1/org/payroll/connections/{id}/pay-code-mappings/{source_key} | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [UpsertPayCodeMappingRequest](#schema-upsertpaycodemappingrequest) |
+| `POST` | `/api/v1/org/payroll/connections/{id}/test` <a id="payroll_connections_test"></a> | POST /api/v1/org/payroll/connections/{id}/test — verify the configuration/credential against the adapter. Records status + a non-secret detail; credentials never appear in the response or log. | `200`, `400`, `401`, `403`, `404`, `409`, `422` | — |
+| `GET` | `/api/v1/org/payroll/connections/{id}/worker-mappings` <a id="payroll_worker_mappings_list"></a> | GET /api/v1/org/payroll/connections/{id}/worker-mappings?search= | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `DELETE` | `/api/v1/org/payroll/connections/{id}/worker-mappings/{user_id}` <a id="payroll_worker_mappings_delete"></a> | DELETE /api/v1/org/payroll/connections/{id}/worker-mappings/{user_id} | `204`, `400`, `401`, `403`, `404`, `422` | — |
+| `PUT` | `/api/v1/org/payroll/connections/{id}/worker-mappings/{user_id}` <a id="payroll_worker_mappings_put"></a> | PUT /api/v1/org/payroll/connections/{id}/worker-mappings/{user_id} | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [UpsertWorkerMappingRequest](#schema-upsertworkermappingrequest) |
+| `GET` | `/api/v1/org/payroll/preview` <a id="payroll_preview"></a> | GET /api/v1/org/payroll/preview — read-only period preview: included approved entries, excluded counts by status, totals, and the itemised unmapped refusal for the connection. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `GET` | `/api/v1/org/payroll/providers` <a id="payroll_providers_list"></a> | GET /api/v1/org/payroll/providers — providers available in this process. | `200`, `401`, `403` | — |
+| `GET` | `/api/v1/org/payroll/runs` <a id="payroll_runs_list"></a> | GET /api/v1/org/payroll/runs — paged, filterable export history. | `200`, `400`, `401`, `403`, `422` | — |
+| `POST` | `/api/v1/org/payroll/runs` <a id="payroll_runs_create"></a> | POST /api/v1/org/payroll/runs — create an export run from approved time in the period. Read-only preview is separate; this writes the snapshot and a deterministic artifact (or holds the run itemised when mappings are incomplete). Idempotency-keyed. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [CreateRunRequest](#schema-createrunrequest) |
+| `GET` | `/api/v1/org/payroll/runs/{id}` <a id="payroll_runs_get"></a> | GET /api/v1/org/payroll/runs/{id} — one run with its immutable dataset, mapping snapshot, refusal and diff. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `GET` | `/api/v1/org/payroll/runs/{id}/artifact` <a id="payroll_runs_artifact"></a> | GET /api/v1/org/payroll/runs/{id}/artifact — authenticated download of the deterministic file bytes. Requires `payroll:manage` (the same permission as creating/sending the export), never a bare signed link, and writes an audit row + domain event in the same transaction. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `POST` | `/api/v1/org/payroll/runs/{id}/retry` <a id="payroll_runs_retry"></a> | POST /api/v1/org/payroll/runs/{id}/retry — re-check a held run or retry a failed one as a NEW immutable run (never overwrites the prior run). | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [SubmitRunRequest](#schema-submitrunrequest) |
+| `POST` | `/api/v1/org/payroll/runs/{id}/submit` <a id="payroll_runs_submit"></a> | POST /api/v1/org/payroll/runs/{id}/submit — explicit staff action to submit a ready API-mode run to its provider. A succeeded run is never submitted again; a retry re-sends with the run id as the provider idempotency key so a crash/replay cannot double-submit. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [SubmitRunRequest](#schema-submitrunrequest) |
 | `GET` | `/api/v1/org/pod-visibility` <a id="org_pod_visibility_get"></a> | GET /api/org/pod-visibility — the org's stored matrix; `config` is `{}` when the org never customized (clients fall back to their registry defaults, defaults-first). | `200`, `401` | — |
 | `PUT` | `/api/v1/org/pod-visibility` <a id="org_pod_visibility_put"></a> | PUT /api/org/pod-visibility — rewrites the org's matrix (Admin:edit). Emits `org.pod_visibility_updated` + audit row in the same tx. | `200`, `400`, `401`, `403`, `415`, `422` | [PutPodVisibilityRequest](#schema-putpodvisibilityrequest) |
 | `POST` | `/api/v1/org/sign-off-consents` <a id="sign_off_consents_create"></a> | POST /api/org/sign-off-consents — append the next consent version. The version comes from the current max; existing sign-offs keep their own snapshot, so revising the wording never rewrites a past agreement. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [CreateConsentRequest](#schema-createconsentrequest) |
@@ -2211,6 +2231,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-createreportdefinitionrequest"></a>`CreateReportDefinitionRequest` | composite | POST /api/report-definitions body. |
 | <a id="schema-createreportschedulerequest"></a>`CreateReportScheduleRequest` | composite | POST /api/report-schedules body. |
 | <a id="schema-createrulerequest"></a>`CreateRuleRequest` | object |  |
+| <a id="schema-createrunrequest"></a>`CreateRunRequest` | composite |  |
 | <a id="schema-createschedulerequest"></a>`CreateScheduleRequest` | composite |  |
 | <a id="schema-createschedulinglinkrequest"></a>`CreateSchedulingLinkRequest` | composite |  |
 | <a id="schema-createsearchpinrequest"></a>`CreateSearchPinRequest` | object |  |
@@ -2267,9 +2288,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-datasetcolumn"></a>`DatasetColumn` | object |  |
 | <a id="schema-datasetdataquery"></a>`DatasetDataQuery` | object |  |
 | <a id="schema-datasetdataresponse"></a>`DatasetDataResponse` | object |  |
+| <a id="schema-datasetdiffview"></a>`DatasetDiffView` | object |  |
 | <a id="schema-datasetmanifest"></a>`DatasetManifest` | object |  |
 | <a id="schema-datasetmeasure"></a>`DatasetMeasure` | object |  |
 | <a id="schema-datasettimeanchor"></a>`DatasetTimeAnchor` | object |  |
+| <a id="schema-datasetview"></a>`DatasetView` | object |  |
 | <a id="schema-daycapacity"></a>`DayCapacity` | object | One technician's capacity for one day of the horizon. |
 | <a id="schema-daypackavailabilityview"></a>`DayPackAvailabilityView` | object |  |
 | <a id="schema-daypackcounts"></a>`DayPackCounts` | object |  |
@@ -2411,6 +2434,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-entityworkbenchview"></a>`EntityWorkbenchView` | object |  |
 | <a id="schema-entryactionrequest"></a>`EntryActionRequest` | composite | The body of an entry action. One endpoint, one envelope, every in-context edit — so the reason requirement, the audit row, the pre-run guard, and the invoiced lock cannot be forgotten on one branch. |
 | <a id="schema-entryactionresponse"></a>`EntryActionResponse` | object | The applied action result. |
+| <a id="schema-entrychangeview"></a>`EntryChangeView` | object |  |
 | <a id="schema-entrysuggestion"></a>`EntrySuggestion` | object | Suggestion payload built from one `decision_billing_audit` row. |
 | <a id="schema-entrysuggestionsresponse"></a>`EntrySuggestionsResponse` | object |  |
 | <a id="schema-escalationstep"></a>`EscalationStep` | object | One escalation ladder step as stored (`sla_escalation_steps`). |
@@ -2422,6 +2446,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ewasteevent"></a>`EwasteEvent` | object | One append-only custody event. |
 | <a id="schema-ewasteintake"></a>`EwasteIntake` | object | A receipt of custody. The client owns the goods; the organisation holds them. |
 | <a id="schema-ewasteintakelineview"></a>`EwasteIntakeLineView` | object | One intake line with its weights rendered in the organisation unit and its canonical nanogram values alongside. |
+| <a id="schema-excludedcountsview"></a>`ExcludedCountsView` | object |  |
+| <a id="schema-excludedstatusview"></a>`ExcludedStatusView` | object |  |
 | <a id="schema-expensemutationresponse"></a>`ExpenseMutationResponse` | object |  |
 | <a id="schema-expiryrow"></a>`ExpiryRow` | object | One expiring thing, with its date and who owns it. |
 | <a id="schema-exportarchiveupdate"></a>`ExportArchiveUpdate` | object |  |
@@ -2633,6 +2659,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-manifestwebhook"></a>`ManifestWebhook` | object | One webhook subscription. The HMAC signing secret is structurally absent: it exists only at creation time and in the sealed column. |
 | <a id="schema-manualrunrequest"></a>`ManualRunRequest` | composite |  |
 | <a id="schema-manualrunresponse"></a>`ManualRunResponse` | object |  |
+| <a id="schema-mappinghealthresponse"></a>`MappingHealthResponse` | object |  |
+| <a id="schema-mappingrefusalview"></a>`MappingRefusalView` | object |  |
+| <a id="schema-mappingsnapshotview"></a>`MappingSnapshotView` | object |  |
 | <a id="schema-markreadbulkrequest"></a>`MarkReadBulkRequest` | object |  |
 | <a id="schema-markreadresult"></a>`MarkReadResult` | object |  |
 | <a id="schema-massinput"></a>`MassInput` | object | The write shape of a mass: exactly one of `{value, unit}` or `{weight_ng}`. |
@@ -2758,7 +2787,21 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-patchviewrequest"></a>`PatchViewRequest` | object |  |
 | <a id="schema-pathwayweightview"></a>`PathwayWeightView` | object | Weight moved by one pathway, in the organisation unit. |
 | <a id="schema-pausetimerrequest"></a>`PauseTimerRequest` | object |  |
+| <a id="schema-paycodemappinglistresponse"></a>`PayCodeMappingListResponse` | object |  |
+| <a id="schema-paycodemappingmutation"></a>`PayCodeMappingMutation` | object |  |
+| <a id="schema-paycodemappingview"></a>`PayCodeMappingView` | object |  |
+| <a id="schema-paycodeoptionview"></a>`PayCodeOptionView` | object |  |
+| <a id="schema-paycodetotalview"></a>`PayCodeTotalView` | object |  |
 | <a id="schema-paymentmutationresponse"></a>`PaymentMutationResponse` | object | Payment receipt response. The invoice is nested (not flattened) so the stored replay payload — `{payment, invoice}` plus the merged mutation metadata — deserializes into this shape byte-identically. |
+| <a id="schema-payrollconnectionview"></a>`PayrollConnectionView` | object |  |
+| <a id="schema-payrollcreateconnectionrequest"></a>`PayrollCreateConnectionRequest` | object |  |
+| <a id="schema-payrollpreviewquery"></a>`PayrollPreviewQuery` | object |  |
+| <a id="schema-payrollproviderview"></a>`PayrollProviderView` | object |  |
+| <a id="schema-payrollrundetailview"></a>`PayrollRunDetailView` | composite |  |
+| <a id="schema-payrollrunlistquery"></a>`PayrollRunListQuery` | object |  |
+| <a id="schema-payrollrunlistresponse"></a>`PayrollRunListResponse` | object |  |
+| <a id="schema-payrolltestconnectionresponse"></a>`PayrollTestConnectionResponse` | object |  |
+| <a id="schema-payrollupdateconnectionrequest"></a>`PayrollUpdateConnectionRequest` | object |  |
 | <a id="schema-phaseallocationlistview"></a>`PhaseAllocationListView` | object | Every allocation in the org, or in one project. |
 | <a id="schema-phaseallocationmutation"></a>`PhaseAllocationMutation` | object |  |
 | <a id="schema-phaseallocationquery"></a>`PhaseAllocationQuery` | object |  |
@@ -2855,9 +2898,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-presenceroster"></a>`PresenceRoster` | object | GET /api/tickets/{id}/presence response. |
 | <a id="schema-presenceviewer"></a>`PresenceViewer` | object | One presence viewer on an entity (roster + roster frames). |
 | <a id="schema-presetview"></a>`PresetView` | object | The canonical definition of one shipped preset (RB1): the presets stay canonical even though every org carries its own rows — restore resets a row to this set. |
+| <a id="schema-previewentryview"></a>`PreviewEntryView` | object |  |
 | <a id="schema-previewlabelrequest"></a>`PreviewLabelRequest` | object | Draft render body (the designer preview). Same shape as create minus the template identity: nothing is persisted. |
 | <a id="schema-previewphase"></a>`PreviewPhase` | object |  |
 | <a id="schema-previewquery"></a>`PreviewQuery` | object |  |
+| <a id="schema-previewresponse"></a>`PreviewResponse` | object |  |
 | <a id="schema-previewrole"></a>`PreviewRole` | object |  |
 | <a id="schema-previewtask"></a>`PreviewTask` | object |  |
 | <a id="schema-pricingfeedapplyresponse"></a>`PricingFeedApplyResponse` | object |  |
@@ -2904,6 +2949,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-provenanceevent"></a>`ProvenanceEvent` | object | One provenance entry: a single field change within one applied write. |
 | <a id="schema-provenancepage"></a>`ProvenancePage` | object |  |
 | <a id="schema-provenanceview"></a>`ProvenanceView` | object |  |
+| <a id="schema-providercatalogresponse"></a>`ProviderCatalogResponse` | object |  |
 | <a id="schema-providermutationresponse"></a>`ProviderMutationResponse` | composite | Instant-first mutation response (IF2) for provider rows. |
 | <a id="schema-providerview"></a>`ProviderView` | object |  |
 | <a id="schema-publiclinkview"></a>`PublicLinkView` | object | What the public page needs to render the booking UI: the template's bookable shape plus a slot preview over the booking window. The horizon follows `booking_window_days`; intervals are computed in server-side chunks and capped at [`MAX_PREVIEW_SLOTS`]. |
@@ -3117,12 +3163,14 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-rundetailview"></a>`RunDetailView` | composite | A run plus the exact document it ran and the state it continues from. This is the response that makes the ledger an audit record: with it, a run explains itself without a second table. |
 | <a id="schema-runlistquery"></a>`RunListQuery` | object | Query for the run ledger listing. |
 | <a id="schema-runlistresponse"></a>`RunListResponse` | object |  |
+| <a id="schema-runmutationresponse"></a>`RunMutationResponse` | composite |  |
 | <a id="schema-runreportresponse"></a>`RunReportResponse` | object | Per-row fate report — the D2 contract shape (`row_index → errors[] \| ok \| would_skip \| would_update`). |
 | <a id="schema-runretryresponse"></a>`RunRetryResponse` | object | The retry's response: the NEW run row (the continuation of the failed one) and the IF2 mutation metadata, on the same envelope every other mutation in the product answers with. |
 | <a id="schema-runspecrequest"></a>`RunSpecRequest` | object | POST /api/reports/run-spec body: an inline spec (validated through the same registry as stored definitions) plus the run window. This is the builder's PREVIEW-before-save surface — nothing is persisted. |
 | <a id="schema-runsteplistquery"></a>`RunStepListQuery` | object | Query for one run's step trace. |
 | <a id="schema-runsteplistresponse"></a>`RunStepListResponse` | object |  |
 | <a id="schema-runstepview"></a>`RunStepView` | object | One step attempt inside a run. |
+| <a id="schema-runsummaryview"></a>`RunSummaryView` | object |  |
 | <a id="schema-runview"></a>`RunView` | object | A run as the operator surface reads it. The document snapshot is NOT here: it is large, it is write-once, and the operator does not need it to read a status. It is on the detail response, where an operator who wants to know exactly what ran can find it. |
 | <a id="schema-runwindowview"></a>`RunWindowView` | object | One issued run window in the overlap warning. |
 | <a id="schema-scancandidateview"></a>`ScanCandidateView` | object | One candidate when a code matches more than one row of the same kind. |
@@ -3243,6 +3291,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-specfilter"></a>`SpecFilter` | object | One spec filter: catalog column + operator + typed operand. |
 | <a id="schema-ssoexchangerequest"></a>`SsoExchangeRequest` | object |  |
 | <a id="schema-ssoexchangeresponse"></a>`SsoExchangeResponse` | object |  |
+| <a id="schema-staffliteview"></a>`StaffLiteView` | object |  |
 | <a id="schema-stagechunkrequest"></a>`StageChunkRequest` | composite | POST /imports/batches/{id}/stage request: uploads ONE chunk of rows to the ObjectStore under a deterministic key without executing anything. |
 | <a id="schema-stagechunkresponse"></a>`StageChunkResponse` | object |  |
 | <a id="schema-stageditemview"></a>`StagedItemView` | object |  |
@@ -3266,6 +3315,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-stoptimerrequest"></a>`StopTimerRequest` | composite |  |
 | <a id="schema-submitentryrequest"></a>`SubmitEntryRequest` | object |  |
 | <a id="schema-submitresponse"></a>`SubmitResponse` | composite | Instant-first mutation response (IF2): the full entry snapshot (including its new approval state) plus the decision trail entry. |
+| <a id="schema-submitrunrequest"></a>`SubmitRunRequest` | composite |  |
 | <a id="schema-submittraveldraftrequest"></a>`SubmitTravelDraftRequest` | composite | POST /api/dispatch/travel-drafts/{id}/submit body. |
 | <a id="schema-subnetrecord"></a>`SubnetRecord` | object |  |
 | <a id="schema-subnetrequest"></a>`SubnetRequest` | object |  |
@@ -3423,6 +3473,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-undostep"></a>`UndoStep` | object | One applied write on the record — one step of the undo stack. |
 | <a id="schema-uniformok"></a>`UniformOk` | object | The uniform shape every request surface returns. |
 | <a id="schema-unitbasis"></a>`UnitBasis` | string | Which org inventory counts a per-unit contract's quantity at evaluation time (C: quantity × unit price per period, unit counts drawn from the org's asset/user inventories at evaluation). |
+| <a id="schema-unmappedpaycodeview"></a>`UnmappedPayCodeView` | object |  |
+| <a id="schema-unmappedworkerview"></a>`UnmappedWorkerView` | object |  |
 | <a id="schema-unreadcount"></a>`UnreadCount` | object |  |
 | <a id="schema-unscheduledproject"></a>`UnscheduledProject` | object |  |
 | <a id="schema-updatearticlerequest"></a>`UpdateArticleRequest` | composite |  |
@@ -3481,9 +3533,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-updateworkflowdocumentrequest"></a>`UpdateWorkflowDocumentRequest` | object |  |
 | <a id="schema-upsertedgesourcerequest"></a>`UpsertEdgeSourceRequest` | object |  |
 | <a id="schema-upsertmemberrequest"></a>`UpsertMemberRequest` | object |  |
+| <a id="schema-upsertpaycodemappingrequest"></a>`UpsertPayCodeMappingRequest` | object |  |
 | <a id="schema-upsertprecedencerequest"></a>`UpsertPrecedenceRequest` | object |  |
 | <a id="schema-upsertproviderrequest"></a>`UpsertProviderRequest` | object |  |
 | <a id="schema-upserttaxmappingrequest"></a>`UpsertTaxMappingRequest` | object | PUT /accounting/tax-mappings body. |
+| <a id="schema-upsertworkermappingrequest"></a>`UpsertWorkerMappingRequest` | object |  |
 | <a id="schema-upsertworktypemaprequest"></a>`UpsertWorkTypeMapRequest` | composite |  |
 | <a id="schema-usercostrateresponse"></a>`UserCostRateResponse` | object | The wire shape of a rate: minor units per hour, `null` = unset. |
 | <a id="schema-userskillsmutationresponse"></a>`UserSkillsMutationResponse` | composite | The full-replace mutation envelope (IF2). |
@@ -3546,6 +3600,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-workbenchdecision"></a>`WorkbenchDecision` | object | The suggestion-grade `decision_record_dedupe` judgment for this candidate, read from the append-only decision store. `None` (and therefore silent in the UI) whenever the decision model is unconfigured — ADR 0010's degrade-quiet posture, never a 5xx. |
 | <a id="schema-workbenchfieldrow"></a>`WorkbenchFieldRow` | object |  |
 | <a id="schema-workbenchside"></a>`WorkbenchSide` | composite | One side of the workbench comparison: the item view plus its FULL tier state (observed/curated/field_sources) and identity keys. |
+| <a id="schema-workermappinglistresponse"></a>`WorkerMappingListResponse` | object |  |
+| <a id="schema-workermappingmutation"></a>`WorkerMappingMutation` | object |  |
+| <a id="schema-workermappingquery"></a>`WorkerMappingQuery` | object |  |
+| <a id="schema-workertotalview"></a>`WorkerTotalView` | object |  |
+| <a id="schema-workerview"></a>`WorkerView` | object |  |
 | <a id="schema-workflowdocumentlistview"></a>`WorkflowDocumentListView` | object |  |
 | <a id="schema-workflowdocumentview"></a>`WorkflowDocumentView` | object | A workflow document as the canvas reads it. `revision` is the document version the executor records on each run. |
 | <a id="schema-workflowretrymode"></a>`WorkflowRetryMode` | string | How far back a retry re-executes. |
@@ -3574,4 +3633,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1792 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1831 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

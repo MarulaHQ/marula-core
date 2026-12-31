@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_worker_mappings (id, org_id, connection_id, user_id, provider_worker_id, mapping_version) VALUES ($1, $2, $3, $4, 'EMP-1', 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93b6b4d8756260bef7a698447676fd31a0bba539c742b0ae34a8b5b4777fdab0"
+}

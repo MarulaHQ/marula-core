@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE payroll_export_submission_attempts\n              SET reserved_seq = $3, updated_at = now()\n            WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1928cd1545d311f8385f3f503ddd5c7a5a12980543135386fcea6cf9003231f3"
+}

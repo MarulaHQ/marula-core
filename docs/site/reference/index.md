@@ -19,6 +19,7 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [Analytics metric definitions](analytics-metrics.md) — The shared currency, rounding, time-bucket, utilisation, revenue, cost, MRR and cohort rules behind the analytics marts and the four report endpoints.
 - [BI dataset API and connection reference](analytics-datasets.md) — Endpoints, filters, pagination, formats, checksum headers, API-key scopes and the BI connection lifecycle.
 - [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
+- [Payroll export reference](payroll-exports.md) — Dataset fields, period boundary and timezone rules, statuses, mapping rules, provider adapter contract, and the approved-time-only security posture.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.
 - [Release and plugin signing with ML-DSA-65](release-signing.md) — Generate and verify post-quantum sidecars and plugin statement signatures alongside the Ed25519 trust anchor.

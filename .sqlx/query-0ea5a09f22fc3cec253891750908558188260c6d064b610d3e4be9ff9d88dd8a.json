@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id, m.org_id, m.connection_id, m.user_id,\n                  u.display_name AS user_display_name, u.email AS user_email,\n                  m.provider_worker_id, m.provider_display_name, m.provider_status,\n                  m.mapping_version, m.updated_at\n             FROM payroll_worker_mappings m\n             JOIN users u ON u.id = m.user_id AND u.org_id = m.org_id\n            WHERE m.org_id = $1 AND m.connection_id = $2 AND m.user_id = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "connection_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "user_display_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "user_email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "provider_worker_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "provider_display_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "provider_status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "mapping_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0ea5a09f22fc3cec253891750908558188260c6d064b610d3e4be9ff9d88dd8a"
+}

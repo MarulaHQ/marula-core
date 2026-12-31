@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_export_submission_attempts\n               (id, org_id, run_id, request_key, request_hash, state, lease_expires_at)\n           VALUES ($1, $2, $3, $4, $5, 'pending', now() + interval '5 minutes')\n           ON CONFLICT (org_id, request_key) DO NOTHING\n           RETURNING id, run_id, request_key, request_hash, reserved_seq, state,\n                     (lease_expires_at IS NOT NULL AND lease_expires_at > now())\n                       AS \"lease_active!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "run_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "request_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "request_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "reserved_seq",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "lease_active!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "5f2572bb045921c5519377ab252975658495973e4a897a266b0001a349a52c91"
+}

@@ -222,7 +222,7 @@ pub struct MutationMeta {
     pub idempotency_key: Option<String>,
 }
 
-fn request_hash(entity: &str, fingerprint: &Value) -> String {
+pub(crate) fn request_hash(entity: &str, fingerprint: &Value) -> String {
     let mut hasher = Sha256::new();
     hasher.update(entity.as_bytes());
     hasher.update([0]);
@@ -340,6 +340,77 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
             }
         }
     }
+}
+
+/// Validates a caller-presented version against an existing entity without
+/// allocating a seq. Mirrors the gate inside [`entity_seq`], for flows that
+/// write a NEW entity derived from a source row (a retry validates the source
+/// run's version, then creates the new run at seq 1).
+pub async fn check_version(
+    ctx: &mut OrgTx<'_>,
+    entity: &'static str,
+    entity_id: Uuid,
+    version: Option<i64>,
+) -> ApiResult<()> {
+    let Some(provided) = version else {
+        return Ok(());
+    };
+    let current = sqlx::query_scalar!(
+        "SELECT seq FROM entity_write_seqs \
+         WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
+        ctx.org_id,
+        entity,
+        entity_id,
+    )
+    .fetch_optional(&mut *ctx.tx)
+    .await?;
+    let expected = current.unwrap_or(0);
+    if expected == 0 {
+        if provided != 0 {
+            return Err(ApiError::VersionConflict {
+                expected: 0,
+                provided,
+            });
+        }
+        return Ok(());
+    }
+    if provided != expected {
+        return Err(ApiError::VersionConflict { expected, provided });
+    }
+    Ok(())
+}
+
+/// Current monotonic seq for an entity, or 0 when no write has allocated one.
+/// Used to resume a request-key reservation without incrementing twice.
+pub async fn current_seq(
+    ctx: &mut OrgTx<'_>,
+    entity: &'static str,
+    entity_id: Uuid,
+) -> ApiResult<i64> {
+    let current = sqlx::query_scalar!(
+        "SELECT seq FROM entity_write_seqs \
+         WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
+        ctx.org_id,
+        entity,
+        entity_id,
+    )
+    .fetch_optional(&mut *ctx.tx)
+    .await?;
+    Ok(current.unwrap_or(0))
+}
+
+/// Release an idempotency claim inserted by this transaction when the request
+/// turned out non-terminal (for example a rejection while another submission
+/// attempt on the same run is still acceptance-unknown).
+pub async fn release_claim(ctx: &mut OrgTx<'_>, key: &str) -> ApiResult<()> {
+    sqlx::query!(
+        "DELETE FROM idempotency_keys WHERE org_id = $1 AND key = $2",
+        ctx.org_id,
+        key,
+    )
+    .execute(&mut *ctx.tx)
+    .await?;
+    Ok(())
 }
 
 /// Enforces the If-Match-style version gate and allocates the entity's

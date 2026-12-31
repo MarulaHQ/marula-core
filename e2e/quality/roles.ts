@@ -44,7 +44,7 @@ const ADMIN_MODULE = [
   "/settings/dead-work",
   "/settings/object-integrity",
 ];
-const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host"];
+const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll"];
 // The run ledger reads `admin:view`, so every role without the Admin module
 // gets its typed refusal while the authoring list above it still opens.
 const AUTOMATION_RUNS = ["/automations/runs"];
@@ -73,6 +73,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/export",
     "/settings/self-host",
     "/settings/reporting",
+    "/settings/payroll",
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],
@@ -109,6 +110,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/team",
     "/settings/self-host",
     "/settings/reporting",
+    "/settings/payroll",
     ...REPORTS_AUTHOR,
   ],
   read_only: [
@@ -116,6 +118,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/team",
     "/settings/self-host",
     "/settings/reporting",
+    "/settings/payroll",
     ...REPORTS_AUTHOR,
   ],
 };
