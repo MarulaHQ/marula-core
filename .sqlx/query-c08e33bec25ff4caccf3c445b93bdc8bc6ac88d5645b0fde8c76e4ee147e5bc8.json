@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workflow_verification_results\n           (id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at, restore_due)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n         ON CONFLICT (org_id, workflow_id, client_id, period_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c08e33bec25ff4caccf3c445b93bdc8bc6ac88d5645b0fde8c76e4ee147e5bc8"
+}

@@ -42,8 +42,7 @@ pub async fn insert(
 }
 
 /// Same insert as [`insert`], on a plain connection inside the caller's
-/// already-open transaction. Runtime query: this additive helper runs before
-/// the approved `.sqlx` regeneration and cannot use the macro cache yet.
+/// already-open transaction.
 pub async fn insert_with_conn(
     conn: &mut sqlx::PgConnection,
     id: Uuid,
@@ -53,16 +52,16 @@ pub async fn insert_with_conn(
     entity_id: Option<&str>,
     payload: &Value,
 ) -> DbResult<()> {
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO outbox_events (id, org_id, event_type, entity, entity_id, payload)
          VALUES ($1, $2, $3, $4, $5, $6)",
+        id,
+        org_id,
+        event_type,
+        entity,
+        entity_id,
+        payload
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(event_type)
-    .bind(entity)
-    .bind(entity_id)
-    .bind(payload)
     .execute(&mut *conn)
     .await?;
     Ok(())

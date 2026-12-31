@@ -1281,7 +1281,7 @@ pub async fn open_for_assignee(
         "SELECT {TICKET_SUMMARY_COLS} FROM tickets
           WHERE org_id = $1 AND assignee_id = $2
             AND category <> 'closed' AND archived_at IS NULL
-          ORDER BY created_at DESC LIMIT 200"
+          ORDER BY created_at DESC, id"
     );
     let rows = sqlx::query(&sql)
         .bind(org_id)
@@ -1295,24 +1295,21 @@ pub async fn open_for_assignee(
 }
 
 /// Earliest staff-authored comment on a ticket: the real first response.
-/// Runtime query: added with the wave-1 triage action after the pinned `.sqlx`
-/// snapshot; prepared in the approved gate step.
 pub async fn earliest_staff_comment(
     conn: &mut PgConnection,
     org_id: Uuid,
     ticket_id: Uuid,
 ) -> DbResult<Option<(Uuid, chrono::DateTime<chrono::Utc>)>> {
-    use sqlx::Row;
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT id, created_at FROM ticket_comments
           WHERE org_id = $1 AND ticket_id = $2 AND author_id IS NOT NULL
           ORDER BY created_at ASC, id ASC LIMIT 1",
+        org_id,
+        ticket_id
     )
-    .bind(org_id)
-    .bind(ticket_id)
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(row.map(|r| (r.get("id"), r.get("created_at"))))
+    Ok(row.map(|r| (r.id, r.created_at)))
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ interface WorkflowView {
 interface TaskView {
   id: string;
   run_id: string;
+  rule_id: string | null;
   title: string;
   status: string;
 }
@@ -115,7 +116,10 @@ test.describe("ticket triage & routing", { tag: "@surface:tickets" }, () => {
           );
           return (
             inbox.tasks.find(
-              (t) => t.title === "Record the first response" && t.status === "open",
+              (t) =>
+                t.rule_id === workflowId &&
+                t.title === "Record the first response" &&
+                t.status === "open",
             ) ?? null
           );
         },

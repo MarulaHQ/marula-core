@@ -14,7 +14,7 @@ It installs for every organisation, starts paused, and uses no AI nodes. It work
 
 Open the ticket and use the **Workflows & tasks** panel on the ticket record, then press **Run now**. The panel lists the workflow once it is enabled. The same start is available from the workflow canvas, or by calling `POST /api/workflows/documents/{id}/run` with the ticket as the subject and any start inputs you want to apply.
 
-The workflow also carries an optional **ticket created** event trigger (`ticket.created`). When you enable the workflow, each new ticket starts triage automatically. Leave the workflow paused or disabled when you only want manual starts.
+The workflow also carries an optional **ticket created** event trigger (`ticket.created`). When you enable the workflow, each new ticket starts triage automatically. For manual-only use, select `trigger.manual` and enable the workflow; it then stays available in the **Workflows & tasks** panel. A paused or disabled workflow is hidden from that panel, but you can still start it from the workflow canvas or the API.
 
 At most one triage run per ticket can be active. A second start for the same ticket while a run is running or waiting on a person is refused with a conflict. Event delivery replays are suppressed by the engine, so a redelivered `ticket.created` event does not create a second run.
 

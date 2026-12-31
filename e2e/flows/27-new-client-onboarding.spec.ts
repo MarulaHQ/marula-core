@@ -115,7 +115,11 @@ test.describe("new-client onboarding", { tag: "@surface:sweep" }, () => {
         expect(task).not.toBeNull();
 
         await authedPage.goto("/automations/tasks");
-        const article = authedPage.locator("article").filter({ hasText: title }).first();
+        const article = authedPage
+          .locator("article")
+          .filter({ has: authedPage.locator(`a[href="/clients/${client.id}"]`) })
+          .filter({ hasText: title })
+          .first();
         await expect(article).toBeVisible({ timeout: 30_000 });
         await article
           .getByPlaceholder("What did you do, check or find?")

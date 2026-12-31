@@ -284,7 +284,7 @@ pub async fn list_active_created_by(
         "SELECT {SHARE_COLS} FROM secret_share_links
           WHERE org_id = $1 AND created_by = $2
             AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at > now()
-          ORDER BY created_at DESC LIMIT 200"
+          ORDER BY created_at DESC, id"
     );
     let rows = sqlx::query(&sql)
         .bind(org_id)

@@ -1,4 +1,4 @@
-// Offboarding default workflow record panels (#411): the same shipped
+// Offboarding default workflow record panels (issue 411): the same shipped
 // template starts for a staff user and a client portal contact, collecting
 // the optional reassignment and portal email inputs before the manual run.
 import { beforeEach, describe, expect, it } from "vitest";
@@ -148,6 +148,64 @@ describe("offboarding workflow record panel", () => {
       inputs: { portal_user_email: "contact@acme.test" },
     });
     expect(body.inputs).not.toHaveProperty("reassign_to_user_id");
+    cleanup();
+  });
+
+  it("keeps the optional input and lets the operator retry after a rejected start", async () => {
+    const mock = new MockApi();
+    const workflow = offboardingWorkflow("user");
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workflows/applicable", () => ({ json: { workflows: [workflow] } }));
+    mock.on("GET", "/api/v1/workflow-tasks", () => ({
+      json: { tasks: [], overdue_count: 0 },
+    }));
+    let attempts = 0;
+    mock.on("POST", `/api/v1/workflows/documents/${workflow.id}/run`, () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          status: 422,
+          json: {
+            error: {
+              code: 422,
+              reason: "validation_failed",
+              message: "Reassignment target is not active",
+            },
+          },
+        };
+      }
+      return { json: { workflow_id: workflow.id, status: "queued" } };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <RecordWorkflowPanel subjectKind="user" subjectId="user-42" />
+      </AuthProvider>,
+    );
+    await screen.findByText("Offboarding");
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    const reassign = screen.getByLabelText(/Reassign open work to/);
+    fireEvent.change(reassign, {
+      target: { value: "00000000-0000-4000-8000-000000000099" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+
+    expect(await screen.findByText("Reassignment target is not active")).toBeInTheDocument();
+    expect(reassign).toHaveValue("00000000-0000-4000-8000-000000000099");
+    expect(screen.getByRole("button", { name: "Start run" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", `/api/v1/workflows/documents/${workflow.id}/run`)).toHaveLength(2);
+    });
+    const body = mock.lastBody<{ inputs: Record<string, unknown> }>(
+      "POST",
+      `/api/v1/workflows/documents/${workflow.id}/run`,
+    );
+    expect(body.inputs).toMatchObject({
+      reassign_to_user_id: "00000000-0000-4000-8000-000000000099",
+    });
     cleanup();
   });
 });

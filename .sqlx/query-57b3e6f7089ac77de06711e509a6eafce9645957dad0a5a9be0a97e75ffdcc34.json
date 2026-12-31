@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FROM workflow_verification_results\n          WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key < $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "57b3e6f7089ac77de06711e509a6eafce9645957dad0a5a9be0a97e75ffdcc34"
+}

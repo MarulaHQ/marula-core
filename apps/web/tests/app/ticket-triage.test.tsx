@@ -1,4 +1,4 @@
-// Ticket triage & routing template (#413): the deterministic template in the
+// Ticket triage & routing template (issue 413): the deterministic template in the
 // gallery, its preview metadata, and the ticket record Workflows & tasks panel
 // that surfaces it for manual starts and lists the first-response task.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

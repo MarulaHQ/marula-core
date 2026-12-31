@@ -385,8 +385,7 @@ async fn triage_template_seeds_paused_and_manual_start_dedupes_and_refuses_activ
     assert_eq!(started["subject_id"], json!(ticket_a.to_string()));
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let payload: Value = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
-        .bind(job_id)
+    let payload: Value = sqlx::query_scalar!("SELECT payload FROM jobs WHERE id = $1", job_id)
         .fetch_one(&mut *tx)
         .await
         .expect("job payload");
@@ -450,16 +449,17 @@ async fn triage_template_seeds_paused_and_manual_start_dedupes_and_refuses_activ
     );
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let jobs_for_ticket: i64 = sqlx::query_scalar(
+    let jobs_for_ticket: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM jobs WHERE org_id = $1 AND kind = $2 \
          AND payload->>'subject_id' = $3",
+        org_id,
+        core_domain::workflow_runs::WORKFLOW_RESUME_JOB,
+        ticket_b.to_string()
     )
-    .bind(org_id)
-    .bind(core_domain::workflow_runs::WORKFLOW_RESUME_JOB)
-    .bind(ticket_b.to_string())
     .fetch_one(&mut *tx)
     .await
-    .expect("count jobs");
+    .expect("count jobs")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(jobs_for_ticket, 1, "the deduped retry adds no second job");
 
@@ -828,13 +828,14 @@ async fn triage_actions_write_validated_fields_and_refuse_invalid_choices() {
     let viewer = {
         let mut tx = state.pool.begin().await.expect("tx");
         core_db::set_org(&mut tx, org_id).await.expect("set_org");
-        let role: Uuid =
-            sqlx::query_scalar("SELECT id FROM roles WHERE org_id = $1 AND builtin = $2")
-                .bind(org_id)
-                .bind("read_only")
-                .fetch_one(&mut *tx)
-                .await
-                .expect("read_only role");
+        let role: Uuid = sqlx::query_scalar!(
+            "SELECT id FROM roles WHERE org_id = $1 AND builtin = $2",
+            org_id,
+            "read_only"
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("read_only role");
         let id = Uuid::now_v7();
         core_db::users::create_user(
             &mut *tx,
@@ -900,13 +901,14 @@ async fn triage_actions_write_validated_fields_and_refuse_invalid_choices() {
     );
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let denied: i64 = sqlx::query_scalar(
+    let denied: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM audit_events WHERE org_id = $1 AND action = 'workflow.node_denied'",
+        org_id
     )
-    .bind(org_id)
     .fetch_one(&mut *tx)
     .await
-    .expect("count denied audit");
+    .expect("count denied audit")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert!(denied >= 1, "the permission refusal is audited");
 }
@@ -1179,16 +1181,17 @@ async fn triage_human_tasks_gate_completion_and_waiver_with_scope() {
     // Each decision enqueues one resume job for the parked run.
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let jobs: i64 = sqlx::query_scalar(
+    let jobs: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM jobs WHERE org_id = $1 AND kind = $2 \
          AND payload->>'run_id' = $3",
+        org_id,
+        core_domain::workflow_runs::WORKFLOW_RESUME_JOB,
+        run_id.to_string()
     )
-    .bind(org_id)
-    .bind(core_domain::workflow_runs::WORKFLOW_RESUME_JOB)
-    .bind(run_id.to_string())
     .fetch_one(&mut *tx)
     .await
-    .expect("count resume jobs");
+    .expect("count resume jobs")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(jobs, 2, "one resume job per completed and waived task");
 

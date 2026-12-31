@@ -1,4 +1,4 @@
-// Backup verification panel (#414): client summary/history/follow-ups, the
+// Backup verification panel (issue 414): client summary/history/follow-ups, the
 // team queue of due/overdue/failing clients, schedule hydration and saving
 // with typed inputs, creation when no schedule exists, and error/empty paths.
 import { beforeEach, describe, expect, it } from "vitest";

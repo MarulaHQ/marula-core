@@ -81,71 +81,112 @@ pub async fn sweep_once(pool: &PgPool, batch_limit: i64) -> anyhow::Result<usize
             )
             .await?
         {
-            let client_id = slot.schedule.subject_id.unwrap_or_default();
-            let period_key = slot.slot.format("%Y-%m-%d").to_string();
-            let inputs = core_db::workflow_schedules::get_inputs(
-                &mut tx,
-                slot.schedule.org_id,
-                slot.schedule.id,
-            )
-            .await
-            .unwrap_or_else(|_| json!({}));
-            let restore_every_n = inputs
-                .get("restore_check_every_n")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(4)
-                .clamp(1, 365);
-            let assignee = [
-                "escalation_assignee_id",
-                "escalation_assignee",
-                "responsible_user_id",
-            ]
-            .iter()
-            .find_map(|key| {
-                inputs
-                    .get(*key)
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|raw| raw.parse::<Uuid>().ok())
-            });
-            let (period, _) = core_db::backup_verification::open_period(
-                &mut tx,
-                slot.schedule.org_id,
-                slot.schedule.workflow_id,
-                None,
-                client_id,
-                &period_key,
-                Some(slot.slot),
-                slot.slot,
-                restore_every_n,
-            )
-            .await?;
-            let _ = core_db::backup_verification::ensure_followup(
-                &mut tx,
-                slot.schedule.org_id,
-                client_id,
-                Some(slot.schedule.workflow_id),
-                Some(period.id),
-                &period_key,
-                "missed",
-                &format!("Backup verification slot {period_key} was missed"),
-                assignee,
-                None,
-            )
-            .await?;
-            if period.restore_due {
-                let _ = core_db::backup_verification::ensure_followup(
+            sqlx::query!("SAVEPOINT workflow_schedule_backup_followup")
+                .execute(&mut *tx)
+                .await?;
+            let backup_result = async {
+                let client_id = slot.schedule.subject_id.unwrap_or_default();
+                let period_key = slot.slot.format("%Y-%m-%d").to_string();
+                let due_at = slot.slot + chrono::Duration::hours(24);
+                let inputs = core_db::workflow_schedules::get_inputs(
                     &mut tx,
                     slot.schedule.org_id,
-                    client_id,
-                    Some(slot.schedule.workflow_id),
-                    Some(period.id),
-                    &period_key,
-                    "restore_missed",
-                    &format!("Restore check for period {period_key} was missed"),
-                    assignee,
+                    slot.schedule.id,
+                )
+                .await
+                .unwrap_or_else(|_| json!({}));
+                let restore_every_n = inputs
+                    .get("restore_check_every_n")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(4)
+                    .clamp(1, 365);
+                let candidate = [
+                    "escalation_assignee_id",
+                    "escalation_assignee",
+                    "responsible_user_id",
+                ]
+                .iter()
+                .find_map(|key| {
+                    inputs
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|raw| raw.parse::<Uuid>().ok())
+                });
+                let assignee = match candidate {
+                    Some(id) => core_db::users::get_user(&mut *tx, slot.schedule.org_id, id)
+                        .await
+                        .ok()
+                        .filter(|user| user.is_active)
+                        .map(|user| user.id),
+                    None => None,
+                };
+                let (period, _) = core_db::backup_verification::open_period(
+                    &mut tx,
+                    slot.schedule.org_id,
+                    slot.schedule.workflow_id,
                     None,
+                    client_id,
+                    &period_key,
+                    Some(slot.slot),
+                    due_at,
+                    restore_every_n,
                 )
                 .await?;
+                if Utc::now() < due_at {
+                    return Ok::<(), anyhow::Error>(());
+                }
+                if period.verification_result.is_none() {
+                    let _ = core_db::backup_verification::ensure_followup(
+                        &mut tx,
+                        slot.schedule.org_id,
+                        client_id,
+                        Some(slot.schedule.workflow_id),
+                        Some(period.id),
+                        &period_key,
+                        "missed",
+                        &format!("Backup verification slot {period_key} was missed"),
+                        assignee,
+                        None,
+                    )
+                    .await?;
+                }
+                if period.restore_due && period.restore_result.is_none() {
+                    let _ = core_db::backup_verification::ensure_followup(
+                        &mut tx,
+                        slot.schedule.org_id,
+                        client_id,
+                        Some(slot.schedule.workflow_id),
+                        Some(period.id),
+                        &period_key,
+                        "restore_missed",
+                        &format!("Restore check for period {period_key} was missed"),
+                        assignee,
+                        None,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            .await;
+            match backup_result {
+                Ok(()) => {
+                    sqlx::query!("RELEASE SAVEPOINT workflow_schedule_backup_followup")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        schedule_id = %slot.schedule.id,
+                        %error,
+                        "backup follow-up failed for one missed schedule slot"
+                    );
+                    sqlx::query!("ROLLBACK TO SAVEPOINT workflow_schedule_backup_followup")
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query!("RELEASE SAVEPOINT workflow_schedule_backup_followup")
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
         }
     }

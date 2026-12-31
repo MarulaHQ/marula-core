@@ -431,9 +431,11 @@ async fn periods_results_followups_cadence_and_rls() {
     )
     .await;
     let mut tx = org_tx(&db.app, org).await;
-    let attention = core_db::backup_verification::list_attention_queue(&mut tx, org, now)
-        .await
-        .expect("attention queue");
+    let attention = core_db::backup_verification::list_attention_queue(
+        &mut tx, org, actor, true, now, None, None, 200,
+    )
+    .await
+    .expect("attention queue");
     tx.commit().await.expect("commit");
     assert!(
         attention.iter().any(|row| row.id == past_due.id),
@@ -607,27 +609,32 @@ async fn periods_results_followups_cadence_and_rls() {
             .await
             .expect("rls followups");
     assert!(hidden_followups.is_empty());
-    let hidden_queue = core_db::backup_verification::list_attention_queue(&mut tx2, org, now)
-        .await
-        .expect("rls queue");
+    let hidden_queue = core_db::backup_verification::list_attention_queue(
+        &mut tx2, org, actor, true, now, None, None, 200,
+    )
+    .await
+    .expect("rls queue");
     assert!(hidden_queue.is_empty());
     let hidden_sweep = core_db::backup_verification::sweep_overdue_for_org(&mut tx2, org, now, 100)
         .await
         .expect("rls sweep");
     assert_eq!(hidden_sweep, 0);
-    let period_count: i64 = sqlx::query_scalar(
+    let period_count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM workflow_verification_results WHERE org_id = $1",
+        org
     )
-    .bind(org)
     .fetch_one(&mut *tx2)
     .await
-    .expect("rls count periods");
-    let followup_count: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM workflow_followups WHERE org_id = $1")
-            .bind(org)
-            .fetch_one(&mut *tx2)
-            .await
-            .expect("rls count followups");
+    .expect("rls count periods")
+    .unwrap_or(0);
+    let followup_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*)::bigint FROM workflow_followups WHERE org_id = $1",
+        org
+    )
+    .fetch_one(&mut *tx2)
+    .await
+    .expect("rls count followups")
+    .unwrap_or(0);
     tx2.commit().await.expect("commit org2");
     assert_eq!(
         period_count, 0,
@@ -754,8 +761,7 @@ async fn schedule_claim_respects_timezone_dst_and_missed_policy() {
     assert_eq!(fired.next_run_at, utc(2026, 3, 9, 6, 30));
     let job_id = fired.job_id.expect("fired slot enqueues a resume job");
     let mut tx = org_tx(&db.app, org).await;
-    let payload: Value = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
-        .bind(job_id)
+    let payload: Value = sqlx::query_scalar!("SELECT payload FROM jobs WHERE id = $1", job_id)
         .fetch_one(&mut *tx)
         .await
         .expect("job payload");

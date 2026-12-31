@@ -276,7 +276,9 @@ async fn add_user_with_role(
     label: &str,
 ) -> (Uuid, String, String) {
     let email = format!("{label}-{}@backup.test", Uuid::now_v7().simple());
-    let password_hash = core_api::auth::password::hash(PASSWORD).expect("hash");
+    let password_hash = core_api::auth::password::hash_async(PASSWORD.to_string())
+        .await
+        .expect("hash");
     let user_id = Uuid::now_v7();
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
@@ -293,12 +295,14 @@ async fn add_user_with_role(
     .expect("user insert");
     let role_id = match custom_role_id {
         Some(id) => id,
-        None => sqlx::query_scalar("SELECT id FROM roles WHERE org_id = $1 AND builtin = $2")
-            .bind(org_id)
-            .bind(builtin.expect("builtin role"))
-            .fetch_one(&mut *tx)
-            .await
-            .expect("builtin role exists"),
+        None => sqlx::query_scalar!(
+            "SELECT id FROM roles WHERE org_id = $1 AND builtin = $2",
+            org_id,
+            builtin.expect("builtin role")
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("builtin role exists"),
     };
     core_db::users::assign_role(&mut *tx, user_id, role_id)
         .await
@@ -407,7 +411,14 @@ async fn template_schedule_inputs_timezone_and_result_capture_flow() {
         json!({}),
     )
     .await;
-    assert_eq!(empty["schedule"]["inputs"], json!({}));
+    assert_eq!(
+        empty["schedule"]["inputs"],
+        json!({
+            "responsible_team": "operations",
+            "backup_sources": "Primary backup set",
+            "restore_check_every_n": 4
+        })
+    );
 
     // Unknown keys and bad timezones are refused.
     let bad_inputs_client = create_client(&app, &token, "Bad Inputs Client").await;
@@ -1248,16 +1259,17 @@ async fn restore_cadence_carry_forward_failure_dedupe_and_missed_resolve_flow() 
     // (a duplicate would create a second ticket).
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let followups: i64 = sqlx::query_scalar(
+    let followups: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM workflow_followups
           WHERE org_id = $1 AND client_id = $2 AND period_key = $3",
+        org_id,
+        fail_client,
+        "2026-11-10"
     )
-    .bind(org_id)
-    .bind(fail_client)
-    .bind("2026-11-10")
     .fetch_one(&mut *tx)
     .await
-    .expect("followup count");
+    .expect("followup count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(followups, 1);
 }
@@ -1275,13 +1287,15 @@ async fn restricted_client_is_hidden_from_history_and_team_queue() {
     {
         let mut tx = state.pool.begin().await.expect("tx");
         core_db::set_org(&mut tx, org_id).await.expect("set_org");
-        sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE org_id = $2 AND id = $3")
-            .bind(json!([other_user_id]))
-            .bind(org_id)
-            .bind(restricted_client)
-            .execute(&mut *tx)
-            .await
-            .expect("restrict client");
+        sqlx::query!(
+            "UPDATE clients SET restricted_to = $1::jsonb WHERE org_id = $2 AND id = $3",
+            json!([other_user_id]),
+            org_id,
+            restricted_client
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("restrict client");
         tx.commit().await.expect("commit restrict");
     }
 
@@ -1375,16 +1389,16 @@ async fn restricted_client_is_hidden_from_history_and_team_queue() {
     {
         let mut tx = state.pool.begin().await.expect("tx");
         core_db::set_org(&mut tx, org_id).await.expect("set_org");
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO roles (id, org_id, name, builtin, permissions, is_system)
              VALUES ($1, $2, 'Backup Queue Viewer', NULL, $3, false)",
+            viewer_role_id,
+            org_id,
+            json!([
+                {"matrix": {"module": "admin", "action": "view"}},
+                {"matrix": {"module": "clients", "action": "view"}},
+            ])
         )
-        .bind(viewer_role_id)
-        .bind(org_id)
-        .bind(json!([
-            {"matrix": {"module": "admin", "action": "view"}},
-            {"matrix": {"module": "clients", "action": "view"}},
-        ]))
         .execute(&mut *tx)
         .await
         .expect("custom role");

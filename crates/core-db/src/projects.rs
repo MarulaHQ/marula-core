@@ -239,6 +239,25 @@ where
     Ok(row_to_project(row)?)
 }
 
+/// Look up a project by its organization-unique name, for workflow actions
+/// that explicitly reuse an existing onboarding project on a restart.
+pub async fn find_project_by_name<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    name: &str,
+) -> DbResult<Option<Project>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let sql = format!("SELECT {PROJECT_COLS} FROM projects WHERE org_id = $1 AND name = $2");
+    let row = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(name)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(row_to_project).transpose()?)
+}
+
 /// Pre-insert name-uniqueness check for a typed 409 (the UNIQUE(org_id,
 /// name) constraint stays as the concurrent-write backstop).
 pub async fn project_name_taken<'e, E>(executor: E, org_id: Uuid, name: &str) -> DbResult<bool>
@@ -2466,8 +2485,9 @@ pub async fn open_tasks_for_assignee(
 ) -> DbResult<Vec<ProjectTask>> {
     let sql = format!(
         "SELECT {TASK_COLS} FROM project_tasks
-          WHERE org_id = $1 AND assignee_id = $2 AND status <> 'completed'
-          ORDER BY due_at NULLS LAST, created_at LIMIT 200"
+          WHERE org_id = $1 AND assignee_id = $2
+            AND status NOT IN ('completed', 'cancelled')
+          ORDER BY due_at NULLS LAST, created_at, id"
     );
     let rows = sqlx::query(&sql)
         .bind(org_id)

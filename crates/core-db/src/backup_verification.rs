@@ -7,19 +7,18 @@
 //! ticket per client + period + failure kind; a later pass resolves the open
 //! follow-up for that kind instead of duplicating work.
 //!
-//! All new statements are runtime queries because migration 0289 is new; the
-//! pinned `.sqlx` offline cache is regenerated in the approved release gate
-//! step (the same precedent as `crate::workflow_templates`). The module is
-//! called from the workflow seam, the schedule sweep and the worker's overdue
-//! sweep. Every write runs in the caller's org-bound transaction.
+//! All statements are checked SQLx macros backed by the offline cache. The
+//! module is called from the workflow seam, the schedule sweep and the
+//! worker's overdue sweep. Every write runs in the caller's org-bound
+//! transaction.
 
 use crate::{DbError, DbResult};
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct VerificationPeriodRow {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -44,38 +43,7 @@ pub struct VerificationPeriodRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const PERIOD_COLS: &str = "id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at, \
-    restore_due, verification_result, verification_notes, verification_evidence, verified_by, \
-    verified_at, restore_result, restore_notes, restore_evidence, restore_verified_by, \
-    restore_verified_at, created_at, updated_at";
-
-fn period_from(row: &sqlx::postgres::PgRow) -> VerificationPeriodRow {
-    VerificationPeriodRow {
-        id: row.get("id"),
-        org_id: row.get("org_id"),
-        workflow_id: row.get("workflow_id"),
-        run_id: row.get("run_id"),
-        client_id: row.get("client_id"),
-        period_key: row.get("period_key"),
-        slot: row.get("slot"),
-        due_at: row.get("due_at"),
-        restore_due: row.get("restore_due"),
-        verification_result: row.get("verification_result"),
-        verification_notes: row.get("verification_notes"),
-        verification_evidence: row.get("verification_evidence"),
-        verified_by: row.get("verified_by"),
-        verified_at: row.get("verified_at"),
-        restore_result: row.get("restore_result"),
-        restore_notes: row.get("restore_notes"),
-        restore_evidence: row.get("restore_evidence"),
-        restore_verified_by: row.get("restore_verified_by"),
-        restore_verified_at: row.get("restore_verified_at"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    }
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct FollowupRow {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -92,30 +60,6 @@ pub struct FollowupRow {
     pub resolution_note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-const FOLLOWUP_COLS: &str = "id, org_id, client_id, workflow_id, result_id, period_key, \
-    failure_kind, status, ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note, \
-    created_at, updated_at";
-
-fn followup_from(row: &sqlx::postgres::PgRow) -> FollowupRow {
-    FollowupRow {
-        id: row.get("id"),
-        org_id: row.get("org_id"),
-        client_id: row.get("client_id"),
-        workflow_id: row.get("workflow_id"),
-        result_id: row.get("result_id"),
-        period_key: row.get("period_key"),
-        failure_kind: row.get("failure_kind"),
-        status: row.get("status"),
-        ticket_id: row.get("ticket_id"),
-        summary: row.get("summary"),
-        resolved_at: row.get("resolved_at"),
-        resolved_by_run_id: row.get("resolved_by_run_id"),
-        resolution_note: row.get("resolution_note"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-    }
 }
 
 /// Opens (or returns) the verification period for one client + workflow +
@@ -135,72 +79,89 @@ pub async fn open_period(
     restore_every_n: i64,
 ) -> DbResult<(VerificationPeriodRow, bool)> {
     let every = restore_every_n.clamp(1, 365);
-    if let Some(existing) = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
-          WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"
-    ))
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
-    .bind(period_key)
+    if let Some(existing) = sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
+            WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"#,
+        org_id,
+        workflow_id,
+        client_id,
+        period_key
+    )
     .fetch_optional(&mut *conn)
     .await?
-    .map(|row| period_from(&row))
     {
         return Ok((existing, false));
     }
 
-    let prior: i64 = sqlx::query_scalar(
+    let prior: i64 = sqlx::query_scalar!(
         "SELECT count(*) FROM workflow_verification_results
           WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key < $4",
+        org_id,
+        workflow_id,
+        client_id,
+        period_key
     )
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
-    .bind(period_key)
     .fetch_one(&mut *conn)
-    .await?;
-    let pending_restore: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM workflow_verification_results
-          WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3
-            AND restore_due AND restore_result IS NULL",
+    .await?
+    .unwrap_or(0);
+    let pending_restore: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM workflow_verification_results p
+          WHERE p.org_id = $1 AND p.workflow_id = $2 AND p.client_id = $3
+            AND p.restore_due AND p.restore_result IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM workflow_verification_results r
+               WHERE r.org_id = p.org_id AND r.workflow_id = p.workflow_id
+                 AND r.client_id = p.client_id
+                 AND r.restore_result = 'pass' AND r.period_key > p.period_key
+            )",
+        org_id,
+        workflow_id,
+        client_id
     )
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
     .fetch_one(&mut *conn)
-    .await?;
+    .await?
+    .unwrap_or(0);
     let restore_due = pending_restore > 0 || prior % every == 0;
 
     let id = Uuid::now_v7();
-    let inserted = sqlx::query(
+    let inserted = sqlx::query!(
         "INSERT INTO workflow_verification_results
            (id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at, restore_due)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (org_id, workflow_id, client_id, period_key) DO NOTHING",
+        id,
+        org_id,
+        workflow_id,
+        run_id,
+        client_id,
+        period_key,
+        slot,
+        due_at,
+        restore_due
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(run_id)
-    .bind(client_id)
-    .bind(period_key)
-    .bind(slot)
-    .bind(due_at)
-    .bind(restore_due)
     .execute(&mut *conn)
     .await?;
-    let row = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
-          WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"
-    ))
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
-    .bind(period_key)
+    let row = sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
+            WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"#,
+        org_id,
+        workflow_id,
+        client_id,
+        period_key
+    )
     .fetch_one(&mut *conn)
     .await?;
-    Ok((period_from(&row), inserted.rows_affected() > 0))
+    Ok((row, inserted.rows_affected() > 0))
 }
 
 pub async fn get_period(
@@ -208,16 +169,20 @@ pub async fn get_period(
     org_id: Uuid,
     period_id: Uuid,
 ) -> DbResult<VerificationPeriodRow> {
-    let row = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
-          WHERE org_id = $1 AND id = $2"
-    ))
-    .bind(org_id)
-    .bind(period_id)
+    sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        period_id
+    )
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or(DbError::NotFound)?;
-    Ok(period_from(&row))
+    .ok_or(DbError::NotFound)
 }
 
 pub async fn find_period(
@@ -227,17 +192,21 @@ pub async fn find_period(
     client_id: Uuid,
     period_key: &str,
 ) -> DbResult<Option<VerificationPeriodRow>> {
-    Ok(sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
-          WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"
-    ))
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
-    .bind(period_key)
+    Ok(sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
+            WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3 AND period_key = $4"#,
+        org_id,
+        workflow_id,
+        client_id,
+        period_key
+    )
     .fetch_optional(&mut *conn)
-    .await?
-    .map(|row| period_from(&row)))
+    .await?)
 }
 
 #[derive(Debug, Clone)]
@@ -276,36 +245,51 @@ pub async fn record_result(
         )));
     }
     let period = get_period(&mut *conn, org_id, period_id).await?;
-    let sql = if kind == "verification" {
-        format!(
-            "UPDATE workflow_verification_results
+    let updated = if kind == "verification" {
+        sqlx::query_as!(
+            VerificationPeriodRow,
+            r#"UPDATE workflow_verification_results
                 SET verification_result = $3, verification_notes = $4,
                     verification_evidence = $5, verified_by = $6,
                     verified_at = $7, updated_at = now()
               WHERE org_id = $1 AND id = $2
-              RETURNING {PERIOD_COLS}"
+              RETURNING id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at"#,
+            org_id,
+            period_id,
+            result,
+            notes,
+            evidence,
+            actor,
+            completed_at
         )
+        .fetch_one(&mut *conn)
+        .await?
     } else {
-        format!(
-            "UPDATE workflow_verification_results
+        sqlx::query_as!(
+            VerificationPeriodRow,
+            r#"UPDATE workflow_verification_results
                 SET restore_result = $3, restore_notes = $4,
                     restore_evidence = $5, restore_verified_by = $6,
                     restore_verified_at = $7, updated_at = now()
               WHERE org_id = $1 AND id = $2
-              RETURNING {PERIOD_COLS}"
+              RETURNING id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at"#,
+            org_id,
+            period_id,
+            result,
+            notes,
+            evidence,
+            actor,
+            completed_at
         )
-    };
-    let updated = sqlx::query(&sql)
-        .bind(org_id)
-        .bind(period_id)
-        .bind(result)
-        .bind(notes)
-        .bind(evidence)
-        .bind(actor)
-        .bind(completed_at)
         .fetch_one(&mut *conn)
-        .await
-        .map(|row| period_from(&row))?;
+        .await?
+    };
 
     let mut resolved = 0_i64;
     let mut opened = None;
@@ -316,20 +300,20 @@ pub async fn record_result(
             &["restore_failed", "restore_missed"]
         };
         for failure_kind in kinds {
-            let res = sqlx::query(
+            let res = sqlx::query!(
                 "UPDATE workflow_followups
                     SET status = 'resolved', resolved_at = $4,
                         resolved_by_run_id = $5, resolution_note = $6, updated_at = now()
                   WHERE org_id = $1 AND client_id = $2 AND period_key = $3
                     AND failure_kind = $7 AND status = 'open'",
+                org_id,
+                updated.client_id,
+                &updated.period_key,
+                completed_at,
+                run_id,
+                format!("{kind} pass recorded"),
+                *failure_kind
             )
-            .bind(org_id)
-            .bind(updated.client_id)
-            .bind(&updated.period_key)
-            .bind(completed_at)
-            .bind(run_id)
-            .bind(format!("{kind} pass recorded"))
-            .bind(*failure_kind)
             .execute(&mut *conn)
             .await?;
             resolved += res.rows_affected() as i64;
@@ -383,56 +367,79 @@ pub async fn ensure_followup(
     assignee_user_id: Option<Uuid>,
     run_id: Option<Uuid>,
 ) -> DbResult<(FollowupRow, bool)> {
-    if let Some(existing) = sqlx::query(&format!(
-        "SELECT {FOLLOWUP_COLS} FROM workflow_followups
-          WHERE org_id = $1 AND client_id = $2 AND period_key = $3 AND failure_kind = $4"
-    ))
-    .bind(org_id)
-    .bind(client_id)
-    .bind(period_key)
-    .bind(failure_kind)
-    .fetch_optional(&mut *conn)
-    .await?
-    .map(|row| followup_from(&row))
-    {
-        return Ok((existing, false));
-    }
-
-    let id = Uuid::now_v7();
     let summary = summary.trim();
     let summary = if summary.is_empty() {
         format!("Backup verification {failure_kind} for period {period_key}")
     } else {
         summary.chars().take(4000).collect::<String>()
     };
-    sqlx::query(
+    if let Some(existing) = sqlx::query_as!(
+        FollowupRow,
+        r#"SELECT id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, status,
+                  ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note,
+                  created_at, updated_at FROM workflow_followups
+          WHERE org_id = $1 AND client_id = $2 AND period_key = $3 AND failure_kind = $4"#,
+        org_id,
+        client_id,
+        period_key,
+        failure_kind
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        if existing.status == "open" {
+            return Ok((existing, false));
+        }
+        let reopened = sqlx::query_as!(
+            FollowupRow,
+            r#"UPDATE workflow_followups
+                SET status = 'open', resolved_at = NULL, resolved_by_run_id = NULL,
+                    resolution_note = NULL, result_id = $3, summary = $4, updated_at = now()
+              WHERE org_id = $1 AND id = $2
+              RETURNING id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, status,
+                  ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note,
+                  created_at, updated_at"#,
+            org_id,
+            existing.id,
+            result_id,
+            &summary
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        return Ok((reopened, true));
+    }
+
+    let id = Uuid::now_v7();
+    sqlx::query!(
         "INSERT INTO workflow_followups
            (id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, summary)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (org_id, client_id, period_key, failure_kind) DO NOTHING",
+        id,
+        org_id,
+        client_id,
+        workflow_id,
+        result_id,
+        period_key,
+        failure_kind,
+        &summary
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(client_id)
-    .bind(workflow_id)
-    .bind(result_id)
-    .bind(period_key)
-    .bind(failure_kind)
-    .bind(&summary)
     .execute(&mut *conn)
     .await?;
 
-    let row = sqlx::query(&format!(
-        "SELECT {FOLLOWUP_COLS} FROM workflow_followups
-          WHERE org_id = $1 AND client_id = $2 AND period_key = $3 AND failure_kind = $4"
-    ))
-    .bind(org_id)
-    .bind(client_id)
-    .bind(period_key)
-    .bind(failure_kind)
+    let mut followup = sqlx::query_as!(
+        FollowupRow,
+        r#"SELECT id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, status,
+                  ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note,
+                  created_at, updated_at FROM workflow_followups
+          WHERE org_id = $1 AND client_id = $2 AND period_key = $3 AND failure_kind = $4"#,
+        org_id,
+        client_id,
+        period_key,
+        failure_kind
+    )
     .fetch_one(&mut *conn)
     .await?;
-    let mut followup = followup_from(&row);
     if followup.id != id || followup.ticket_id.is_some() {
         let created_here = followup.id == id;
         return Ok((followup, created_here));
@@ -474,13 +481,13 @@ pub async fn ensure_followup(
             },
         )
         .await?;
-        sqlx::query(
+        sqlx::query!(
             "UPDATE workflow_followups SET ticket_id = $3, updated_at = now()
               WHERE org_id = $1 AND id = $2",
+            org_id,
+            followup.id,
+            ticket.id
         )
-        .bind(org_id)
-        .bind(followup.id)
-        .bind(ticket.id)
         .execute(&mut *conn)
         .await?;
         followup.ticket_id = Some(ticket.id);
@@ -545,6 +552,45 @@ pub async fn ensure_followup(
     Ok((followup, true))
 }
 
+/// Complete client summary independent of the paged history arrays.
+pub async fn client_verification_summary(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    client_id: Uuid,
+) -> DbResult<(Option<VerificationPeriodRow>, Option<DateTime<Utc>>, i64)> {
+    let last_verification = sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at FROM workflow_verification_results
+          WHERE org_id = $1 AND client_id = $2 AND verification_result IS NOT NULL
+          ORDER BY due_at DESC, created_at DESC, id DESC LIMIT 1"#,
+        org_id,
+        client_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let last_restore_at: Option<DateTime<Utc>> = sqlx::query_scalar!(
+        "SELECT max(restore_verified_at) FROM workflow_verification_results
+          WHERE org_id = $1 AND client_id = $2 AND restore_result = 'pass'",
+        org_id,
+        client_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let open_followups: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM workflow_followups
+          WHERE org_id = $1 AND client_id = $2 AND status = 'open'",
+        org_id,
+        client_id
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    .unwrap_or(0);
+    Ok((last_verification, last_restore_at, open_followups))
+}
+
 /// Recent verification periods for one client, newest first.
 pub async fn list_client_periods(
     conn: &mut PgConnection,
@@ -552,17 +598,21 @@ pub async fn list_client_periods(
     client_id: Uuid,
     limit: i64,
 ) -> DbResult<Vec<VerificationPeriodRow>> {
-    let rows = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
+    Ok(sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
           WHERE org_id = $1 AND client_id = $2
-          ORDER BY due_at DESC, created_at DESC LIMIT $3"
-    ))
-    .bind(org_id)
-    .bind(client_id)
-    .bind(limit.clamp(1, 200))
+          ORDER BY due_at DESC, created_at DESC LIMIT $3"#,
+        org_id,
+        client_id,
+        limit.clamp(1, 200)
+    )
     .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows.iter().map(period_from).collect())
+    .await?)
 }
 
 /// Open or resolved follow-ups for one client, newest first.
@@ -571,29 +621,50 @@ pub async fn list_client_followups(
     org_id: Uuid,
     client_id: Uuid,
 ) -> DbResult<Vec<FollowupRow>> {
-    let rows = sqlx::query(&format!(
-        "SELECT {FOLLOWUP_COLS} FROM workflow_followups
+    Ok(sqlx::query_as!(
+        FollowupRow,
+        r#"SELECT id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, status,
+                  ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note,
+                  created_at, updated_at
+             FROM workflow_followups
           WHERE org_id = $1 AND client_id = $2
-          ORDER BY created_at DESC LIMIT 100"
-    ))
-    .bind(org_id)
-    .bind(client_id)
+          ORDER BY created_at DESC LIMIT 100"#,
+        org_id,
+        client_id
+    )
     .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows.iter().map(followup_from).collect())
+    .await?)
 }
 
 /// Clients due, overdue or failing: a period with no result past due, a
 /// restore check due with no result past due, a failed result, or an open
 /// follow-up.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_attention_queue(
     conn: &mut PgConnection,
     org_id: Uuid,
+    viewer_id: Uuid,
+    is_admin: bool,
     now: DateTime<Utc>,
+    after_due_at: Option<DateTime<Utc>>,
+    after_id: Option<Uuid>,
+    limit: i64,
 ) -> DbResult<Vec<VerificationPeriodRow>> {
-    let rows = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
+    Ok(sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at
+             FROM workflow_verification_results
           WHERE org_id = $1
+            AND EXISTS (
+              SELECT 1 FROM clients c
+               WHERE c.org_id = workflow_verification_results.org_id
+                 AND c.id = workflow_verification_results.client_id
+                 AND (jsonb_array_length(c.restricted_to) = 0
+                      OR c.restricted_to ? $3::text OR $4::boolean)
+            )
             AND (
               (verification_result IS NULL AND due_at < $2)
               OR verification_result = 'fail'
@@ -607,14 +678,19 @@ pub async fn list_attention_queue(
                    AND f.status = 'open'
               )
             )
-          ORDER BY due_at ASC, client_id ASC
-          LIMIT 500"
-    ))
-    .bind(org_id)
-    .bind(now)
+            AND ($5::timestamptz IS NULL OR (due_at, id) > ($5::timestamptz, $6::uuid))
+          ORDER BY due_at ASC, id ASC
+          LIMIT $7"#,
+        org_id,
+        now,
+        viewer_id.to_string(),
+        is_admin,
+        after_due_at,
+        after_id,
+        limit.clamp(1, 201)
+    )
     .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows.iter().map(period_from).collect())
+    .await?)
 }
 
 /// Worker sweep for one org: every period past its due date with no
@@ -627,88 +703,134 @@ pub async fn sweep_overdue_for_org(
     now: DateTime<Utc>,
     batch_limit: i64,
 ) -> DbResult<usize> {
-    let rows = sqlx::query(&format!(
-        "SELECT {PERIOD_COLS} FROM workflow_verification_results
+    let rows = sqlx::query_as!(
+        VerificationPeriodRow,
+        r#"SELECT id, org_id, workflow_id, run_id, client_id, period_key, slot, due_at,
+                  restore_due, verification_result, verification_notes, verification_evidence,
+                  verified_by, verified_at, restore_result, restore_notes, restore_evidence,
+                  restore_verified_by, restore_verified_at, created_at, updated_at FROM workflow_verification_results
           WHERE org_id = $1 AND due_at < $2
             AND (
-              verification_result IS NULL
-              OR (restore_due AND verification_result IS NOT NULL AND restore_result IS NULL)
+              (verification_result IS NULL AND NOT EXISTS (
+                SELECT 1 FROM workflow_followups f
+                 WHERE f.org_id = workflow_verification_results.org_id
+                   AND f.client_id = workflow_verification_results.client_id
+                   AND f.period_key = workflow_verification_results.period_key
+                   AND f.failure_kind = 'missed'
+              ))
+              OR (restore_due AND verification_result IS NOT NULL AND restore_result IS NULL
+                  AND NOT EXISTS (
+                SELECT 1 FROM workflow_followups f
+                 WHERE f.org_id = workflow_verification_results.org_id
+                   AND f.client_id = workflow_verification_results.client_id
+                   AND f.period_key = workflow_verification_results.period_key
+                   AND f.failure_kind = 'restore_missed'
+              ))
             )
-          ORDER BY due_at ASC LIMIT $3"
-    ))
-    .bind(org_id)
-    .bind(now)
-    .bind(batch_limit.clamp(1, 200))
+          ORDER BY due_at ASC
+          LIMIT $3
+          FOR UPDATE"#,
+        org_id,
+        now,
+        batch_limit.clamp(1, 200)
+    )
     .fetch_all(&mut *conn)
     .await?;
     let mut created = 0usize;
-    for row in rows {
-        let period = period_from(&row);
-        let assignee = sqlx::query_scalar::<_, Option<String>>(
+    for period in rows {
+        let candidate: Option<String> = sqlx::query_scalar!(
             "SELECT inputs::text FROM workflow_schedules
               WHERE org_id = $1 AND workflow_id = $2 AND subject_kind = 'client' AND subject_id = $3
               LIMIT 1",
+            org_id,
+            period.workflow_id,
+            period.client_id
         )
-        .bind(org_id)
-        .bind(period.workflow_id)
-        .bind(period.client_id)
         .fetch_optional(&mut *conn)
         .await?
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|value| {
-            [
-                "escalation_assignee_id",
-                "escalation_assignee",
-                "responsible_user_id",
-            ]
-            .iter()
-            .find_map(|key| {
-                value
-                    .get(*key)
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|id| Uuid::parse_str(id).ok())
-            })
-        });
-        if period.verification_result.is_none() {
-            let (_, made) = ensure_followup(
-                &mut *conn,
-                org_id,
-                period.client_id,
-                period.workflow_id,
-                Some(period.id),
-                &period.period_key,
+        .flatten();
+        let candidate = candidate
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|value| {
+                [
+                    "escalation_assignee_id",
+                    "escalation_assignee",
+                    "responsible_user_id",
+                ]
+                .iter()
+                .find_map(|key| {
+                    value
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                })
+            });
+        let assignee = match candidate {
+            Some(id) => crate::users::get_user(&mut *conn, org_id, id)
+                .await
+                .ok()
+                .filter(|user| user.is_active)
+                .map(|user| user.id),
+            None => None,
+        };
+        let (failure_kind, summary) = if period.verification_result.is_none() {
+            (
                 "missed",
-                &format!(
+                format!(
                     "Backup verification period {} has no result after its due date",
                     period.period_key
                 ),
-                assignee,
-                None,
             )
-            .await?;
-            if made {
-                created += 1;
-            }
         } else if period.restore_due && period.restore_result.is_none() {
-            let (_, made) = ensure_followup(
-                &mut *conn,
-                org_id,
-                period.client_id,
-                period.workflow_id,
-                Some(period.id),
-                &period.period_key,
+            (
                 "restore_missed",
-                &format!(
+                format!(
                     "Restore check for period {} is due but has no result",
                     period.period_key
                 ),
-                assignee,
-                None,
             )
+        } else {
+            continue;
+        };
+        sqlx::query!("SAVEPOINT backup_verification_followup")
+            .execute(&mut *conn)
             .await?;
-            if made {
-                created += 1;
+        match ensure_followup(
+            &mut *conn,
+            org_id,
+            period.client_id,
+            period.workflow_id,
+            Some(period.id),
+            &period.period_key,
+            failure_kind,
+            &summary,
+            assignee,
+            None,
+        )
+        .await
+        {
+            Ok((_, made)) => {
+                sqlx::query!("RELEASE SAVEPOINT backup_verification_followup")
+                    .execute(&mut *conn)
+                    .await?;
+                if made {
+                    created += 1;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %org_id,
+                    client_id = %period.client_id,
+                    period_key = %period.period_key,
+                    %error,
+                    "backup verification follow-up skipped for one period"
+                );
+                sqlx::query!("ROLLBACK TO SAVEPOINT backup_verification_followup")
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query!("RELEASE SAVEPOINT backup_verification_followup")
+                    .execute(&mut *conn)
+                    .await?;
             }
         }
     }
@@ -722,17 +844,16 @@ pub async fn latest_restore_at(
     workflow_id: Uuid,
     client_id: Uuid,
 ) -> DbResult<Option<DateTime<Utc>>> {
-    let value: Option<DateTime<Utc>> = sqlx::query_scalar(
+    Ok(sqlx::query_scalar!(
         "SELECT max(restore_verified_at) FROM workflow_verification_results
           WHERE org_id = $1 AND workflow_id = $2 AND client_id = $3
             AND restore_result = 'pass'",
+        org_id,
+        workflow_id,
+        client_id
     )
-    .bind(org_id)
-    .bind(workflow_id)
-    .bind(client_id)
     .fetch_one(&mut *conn)
-    .await?;
-    Ok(value)
+    .await?)
 }
 
 /// Whether a workflow definition uses the backup verification open node.
@@ -741,7 +862,7 @@ pub async fn workflow_uses_verification(
     org_id: Uuid,
     workflow_id: Uuid,
 ) -> DbResult<bool> {
-    let found: Option<bool> = sqlx::query_scalar(
+    let found = sqlx::query_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM automation_rules
             WHERE org_id = $1 AND id = $2
@@ -749,9 +870,9 @@ pub async fn workflow_uses_verification(
               AND (definition::text LIKE '%backupVerification.open%'
                    OR template_key = 'backup-verification')
          )",
+        org_id,
+        workflow_id
     )
-    .bind(org_id)
-    .bind(workflow_id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(found.unwrap_or(false))

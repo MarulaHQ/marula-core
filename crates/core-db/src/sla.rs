@@ -923,22 +923,24 @@ pub async fn get_policy_by_id(
     id: Uuid,
 ) -> DbResult<SlaPolicy> {
     let record = get_policy_record(&mut *conn, org_id, id).await?;
-    let raw: HashMap<String, SlaTargets> = serde_json::from_value(record.targets).map_err(|e| {
-        DbError::Sql(sqlx::Error::ColumnDecode {
-            index: "targets".into(),
-            source: Box::new(e),
-        })
-    })?;
+    let raw: HashMap<String, SlaTargets> =
+        serde_json::from_value(record.targets.clone()).map_err(|e| {
+            DbError::Sql(sqlx::Error::ColumnDecode {
+                index: "targets".into(),
+                source: Box::new(e),
+            })
+        })?;
     let targets = raw
         .into_iter()
         .filter_map(|(k, v)| k.parse::<core_domain::Priority>().ok().map(|p| (p, v)))
         .collect();
+    let calendar = resolve_policy_calendar(&mut *conn, &record).await?;
     Ok(SlaPolicy {
         id: record.id,
         org_id: record.org_id,
         name: record.name,
         is_default: record.is_default,
         targets,
-        calendar: record.calendar,
+        calendar,
     })
 }

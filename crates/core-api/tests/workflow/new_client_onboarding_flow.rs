@@ -8,9 +8,8 @@
 //! Non-purpose: the worker's execution of every node (covered by the template
 //! unit tests, simulation and the Playwright flow), and the template gallery.
 //!
-//! Test-only SQL uses runtime `sqlx::query` / `query_scalar` on purpose: these
-//! assertions are local to the flow and must not add `.sqlx` offline-cache
-//! entries (which would require `cargo sqlx prepare`).
+//! Fixed assertions use the checked SQLx macros; the dynamic count helper
+//! takes only the closed set of test query strings above its call sites.
 
 use crate::common::{body_json, register_org_token, send, state_with};
 use axum::http::Method;
@@ -225,14 +224,12 @@ async fn existing_client_start_refuses_duplicate_active_and_checks_permissions()
     );
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let job = sqlx::query("SELECT kind, payload FROM jobs WHERE id = $1")
-        .bind(job_id)
+    let job = sqlx::query!("SELECT kind, payload FROM jobs WHERE id = $1", job_id)
         .fetch_one(&mut *tx)
         .await
         .expect("job");
-    use sqlx::Row as _;
-    assert_eq!(job.get::<String, _>("kind"), WORKFLOW_RESUME_JOB);
-    let payload = job.get::<Value, _>("payload");
+    assert_eq!(job.kind, WORKFLOW_RESUME_JOB);
+    let payload = job.payload;
     assert_eq!(payload["op"], json!("start"));
     assert_eq!(payload["trigger_kind"], json!("manual"));
     assert_eq!(payload["subject_kind"], json!("client"));
@@ -410,47 +407,50 @@ async fn new_client_start_creates_client_once_with_idempotency_replay() {
     // event, audit detail and outbox event.
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let row = sqlx::query(
+    let row = sqlx::query!(
         "SELECT name, notes, lifecycle_state FROM clients WHERE org_id = $1 AND id = $2",
+        org_id,
+        client_id
     )
-    .bind(org_id)
-    .bind(client_id)
     .fetch_one(&mut *tx)
     .await
     .expect("created client");
-    use sqlx::Row as _;
-    assert_eq!(row.get::<String, _>("name"), name);
+    assert_eq!(row.name, name);
     assert_eq!(
-        row.get::<Option<String>, _>("notes").as_deref(),
+        row.notes.as_deref(),
         Some("Created through the onboarding workflow")
     );
-    assert_eq!(row.get::<String, _>("lifecycle_state"), "active");
-    let audits: i64 = sqlx::query_scalar(
+    assert_eq!(row.lifecycle_state, "active");
+    let audits = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM audit_events WHERE org_id = $1 AND action = 'client.created' AND entity_id = $2 AND detail->>'via_workflow_start' = 'true'",
+        org_id,
+        client_id.to_string()
     )
-    .bind(org_id)
-    .bind(client_id.to_string())
     .fetch_one(&mut *tx)
     .await
-    .expect("audit count");
+    .expect("audit count")
+    .unwrap_or(0);
     assert_eq!(audits, 1);
-    let outbox: i64 = sqlx::query_scalar(
+    let outbox = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM outbox_events WHERE org_id = $1 AND event_type = 'client.created' AND entity_id = $2",
+        org_id,
+        client_id.to_string()
     )
-    .bind(org_id)
-    .bind(client_id.to_string())
     .fetch_one(&mut *tx)
     .await
-    .expect("outbox count");
+    .expect("outbox count")
+    .unwrap_or(0);
     assert_eq!(outbox, 1);
-    let job = sqlx::query("SELECT kind, payload FROM jobs WHERE id = $1")
-        .bind(job_id.as_str().unwrap().parse::<Uuid>().unwrap())
-        .fetch_one(&mut *tx)
-        .await
-        .expect("job");
+    let job = sqlx::query!(
+        "SELECT kind, payload FROM jobs WHERE id = $1",
+        job_id.as_str().unwrap().parse::<Uuid>().unwrap()
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("job");
     tx.commit().await.expect("commit");
-    assert_eq!(job.get::<String, _>("kind"), WORKFLOW_RESUME_JOB);
-    let job_payload = job.get::<Value, _>("payload");
+    assert_eq!(job.kind, WORKFLOW_RESUME_JOB);
+    let job_payload = job.payload;
     assert_eq!(job_payload["subject_id"], json!(client_id.to_string()));
     assert_eq!(job_payload["starter_user_id"], json!(user_id.to_string()));
     assert_eq!(

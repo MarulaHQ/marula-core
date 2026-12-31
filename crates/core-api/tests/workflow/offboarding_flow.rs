@@ -11,7 +11,6 @@ use axum::http::Method;
 use chrono::{Duration, Utc};
 use core_api::state::AppState;
 use serde_json::{json, Value};
-use sqlx::Row as _;
 use uuid::Uuid;
 
 const INTERNAL_TOKEN: &str = "offboarding-internal-token";
@@ -43,12 +42,14 @@ async fn fresh_org(app: &axum::Router, prefix: &str) -> (String, Uuid, Uuid) {
 async fn add_user_with_role(state: &AppState, org_id: Uuid, builtin: &str, label: &str) -> Uuid {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE org_id = $1 AND builtin = $2")
-        .bind(org_id)
-        .bind(builtin)
-        .fetch_one(&mut *tx)
-        .await
-        .expect("builtin role exists from registration");
+    let role: Uuid = sqlx::query_scalar!(
+        "SELECT id FROM roles WHERE org_id = $1 AND builtin = $2",
+        org_id,
+        builtin
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("builtin role exists from registration");
     let user_id = Uuid::now_v7();
     core_db::users::create_user(
         &mut *tx,
@@ -116,14 +117,15 @@ async fn seam_node(
 async fn audit_count(state: &AppState, org_id: Uuid, action: &str) -> i64 {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM audit_events WHERE org_id = $1 AND action = $2",
+        org_id,
+        action
     )
-    .bind(org_id)
-    .bind(action)
     .fetch_one(&mut *tx)
     .await
-    .expect("audit count");
+    .expect("audit count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     count
 }
@@ -372,12 +374,11 @@ async fn offboarding_template_validates_starts_both_subjects_and_renders_matchin
     let staff_job: Uuid = started["job_id"].as_str().expect("job id").parse().unwrap();
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let row = sqlx::query("SELECT payload FROM jobs WHERE id = $1")
-        .bind(staff_job)
+    let row = sqlx::query!("SELECT payload FROM jobs WHERE id = $1", staff_job)
         .fetch_one(&mut *tx)
         .await
         .expect("job row");
-    let payload: Value = row.get("payload");
+    let payload: Value = row.payload;
     tx.commit().await.expect("commit");
     assert_eq!(payload["trigger_kind"], json!("manual"));
     assert_eq!(payload["event_type"], json!("workflow.manual"));
@@ -424,12 +425,11 @@ async fn offboarding_template_validates_starts_both_subjects_and_renders_matchin
         .unwrap();
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let row = sqlx::query("SELECT payload FROM jobs WHERE id = $1")
-        .bind(client_job)
+    let row = sqlx::query!("SELECT payload FROM jobs WHERE id = $1", client_job)
         .fetch_one(&mut *tx)
         .await
         .expect("client job row");
-    let payload: Value = row.get("payload");
+    let payload: Value = row.payload;
     tx.commit().await.expect("commit");
     assert_eq!(payload["event"]["subject_kind"], json!("client"));
     assert_eq!(payload["inputs"]["portal_user_email"], json!(portal_email));
@@ -497,12 +497,10 @@ async fn protected_account_refusal_permission_gates_and_disable_idempotency() {
         .as_str()
         .unwrap_or("")
         .contains("last active owner"));
-    let row = sqlx::query("SELECT is_active FROM users WHERE id = $1")
-        .bind(owner_id)
+    let active: bool = sqlx::query_scalar!("SELECT is_active FROM users WHERE id = $1", owner_id)
         .fetch_one(&state.pool)
         .await
         .expect("owner row");
-    let active: bool = row.get("is_active");
     assert!(active, "refused disable leaves the owner active");
     assert_eq!(audit_count(&state, org_id, "org_user.deactivated").await, 0);
 
@@ -522,15 +520,11 @@ async fn protected_account_refusal_permission_gates_and_disable_idempotency() {
         json!("forbidden")
     );
     assert!(audit_count(&state, org_id, "workflow.node_denied").await >= 1);
-    let row = sqlx::query("SELECT is_active FROM users WHERE id = $1")
-        .bind(leaver)
+    let active: bool = sqlx::query_scalar!("SELECT is_active FROM users WHERE id = $1", leaver)
         .fetch_one(&state.pool)
         .await
         .expect("leaver row");
-    assert!(
-        row.get::<bool, _>("is_active"),
-        "denied disable wrote nothing"
-    );
+    assert!(active, "denied disable wrote nothing");
 
     // Owner disables the leaver through the permission-checked seam.
     let response = seam_node(
@@ -546,12 +540,11 @@ async fn protected_account_refusal_permission_gates_and_disable_idempotency() {
     let disabled = body_json(response).await;
     assert_eq!(disabled["output"]["alreadyInactive"], json!(false));
     assert_eq!(disabled["output"]["userId"], json!(leaver));
-    let row = sqlx::query("SELECT is_active FROM users WHERE id = $1")
-        .bind(leaver)
+    let active: bool = sqlx::query_scalar!("SELECT is_active FROM users WHERE id = $1", leaver)
         .fetch_one(&state.pool)
         .await
         .expect("leaver row after disable");
-    assert!(!row.get::<bool, _>("is_active"));
+    assert!(!active);
     assert!(
         audit_count(&state, org_id, "org_user.deactivated").await >= 1,
         "deactivation is audited"
@@ -581,12 +574,12 @@ async fn protected_account_refusal_permission_gates_and_disable_idempotency() {
         audit_count(&state, org_id, "org_user.deactivated").await,
         first_audit
     );
-    let row = sqlx::query("SELECT count(*)::bigint AS n FROM users WHERE id = $1")
-        .bind(leaver)
+    let n = sqlx::query_scalar!("SELECT count(*)::bigint FROM users WHERE id = $1", leaver)
         .fetch_one(&state.pool)
         .await
-        .expect("user row");
-    assert_eq!(row.get::<i64, _>("n"), 1, "history is preserved");
+        .expect("user row")
+        .unwrap_or(0);
+    assert_eq!(n, 1, "history is preserved");
     let _ = owner;
 }
 
@@ -776,12 +769,14 @@ async fn inventory_reassignment_revocations_and_portal_disable_are_real_and_idem
     );
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let row = sqlx::query("SELECT assignee_id FROM project_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(&mut *tx)
-        .await
-        .expect("task row");
-    assert_eq!(row.get::<Option<Uuid>, _>("assignee_id"), Some(receiver));
+    let assignee: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT assignee_id FROM project_tasks WHERE id = $1",
+        task_id
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("task row");
+    assert_eq!(assignee, Some(receiver));
     tx.commit().await.expect("commit");
 
     // Repeat reassignment is a no-op.

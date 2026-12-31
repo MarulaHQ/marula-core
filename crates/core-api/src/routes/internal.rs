@@ -2866,7 +2866,7 @@ async fn apply_node_authority(
         } => {
             require_permission(principal, permission)?;
             if let Some(op) = board_op {
-                let ticket = workflow_ticket(conn, org_id, params, context).await?;
+                let ticket = workflow_ticket(conn, org_id, principal, params, context).await?;
                 authorize_board_op(conn, principal, ticket.board_id, op).await?;
             }
             Ok(())
@@ -2974,7 +2974,7 @@ async fn execute_workflow_node(
             // instant-first replay and the audit row. It rides the shared
             // service so the gate a workflow must pass is the gate the
             // ticket surface passes.
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let status_name = params
                 .get("status")
                 .and_then(Value::as_str)
@@ -3010,7 +3010,7 @@ async fn execute_workflow_node(
             Ok(json!({ "ticketId": ticket.id, "status": status_name }))
         }
         "ticket.assign" => {
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let assignee = params
                 .get("userId")
                 .and_then(Value::as_str)
@@ -3063,7 +3063,7 @@ async fn execute_workflow_node(
             Ok(json!({ "ticketId": ticket.id, "assigneeId": assignee }))
         }
         "ticket.setPriority" => {
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let priority = params
                 .get("priority")
                 .and_then(Value::as_str)
@@ -3103,7 +3103,7 @@ async fn execute_workflow_node(
             Ok(json!({ "ticketId": ticket.id, "priority": priority.as_str() }))
         }
         "ticket.update" => {
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let fields = params.get("fields").and_then(Value::as_object);
             let field = |key: &str| fields.and_then(|f| f.get(key));
             let title = field("title").and_then(Value::as_str);
@@ -3207,6 +3207,16 @@ async fn execute_workflow_node(
                 )
                 .await?;
             }
+            if let Some(Some(site_id)) = site_id {
+                core_db::clients::get_site(&mut *ctx.tx, org_id, site_id)
+                    .await
+                    .map_err(|_| ApiError::Validation("ticket.update: unknown siteId".into()))?;
+            }
+            if let Some(Some(contact_id)) = contact_id {
+                core_db::clients::get_contact(&mut *ctx.tx, org_id, contact_id)
+                    .await
+                    .map_err(|_| ApiError::Validation("ticket.update: unknown contactId".into()))?;
+            }
             let changed = [
                 title.is_some().then_some("title"),
                 body.is_some().then_some("body"),
@@ -3227,6 +3237,11 @@ async fn execute_workflow_node(
                     "ticket.update: fields must carry at least one supported field".into(),
                 ));
             }
+            let previous_assignee = ticket.assignee_id;
+            let next_assignee = match assignee_id {
+                Some(value) => value,
+                None => previous_assignee,
+            };
             core_db::tickets::update_ticket(
                 &mut *ctx.tx,
                 org_id,
@@ -3245,6 +3260,23 @@ async fn execute_workflow_node(
                 },
             )
             .await?;
+            if previous_assignee != next_assignee {
+                let mut assigned = serde_json::to_value(core_domain::events::TicketAssigned {
+                    ticket_id: ticket.id,
+                    board_id: ticket.board_id,
+                    assignee_id: next_assignee,
+                    assigned_by: Some(principal.user.id),
+                })
+                .unwrap_or_default();
+                assigned["via_automation"] = marker["via_automation"].clone();
+                ctx.emit(
+                    types::TICKET_ASSIGNED,
+                    "ticket",
+                    Some(ticket.id.to_string().as_str()),
+                    &assigned,
+                )
+                .await?;
+            }
             let mut payload = marker.clone();
             payload["ticket_id"] = json!(ticket.id);
             payload["board_id"] = json!(ticket.board_id);
@@ -3274,7 +3306,7 @@ async fn execute_workflow_node(
             Ok(json!({ "ticketId": ticket.id, "changed": changed }))
         }
         "ticket.comment" | "ticket.internalNote" => {
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let body = params
                 .get("body")
                 .and_then(Value::as_str)
@@ -3385,7 +3417,7 @@ async fn execute_workflow_node(
             Ok(json!({ "sent": sent, "suppressed": suppressed }))
         }
         "plugin.action" => {
-            let ticket = workflow_ticket(&mut ctx.tx, org_id, params, context).await?;
+            let ticket = workflow_ticket(&mut ctx.tx, org_id, &principal, params, context).await?;
             let entry_key = params
                 .get("entryKey")
                 .and_then(Value::as_str)
@@ -3990,6 +4022,7 @@ async fn ai_transcription(
 async fn workflow_ticket(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
+    principal: &Principal,
     params: &Value,
     context: &Value,
 ) -> ApiResult<core_domain::entities::Ticket> {
@@ -4003,9 +4036,11 @@ async fn workflow_ticket(
                 "node names no ticketId and the triggering event carried no ticket".into(),
             )
         })?;
-    core_db::tickets::get_ticket(&mut *conn, org_id, ticket_id)
+    let ticket = core_db::tickets::get_ticket(&mut *conn, org_id, ticket_id)
         .await
-        .map_err(|_| ApiError::NotFound)
+        .map_err(|_| ApiError::NotFound)?;
+    crate::routes::tickets::require_ticket_visible(&mut *conn, org_id, &ticket, principal).await?;
+    Ok(ticket)
 }
 
 /// Materialises a machine seam's acting principal.

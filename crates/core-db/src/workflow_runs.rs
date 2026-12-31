@@ -94,30 +94,69 @@ pub struct RunRow {
 
 /// Whether a workflow already has an active (running or waiting) run for one
 /// subject. Used by the document's `duplicate_policy = refuse_active`.
-/// Runtime query: added with the wave-1 workflow policy after the pinned
-/// `.sqlx` snapshot; prepared in the approved gate step.
 pub async fn has_active_for_subject(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     rule_id: Uuid,
     subject_kind: &str,
-    subject_id: Uuid,
+    subject_id: Option<Uuid>,
 ) -> DbResult<bool> {
-    let found: bool = sqlx::query_scalar(
+    let found = sqlx::query_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM workflow_runs
             WHERE org_id = $1 AND rule_id = $2
-              AND subject_kind = $3 AND subject_id = $4
+              AND subject_kind = $3 AND subject_id IS NOT DISTINCT FROM $4
               AND status IN ('running','waiting')
          )",
+        org_id,
+        rule_id,
+        subject_kind,
+        subject_id
     )
-    .bind(org_id)
-    .bind(rule_id)
-    .bind(subject_kind)
-    .bind(subject_id)
     .fetch_one(&mut *conn)
     .await?;
-    Ok(found)
+    Ok(found.unwrap_or(false))
+}
+
+/// The start run this queue job already inserted, if any, so a retry can
+/// continue its own run instead of creating a second one or suppressing it.
+pub async fn get_run_for_trigger_job(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    trigger_job_id: Uuid,
+) -> DbResult<Option<RunRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {RUN_COLUMNS} FROM workflow_runs
+          WHERE org_id = $1 AND trigger_job_id = $2
+          ORDER BY created_at DESC, id DESC LIMIT 1"
+    ))
+    .bind(org_id)
+    .bind(trigger_job_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|row| run_from_row(&row).0))
+}
+
+/// One run step attempt, if the executor has already recorded it (for
+/// recovery after a checkpoint failure).
+pub async fn step_for_attempt(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    step_index: i32,
+    attempt: i32,
+) -> DbResult<Option<RunStepRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {STEP_COLUMNS} FROM workflow_run_steps
+          WHERE org_id = $1 AND run_id = $2 AND step_index = $3 AND attempt = $4"
+    ))
+    .bind(org_id)
+    .bind(run_id)
+    .bind(step_index)
+    .bind(attempt)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(|row| step_from_row(&row)))
 }
 
 /// A run as a listing returns it: the row plus the two facts DERIVED from

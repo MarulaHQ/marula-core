@@ -271,14 +271,15 @@ async fn overdue_sweep_opens_missed_and_restore_missed_once_and_replays_cleanly(
         core_db::set_org(&mut tx, seeded.org_id)
             .await
             .expect("set_org");
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlx::query_scalar!(
             "SELECT count(*)::bigint FROM tickets WHERE org_id = $1 AND client_id = $2",
+            seeded.org_id,
+            missed_client
         )
-        .bind(seeded.org_id)
-        .bind(missed_client)
         .fetch_one(&mut *tx)
         .await
-        .expect("ticket count");
+        .expect("ticket count")
+        .unwrap_or(0);
         tx.commit().await.expect("commit count");
         count
     };
@@ -304,14 +305,15 @@ async fn overdue_sweep_opens_missed_and_restore_missed_once_and_replays_cleanly(
         core_db::set_org(&mut tx, seeded.org_id)
             .await
             .expect("set_org");
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlx::query_scalar!(
             "SELECT count(*)::bigint FROM tickets WHERE org_id = $1 AND client_id = $2",
+            seeded.org_id,
+            missed_client
         )
-        .bind(seeded.org_id)
-        .bind(missed_client)
         .fetch_one(&mut *tx)
         .await
-        .expect("ticket count");
+        .expect("ticket count")
+        .unwrap_or(0);
         tx.commit().await.expect("commit count");
         count
     };

@@ -1,6 +1,6 @@
 "use client";
 /**
- * Backup verification panel (issue #414).
+ * Backup verification panel (issue 414).
  *
  * Client-side because it reads the viewer's authenticated history/queue and
  * edits the per-client schedule through the schedule API. Purpose: show one
@@ -280,6 +280,8 @@ export function BackupVerificationPanel({
   const canEdit = auth.me?.permissions.includes("admin:edit") ?? false;
   const [history, setHistory] = useState<ClientVerificationView | null>(null);
   const [queue, setQueue] = useState<VerificationQueueView | null>(null);
+  const [historyUnavailable, setHistoryUnavailable] = useState(false);
+  const [queueUnavailable, setQueueUnavailable] = useState(false);
   const [schedules, setSchedules] = useState<WorkflowScheduleView[] | null>(null);
   const [workflowId, setWorkflowId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -330,10 +332,13 @@ export function BackupVerificationPanel({
       );
       return null;
     };
+    setQueueUnavailable(results[0]?.status === "rejected");
     setQueue(value<VerificationQueueView>(0));
     if (clientId) {
+      setHistoryUnavailable(results[1]?.status === "rejected");
       setHistory(value<ClientVerificationView>(1));
-      setSchedules(value<ScheduleListView>(2)?.schedules ?? null);
+      const scheduleList = value<ScheduleListView>(2)?.schedules ?? null;
+      setSchedules(scheduleList);
       const documents = value<WorkflowDocumentListView>(3)?.documents ?? [];
       const candidates = documents.filter(
         (d) =>
@@ -341,13 +346,22 @@ export function BackupVerificationPanel({
           d.archived_at == null &&
           d.lifecycle_state !== "archived",
       );
+      const scheduledWorkflow = scheduleList
+        ?.filter(
+          (schedule) =>
+            schedule.subject_kind === "client" && schedule.subject_id === clientId,
+        )
+        .map((schedule) => candidates.find((d) => d.id === schedule.workflow_id))
+        .find((candidate): candidate is WorkflowDocumentSummary => Boolean(candidate));
       const workflow =
+        scheduledWorkflow ??
         candidates.find((d) => d.enabled || d.lifecycle_state === "active") ??
         candidates[0] ??
         null;
       setWorkflowId(workflow?.id ?? null);
     } else {
       setHistory(null);
+      setHistoryUnavailable(false);
       setSchedules(null);
       setWorkflowId(null);
     }
@@ -359,6 +373,8 @@ export function BackupVerificationPanel({
     requestSeq.current += 1;
     setHistory(null);
     setQueue(null);
+    setHistoryUnavailable(false);
+    setQueueUnavailable(false);
     setSchedules(null);
     setWorkflowId(null);
     setError(null);
@@ -434,15 +450,16 @@ export function BackupVerificationPanel({
       setFormError("Restore check cadence must be a whole number from 1 to 365.");
       return;
     }
-    const inputs: Record<string, unknown> = { restore_check_every_n: every };
-    if (form.responsibleTeam.trim()) inputs.responsible_team = form.responsibleTeam.trim();
-    if (form.backupSources.trim()) inputs.backup_sources = form.backupSources.trim();
-    if (form.responsibleUserId.trim()) {
-      inputs.responsible_user_id = form.responsibleUserId.trim();
-    }
-    if (form.escalationAssigneeId.trim()) {
-      inputs.escalation_assignee_id = form.escalationAssigneeId.trim();
-    }
+    const inputs: Record<string, unknown> = { ...(existingSchedule?.inputs ?? {}) };
+    inputs.restore_check_every_n = every;
+    const setOrDelete = (key: string, value: string) => {
+      if (value.trim()) inputs[key] = value.trim();
+      else delete inputs[key];
+    };
+    setOrDelete("responsible_team", form.responsibleTeam);
+    setOrDelete("backup_sources", form.backupSources);
+    setOrDelete("responsible_user_id", form.responsibleUserId);
+    setOrDelete("escalation_assignee_id", form.escalationAssigneeId);
     const name =
       existingSchedule?.name ??
       `Backup verification · ${history?.client_name ?? clientName ?? clientId}`;
@@ -539,6 +556,12 @@ export function BackupVerificationPanel({
           >
             <div style={sectionStyle}>
               <span style={{ color: "var(--m-text-muted)" }}>Last verification</span>
+              {historyUnavailable ? (
+                <span role="alert" style={{ color: "var(--m-danger)" }}>
+                  Verification history unavailable.
+                </span>
+              ) : (
+                <>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <Badge tone={resultTone(lastVerification?.verification_result)}>
                   {resultLabel(lastVerification?.verification_result)}
@@ -557,9 +580,17 @@ export function BackupVerificationPanel({
                   Evidence: {lastVerification.verification_evidence}
                 </span>
               ) : null}
+                </>
+              )}
             </div>
             <div style={sectionStyle}>
               <span style={{ color: "var(--m-text-muted)" }}>Last restore</span>
+              {historyUnavailable ? (
+                <span role="alert" style={{ color: "var(--m-danger)" }}>
+                  Restore history unavailable.
+                </span>
+              ) : (
+                <>
               <div data-testid="backup-last-restore">
                 {history?.last_restore_at ? (
                   <LocalTime value={history.last_restore_at} />
@@ -573,17 +604,25 @@ export function BackupVerificationPanel({
                   {resultLabel(history.periods.find((p) => p.restore_result)?.restore_result)}
                 </span>
               ) : null}
+                </>
+              )}
             </div>
             <div style={sectionStyle}>
               <span style={{ color: "var(--m-text-muted)" }}>Open follow-ups</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Badge tone={(history?.open_followups ?? 0) > 0 ? "danger" : "success"}>
-                  {history?.open_followups ?? 0}
-                </Badge>
-                <span style={{ color: "var(--m-text-muted)" }}>
-                  {history?.open_followups ? "Needs attention" : "None open"}
+              {historyUnavailable ? (
+                <span role="alert" style={{ color: "var(--m-danger)" }}>
+                  Follow-up history unavailable.
                 </span>
-              </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Badge tone={(history?.open_followups ?? 0) > 0 ? "danger" : "success"}>
+                    {history?.open_followups ?? 0}
+                  </Badge>
+                  <span style={{ color: "var(--m-text-muted)" }}>
+                    {history?.open_followups ? "Needs attention" : "None open"}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -789,7 +828,11 @@ export function BackupVerificationPanel({
 
           <div style={sectionStyle} data-testid="backup-history-panel">
             <strong style={{ fontSize: 13 }}>Verification history</strong>
-            {history && history.periods.length > 0 ? (
+            {historyUnavailable ? (
+              <span role="alert" style={{ color: "var(--m-danger)" }}>
+                Verification history is unavailable.
+              </span>
+            ) : history && history.periods.length > 0 ? (
               <div style={{ display: "grid", gap: 6 }}>
                 {history.periods.map((period) => (
                   <div
@@ -859,7 +902,11 @@ export function BackupVerificationPanel({
 
           <div style={sectionStyle} data-testid="backup-followups-panel">
             <strong style={{ fontSize: 13 }}>Follow-ups</strong>
-            {history && history.followups.length > 0 ? (
+            {historyUnavailable ? (
+              <span role="alert" style={{ color: "var(--m-danger)" }}>
+                Follow-up history is unavailable.
+              </span>
+            ) : history && history.followups.length > 0 ? (
               <div style={{ display: "grid", gap: 6 }}>
                 {history.followups.map((followup) => (
                   <div
@@ -909,11 +956,19 @@ export function BackupVerificationPanel({
         <div style={sectionStyle} data-testid="backup-queue-panel">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <strong style={{ fontSize: 13 }}>Clients needing attention</strong>
-            <Badge tone={(queue?.total ?? 0) > 0 ? "warning" : "success"}>
-              {queue?.total ?? 0}
+            <Badge
+              tone={
+                queueUnavailable ? "neutral" : (queue?.total ?? 0) > 0 ? "warning" : "success"
+              }
+            >
+              {queueUnavailable ? "—" : (queue?.total ?? 0)}
             </Badge>
           </div>
-          {queue && queue.rows.length > 0 ? (
+          {queueUnavailable ? (
+            <span role="alert" style={{ color: "var(--m-danger)" }}>
+              Client attention queue is unavailable.
+            </span>
+          ) : queue && queue.rows.length > 0 ? (
             <div style={{ display: "grid", gap: 6 }}>
               {queue.rows.map((row) => (
                 <div

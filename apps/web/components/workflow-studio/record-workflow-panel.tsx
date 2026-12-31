@@ -115,7 +115,7 @@ export function RecordWorkflowPanel({
     for (const input of inputs) {
       const text = (raw[input.key] ?? "").trim();
       if (text === "") {
-        if (input.required) {
+        if (input.required && (input.default === undefined || input.default === null)) {
           setError(`Input "${input.label ?? input.key}" is required.`);
           return;
         }

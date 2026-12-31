@@ -219,17 +219,15 @@ pub async fn update(
     Ok(row)
 }
 
-/// Typed per-schedule inputs added by migration 0289. Runtime SQL: the new
-/// column postdates the pinned `.sqlx` cache, which regenerates in the
-/// approved gate step, and keeping these reads runtime preserves the checked
-/// queries already generated for this module.
+/// Typed per-schedule inputs added by migration 0289.
 pub async fn get_inputs(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<Value> {
-    let raw: Option<Value> =
-        sqlx::query_scalar("SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let raw: Option<Value> = sqlx::query_scalar!(
+        "SELECT inputs FROM workflow_schedules WHERE org_id = $1 AND id = $2",
+        org_id,
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     raw.ok_or(DbError::NotFound)
 }
 
@@ -239,13 +237,13 @@ pub async fn set_inputs(
     id: Uuid,
     inputs: &Value,
 ) -> DbResult<()> {
-    let res = sqlx::query(
+    let res = sqlx::query!(
         "UPDATE workflow_schedules SET inputs = $3, updated_at = now()
           WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+        inputs
     )
-    .bind(org_id)
-    .bind(id)
-    .bind(inputs)
     .execute(&mut *conn)
     .await?;
     if res.rows_affected() == 0 {

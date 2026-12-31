@@ -135,21 +135,19 @@ async fn prepare_start(
         doc.validate_authority(&principal.permissions, &policy)
             .map_err(|e| ApiError::Forbidden(e.to_string()))?;
     }
-    let subject_kind = match subject_kind_raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let kind = AutomationSubjectKind::parse(raw)
-                .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {raw:?}")))?;
-            if !doc.accepts_subject_kind(record.subject_kind, kind) {
-                return Err(ApiError::Validation(format!(
-                    "workflow acts on subject kind {}; got subject_kind {:?}",
-                    record.subject_kind.as_str(),
-                    raw
-                )));
-            }
-            kind
-        }
+    let requested_kind = match subject_kind_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => AutomationSubjectKind::parse(raw)
+            .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {raw:?}")))?,
         None => record.subject_kind,
     };
+    if !doc.accepts_subject_kind(record.subject_kind, requested_kind) {
+        return Err(ApiError::Validation(format!(
+            "workflow acts on subject kind {}; got subject_kind {:?}",
+            record.subject_kind.as_str(),
+            requested_kind.as_str()
+        )));
+    }
+    let subject_kind = requested_kind;
     let d = descriptor(subject_kind);
     require_permission(
         principal,
@@ -290,22 +288,19 @@ async fn prepare_start(
         }
         resolved.snapshot
     };
-    if doc.refuses_duplicate_active() {
-        if let Some(id) = subject_id {
-            if core_db::workflow_runs::has_active_for_subject(
-                &mut *conn,
-                org_id,
-                workflow_id,
-                subject_kind.as_str(),
-                id,
-            )
-            .await?
-            {
-                return Err(ApiError::Conflict(
-                    "workflow already has an active run for this subject".into(),
-                ));
-            }
-        }
+    if doc.refuses_duplicate_active()
+        && core_db::workflow_runs::has_active_for_subject(
+            &mut *conn,
+            org_id,
+            workflow_id,
+            subject_kind.as_str(),
+            subject_id,
+        )
+        .await?
+    {
+        return Err(ApiError::Conflict(
+            "workflow already has an active run for this subject".into(),
+        ));
     }
     Ok(PreparedStart {
         record,

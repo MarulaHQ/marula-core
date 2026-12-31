@@ -5,7 +5,7 @@
 //! per-client restricted visibility rule; neither writes.
 
 use crate::auth::middleware::{authed, require_permission};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::org_tx;
 use crate::state::AppState;
 use axum::{
@@ -150,18 +150,15 @@ pub async fn client_history(
             .await?;
     let followups =
         core_db::backup_verification::list_client_followups(&mut tx.tx, org_id, client_id).await?;
+    let (last_verification, last_restore_at, open_followups) =
+        core_db::backup_verification::client_verification_summary(&mut tx.tx, org_id, client_id)
+            .await?;
     tx.commit().await?;
     let periods: Vec<VerificationPeriodView> = rows.into_iter().map(Into::into).collect();
-    let last_verification = periods
-        .iter()
-        .find(|p| p.verification_result.is_some())
-        .cloned();
-    let last_restore_at = periods.iter().filter_map(|p| p.restore_verified_at).max();
-    let open_followups = followups.iter().filter(|f| f.status == "open").count() as i64;
     Ok(Json(ClientVerificationView {
         client_id,
         client_name: client.name,
-        last_verification,
+        last_verification: last_verification.map(Into::into),
         last_restore_at,
         open_followups,
         periods,
@@ -183,18 +180,42 @@ pub struct VerificationQueueRow {
     pub state: String,
 }
 
+#[derive(Debug, Deserialize, IntoParams, ToSchema)]
+pub struct VerificationQueueQuery {
+    /// Continuation cursor returned as `next_cursor` by the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct VerificationQueueView {
     pub rows: Vec<VerificationQueueRow>,
     pub total: usize,
+    pub next_cursor: Option<String>,
+}
+
+fn parse_queue_cursor(raw: &str) -> ApiResult<(DateTime<Utc>, Uuid)> {
+    let (due, id) = raw
+        .split_once('|')
+        .ok_or_else(|| ApiError::Validation("invalid verification queue cursor".into()))?;
+    let due_at = DateTime::parse_from_rfc3339(due)
+        .map_err(|_| ApiError::Validation("invalid verification queue cursor timestamp".into()))?
+        .with_timezone(&Utc);
+    let period_id = Uuid::parse_str(id)
+        .map_err(|_| ApiError::Validation("invalid verification queue cursor id".into()))?;
+    Ok((due_at, period_id))
 }
 
 /// GET /api/workflows/backup-verification/queue
 #[utoipa::path(operation_id = "backup_verification_queue", get, path = "/api/workflows/backup-verification/queue", tag = "workflows", security(("bearer" = [])),
+    params(VerificationQueueQuery),
     responses((status = 200, body = VerificationQueueView)))]
 pub async fn queue(
     State(state): State<AppState>,
     extensions: Extensions,
+    Query(q): Query<VerificationQueueQuery>,
 ) -> ApiResult<Json<VerificationQueueView>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(
@@ -205,26 +226,33 @@ pub async fn queue(
         },
     )?;
     let org_id = authed.principal.user.org_id;
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    let (after_due, after_id) = match q.cursor.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let (due, id) = parse_queue_cursor(raw)?;
+            (Some(due), Some(id))
+        }
+        None => (None, None),
+    };
     let mut tx = org_tx::begin(&state, org_id, authed.principal.user.id).await?;
     let now = Utc::now();
-    let rows = core_db::backup_verification::list_attention_queue(&mut tx.tx, org_id, now).await?;
+    let rows = core_db::backup_verification::list_attention_queue(
+        &mut tx.tx,
+        org_id,
+        authed.principal.user.id,
+        authed.principal.is_owner_or_admin(),
+        now,
+        after_due,
+        after_id,
+        limit + 1,
+    )
+    .await?;
     let mut out = Vec::new();
     for row in rows {
         let Ok(client) = core_db::clients::get_client(&mut *tx.tx, org_id, row.client_id).await
         else {
             continue;
         };
-        if crate::routes::clients::require_client_visible(
-            &mut tx.tx,
-            org_id,
-            row.client_id,
-            &authed.principal,
-        )
-        .await
-        .is_err()
-        {
-            continue;
-        }
         let failing = row.verification_result.as_deref() == Some("fail")
             || row.restore_result.as_deref() == Some("fail");
         let overdue =
@@ -249,6 +277,20 @@ pub async fn queue(
         });
     }
     tx.commit().await?;
+    let has_more = out.len() as i64 > limit;
+    if has_more {
+        out.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        out.last()
+            .map(|row| format!("{}|{}", row.due_at.to_rfc3339(), row.period_id))
+    } else {
+        None
+    };
     let total = out.len();
-    Ok(Json(VerificationQueueView { rows: out, total }))
+    Ok(Json(VerificationQueueView {
+        rows: out,
+        total,
+        next_cursor,
+    }))
 }

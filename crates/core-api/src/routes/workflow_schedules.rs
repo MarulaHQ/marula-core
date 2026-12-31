@@ -309,18 +309,10 @@ pub(crate) fn validate_scheduled_document(
     Ok(())
 }
 
-fn validate_scheduled_inputs(
-    workflow: &core_db::automations::WorkflowDocumentRecord,
-) -> ApiResult<()> {
-    let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
-        .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
-    validate_scheduled_document(&doc)
-}
-
 fn validate_scheduled_inputs_value(
     workflow: &core_db::automations::WorkflowDocumentRecord,
     inputs: &Value,
-) -> ApiResult<()> {
+) -> ApiResult<Value> {
     let doc = core_domain::workflow_document::WorkflowDocument::parse(&workflow.definition)
         .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
     if !inputs.is_object() {
@@ -328,9 +320,10 @@ fn validate_scheduled_inputs_value(
             "schedule inputs must be a JSON object".into(),
         ));
     }
-    core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(inputs))
+    let effective = core_domain::workflow_subjects::validate_inputs(&doc.inputs, Some(inputs))
         .map_err(|e| ApiError::Validation(format!("schedule inputs are invalid: {e}")))?;
-    Ok(())
+    serde_json::to_value(effective)
+        .map_err(|e| ApiError::Validation(format!("schedule inputs cannot serialize: {e}")))
 }
 
 /// Encodes omitted vs explicitly-null for a double-option field in an
@@ -536,7 +529,7 @@ pub async fn create(
             let workflow = require_scheduled_workflow(&mut ctx.tx, org_id, req.workflow_id).await?;
             scope_matches_workflow(workflow.subject_kind, &spec)?;
             let inputs = req.inputs.clone().unwrap_or_else(|| json!({}));
-            validate_scheduled_inputs_value(&workflow, &inputs)?;
+            let inputs = validate_scheduled_inputs_value(&workflow, &inputs)?;
             validate_subject_scope(&mut ctx.tx, &authed.principal, org_id, &spec, false).await?;
             let now = Utc::now();
             let next_run_at =
@@ -723,7 +716,7 @@ pub async fn update(
                     .await
                     .unwrap_or_else(|_| json!({}));
             let inputs = req.inputs.clone().unwrap_or_else(|| current_inputs.clone());
-            validate_scheduled_inputs_value(&workflow, &inputs)?;
+            let inputs = validate_scheduled_inputs_value(&workflow, &inputs)?;
 
             let name = req
                 .name
@@ -779,9 +772,6 @@ pub async fn update(
             )
             .map_err(|e| ApiError::Validation(e.to_string()))?;
             let shape_changed = spec != current_spec;
-            if enabled && (shape_changed || !current.enabled) {
-                validate_scheduled_inputs(&workflow)?;
-            }
             if shape_changed {
                 scope_matches_workflow(workflow.subject_kind, &spec)?;
                 let same_subject = spec.subject_kind == current_spec.subject_kind
@@ -811,7 +801,9 @@ pub async fn update(
                 enabled,
                 next_run_at,
             };
-            let before = serde_json::to_value(ScheduleView::from(current.clone())).ok();
+            let mut before_view = schedule_view(current.clone());
+            before_view.inputs = current_inputs;
+            let before = serde_json::to_value(before_view).ok();
             let row = core_db::workflow_schedules::update(&mut ctx.tx, org_id, id, &fields).await?;
             if req.inputs.is_some() {
                 core_db::workflow_schedules::set_inputs(&mut ctx.tx, org_id, id, &inputs).await?;

@@ -16,7 +16,7 @@ Deterministic steps create or queue only what the inputs allow:
 
 - When `primary_contact_name` is set, the run creates a primary contact with the supplied email when one is present.
 - When `site_name` is set, the run creates a site on the client.
-- The run creates one onboarding project named `New client onboarding` and two project tasks. When `account_manager` is supplied the project tasks are assigned to that active staff member. When `start_date` is supplied it becomes their due date. The tasks appear in the normal project task views and Today/My work.
+- The run creates one onboarding project named `New client onboarding — {client.name}` and two project tasks. When `account_manager` is supplied the project tasks are assigned to that active staff member. When `start_date` is supplied it becomes their due date. The tasks appear in the normal project task views and Today/My work.
 - When `send_welcome_email` is true and `primary_contact_email` is set, the run calls `email.send`. With an email transport configured this queues the message through the normal outbound path. Without a transport the step records `status: not_configured` and `sent: false`; it never records a sent message that was not queued. Set `send_welcome_email` to false when the organisation chooses not to send.
 
 The document uses `duplicate_policy: refuse_active`. While an onboarding run for a client is running or waiting, a second start for the same client is refused with a conflict.
@@ -40,7 +40,15 @@ Each task expires after a deadline (`7d`, or `14d` for handover) and fails the r
 
 For an existing client, open the client record and use **Run now** in the **Workflows & tasks** panel. The same panel lists the onboarding tasks attached to that client and links to the run.
 
-For a new client, start the workflow from the studio or API with no `subject_id`, an `idempotency_key`, and inputs that include `new_client_name` and optional `new_client_notes`. Other optional inputs are `primary_contact_name`, `primary_contact_email`, `site_name`, `account_manager`, `start_date` and `send_welcome_email` (defaults to true). Unknown inputs are refused.
+For a new client, the Studio form requires an existing client; UI users should create the client first and start onboarding from its record. To create the client as part of the run, call the API with no `subject_id`, an `idempotency_key`, and inputs that include `new_client_name` and optional `new_client_notes`:
+
+```bash
+curl -X POST "$MARULA_API_URL/api/v1/workflows/documents/$WORKFLOW_ID/run" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"subject_kind":"client","idempotency_key":"onboard-acme-2027-01","inputs":{"new_client_name":"Acme"}}'
+```
+
+Other optional inputs are `primary_contact_name`, `primary_contact_email`, `site_name`, `account_manager`, `start_date` and `send_welcome_email` (defaults to true). Unknown inputs are refused.
 
 ## What it deliberately does not do
 

@@ -217,7 +217,8 @@ pub fn template() -> WorkflowTemplate {
             "params": {
                 "clientId": client_ref(),
                 "name": { "$ref": { "node": "project_name", "path": "text" } },
-                "description": "Onboarding work for the new client, created by the new-client onboarding workflow."
+                "description": "Onboarding work for the new client, created by the new-client onboarding workflow.",
+                "reuseExisting": true
             }
         }),
         json!({ "id": "account_manager_missing", "node_type": "field.isEmpty", "params": { "field": "inputs.account_manager" } }),

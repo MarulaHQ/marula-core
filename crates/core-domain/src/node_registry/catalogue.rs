@@ -1379,7 +1379,7 @@ declare_nodes! {
     .executable()
     .idempotent(DomainOp::ProjectCreate.idempotent())
     .emits(&["project.created"])
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"description":{"type":"string","maxLength":20000},"startsAt":{"type":"string"},"dueDate":{"type":"string"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"description":{"type":"string","maxLength":20000},"startsAt":{"type":"string"},"dueDate":{"type":"string"},"reuseExisting":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
     .output(r#"{"type":"object","properties":{"projectId":{"type":"string","format":"uuid"}}}"#),
 
     ACTION_PROJECT_PHASE_COMPLETE: NodeType::new(
@@ -1861,6 +1861,7 @@ declare_nodes! {
     )
     .executable()
     .idempotent(DomainOp::UserReassignOpenWork.idempotent())
+    .emits(&["ticket.assigned", "project.task_updated"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"fromUserId":{"type":"string","format":"uuid","description":"The leaving user; omit to use the user subject"},"toUserId":{"type":"string","format":"uuid"},"includeTickets":{"type":"boolean"},"includeProjectTasks":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["toUserId"]}"#)
     .output(r#"{"type":"object","properties":{"fromUserId":{"type":"string","format":"uuid"},"toUserId":{"type":"string","format":"uuid"},"reassignedTicketIds":{"type":"array","items":{"type":"string"}},"reassignedProjectTaskIds":{"type":"array","items":{"type":"string"}},"tickets":{"type":"integer"},"projectTasks":{"type":"integer"}}}"#),
 
@@ -1908,7 +1909,7 @@ declare_nodes! {
     ACTION_PROJECT_TASK_ASSIGN: NodeType::new(
         "projectTask.assign",
         "Assign project task",
-        "Reassigns a project task to an active staff user, or clears the assignee with null. Safe to repeat.",
+        "Reassigns a project task to an active staff user. Safe to repeat.",
         NodeFamily::Action,
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::ProjectTaskAssign),

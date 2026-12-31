@@ -1,5 +1,5 @@
 // Web regression coverage for the new-client onboarding default workflow
-// (#409): the template gallery presents it as a deterministic seeded default
+// (issue 409): the template gallery presents it as a deterministic seeded default
 // for clients, and the existing client-record Workflow panel starts it for an
 // existing client without asking for new-client inputs.
 import { beforeEach, describe, expect, it, vi } from "vitest";

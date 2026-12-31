@@ -534,46 +534,70 @@ async fn process_start<E: EffectApi>(
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .or(Some(owner));
     // Duplicate-start policy: refuse_active serialises starts for the same
-    // workflow + subject with a session advisory lock, re-checks the ledger
-    // and inserts under the lock. A concurrent/replayed start is suppressed
-    // with an audit row instead of creating a second active run.
+    // workflow + subject (including organization-wide runs) with a
+    // transaction-scoped advisory lock, re-checks the ledger and inserts under
+    // the lock. A concurrent start is suppressed with an audit row. A retry of
+    // THIS job recovers the run it already inserted instead of suppressing it
+    // or minting a new run.
     let duplicate_lock_key = if doc.refuses_duplicate_active() {
-        subject_id.map(|id| {
-            format!(
-                "workflow-active:{}:{}:{}:{}",
-                job.org_id,
-                rule.id,
-                subject_kind.as_str(),
-                id
-            )
-        })
+        let subject_key = subject_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "organization".to_string());
+        Some(format!(
+            "workflow-active:{}:{}:{}:{}",
+            job.org_id,
+            rule.id,
+            subject_kind.as_str(),
+            subject_key
+        ))
     } else {
         None
     };
+    let start_cursor = serde_json::to_value(WorkflowCursor::start()).unwrap_or(Value::Null);
+    let mut start_tx = match conn.begin().await {
+        Ok(tx) => tx,
+        Err(error) => return JobResult::retry(format!("start transaction failed: {error}")),
+    };
+    match runs_db::get_run_for_trigger_job(&mut start_tx, job.org_id, job.id).await {
+        Ok(Some(existing)) => {
+            let status = existing.status;
+            drop(start_tx);
+            if status == RunStatus::Running {
+                drop(conn);
+                return recover_continuation(
+                    pool,
+                    effects,
+                    job,
+                    event,
+                    existing,
+                    Some(start_cursor),
+                )
+                .await;
+            }
+            return JobResult::done();
+        }
+        Ok(None) => {}
+        Err(error) => return JobResult::retry(format!("start job run lookup failed: {error}")),
+    }
     if let Some(key) = duplicate_lock_key.as_deref() {
-        if let Err(error) = sqlx::query("SELECT pg_advisory_lock(hashtext($1)::bigint)")
-            .bind(key)
-            .execute(&mut *conn)
+        if let Err(error) = sqlx::query!("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", key)
+            .execute(&mut *start_tx)
             .await
         {
             return JobResult::retry(format!("duplicate-start lock failed: {error}"));
         }
-        let active = core_db::workflow_runs::has_active_for_subject(
-            &mut conn,
+        let active = runs_db::has_active_for_subject(
+            &mut start_tx,
             job.org_id,
             rule.id,
             subject_kind.as_str(),
-            subject_id.unwrap_or_default(),
+            subject_id,
         )
         .await;
         match active {
             Ok(true) => {
-                let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
-                    .bind(key)
-                    .execute(&mut *conn)
-                    .await;
                 let _ = core_db::audit::insert(
-                    &mut *conn,
+                    &mut *start_tx,
                     &core_domain::entities::AuditEvent {
                         id: uuid::Uuid::now_v7(),
                         org_id: job.org_id,
@@ -592,20 +616,17 @@ async fn process_start<E: EffectApi>(
                     },
                 )
                 .await;
+                let _ = start_tx.commit().await;
                 return JobResult::done();
             }
             Ok(false) => {}
             Err(error) => {
-                let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
-                    .bind(key)
-                    .execute(&mut *conn)
-                    .await;
                 return JobResult::retry(format!("duplicate-start check failed: {error}"));
             }
         }
     }
     let run_result = runs_db::insert_run(
-        &mut conn,
+        &mut start_tx,
         job.org_id,
         &runs_db::NewRun {
             rule_id: Some(rule.id),
@@ -624,19 +645,16 @@ async fn process_start<E: EffectApi>(
             schedule_id,
             schedule_slot,
             resumed_from: None,
-            resume_cursor: None,
+            resume_cursor: Some(start_cursor),
         },
         RunStatus::Running,
     )
     .await;
-    if let Some(key) = duplicate_lock_key.as_deref() {
-        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
-            .bind(key)
-            .execute(&mut *conn)
-            .await;
-    }
     let run = match run_result {
-        Ok(run) => run,
+        Ok(run) => match start_tx.commit().await {
+            Ok(()) => run,
+            Err(error) => return JobResult::retry(format!("start commit failed: {error}")),
+        },
         Err(error) => return JobResult::retry(format!("insert_run failed: {error}")),
     };
     if let (Some(schedule_id), Some(slot)) = (schedule_id, schedule_slot) {
@@ -1669,6 +1687,36 @@ async fn run_one_node<E: EffectApi>(
     let label = node_registry::get(&node.node_type)
         .map(|n| n.label)
         .unwrap_or(node.node_type.as_str());
+    // A retried start recovers its own run. If the previous attempt recorded
+    // this step as succeeded before failing to checkpoint the cursor, replay
+    // the recorded outcome instead of re-executing side effects.
+    if let Some(existing) = runs_db::step_for_attempt(conn, ctx.org_id, ctx.run_id, step_index, 1)
+        .await
+        .ok()
+        .flatten()
+    {
+        if existing.status == StepStatus::Succeeded && existing.node_id == node.node_type {
+            let output = existing.output.unwrap_or_else(|| json!({}));
+            let edges = if let Some(label) = output.get("branch").and_then(Value::as_str) {
+                EdgeOutcome::Labels(vec![label.to_string()])
+            } else if let Some(label) = output.get("case").and_then(Value::as_str) {
+                EdgeOutcome::Labels(vec![label.to_string()])
+            } else {
+                EdgeOutcome::All
+            };
+            cursor.record_node(&node.id, output);
+            cursor.parked_node = None;
+            match edges {
+                EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
+                EdgeOutcome::Labels(labels) => {
+                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    cursor.fire_labelled(doc, &node.id, &refs);
+                }
+                EdgeOutcome::None => {}
+            }
+            return NodeFlow::Continue;
+        }
+    }
     let step = match runs_db::insert_step(
         conn,
         ctx.org_id,

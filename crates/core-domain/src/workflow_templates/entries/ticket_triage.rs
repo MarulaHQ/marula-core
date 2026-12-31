@@ -766,8 +766,9 @@ const DOCUMENT_JSON: &str = r###"{
 }"###;
 
 pub fn template() -> WorkflowTemplate {
-    let document: Value =
-        serde_json::from_str(DOCUMENT_JSON).expect("ticket-triage document is valid JSON");
+    // The static literal is validated by the template tests; a parse failure
+    // returns null rather than panicking on a production path.
+    let document: Value = serde_json::from_str(DOCUMENT_JSON).unwrap_or(Value::Null);
     let inputs = document["inputs"].as_array().cloned().unwrap_or_default();
     WorkflowTemplate {
         key: "ticket-triage".into(),

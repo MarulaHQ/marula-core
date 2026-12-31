@@ -704,7 +704,8 @@ impl DomainOp {
             Self::ProjectTaskAssign => "project.task_updated",
             Self::UserDisable => "user.deactivated",
             Self::ApiKeyRevokeOwned => "api_key.revoked",
-            Self::UserOffboardingInventory | Self::UserReassignOpenWork => "",
+            Self::UserOffboardingInventory => "",
+            Self::UserReassignOpenWork => "ticket.assigned",
             Self::BackupVerificationOpen => "workflow.verification_opened",
             Self::BackupVerificationRecord => "workflow.verification_recorded",
             // No dedicated event today: the write is observable through the

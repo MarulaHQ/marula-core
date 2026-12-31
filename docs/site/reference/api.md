@@ -1774,7 +1774,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/workflows/authoring-skills` <a id="workflow_authoring_skills"></a> | GET /api/workflows/authoring-skills — the product-owned skill pack exposed for docs/MCP/integration agents. Code-owned, read-only. | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/authoring-skills/{topic}` <a id="workflow_authoring_skill_topic"></a> | GET /api/workflows/authoring-skills/{topic} | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/workflows/backup-verification/clients/{client_id}` <a id="backup_verification_client"></a> | GET /api/workflows/backup-verification/clients/{client_id} | `200`, `400`, `401`, `404`, `422` | — |
-| `GET` | `/api/v1/workflows/backup-verification/queue` <a id="backup_verification_queue"></a> | GET /api/workflows/backup-verification/queue | `200`, `401` | — |
+| `GET` | `/api/v1/workflows/backup-verification/queue` <a id="backup_verification_queue"></a> | GET /api/workflows/backup-verification/queue | `200`, `400`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/capabilities` <a id="workflow_capabilities"></a> | GET /api/workflows/capabilities — non-secret org capability booleans the studio and authoring tools read (email/SMS/portal/AI readiness). | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/documents` <a id="workflow_documents_list"></a> | GET /api/workflows/documents | `200`, `401` | — |
 | `POST` | `/api/v1/workflows/documents` <a id="workflow_documents_create"></a> | POST /api/workflows/documents — the document is validated before storage (see [`validate_definition`]); the row is created as revision 1. | `200`, `400`, `401`, `415`, `422` | [CreateWorkflowDocumentRequest](#schema-createworkflowdocumentrequest) |

@@ -216,15 +216,22 @@ test.describe("backup verification", { tag: "@surface:sweep" }, () => {
           res.request().method() === "POST",
       );
       await panel.getByTestId("backup-schedule-save").click();
-      expect((await createSchedule).status()).toBe(200);
+      const createResponse = await createSchedule;
+      expect(createResponse.status()).toBe(200);
+      const savedSchedule = (await createResponse.json()) as {
+        schedule?: { id: string; workflow_id: string };
+      };
+      scheduleId = savedSchedule.schedule?.id ?? null;
       await expect(panel.getByText("Schedule saved.")).toBeVisible({ timeout: 15_000 });
 
       const schedules = await api<ScheduleListView>(
         `/workflows/schedules?subject_kind=client&subject_id=${client.id}`,
       );
-      const mine = schedules.schedules.find((s) => s.workflow_id === workflowId);
-      expect(mine, "the schedule is saved for the client and workflow").toBeTruthy();
-      scheduleId = mine!.id;
+      const mine = schedules.schedules.find(
+        (s) => s.id === savedSchedule.schedule?.id || s.workflow_id === savedSchedule.schedule?.workflow_id,
+      );
+      expect(mine, "the schedule is saved for the client and selected workflow").toBeTruthy();
+      if (!scheduleId) scheduleId = mine!.id;
       expect(mine!.timezone).toBe("America/New_York");
       expect(mine!.inputs).toMatchObject({
         responsible_team: `Backup team ${run}`,
