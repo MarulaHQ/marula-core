@@ -126,14 +126,17 @@ async fn resolve_provider(
     tx: &mut sqlx::PgConnection,
     org_id: Uuid,
     key: &str,
+    provider_entry_key: Option<&str>,
 ) -> ApiResult<Option<ResolvedProvider>> {
-    if let Some(provider) = builtin_provider(state, key) {
-        return Ok(Some(ResolvedProvider {
-            provider,
-            plugin: None,
-        }));
-    }
-    let descriptor = payroll_plugin::resolve_plugin_descriptor(tx, org_id, key).await?;
+    let Some(entry_key) = provider_entry_key else {
+        return Ok(
+            builtin_provider(state, key).map(|provider| ResolvedProvider {
+                provider,
+                plugin: None,
+            }),
+        );
+    };
+    let descriptor = payroll_plugin::resolve_plugin_descriptor(tx, org_id, key, entry_key).await?;
     Ok(descriptor.and_then(|d| {
         let plugin =
             payroll_plugin::PluginPayrollProvider::from_descriptor(state.clone(), org_id, d)?;
@@ -743,10 +746,16 @@ async fn connection_view(
     org_id: Uuid,
     row: &PayrollConnectionRow,
 ) -> ApiResult<PayrollConnectionView> {
-    let provider_name = payroll_plugin::find_descriptor(state, &mut *tx, org_id, &row.provider_key)
-        .await?
-        .map(|d| d.display_name)
-        .unwrap_or_else(|| row.provider_key.clone());
+    let provider_name = payroll_plugin::find_descriptor_for_connection(
+        state,
+        &mut *tx,
+        org_id,
+        &row.provider_key,
+        row.provider_entry_key.as_deref(),
+    )
+    .await?
+    .map(|d| d.display_name)
+    .unwrap_or_else(|| row.provider_key.clone());
     let aad = connection_aad(row.org_id, row.id, &row.provider_key);
     let (secrets_set, secrets_unreadable) = match open_secrets_map(
         &state.config.secret_key,
@@ -1197,17 +1206,6 @@ pub async fn create_connection(
             {
                 Some(descriptor) => descriptor,
                 None => {
-                    if provider_key == payroll_plugin::BUNDLED_GUSTO_PROVIDER_KEY {
-                        payroll_plugin::ensure_bundled_provider_install(
-                            state_ref,
-                            &mut ctx,
-                            org_id,
-                            &actor,
-                            staff_id,
-                            &provider_key,
-                        )
-                        .await?;
-                    }
                     let available: Vec<String> =
                         payroll_plugin::provider_catalog(state_ref, &mut ctx.tx, org_id)
                             .await?
@@ -1223,15 +1221,11 @@ pub async fn create_connection(
         validate_secret_fields_for_descriptor(&descriptor, &secrets)?;
         if descriptor.bundled {
             payroll_plugin::ensure_bundled_provider_install(
-                state_ref,
-                &mut ctx,
-                org_id,
-                &actor,
-                staff_id,
-                &provider_key,
+                state_ref, &mut ctx, org_id, &actor, staff_id,
             )
             .await?;
         }
+        let provider_entry_key = descriptor.plugin_entry_key.clone();
         let aad = connection_aad(org_id, connection_id, &provider_key);
         let sealed = seal_secrets_map(&state_ref.config.secret_key, &aad, &secrets)?;
         let row = core_db::payroll::create_connection(
@@ -1240,6 +1234,7 @@ pub async fn create_connection(
                 id: connection_id,
                 org_id,
                 provider_key: &provider_key,
+                provider_entry_key: provider_entry_key.as_deref(),
                 label: &label,
                 base_url: base_url.as_deref(),
                 settings: &settings,
@@ -1338,11 +1333,12 @@ pub async fn update_connection(
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
         let sealed = if let Some(map) = req.secrets.as_ref() {
-            if let Some(descriptor) = payroll_plugin::find_descriptor(
+            if let Some(descriptor) = payroll_plugin::find_descriptor_for_connection(
                 state_ref,
                 &mut ctx.tx,
                 org_id,
                 &existing.provider_key,
+                existing.provider_entry_key.as_deref(),
             )
             .await?
             {
@@ -1513,8 +1509,14 @@ pub async fn test_connection(
         let row = core_db::payroll::get_connection(&mut tx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let resolved = resolve_provider(&state, &mut tx.tx, org_id, &row.provider_key)
-            .await?
+        let resolved = resolve_provider(
+            &state,
+            &mut tx.tx,
+            org_id,
+            &row.provider_key,
+            row.provider_entry_key.as_deref(),
+        )
+        .await?
             .ok_or_else(|| {
                 ApiError::Conflict(format!(
                     "payroll provider {:?} is not available; check its plugin install is enabled and granted",
@@ -1659,11 +1661,12 @@ pub async fn put_worker_mapping(
         let conn = core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let descriptor = payroll_plugin::find_descriptor(
+        let descriptor = payroll_plugin::find_descriptor_for_connection(
             state_ref,
             &mut ctx.tx,
             org_id,
             &conn.provider_key,
+            conn.provider_entry_key.as_deref(),
         )
         .await?
         .ok_or_else(|| {
@@ -1872,11 +1875,12 @@ pub async fn put_pay_code_mapping(
         let conn = core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        let descriptor = payroll_plugin::find_descriptor(
+        let descriptor = payroll_plugin::find_descriptor_for_connection(
             state_ref,
             &mut ctx.tx,
             org_id,
             &conn.provider_key,
+            conn.provider_entry_key.as_deref(),
         )
         .await?
         .ok_or_else(|| {
@@ -2032,8 +2036,14 @@ pub async fn mapping_health(
         core_db::payroll::list_approved_work_types(&mut tx.tx, org_id).await?;
     let worker_rows = core_db::payroll::list_worker_mappings(&mut tx.tx, org_id, id, None).await?;
     let code_rows = core_db::payroll::list_pay_code_mappings(&mut tx.tx, org_id, id).await?;
-    let provider_descriptor =
-        payroll_plugin::find_descriptor(&state, &mut tx.tx, org_id, &conn.provider_key).await?;
+    let provider_descriptor = payroll_plugin::find_descriptor_for_connection(
+        &state,
+        &mut tx.tx,
+        org_id,
+        &conn.provider_key,
+        conn.provider_entry_key.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
 
     let mapped_users: HashSet<Uuid> = worker_rows.iter().map(|r| r.user_id).collect();
@@ -2291,14 +2301,20 @@ async fn build_run(
     )
     .await
     .map_err(|e| instant::mutation_scope_err(e.into()))?;
-    let resolved = resolve_provider(state, &mut ctx.tx, org_id, &conn.provider_key)
-        .await?
-        .ok_or_else(|| {
-            ApiError::Conflict(format!(
-                "payroll provider {:?} is not available; check its plugin install is enabled and granted",
-                conn.provider_key
-            ))
-        })?;
+    let resolved = resolve_provider(
+        state,
+        &mut ctx.tx,
+        org_id,
+        &conn.provider_key,
+        conn.provider_entry_key.as_deref(),
+    )
+    .await?
+    .ok_or_else(|| {
+        ApiError::Conflict(format!(
+            "payroll provider {:?} is not available; check its plugin install is enabled and granted",
+            conn.provider_key
+        ))
+    })?;
     let timezone = resolve_timezone(ctx, org_id, input.timezone).await?;
     let period = core_payroll::PayPeriod {
         from: input.period_from,
@@ -2835,17 +2851,23 @@ pub async fn submit_run(
 
     let (provider, conn_row) = {
         let mut tx = org_tx::begin(&state, org_id, user_id).await?;
-        let resolved = resolve_provider(&state, &mut tx.tx, org_id, &pre_run.provider_key)
-            .await?
-            .ok_or_else(|| {
-                ApiError::Conflict(format!(
-                    "payroll provider {:?} is not available; check its plugin install is enabled and granted",
-                    pre_run.provider_key
-                ))
-            })?;
         let row = core_db::payroll::get_connection(&mut tx.tx, org_id, pre_run.connection_id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let resolved = resolve_provider(
+            &state,
+            &mut tx.tx,
+            org_id,
+            &pre_run.provider_key,
+            row.provider_entry_key.as_deref(),
+        )
+        .await?
+        .ok_or_else(|| {
+            ApiError::Conflict(format!(
+                "payroll provider {:?} is not available; check its plugin install is enabled and granted",
+                pre_run.provider_key
+            ))
+        })?;
         tx.commit().await?;
         (resolved.provider, row)
     };

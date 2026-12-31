@@ -180,6 +180,26 @@ pub fn bundled_gusto_manifest() -> ApiResult<PluginManifestV2> {
     Ok(manifest)
 }
 
+/// Rejects a catalog version whose stored manifest differs from the compiled
+/// bundled release manifest (same digest is not enough: another org could
+/// have published the slug with a different declaration).
+fn ensure_bundled_manifest_matches(
+    pinned: &PluginManifestV2,
+    compiled: &PluginManifestV2,
+) -> ApiResult<()> {
+    let pinned = serde_json::to_value(pinned)
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("pinned manifest serialize: {e}")))?;
+    let compiled = serde_json::to_value(compiled)
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("bundled manifest serialize: {e}")))?;
+    if pinned != compiled {
+        return Err(ApiError::Conflict(
+            "the bundled Gusto catalog version pins a different manifest than this Core release; an operator must reconcile the catalog entry"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 fn descriptor_from_manifest(
     manifest: &PluginManifestV2,
     bundled: bool,
@@ -275,23 +295,24 @@ pub async fn provider_catalog(
     Ok(out)
 }
 
-/// Resolves a plugin-provided payroll provider for the org. Built-ins are
-/// resolved by the caller; this returns `None` when no enabled install with
-/// the grant declares `key`.
+/// Resolves a plugin-provided payroll provider for the org by key AND the
+/// exact plugin surface entry that owns the connection. Built-ins are resolved
+/// by the caller; this returns `None` when no enabled install with the grant
+/// declares that pair, including when another plugin reuses the same key.
 pub async fn resolve_plugin_descriptor(
     tx: &mut PgConnection,
     org_id: Uuid,
     key: &str,
+    provider_entry_key: &str,
 ) -> core_db::DbResult<Option<ProviderDescriptor>> {
     let descriptors = plugin_descriptors(tx, org_id).await?;
     Ok(descriptors
         .into_iter()
-        .find(|d| d.key == key && d.plugin_entry_key.is_some()))
+        .find(|d| d.key == key && d.plugin_entry_key.as_deref() == Some(provider_entry_key)))
 }
 
-/// Finds a provider descriptor by key from the catalogue (used by connection
-/// views and mapping validation). Returns `None` for an unknown/disabled
-/// provider.
+/// Finds a provider descriptor by key from the catalogue (used by new
+/// connection creation where no connection identity exists yet).
 pub async fn find_descriptor(
     state: &AppState,
     tx: &mut PgConnection,
@@ -302,6 +323,24 @@ pub async fn find_descriptor(
         .await?
         .into_iter()
         .find(|d| d.key == key))
+}
+
+/// Finds the provider descriptor bound to an existing connection: a built-in
+/// connection (`provider_entry_key == None`) resolves only a built-in, and a
+/// plugin connection resolves only the exact plugin surface entry that created
+/// it. Returns `None` when that provider is unavailable, so a connection never
+/// switches to another plugin that reuses the key.
+pub async fn find_descriptor_for_connection(
+    state: &AppState,
+    tx: &mut PgConnection,
+    org_id: Uuid,
+    key: &str,
+    provider_entry_key: Option<&str>,
+) -> ApiResult<Option<ProviderDescriptor>> {
+    Ok(provider_catalog(state, tx, org_id)
+        .await?
+        .into_iter()
+        .find(|d| d.key == key && d.plugin_entry_key.as_deref() == provider_entry_key))
 }
 
 /// Validates a worker mapping value against the provider declaration on save.
@@ -377,11 +416,7 @@ pub async fn ensure_bundled_provider_install(
     org_id: Uuid,
     actor: &Actor,
     staff_id: Option<Uuid>,
-    provider_key: &str,
 ) -> ApiResult<()> {
-    if provider_key != BUNDLED_GUSTO_PROVIDER_KEY {
-        return Ok(());
-    }
     let manifest = bundled_gusto_manifest()?;
     let module_bytes = verify_bundled_module()?;
     let digest = core_payroll::artifact_sha256(module_bytes);
@@ -438,6 +473,9 @@ pub async fn ensure_bundled_provider_install(
                 "the bundled Gusto install module digest does not match its pinned catalog version"
                     .into(),
             ));
+        }
+        if pinned.version == BUNDLED_GUSTO_VERSION {
+            ensure_bundled_manifest_matches(&pinned.manifest, &manifest)?;
         }
         plugin_host::surface::sync_install_surface(&mut ctx.tx, &existing, &pinned.manifest)
             .await
@@ -563,6 +601,7 @@ pub async fn ensure_bundled_provider_install(
                 .into(),
         ));
     }
+    ensure_bundled_manifest_matches(&pinned.manifest, &manifest)?;
 
     let granted = vec![PluginCapability::PayrollProviders.as_str().to_string()];
     let disabled = PluginInstall {

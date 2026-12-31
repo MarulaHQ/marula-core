@@ -93,7 +93,7 @@ Re-exporting the same period creates a new versioned run. An identical create re
 - **Multiple work locations:** Gusto Smart Import cannot import hours for an employee with more than one work location in the pay period. Mark that employee unmatched in Gusto and enter their hours per location manually. Other employees still import.
 - **Workweeks column:** Gusto's optional `workweeks` column splits hours into weekly ranges for Regular Rate of Pay calculations. Marula exports period totals per employee and pay type and does not emit `workweeks`. If your Gusto payroll requires weekly allocation for overtime, split those entries in Gusto or use a shorter export period.
 - **Dollar earnings:** bonuses, commissions, tips, reimbursements and deductions are not in this file. Marula exports approved hours only, so enter dollar amounts in Gusto.
-- **Overwrites:** in Gusto, zeros override existing hours and blanks have no effect. Re-importing replaces hours for the same payroll, so use Gusto's review screen before confirming.
+- **Overwrites:** in Gusto, zeros override existing hours and blanks have no effect. Re-importing replaces only populated values, so a blank cell for a pay type that an earlier import populated leaves those hours in place. Clear obsolete hours in Gusto and verify the final totals before submitting payroll.
 
 ## Live verification status
 

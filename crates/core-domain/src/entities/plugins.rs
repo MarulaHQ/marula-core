@@ -1641,6 +1641,9 @@ pub struct SurfacePayrollProvider {
 }
 
 const MAX_SURFACE_PROVIDERS_PER_SECTION: usize = 8;
+/// Provider keys owned by Core's built-in adapters; a plugin declaration may
+/// not shadow them.
+const RESERVED_PAYROLL_PROVIDER_KEYS: [&str; 2] = ["generic_csv", "stub_api"];
 const MAX_SURFACE_PAY_TYPES_PER_PROVIDER: usize = 32;
 const MAX_SURFACE_SETUP_GUIDANCE_BYTES: usize = 2000;
 const MAX_SURFACE_HINT_BYTES: usize = 400;
@@ -1669,6 +1672,12 @@ impl PluginSurfaceProfile {
             }
             if !seen_providers.insert(&p.id) {
                 return err(format!("payroll provider id {:?} is declared twice", p.id));
+            }
+            if RESERVED_PAYROLL_PROVIDER_KEYS.contains(&p.id.as_str()) {
+                return err(format!(
+                    "payroll provider id {:?} is reserved for a built-in provider",
+                    p.id
+                ));
             }
             if p.handoff_mode == SurfacePayrollHandoff::ApiSubmission {
                 return err(format!(
@@ -4993,6 +5002,76 @@ mod tests {
              in the file but not the enum: {unknown_to_host:?}",
             path.display()
         );
+    }
+
+    #[test]
+    fn payroll_provider_declaration_rejects_api_submission_and_reserved_keys() {
+        let manifest = |id: &str, handoff: &str, format: &str, column: &str| {
+            serde_json::json!({
+                "name": "Payroll Provider",
+                "version": "1.0.0",
+                "interface_version": PLUGIN_RUNTIME_INTERFACE_VERSION,
+                "description": "Payroll export provider.",
+                "capabilities": ["payroll.providers"],
+                "artifact_kind": "wasm",
+                "surface_profile": {
+                    "payroll_providers": [{
+                        "id": id,
+                        "display_name": "Example",
+                        "description": "Exports approved time.",
+                        "handoff_mode": handoff,
+                        "worker_identifier_format": format,
+                        "pay_types": [{
+                            "code": "regular",
+                            "label": "Regular hours",
+                            "column": column
+                        }]
+                    }]
+                }
+            })
+        };
+        let parse = |value: serde_json::Value| -> PluginManifestV2 {
+            serde_json::from_value(value).expect("manifest shape deserializes")
+        };
+
+        parse(manifest(
+            "example",
+            "file_artifact",
+            "alphanumeric",
+            "Regular Hours",
+        ))
+        .validate()
+        .expect("valid file-artifact declaration");
+
+        let api_err = parse(manifest(
+            "example",
+            "api_submission",
+            "text",
+            "Regular Hours",
+        ))
+        .validate()
+        .expect_err("api_submission is rejected for plugins");
+        assert!(api_err.to_string().contains("api_submission"));
+
+        let reserved_err = parse(manifest(
+            "generic_csv",
+            "file_artifact",
+            "text",
+            "Regular Hours",
+        ))
+        .validate()
+        .expect_err("built-in key is reserved");
+        assert!(reserved_err.to_string().contains("reserved"));
+
+        let column_err = parse(manifest(
+            "example",
+            "file_artifact",
+            "text",
+            "\nRegular Hours",
+        ))
+        .validate()
+        .expect_err("padded control-character column is rejected");
+        assert!(column_err.to_string().contains("column"));
     }
 
     /// The roster discriminator (lane-10, ADR 0009 §6): WASM is the

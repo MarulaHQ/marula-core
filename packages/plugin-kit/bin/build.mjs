@@ -239,6 +239,7 @@ for (const v of profile.field_validators ?? []) {
 // `plugin_surface_entries` under the `payroll.providers` grant.
 const HANDOFF_MODES = new Set(["file_artifact"]);
 const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric"]);
+const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api"]);
 const SECRET_FIELD_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PAYROLL_PROVIDERS_MAX = 8;
 const PAY_TYPES_MAX = 32;
@@ -256,6 +257,8 @@ if (providers !== undefined) {
     if (!idOk(p.id) || p.id.length < 2 || p.id.length > 48)
       fail(`payroll provider id ${JSON.stringify(p.id)} must be 2..48 characters matching [a-z][a-z0-9_]{0,63}`);
     if (providerIds.has(p.id)) fail(`payroll provider id ${p.id} declared twice`);
+    if (RESERVED_PROVIDER_KEYS.has(p.id))
+      fail(`payroll provider id ${p.id} is reserved for a built-in provider`);
     providerIds.add(p.id);
     if (!labelOk(p.display_name)) fail(`payroll provider ${p.id}: display_name must be 1..120 bytes`);
     if (typeof p.description !== "string" || p.description.trim() === "" || Buffer.byteLength(p.description) > 400)
