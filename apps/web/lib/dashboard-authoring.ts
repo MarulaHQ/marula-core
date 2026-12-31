@@ -1,0 +1,438 @@
+// Browser orchestration for accepting a multi-card dashboard draft through
+// the EXISTING routes: POST/DELETE report-definitions, then one PUT of the
+// per-user `dashboards.widgets` setting. No batch save endpoint, no draft
+// storage. A known create failure rolls back created definitions; once all
+// definitions exist, a placement failure keeps them and can be retried without
+// creating duplicates.
+
+import type { components } from "@marula-core/sdk";
+import { api } from "./api";
+import {
+  WIDGET_ROWS_KEY,
+  addPlacement,
+  defaultPlacements,
+  definitionWidgetId,
+  encodeWidgets,
+  isCardSize,
+  readArrangement,
+  type CardVocabulary,
+  type WidgetPlacement,
+} from "./dashboards";
+import { friendlyMutationText } from "./error-copy";
+import type { DashboardDraft, ReportSpec, CardSpec } from "./report-authoring";
+
+export type DashboardAcceptMode = "add" | "replace";
+
+export type CreatedDashboardCard = {
+  id: string;
+  name: string;
+  card_index: number;
+  spec: ReportSpec;
+  card: CardSpec;
+};
+
+export type DashboardAcceptFailureStage = "preflight" | "create" | "unknown" | "placement";
+
+export type DashboardAcceptSuccess = {
+  ok: true;
+  cards: CreatedDashboardCard[];
+  placements: WidgetPlacement[];
+  keys: string[];
+};
+
+export type DashboardAcceptFailure = {
+  ok: false;
+  stage: DashboardAcceptFailureStage;
+  message: string;
+  cards: CreatedDashboardCard[];
+  remaining: { id: string; name: string }[];
+  keys: string[];
+};
+
+export type DashboardAcceptOutcome = DashboardAcceptSuccess | DashboardAcceptFailure;
+
+type DefinitionList = components["schemas"]["ReportDefinitionList"];
+type DefinitionRow = DefinitionList["definitions"][number];
+
+let keyCounter = 0;
+function makeKey(prefix: string): string {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  keyCounter += 1;
+  return `${prefix}-${Date.now()}-${keyCounter}`;
+}
+
+function normalizeNames(draft: DashboardDraft, names: string[]): string[] | null {
+  if (names.length !== draft.cards.length) return null;
+  const trimmed = names.map((name) => name.trim());
+  if (trimmed.some((name) => name === "" || name.length > 200)) return null;
+  if (new Set(trimmed).size !== trimmed.length) return null;
+  return trimmed;
+}
+
+function validArrangement(draft: DashboardDraft): boolean {
+  if (draft.arrangement.length !== draft.cards.length) return false;
+  const expected = new Set(draft.cards.map((card) => card.card_index));
+  const seen = new Set<number>();
+  for (const placement of draft.arrangement) {
+    if (!expected.has(placement.card_index) || seen.has(placement.card_index)) return false;
+    seen.add(placement.card_index);
+  }
+  return seen.size === expected.size;
+}
+
+function expectedPlacements(
+  draft: DashboardDraft,
+  cards: CreatedDashboardCard[],
+  vocabulary: CardVocabulary,
+): WidgetPlacement[] | null {
+  const byIndex = new Map(cards.map((card) => [card.card_index, card]));
+  const placements: WidgetPlacement[] = [];
+  for (const placement of draft.arrangement) {
+    const card = byIndex.get(placement.card_index);
+    if (card === undefined) return null;
+    const size = { span: placement.span, height: placement.height };
+    if (!isCardSize(vocabulary, size)) return null;
+    placements.push({ id: definitionWidgetId(card.id), size });
+  }
+  return placements;
+}
+
+async function readDefinitions(): Promise<DefinitionRow[] | null> {
+  const { data, error } = await api.api.GET("/api/v1/report-definitions");
+  if (error !== undefined || data === undefined) return null;
+  return data.definitions as DefinitionRow[];
+}
+
+async function fetchUserSettings() {
+  try {
+    return await api.api.GET("/api/v1/settings/user");
+  } catch {
+    return null;
+  }
+}
+
+async function postDefinition(body: {
+  name: string;
+  spec: ReportSpec;
+  card: CardSpec;
+  scope: "self";
+  idempotency_key: string;
+}) {
+  try {
+    return await api.api.POST("/api/v1/report-definitions", { body });
+  } catch {
+    return null;
+  }
+}
+
+async function readCurrentPlacements(
+  vocabulary: CardVocabulary,
+): Promise<{ ok: true; placements: WidgetPlacement[] } | { ok: false; message: string }> {
+  const result = await fetchUserSettings();
+  if (result === null || result.error !== undefined || result.data === undefined) {
+    return { ok: false, message: "Your dashboard arrangement could not be read. Nothing was saved." };
+  }
+  const stored = (result.data ?? []).find((row) => row.key === WIDGET_ROWS_KEY);
+  if (stored === undefined) {
+    return { ok: true, placements: defaultPlacements(vocabulary) };
+  }
+  const read = readArrangement(stored.value, vocabulary);
+  if (read.status === "read") return { ok: true, placements: read.placements };
+  if (read.status === "unset") return { ok: true, placements: defaultPlacements(vocabulary) };
+  return {
+    ok: false,
+    message:
+      "Your saved dashboard arrangement could not be read, so it was not overwritten. Nothing was saved.",
+  };
+}
+
+function samePlacement(a: WidgetPlacement, b: WidgetPlacement): boolean {
+  return (
+    a.id === b.id && a.size.span === b.size.span && a.size.height === b.size.height
+  );
+}
+
+function alreadyPlaced(
+  current: WidgetPlacement[],
+  expected: WidgetPlacement[],
+  mode: DashboardAcceptMode,
+): boolean {
+  if (expected.length === 0) return true;
+  if (mode === "replace") {
+    return (
+      current.length === expected.length &&
+      expected.every((placement, index) => {
+        const at = current[index];
+        return at !== undefined && samePlacement(at, placement);
+      })
+    );
+  }
+  return expected.every((placement) =>
+    current.some((existing) => samePlacement(existing, placement)),
+  );
+}
+
+function nextPlacements(
+  current: WidgetPlacement[],
+  expected: WidgetPlacement[],
+  mode: DashboardAcceptMode,
+  vocabulary: CardVocabulary,
+): WidgetPlacement[] | null {
+  if (mode === "replace") return expected;
+  let next = [...current];
+  for (const placement of expected) {
+    const added = addPlacement(next, placement.id, placement.size, vocabulary);
+    if (added === null) return null;
+    next = added;
+  }
+  return next;
+}
+
+async function writePlacements(next: WidgetPlacement[]): Promise<string | null> {
+  try {
+    const res = await api.api.PUT("/api/v1/settings/user", {
+      body: { key: WIDGET_ROWS_KEY, value: encodeWidgets(next) },
+    });
+    if (res.error !== undefined) {
+      return friendlyMutationText(res.error, "the server refused the dashboard change");
+    }
+    return null;
+  } catch {
+    return "the network dropped before the dashboard answered";
+  }
+}
+
+/**
+ * Accept a validated dashboard draft. All names and settings are checked
+ * before the first write. Definitions are created sequentially; a known
+ * failure rolls the created ones back. The arrangement is written once after
+ * every definition exists, and a placement failure can be retried through
+ * `retryDashboardPlacement` with the same definition ids.
+ */
+export async function acceptDashboardDraft(args: {
+  draft: DashboardDraft;
+  names: string[];
+  mode: DashboardAcceptMode;
+  vocabulary: CardVocabulary;
+  /** True only when the server answer's data check actually ran clean. */
+  verifiedClean: boolean;
+  idempotencyKeys?: string[];
+  onProgress?: (message: string) => void;
+}): Promise<DashboardAcceptOutcome> {
+  const { draft, mode, vocabulary } = args;
+  const keys =
+    args.idempotencyKeys !== undefined && args.idempotencyKeys.length === draft.cards.length
+      ? args.idempotencyKeys
+      : draft.cards.map((_, index) => makeKey(`dashboard-${index}`));
+  const failure = (
+    stage: DashboardAcceptFailureStage,
+    detail: string,
+    cards: CreatedDashboardCard[] = [],
+    remaining: { id: string; name: string }[] = [],
+    resultKeys: string[] = keys,
+  ): DashboardAcceptOutcome => ({
+    ok: false,
+    stage,
+    message: detail,
+    cards,
+    remaining,
+    keys: resultKeys,
+  });
+
+  if (!args.verifiedClean) {
+    return failure(
+      "preflight",
+      "The server did not confirm a clean data check for this dashboard. Generate it again before saving.",
+    );
+  }
+  if (!draft.valid || !draft.cards.every((card) => card.valid) || !validArrangement(draft)) {
+    return failure("preflight", "This draft is not valid enough to save. Generate it again or fix the cards first.");
+  }
+  const names = normalizeNames(draft, args.names);
+  if (names === null) {
+    return failure("preflight", "Give every card a different name before saving.");
+  }
+
+  const definitions = await readDefinitions();
+  if (definitions === null) {
+    return failure("preflight", "Saved reports could not be checked for name conflicts. Nothing was saved.");
+  }
+  const existingNames = new Set(definitions.map((row) => row.name));
+  const conflict = names.find((name) => existingNames.has(name));
+  if (conflict !== undefined) {
+    return failure("preflight", `A saved report is already named “${conflict}”. Rename that card first.`);
+  }
+  const before = await readCurrentPlacements(vocabulary);
+  if (!before.ok) return failure("preflight", before.message);
+
+  const created: CreatedDashboardCard[] = [];
+  const rollback = async (): Promise<{ id: string; name: string }[]> => {
+    const remaining: { id: string; name: string }[] = [];
+    for (const card of [...created].reverse()) {
+      try {
+        const res = await api.api.DELETE("/api/v1/report-definitions/{id}", {
+          params: { path: { id: card.id } },
+        });
+        if (res.error !== undefined) remaining.push({ id: card.id, name: card.name });
+      } catch {
+        remaining.push({ id: card.id, name: card.name });
+      }
+    }
+    return remaining.reverse();
+  };
+
+  for (let index = 0; index < draft.cards.length; index += 1) {
+    const card = draft.cards[index];
+    const name = names[index];
+    if (card === undefined || name === undefined) continue;
+    args.onProgress?.(
+      `Saving report ${index + 1} of ${draft.cards.length}: ${name}`,
+    );
+    let res = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      res = await postDefinition({
+        name,
+        spec: card.spec,
+        card: card.card,
+        scope: "self",
+        idempotency_key: keys[index] ?? makeKey(`dashboard-${index}`),
+      });
+      if (res !== null) break;
+    }
+    if (res === null) {
+      const remaining = await rollback();
+      const suffix =
+        remaining.length > 0
+          ? ` These reports remain in Reports: ${remaining.map((row) => row.name).join(", ")}.`
+          : "";
+      // Earlier rolled-back cards must use fresh keys on another accept: their
+      // old keys replay deleted definitions. Keep only the uncertain card's
+      // key so a committed create replays instead of duplicating.
+      const retryKeys = keys.map((key, cardIndex) =>
+        cardIndex === index ? key : makeKey(`dashboard-${cardIndex}-retry`),
+      );
+      return failure(
+        "unknown",
+        `Could not confirm whether card ${index + 1} (${name}) was created. The dashboard was not changed; check Reports before trying again.${suffix}`,
+        remaining.map((row) => {
+          const found = created.find((card) => card.id === row.id);
+          return found ?? { id: row.id, name: row.name, card_index: -1, spec: card.spec, card: card.card };
+        }),
+        remaining,
+        retryKeys,
+      );
+    }
+    if (res.error !== undefined || res.data === undefined) {
+      const reason = friendlyMutationText(
+        res.error ?? "the server refused the report",
+        "the report could not be created",
+      );
+      const remaining = await rollback();
+      const suffix =
+        remaining.length > 0
+          ? ` These reports could not be removed: ${remaining.map((row) => `${row.name} (${row.id})`).join(", ")}. The dashboard was not changed.`
+          : " The dashboard was not changed.";
+      // The refused card was not created; rolled-back cards were deleted. A
+      // later accept starts with fresh keys so no deleted definition replays.
+      const retryKeys = keys.map((_, cardIndex) => makeKey(`dashboard-${cardIndex}-retry`));
+      return failure(
+        "create",
+        `Card ${index + 1} (${name}) could not be saved: ${reason}.${suffix}`,
+        remaining.map((row) => {
+          const found = created.find((card) => card.id === row.id);
+          return found ?? { id: row.id, name: row.name, card_index: -1, spec: card.spec, card: card.card };
+        }),
+        remaining,
+        retryKeys,
+      );
+    }
+    created.push({
+      id: res.data.id,
+      name,
+      card_index: card.card_index,
+      spec: card.spec,
+      card: card.card,
+    });
+  }
+
+  args.onProgress?.(
+    `Placing ${created.length} report${created.length === 1 ? "" : "s"} on your dashboard`,
+  );
+  const after = await readCurrentPlacements(vocabulary);
+  if (!after.ok) {
+    return failure(
+      "placement",
+      `${created.length} report${created.length === 1 ? "" : "s"} saved. Your dashboard could not be read right now, so it was not changed. You can retry placing them from this panel.`,
+      created,
+    );
+  }
+  const expected = expectedPlacements(draft, created, vocabulary);
+  if (expected === null) {
+    return failure(
+      "placement",
+      `${created.length} report${created.length === 1 ? "" : "s"} saved. Their sizes could not be placed on the current dashboard grid. You can still add them from Add widget.`,
+      created,
+    );
+  }
+  const next = nextPlacements(after.placements, expected, mode, vocabulary);
+  if (next === null) {
+    return failure(
+      "placement",
+      `${created.length} report${created.length === 1 ? "" : "s"} saved. Their sizes did not fit the dashboard grid, so the dashboard was not changed.`,
+      created,
+    );
+  }
+  const writeError = await writePlacements(next);
+  if (writeError !== null) {
+    return failure(
+      "placement",
+      `${created.length} report${created.length === 1 ? "" : "s"} saved, but the dashboard was not changed — ${writeError}. Retry placing them without creating duplicates.`,
+      created,
+    );
+  }
+  return { ok: true, cards: created, placements: next, keys };
+}
+
+/**
+ * Retry only the dashboard setting write for definitions already created.
+ * Re-reads the arrangement first and succeeds without a write when the target
+ * placement is already present, so a retry after a lost success response is
+ * safe too.
+ */
+export async function retryDashboardPlacement(args: {
+  draft: DashboardDraft;
+  cards: CreatedDashboardCard[];
+  mode: DashboardAcceptMode;
+  vocabulary: CardVocabulary;
+  keys?: string[];
+  onProgress?: (message: string) => void;
+}): Promise<DashboardAcceptOutcome> {
+  const keys = args.keys ?? [];
+  const failure = (detail: string): DashboardAcceptOutcome => ({
+    ok: false,
+    stage: "placement",
+    message: detail,
+    cards: args.cards,
+    remaining: [],
+    keys,
+  });
+  const expected = expectedPlacements(args.draft, args.cards, args.vocabulary);
+  if (expected === null) {
+    return failure("The saved reports could not be mapped onto the current dashboard grid.");
+  }
+  args.onProgress?.("Retrying the dashboard placement with the saved reports");
+  const current = await readCurrentPlacements(args.vocabulary);
+  if (!current.ok) return failure(current.message);
+  if (alreadyPlaced(current.placements, expected, args.mode)) {
+    return { ok: true, cards: args.cards, placements: current.placements, keys };
+  }
+  const next = nextPlacements(current.placements, expected, args.mode, args.vocabulary);
+  if (next === null) return failure("The saved reports did not fit the dashboard grid.");
+  const writeError = await writePlacements(next);
+  if (writeError !== null) {
+    return failure(
+      `Your dashboard did not save — ${writeError}. The reports already exist, so retry placing them without creating duplicates.`,
+    );
+  }
+  return { ok: true, cards: args.cards, placements: next, keys };
+}

@@ -1,0 +1,617 @@
+"use client";
+/**
+ * DashboardDraftPanel — describe a dashboard, then review a multi-card
+ * proposal before anything is saved. Reuses the shared report composer and
+ * verification vocabulary, and follows the workflow proposal pattern: one
+ * assistant surface, plain read-back, findings per card, and an explicit
+ * accept that writes only through the existing routes.
+ */
+import { Button, Input, Spinner } from "@marula-core/ui";
+import { Callout, Icon, Pill } from "@marula-core/ui/kit";
+import { useCallback, useState } from "react";
+import {
+  acceptDashboardDraft,
+  retryDashboardPlacement,
+  type CreatedDashboardCard,
+  type DashboardAcceptFailure,
+  type DashboardAcceptMode,
+  type DashboardAcceptOutcome,
+} from "../../lib/dashboard-authoring";
+import type { CardVocabulary, WidgetPlacement } from "../../lib/dashboards";
+import {
+  DRAFT_STATUS_LABEL,
+  DRAFT_STATUS_TONE,
+  authorDashboardDraft,
+  dashboardDraftStatusOf,
+  diffTally,
+  verificationSummary,
+  type AuthorReportResponse,
+  type DashboardCardDraft,
+  type DashboardDraft,
+  type DraftFinding,
+  type DraftStatus,
+  type DraftVerification,
+} from "../../lib/report-authoring";
+import { AiGateNotice } from "./ai-gate-notice";
+import { DiffList } from "./diff-list";
+import { TranscriptPanel } from "./transcript-panel";
+import { cardHeightClass, cardSpanClass } from "../dashboards/card-size-control";
+
+export interface DashboardDraftPanelProps {
+  vocabulary: CardVocabulary;
+  currentPlacementCount: number;
+  onAccepted: (result: {
+    cards: CreatedDashboardCard[];
+    placements: WidgetPlacement[];
+    mode: DashboardAcceptMode;
+  }) => void;
+  onOpenDashboard?: () => void;
+  onOpenReports?: () => void;
+}
+
+function findingList(
+  title: string,
+  findings: DraftFinding[],
+  tone: "failing" | "repaired",
+): React.JSX.Element | null {
+  if (findings.length === 0) return null;
+  return (
+    <div className="grid gap-1.5">
+      <h4 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+        {title}
+      </h4>
+      <ul className="grid gap-1.5">
+        {findings.map((finding, index) => (
+          <li
+            key={`${finding.kind}:${finding.card_index ?? ""}:${finding.message}:${index}`}
+            className="grid grid-cols-[16px_minmax(0,1fr)] items-baseline gap-2 text-[12px] leading-[1.5]"
+          >
+            <span className={tone === "failing" ? "text-mc-attn-fg" : "text-mc-green-text"}>
+              <Icon name={tone === "failing" ? "alert" : "check"} size={13} />
+            </span>
+            <span className="min-w-0">
+              <span className="font-mono text-[11px] text-muted-foreground">{finding.kind}</span>
+              {finding.card_index !== undefined ? (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {" · card "}
+                  {finding.card_index + 1}
+                </span>
+              ) : null}
+              <span className="block">{finding.message}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function issuesForCard(
+  card: DashboardCardDraft,
+  verification: DraftVerification | null,
+): DashboardCardDraft["issues"] {
+  const shown = new Set(
+    [
+      ...(verification?.findings ?? []),
+      ...(verification?.repaired ?? []),
+    ]
+      .filter((finding) => finding.card_index === card.card_index)
+      .map((finding) => finding.message),
+  );
+  return card.issues.filter((issue) => !shown.has(issue.message));
+}
+
+function CardReview({
+  card,
+  name,
+  nameDisabled,
+  onName,
+  verification,
+}: {
+  card: DashboardCardDraft;
+  name: string;
+  nameDisabled: boolean;
+  onName: (value: string) => void;
+  verification: DraftVerification | null;
+}): React.JSX.Element {
+  const findings = (verification?.findings ?? []).filter(
+    (finding) => finding.card_index === card.card_index,
+  );
+  const issues = issuesForCard(card, verification);
+  const size = card.card.size;
+  const span = size?.span ?? "half";
+  const height = size?.height ?? "regular";
+  const refresh = card.card.refresh?.every_minutes ?? 60;
+  return (
+    <article
+      className="grid content-start gap-2 rounded-[16px] border p-4"
+      style={{ borderColor: "var(--m-border)", background: "var(--m-surface)" }}
+      data-testid={`dashboard-draft-card-${card.card_index}`}
+      data-valid={card.valid && findings.length === 0}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <label className="grid min-w-[160px] flex-1 gap-1">
+          <span className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+            Card {card.card_index + 1}
+          </span>
+          <Input
+            value={name}
+            onChange={(event) => onName(event.target.value)}
+            disabled={nameDisabled}
+            aria-label={`Card ${card.card_index + 1} name`}
+            data-testid={`dashboard-draft-name-${card.card_index}`}
+          />
+        </label>
+        <Pill tone={card.valid && findings.length === 0 ? "success" : "attention"} dot>
+          {card.valid && findings.length === 0 ? "Checked" : "Needs fixes"}
+        </Pill>
+      </div>
+      <p className="text-[13px] leading-[1.5] text-muted-foreground">{card.reads}</p>
+      <dl className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <div>
+          <dt className="inline font-semibold uppercase tracking-[.06em]">Shape </dt>
+          <dd className="inline font-mono">{card.shape}</dd>
+        </div>
+        <div>
+          <dt className="inline font-semibold uppercase tracking-[.06em]">Size </dt>
+          <dd className="inline font-mono">
+            {span} / {height}
+          </dd>
+        </div>
+        <div>
+          <dt className="inline font-semibold uppercase tracking-[.06em]">Window </dt>
+          <dd className="inline font-mono">{card.card.window_days}d</dd>
+        </div>
+        <div>
+          <dt className="inline font-semibold uppercase tracking-[.06em]">Refresh </dt>
+          <dd className="inline font-mono">{refresh}m</dd>
+        </div>
+      </dl>
+      {issues.length > 0 ? (
+        <div className="grid gap-1">
+          <h4 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+            What the registry refused
+          </h4>
+          <ul className="grid gap-1 text-[12px] leading-[1.5]">
+            {issues.map((issue) => (
+              <li key={`${issue.code}:${issue.path ?? ""}:${issue.message}`} className="flex gap-1.5">
+                <span className="text-mc-attn-fg">
+                  <Icon name="alert" size={13} />
+                </span>
+                <span>
+                  <span className="font-mono text-[11px] text-muted-foreground">{issue.code}</span>
+                  {issue.path ? ` · ${issue.path}` : ""}
+                  <span className="block text-muted-foreground">{issue.message}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {findingList("What the data check could not fill", findings, "failing")}
+      {card.diff.length > 0 ? (
+        <details className="text-[12px]">
+          <summary className="cursor-pointer text-muted-foreground">
+            Review card changes ({diffTally(card.diff)})
+          </summary>
+          <div className="mt-2">
+            <DiffList diff={card.diff} />
+          </div>
+        </details>
+      ) : null}
+    </article>
+  );
+}
+
+export function DashboardDraftPanel({
+  vocabulary,
+  currentPlacementCount,
+  onAccepted,
+  onOpenDashboard,
+  onOpenReports,
+}: DashboardDraftPanelProps): React.JSX.Element {
+  const [transcript, setTranscript] = useState("");
+  const [status, setStatus] = useState<DraftStatus>("idle");
+  const [answer, setAnswer] = useState<AuthorReportResponse | null>(null);
+  const [refusal, setRefusal] = useState<{ code: string; message: string } | null>(null);
+  const [names, setNames] = useState<string[]>([]);
+  const [mode, setMode] = useState<DashboardAcceptMode>("add");
+  const [accepting, setAccepting] = useState(false);
+  const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<DashboardAcceptFailure | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [keys, setKeys] = useState<string[] | undefined>(undefined);
+  const [accepted, setAccepted] = useState<{
+    cards: CreatedDashboardCard[];
+    mode: DashboardAcceptMode;
+  } | null>(null);
+
+  const draft: DashboardDraft | null = answer?.dashboard ?? null;
+  const verification = answer?.verification ?? null;
+  const canAccept =
+    status === "ready" &&
+    draft !== null &&
+    answer?.valid === true &&
+    draft.cards.every((card) => card.valid) &&
+    verification !== null &&
+    verification.ran &&
+    verification.findings.length === 0 &&
+    !accepting &&
+    names.length === draft.cards.length &&
+    names.every((name) => name.trim() !== "") &&
+    new Set(names.map((name) => name.trim())).size === names.length;
+
+  const generate = useCallback(async () => {
+    setStatus("drafting");
+    setRefusal(null);
+    setAcceptError(null);
+    setFailure(null);
+    setAccepted(null);
+    setAnswer(null);
+    setKeys(undefined);
+    const outcome = await authorDashboardDraft({ transcript });
+    if (!outcome.ok) {
+      setRefusal({ code: outcome.refusal, message: outcome.message });
+      setStatus("refused");
+      return;
+    }
+    setAnswer(outcome.result);
+    setNames(outcome.result.dashboard?.cards.map((card) => card.name) ?? []);
+    setStatus(dashboardDraftStatusOf(outcome.result, false));
+  }, [transcript]);
+
+  const reject = useCallback(() => {
+    setAnswer(null);
+    setRefusal(null);
+    setAcceptError(null);
+    setFailure(null);
+    setAccepted(null);
+    setStatus("rejected");
+  }, []);
+
+  const applyAccepted = useCallback(
+    (outcome: Extract<DashboardAcceptOutcome, { ok: true }>) => {
+      setAccepted({ cards: outcome.cards, mode });
+      setFailure(null);
+      setAcceptError(null);
+      setStatus("accepted");
+      onAccepted({ cards: outcome.cards, placements: outcome.placements, mode });
+    },
+    [mode, onAccepted],
+  );
+
+  const verifiedClean =
+    answer?.valid === true &&
+    verification !== null &&
+    verification.ran &&
+    verification.findings.length === 0;
+
+  const accept = useCallback(async () => {
+    if (draft === null || answer?.valid !== true || !canAccept) return;
+    setAccepting(true);
+    setAcceptError(null);
+    setProgress("Preparing the dashboard accept");
+    const outcome = await acceptDashboardDraft({
+      draft,
+      names,
+      mode,
+      vocabulary,
+      verifiedClean,
+      idempotencyKeys: keys,
+      onProgress: setProgress,
+    });
+    setAccepting(false);
+    setProgress(null);
+    if (outcome.ok) {
+      applyAccepted(outcome);
+      return;
+    }
+    // Unknown creates and placement retries keep their retry keys. A known
+    // refusal or a preflight stops before any stable key needs preserving.
+    setKeys(outcome.stage === "unknown" || outcome.stage === "placement" ? outcome.keys : undefined);
+    setFailure(outcome);
+    setAcceptError(outcome.message);
+  }, [
+    answer,
+    applyAccepted,
+    canAccept,
+    draft,
+    keys,
+    mode,
+    names,
+    verifiedClean,
+    vocabulary,
+  ]);
+
+  const retryPlacement = useCallback(async () => {
+    if (draft === null || failure === null || failure.cards.length === 0) return;
+    setAccepting(true);
+    setAcceptError(null);
+    setProgress("Retrying the dashboard placement");
+    const outcome = await retryDashboardPlacement({
+      draft,
+      cards: failure.cards,
+      mode,
+      vocabulary,
+      keys: failure.keys,
+      onProgress: setProgress,
+    });
+    setAccepting(false);
+    setProgress(null);
+    if (outcome.ok) {
+      applyAccepted(outcome);
+      return;
+    }
+    setFailure(outcome);
+    setAcceptError(outcome.message);
+  }, [applyAccepted, draft, failure, mode, vocabulary]);
+
+  const showRow = status !== "idle" && status !== "rejected";
+  const orderedCards =
+    draft === null
+      ? []
+      : draft.arrangement
+          .map((placement) => draft.cards.find((card) => card.card_index === placement.card_index))
+          .filter((card): card is DashboardCardDraft => card !== undefined);
+
+  return (
+    <div className="grid gap-4">
+      <TranscriptPanel
+        surface="dashboard"
+        value={transcript}
+        onChange={setTranscript}
+        onGenerate={() => void generate()}
+        busy={status === "drafting"}
+        disabled={transcript.trim() === ""}
+      />
+
+      {status === "refused" && refusal !== null ? (
+        <AiGateNotice reason={refusal.code} message={refusal.message} surface="dashboards" />
+      ) : null}
+
+      {showRow && draft !== null ? (
+        <section
+          className="grid gap-4 rounded-[16px] border p-4"
+          style={{ borderColor: "var(--m-border)", background: "var(--m-surface-2)" }}
+          data-testid="dashboard-draft-panel"
+          data-status={status}
+        >
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Icon name="layers" size={16} />
+                <h2 className="text-[15px] font-semibold">
+                  {draft.name ?? "Proposed dashboard"}
+                </h2>
+                <Pill tone={DRAFT_STATUS_TONE[status]} dot>
+                  {DRAFT_STATUS_LABEL[status]}
+                </Pill>
+              </div>
+              <p className="mt-1 text-[13px] leading-[1.5] text-muted-foreground">
+                {draft.cards.length} card{draft.cards.length === 1 ? "" : "s"} checked against the
+                same report registry and real data path as the builders.
+                {verification !== null ? ` ${verificationSummary(verification)}` : ""}
+              </p>
+            </div>
+          </header>
+
+          {verification !== null && !verification.ran ? (
+            <Callout icon={<Icon name="alert" size={14} />}>
+              Not checked: the data check did not run, so this draft is not ready to accept.
+            </Callout>
+          ) : null}
+
+          {verification !== null ? (
+            <div className="grid gap-2">
+              {verification.checked.length > 0 ? (
+                <details className="text-[12px]">
+                  <summary className="cursor-pointer text-muted-foreground">
+                    What was checked
+                  </summary>
+                  <ul className="mt-1 grid list-disc gap-1 pl-4 text-muted-foreground">
+                    {verification.checked.map((check) => (
+                      <li key={check}>{check}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+              {findingList(
+                "Repaired before this draft was offered",
+                verification.repaired,
+                "repaired",
+              )}
+            </div>
+          ) : null}
+
+          {answer !== null && answer.issues.length > 0 ? (
+            <div className="grid gap-1">
+              <h4 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+                What the registry refused
+              </h4>
+              <ul className="grid gap-1 text-[12px]">
+                {answer.issues.map((issue) => (
+                  <li key={`${issue.code}:${issue.path ?? ""}:${issue.message}`}>
+                    <span className="font-mono text-[11px] text-muted-foreground">{issue.code}</span>
+                    {issue.card_index !== undefined ? ` · card ${issue.card_index + 1}` : ""}
+                    <span className="block text-muted-foreground">{issue.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {draft.arrangement_adjustments.length > 0 ? (
+            <Callout icon={<Icon name="info" size={14} />}>
+              <span className="block text-[12px] font-semibold">Order adjusted</span>
+              <ul className="mt-1 grid list-disc gap-1 pl-4 text-[12px]">
+                {draft.arrangement_adjustments.map((adjustment, index) => (
+                  <li key={`${adjustment.kind}:${adjustment.card_index ?? "global"}:${index}`}>
+                    {adjustment.message}
+                  </li>
+                ))}
+              </ul>
+            </Callout>
+          ) : null}
+
+          <div className="grid gap-3">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+              Arrangement preview — in display order
+            </h3>
+            <div
+              className="grid grid-cols-12 items-start gap-3"
+              data-testid="dashboard-draft-preview"
+            >
+              {orderedCards.map((card) => {
+                const placement = draft.arrangement.find(
+                  (item) => item.card_index === card.card_index,
+                );
+                return (
+                  <div
+                    key={card.card_index}
+                    className={`min-w-0 ${placement !== undefined ? cardSpanClass(placement.span) : "col-span-12"}`}
+                  >
+                    <div className={placement !== undefined ? cardHeightClass(placement.height) : ""}>
+                      <CardReview
+                        card={card}
+                        name={names[card.card_index] ?? ""}
+                        nameDisabled={status === "accepted" || accepting}
+                        onName={(value) =>
+                          setNames((current) =>
+                            current.map((item, index) =>
+                              index === card.card_index ? value : item,
+                            ),
+                          )
+                        }
+                        verification={verification}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {status !== "accepted" ? (
+            <div className="grid gap-2 rounded-[12px] border p-3" style={{ borderColor: "var(--m-border)" }}>
+              <fieldset className="grid gap-1.5">
+                <legend className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+                  When I accept
+                </legend>
+                <label className="flex items-start gap-2 text-[13px]">
+                  <input
+                    type="radio"
+                    name="dashboard-accept-mode"
+                    checked={mode === "add"}
+                    onChange={() => setMode("add")}
+                    disabled={accepting}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong>Add to dashboard</strong> — keep the current cards and append these{" "}
+                    {draft.cards.length} in this order.
+                  </span>
+                </label>
+                {currentPlacementCount > 0 ? (
+                  <label className="flex items-start gap-2 text-[13px]">
+                    <input
+                      type="radio"
+                      name="dashboard-accept-mode"
+                      checked={mode === "replace"}
+                      onChange={() => setMode("replace")}
+                      disabled={accepting}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong>Replace dashboard</strong> — put only these cards on the layout. Saved
+                      reports are not deleted.
+                    </span>
+                  </label>
+                ) : null}
+              </fieldset>
+            </div>
+          ) : null}
+
+          {acceptError !== null ? (
+            <div role="alert" className="grid gap-2">
+              <Callout icon={<Icon name="alert" size={14} />}>{acceptError}</Callout>
+              <div className="flex flex-wrap gap-2">
+                {failure !== null &&
+                failure.stage === "placement" &&
+                failure.cards.length > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void retryPlacement()}
+                    disabled={accepting}
+                    data-testid="dashboard-retry-placement"
+                  >
+                    {accepting ? <Spinner /> : null} Retry placing reports
+                  </Button>
+                ) : null}
+                {onOpenReports !== undefined && failure !== null ? (
+                  <Button variant="ghost" size="sm" onClick={onOpenReports}>
+                    Review reports
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {accepted !== null ? (
+            <Callout icon={<Icon name="check" size={14} />}>
+              <span className="block text-[13px] font-medium">
+                Saved {accepted.cards.length} report{accepted.cards.length === 1 ? "" : "s"} and{" "}
+                {accepted.mode === "replace" ? "replaced the dashboard layout." : "added them to your dashboard."}
+              </span>
+              <span className="mt-1 block text-[12px] text-muted-foreground">
+                {accepted.cards.map((card) => card.name).join(", ")}
+              </span>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {onOpenDashboard !== undefined ? (
+                  <Button variant="secondary" size="sm" onClick={onOpenDashboard}>
+                    Open dashboard
+                  </Button>
+                ) : null}
+                {onOpenReports !== undefined ? (
+                  <Button variant="secondary" size="sm" onClick={onOpenReports}>
+                    Open Reports to edit them
+                  </Button>
+                ) : null}
+              </div>
+            </Callout>
+          ) : null}
+
+          {accepting && progress !== null ? (
+            <p role="status" className="text-[12px] text-muted-foreground">
+              {progress}
+            </p>
+          ) : null}
+
+          {status !== "accepted" ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button variant="ghost" onClick={reject} disabled={accepting}>
+                Reject
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => void accept()}
+                disabled={!canAccept}
+                data-testid="dashboard-accept-draft"
+              >
+                {accepting ? <Spinner /> : null} Accept and save {draft.cards.length} report
+                {draft.cards.length === 1 ? "" : "s"}
+              </Button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {status === "rejected" ? (
+        <Callout icon={<Icon name="info" size={14} />}>
+          The dashboard draft is gone. Nothing was stored, so there is nothing to undo. Describe it
+          again when you are ready.
+        </Callout>
+      ) : null}
+    </div>
+  );
+}

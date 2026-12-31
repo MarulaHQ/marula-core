@@ -1,5 +1,5 @@
 ---
-description: "Marula gives service leads and owners three ways to track how the shop is running: live Dashboards (/reports/dashboards), a custom Report Builder…"
+description: "Marula gives service leads and owners three ways to track how the shop is running: live Dashboards (/dashboards), a custom Report Builder…"
 ---
 
 # How to manage dashboards & report schedules
@@ -8,22 +8,24 @@ description: "Marula gives service leads and owners three ways to track how the 
 > adjacent reporting task; staff pin widgets for themselves (the widget
 > grid is shared, the pins are yours).
 
-Marula gives service leads and owners three ways to track how the shop is running: live **Dashboards** (`/reports/dashboards`), a custom **Report Builder** (`/reports`), and private coaching **Scorecards** (`/reports/scorecards`). Every chart and table reads from the same versioned reporting views so numbers never disagree between screens.
+Marula gives service leads and owners three ways to track how the shop is running: live **Dashboards** (`/dashboards`), a custom **Report Builder** (`/reports`), and private coaching **Scorecards** (`/reports/scorecards`). Every chart and table reads from the same versioned reporting views so numbers never disagree between screens.
 
 ## Prerequisites
 
-- Access to **Reports** (`/reports`) and **Dashboards** (`/reports/dashboards`).
+- Access to **Reports** (`/reports`) and **Dashboards** (`/dashboards`).
 - A quick look at [Why customizations are data](../explanation/customizations-are-data.md) if you want to know why reports query stable `v1_*` views rather than internal database tables.
 
 ## 1. Use and customize live dashboards
 
-Open **Reports → Dashboards** (`/reports/dashboards`). Dashboards are built on a shared widget grid with preset tabs ready out of the box:
+Open **Reports → Dashboards** (`/dashboards`). Dashboards are built on a shared widget grid with preset tabs ready out of the box:
 
 - **My day:** Personal hours logged and tickets moved today.
 - **Team load:** Active queue distribution and technician capacity.
 - **SLA health:** First-response and resolution compliance across your boards.
 
 Click **Add widget** to place additional chart or counter cards onto the grid.
+
+To draft a report or a whole dashboard from typed words or on-device speech, see [Describe reports and dashboards](describe-reports-and-dashboards.md). The draft is checked against this same engine and becomes ordinary saved reports only when you accept it.
 
 ## 2. How widgets and reports share the same engine
 

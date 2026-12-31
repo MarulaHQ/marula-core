@@ -351,9 +351,12 @@ describe("/reports/author integration", () => {
     expect(mock.callsTo("POST", AUTHOR_PATH)).toHaveLength(0);
 
     // The page states the constraint rather than leaving it to the absence of a
-    // control.
+    // control. In jsdom there is no on-device recognizer, so the truthful
+    // unsupported notice is shown instead of a dead microphone.
     expect(box).toHaveAttribute("aria-describedby");
-    expect(screen.getByText(/Text only: a voice note is captured elsewhere/)).toBeInTheDocument();
+    expect(screen.getByTestId("report-voice-unsupported")).toHaveTextContent(
+      /on-device speech recognition/i,
+    );
     // No draft row before the first answer.
     expect(screen.queryByTestId("report-draft-row")).not.toBeInTheDocument();
   });

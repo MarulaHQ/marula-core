@@ -38,8 +38,7 @@ import {
   cardHeightClass,
   sizeLabel,
 } from "../../components/dashboards/card-size-control";
-import { DescribeEntry } from "../../components/reports/describe-entry";
-import { encodeSpecToQuery } from "../../lib/report-spec-codec";
+import { DescribeDashboardEntry } from "../../components/reports/describe-dashboard-entry";
 import { SurfaceTabs } from "../../components/insight/surface-tabs";
 import { InsightState } from "../../components/insight/insight-state";
 import {
@@ -74,7 +73,10 @@ import type {
 import { api, useRequireAuth } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
 import { fetchDashboardSnapshot, type ReportPage } from "../../lib/reports";
-import type { ReportDraft } from "../../lib/report-authoring";
+import type {
+  CreatedDashboardCard,
+  DashboardAcceptMode,
+} from "../../lib/dashboard-authoring";
 
 /** How long the dashboard waits for the one snapshot request before
  *  releasing the per-widget fallbacks. */
@@ -115,7 +117,11 @@ export default function DashboardsPage() {
   // them, so this surface never derives a window or a size for one.
   const [definitions, setDefinitions] = useState<DefinitionView[] | null>(null);
   const [definitionsError, setDefinitionsError] = useState<string | null>(null);
-  const [authoredId, setAuthoredId] = useState<string | null>(null);
+  const [authored, setAuthored] = useState<{
+    cards: CreatedDashboardCard[];
+    placements: WidgetPlacement[];
+    mode: DashboardAcceptMode;
+  } | null>(null);
   // One snapshot request answers every widget (issue 317). Until it
   // settles the cards wait instead of firing N per-widget report reads; if
   // it fails or misses its deadline they fall back to their existing
@@ -373,34 +379,22 @@ export default function DashboardsPage() {
   );
 
   /**
-   * An accepted draft from the "describe it" entry. The card it was accepted
-   * with is the card the definition now stores, so it is placed at that size —
-   * not at the shape default.
+   * An accepted multi-card draft has already created its definitions and
+   * written the arrangement through the existing routes. The page adopts the
+   * returned objects once, then refreshes the saved-report list.
    */
-  const handleAuthored = useCallback(
-    (result: { id: string; created: boolean; draft: ReportDraft }) => {
-      setAuthoredId(result.id);
-      if (placements !== null && vocabulary !== null) {
-        const def: DefinitionView = {
-          id: result.id,
-          name: result.draft.name ?? "Saved report",
-          card: result.draft.card,
-          spec: result.draft.spec,
-        };
-        const size = definitionSize(def, vocabulary);
-        if (size !== null) {
-          const next = addPlacement(
-            placements,
-            definitionWidgetId(result.id),
-            size,
-            vocabulary,
-          );
-          if (next !== null) persist(next);
-        }
-      }
+  const handleDashboardAccepted = useCallback(
+    (result: {
+      cards: CreatedDashboardCard[];
+      placements: WidgetPlacement[];
+      mode: DashboardAcceptMode;
+    }) => {
+      setAuthored(result);
+      setPlacements(result.placements);
+      setSaveError(null);
       void refreshDefinitions();
     },
-    [placements, vocabulary, persist, refreshDefinitions],
+    [refreshDefinitions],
   );
 
   const grid = placements ?? [];
@@ -411,8 +405,6 @@ export default function DashboardsPage() {
   const definitionCandidates = (definitions ?? []).filter(
     (d) => !grid.some((p) => p.id === definitionWidgetId(d.id)),
   );
-  const authoredPlaced =
-    authoredId !== null && grid.some((p) => p.id === definitionWidgetId(authoredId));
 
   if (auth.status !== "authed" || !loaded) {
     return (
@@ -442,13 +434,20 @@ export default function DashboardsPage() {
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <DescribeEntry
-                surface="dashboards"
-                testId="dashboard-describe-entry"
-                onEdit={(draft) => router.push(`/reports?spec=${encodeSpecToQuery(draft.spec)}`)}
-                onAccepted={handleAuthored}
-                onOpenReports={() => router.push("/reports")}
-              />
+              {vocabulary !== null ? (
+                <DescribeDashboardEntry
+                  vocabulary={vocabulary}
+                  currentPlacementCount={grid.length}
+                  onAccepted={handleDashboardAccepted}
+                  onOpenReports={() => router.push("/reports")}
+                  disabled={readOnly}
+                  disabledReason={
+                    readOnly
+                      ? "The dashboard catalogue or saved arrangement could not be read, so a draft cannot be placed right now."
+                      : undefined
+                  }
+                />
+              ) : null}
               <Button
                 variant={pickerOpen ? "secondary" : "primary"}
                 size="sm"
@@ -681,7 +680,7 @@ export default function DashboardsPage() {
         </div>
       ) : null}
 
-      {authoredId !== null ? (
+      {authored !== null ? (
         <div
           role="status"
           className="rounded-[var(--m-radius-control)] border px-3 py-2 text-[13px]"
@@ -692,9 +691,10 @@ export default function DashboardsPage() {
           }}
           data-testid="dashboard-authored-note"
         >
-          {authoredPlaced
-            ? "Saved. The report is on your dashboard with the card you accepted."
-            : "Saved to your reports. Your dashboard is read-only right now, so it was not placed."}
+          {authored.mode === "replace"
+            ? `Saved ${authored.cards.length} report${authored.cards.length === 1 ? "" : "s"} and replaced the dashboard layout.`
+            : `Saved ${authored.cards.length} report${authored.cards.length === 1 ? "" : "s"} and added them to your dashboard.`}{" "}
+          {authored.cards.map((card) => card.name).join(", ")}
         </div>
       ) : null}
 

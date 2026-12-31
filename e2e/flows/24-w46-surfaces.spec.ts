@@ -4,9 +4,10 @@
 // What this proves, and what it does not. A card's span and height are controls
 // read from the server's catalogue, and the choice survives a reload through the
 // per-user settings row — that is the whole persistence loop, not a DOM
-// assertion. The authoring page is text only, and a generate call reaches the
-// real endpoint: this stack configures no provider, so the honest outcome is a
-// typed "not available" answer rather than a draft, and the row must say which.
+// assertion. The authoring page accepts typed or on-device spoken text, and a
+// generate call reaches the real endpoint: this stack configures no provider,
+// so the honest outcome is a typed "not available" answer rather than a draft,
+// and the row must say which.
 import { expect, test } from "../helpers/harness";
 
 test("dashboards: a card's size is a control and it survives a reload @surface:reports", async ({ authedPage }) => {
@@ -60,7 +61,7 @@ test("dashboards: a card's size is a control and it survives a reload @surface:r
   await expect(reloaded).toHaveAttribute("data-card-height", "regular");
 });
 
-test("report authoring: text only, and a refusal is stated rather than faked @surface:reports", async ({
+test("report authoring: truthful voice state, and a refusal is stated rather than faked @surface:reports", async ({
   authedPage,
 }) => {
   await authedPage.goto("/reports/author");
@@ -68,9 +69,12 @@ test("report authoring: text only, and a refusal is stated rather than faked @su
   const box = authedPage.getByRole("textbox").first();
   await expect(box).toBeVisible({ timeout: 30_000 });
 
-  // No capture affordance, by design: voice-note capture is its own lane.
+  // No audio element or upload exists. Without an on-device recognizer in the
+  // test browser, the truthful unsupported note is shown instead of a dead mic.
   await expect(authedPage.locator("audio")).toHaveCount(0);
   await expect(authedPage.locator("input[type=file]")).toHaveCount(0);
+  await expect(authedPage.getByTestId("report-voice-unsupported")).toBeVisible();
+  await expect(authedPage.getByTestId("report-voice-talk")).toHaveCount(0);
 
   const generate = authedPage.getByRole("button", { name: /Generate/i }).first();
   await expect(generate).toBeDisabled();

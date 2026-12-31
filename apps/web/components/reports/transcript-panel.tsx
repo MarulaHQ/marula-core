@@ -1,19 +1,16 @@
 "use client";
 /**
- * TranscriptPanel — the "describe it" composer.
+ * TranscriptPanel — the shared "describe it" composer for reports and
+ * dashboards. It owns the editable text, the on-device voice control and the
+ * character count; the server owns validation and the draft.
  *
- * One free-text field, named as the sentence it wants (Pages' "Describe your
- * change", Craft's review prompt), plus the one button that starts a draft. The
- * hint is load-bearing and deliberately plain: **text only**. Voice-note capture
- * is a different lane's job (Wave 46 ruling), so this panel has no microphone, no
- * recorder and no audio input to disable — there is nothing here to grey out.
- *
- * The count is a character count, not a token count: it tells the reviewer when
- * the description is getting long without pretending to know the model's
- * budget.
+ * The text field is the one input the authoring endpoint receives. Voice only
+ * appends text locally; audio is never recorded, stored or sent anywhere.
  */
 import { Button, Spinner } from "@marula-core/ui";
-import { Field, Icon, Textarea } from "@marula-core/ui/kit";
+import { Field, Textarea } from "@marula-core/ui/kit";
+import { useState } from "react";
+import { VoiceInput } from "../ai/voice-input";
 
 export interface TranscriptPanelProps {
   value: string;
@@ -22,33 +19,7 @@ export interface TranscriptPanelProps {
   busy: boolean;
   /** The transcript was cleared or never filled: Generate stays off, not dead. */
   disabled: boolean;
-}
-
-/**
- * The mic affordance, drawn as the typed state it is.
- *
- * Voice-note capture is its own lane by ruling, so there is no recorder behind
- * this control and no audio input to grey out. Rendering nothing would leave a
- * person hunting for a mic; rendering a live button would lie. It states the
- * reason, stays out of the tab order's action path, and points at the sentence
- * that says what to do instead.
- */
-function VoiceNotAvailable({ describedBy }: { describedBy: string }) {
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-disabled="true"
-      aria-describedby={describedBy}
-      data-testid="transcript-voice-unavailable"
-      data-state="unavailable"
-      title="Voice capture is not available yet. Describe the report in text."
-      onClick={(event) => event.preventDefault()}
-    >
-      <Icon name="mic" size={14} />
-      <span className="ml-1.5">Voice note</span>
-    </Button>
-  );
+  surface?: "report" | "dashboard";
 }
 
 export function TranscriptPanel({
@@ -57,28 +28,73 @@ export function TranscriptPanel({
   onGenerate,
   busy,
   disabled,
+  surface = "report",
 }: TranscriptPanelProps) {
-  const voiceHintId = "transcript-voice-note";
+  const [talking, setTalking] = useState(false);
+  const isDashboard = surface === "dashboard";
+  const prefix = isDashboard ? "dashboard-voice" : "report-voice";
+
+  // Generate stays off while the microphone is open, so busy and talking cannot
+  // race; the VoiceInput cleanup aborts when the panel unmounts.
   return (
-    <section aria-label="Describe the report" className="grid gap-3">
+    <section
+      aria-label={isDashboard ? "Describe the dashboard" : "Describe the report"}
+      className="grid gap-3"
+    >
       <Field
-        label="What should this report answer?"
-        hint="Write it as you would say it — the data it reads, what it groups by, what it counts, and how far back it looks. Text only: a voice note is captured elsewhere."
+        label={isDashboard ? "What should this dashboard show?" : "What should this report answer?"}
+        hint={
+          isDashboard
+            ? "Name the few numbers or charts you want to scan first, and any grouping or period that matters. You can type or talk."
+            : "Write it as you would say it — the data it reads, what it groups by, what it counts, and how far back it looks. You can type or talk."
+        }
       >
         <Textarea
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder="Tickets opened this month by priority, as a bar chart."
+          placeholder={
+            isDashboard
+              ? "A service desk overview: open tickets by priority, SLA compliance and workload by technician."
+              : "Tickets opened this month by priority, as a bar chart."
+          }
           rows={4}
           className="h-auto min-h-[92px]"
           disabled={busy}
+          readOnly={talking}
+          aria-readonly={talking || undefined}
         />
       </Field>
+
+      <VoiceInput
+        surface="report"
+        prefix={prefix}
+        value={value}
+        onChange={onChange}
+        active={talking}
+        onActiveChange={setTalking}
+        disabled={busy}
+        subject={isDashboard ? "dashboard" : "report"}
+        placeholder={
+          isDashboard
+            ? "Say the cards you want to see and which one matters most."
+            : "Say the view, the grouping, the measure and the chart you want."
+        }
+        hint={
+          isDashboard
+            ? "Audio is turned into text on this device and discarded. Edit the words before generating."
+            : "Audio is turned into text on this device and discarded. Edit the words before generating."
+        }
+        unsupportedMode="notice"
+      />
+
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="primary" onClick={onGenerate} disabled={disabled || busy}>
+        <Button
+          variant="primary"
+          onClick={onGenerate}
+          disabled={disabled || busy || talking}
+        >
           {busy ? <Spinner /> : null} Generate a draft
         </Button>
-        <VoiceNotAvailable describedBy={voiceHintId} />
         <span className="text-[12px] tabular-nums text-muted-foreground">
           {value.trim().length} characters
         </span>
@@ -87,10 +103,6 @@ export function TranscriptPanel({
           Nothing is stored until you accept it.
         </span>
       </div>
-      <p id={voiceHintId} className="text-[12px] leading-[1.5] text-muted-foreground">
-        Voice capture is not available yet, and audio is never recorded here.
-        Describe the report in text.
-      </p>
     </section>
   );
 }

@@ -23,10 +23,7 @@ import {
   type WorkflowDocumentView,
 } from "../../../lib/workflow-canvas/api";
 import { subjectLabel, triggerLabel } from "../../../lib/workflow-canvas/labels";
-import {
-  localSpeechRecognitionCtor,
-  type SpeechRecognitionCtor,
-} from "../../../lib/workflow-canvas/speech";
+import { VoiceInput } from "../../../components/ai/voice-input";
 import { validateAgainstSchema, type JsonSchema } from "../../../lib/workflow-canvas/schema";
 
 // --- Advanced code / "If this and that" editor -----------------------------
@@ -352,14 +349,6 @@ const EXAMPLE_PROMPTS = [
   "When a ticket is created, ask the AI triage surface for urgency, then ask a person to review it.",
 ];
 
-function clock(seconds: number): string {
-  const mins = Math.floor(seconds / 60)
-    .toString()
-    .padStart(2, "0");
-  const secs = (seconds % 60).toString().padStart(2, "0");
-  return `${mins}:${secs}`;
-}
-
 export function BuildWithAiPanel({
   open,
   onClose,
@@ -383,16 +372,6 @@ export function BuildWithAiPanel({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
-
-  const appendTranscript = useCallback(
-    (transcript: string) => {
-      setTalking(false);
-      const spoken = transcript.trim();
-      if (spoken === "") return;
-      setPrompt((current) => (current.trim() === "" ? spoken : `${current.trim()}\n\n${spoken}`));
-    },
-    [],
-  );
 
   const addNotes = useCallback(async (files: FileList | File[]) => {
     setUploadError(null);
@@ -611,7 +590,19 @@ export function BuildWithAiPanel({
             </div>
 
             {talking ? (
-              <WorkflowTalkCard onStop={appendTranscript} onCancel={() => setTalking(false)} />
+              <VoiceInput
+                surface="workflow"
+                prefix="workflow-ai"
+                value={prompt}
+                onChange={setPrompt}
+                active
+                onActiveChange={setTalking}
+                subject="workflow"
+                transcriptTestId="workflow-ai-transcript"
+                placeholder="Say the trigger, the people involved, and the steps."
+                hint="You can fix any word before I draft. Say the trigger, who is involved, and what should happen."
+                unsupportedMode="explain"
+              />
             ) : (
               <div className="wf-ai-composer">
                 <label className="sr-only" htmlFor="workflow-ai-prompt-input">
@@ -629,14 +620,17 @@ export function BuildWithAiPanel({
                   placeholder="When a new ticket arrives, notify the team and ask someone to review it…"
                 />
                 <div className="wf-ai-composer-bar">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setTalking(true)}
-                    data-testid="workflow-ai-talk"
-                  >
-                    <Icon name="mic" size={15} /> Talk
-                  </Button>
+                  <VoiceInput
+                    surface="workflow"
+                    prefix="workflow-ai"
+                    value={prompt}
+                    onChange={setPrompt}
+                    active={false}
+                    onActiveChange={setTalking}
+                    subject="workflow"
+                    transcriptTestId="workflow-ai-transcript"
+                    unsupportedMode="explain"
+                  />
                   <Button
                     size="sm"
                     variant="secondary"
@@ -743,215 +737,6 @@ export function BuildWithAiPanel({
         )}
       </div>
     </aside>
-  );
-}
-
-function WorkflowTalkCard({
-  onStop,
-  onCancel,
-}: {
-  onStop: (transcript: string) => void;
-  onCancel: () => void;
-}) {
-  const ctor = useMemo<SpeechRecognitionCtor | null>(() => localSpeechRecognitionCtor(), []);
-  const [finalText, setFinalText] = useState("");
-  const [interim, setInterim] = useState("");
-  const [paused, setPaused] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  const [failure, setFailure] = useState<string | null>(() =>
-    ctor === null
-      ? "Voice input needs a browser with on-device speech recognition. Type the workflow instead — nothing you said left this browser."
-      : null,
-  );
-  const finalRef = useRef("");
-  const finishRef = useRef(false);
-  const handedOverRef = useRef(false);
-  const cancelledRef = useRef(false);
-  const endedRef = useRef(false);
-  const onStopRef = useRef(onStop);
-  const recognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
-
-  useEffect(() => {
-    onStopRef.current = onStop;
-  }, [onStop]);
-
-  const handOver = useCallback((transcript: string) => {
-    if (handedOverRef.current) return;
-    handedOverRef.current = true;
-    onStopRef.current(transcript);
-  }, []);
-
-  useEffect(() => {
-    if (failure !== null) return;
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [failure]);
-
-  useEffect(() => {
-    if (ctor === null) return;
-    const recognition = new ctor();
-    recognition.lang = typeof navigator === "undefined" ? "en-US" : navigator.language;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.processLocally = true;
-    recognition.onresult = (event) => {
-      let settled = finalRef.current;
-      let pending = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index];
-        if (result === undefined) continue;
-        const words = result[0]?.transcript ?? "";
-        if (result.isFinal) settled += `${words.trim()} `;
-        else pending += words;
-      }
-      finalRef.current = settled;
-      setFinalText(settled);
-      setInterim(pending);
-    };
-    recognition.onerror = (event) => {
-      setInterim("");
-      setFailure(
-        event?.error === "language-not-supported" || event?.error === "language-unavailable"
-          ? "This browser has no on-device speech pack for your language yet. Type the workflow instead."
-          : "The microphone stopped. Type the workflow instead — nothing you said left this browser.",
-      );
-    };
-    recognition.onend = () => {
-      endedRef.current = true;
-      setInterim("");
-      if (finishRef.current) {
-        finishRef.current = false;
-        handOver(finalRef.current);
-      }
-    };
-    recognitionRef.current = recognition;
-    if (!paused) {
-      try {
-        endedRef.current = false;
-        recognition.start();
-      } catch {
-        // The failure path reports a refused microphone; typing stays available.
-      }
-    }
-    return () => {
-      recognition.abort();
-      recognitionRef.current = null;
-      const settled = finalRef.current.trim();
-      if (!cancelledRef.current && settled !== "") handOver(finalRef.current);
-    };
-    // The recogniser is created once; pause is handled by the effect below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const recognition = recognitionRef.current;
-    if (recognition === null || failure !== null) return;
-    if (paused) {
-      recognition.stop();
-    } else {
-      try {
-        endedRef.current = false;
-        recognition.start();
-      } catch {
-        // Already running.
-      }
-    }
-  }, [paused, failure]);
-
-  const finish = useCallback(() => {
-    const recognition = recognitionRef.current;
-    if (recognition === null || endedRef.current) {
-      handOver(finalRef.current);
-      return;
-    }
-    finishRef.current = true;
-    setStopping(true);
-    try {
-      recognition.stop();
-    } catch {
-      finishRef.current = false;
-      setStopping(false);
-      handOver(finalRef.current);
-    }
-  }, [handOver]);
-
-  return (
-    <div className="wf-ai-talk" data-testid="workflow-ai-talk-card">
-      <div className="wf-ai-talk-head">
-        <span className={`wf-ai-chip ${failure === null ? "gold" : "neutral"}`}>
-          <Icon name="mic" size={13} />{" "}
-          {failure !== null ? "Not listening" : paused ? "Paused" : "Listening"}
-        </span>
-        <span className="wf-ai-hint">Audio is turned into text, then discarded</span>
-        <span className="wf-ai-clock">{clock(seconds)}</span>
-      </div>
-      {failure === null ? (
-        <div className="wf-ai-wave" aria-hidden="true">
-          {Array.from({ length: 12 }, (_, index) => (
-            <i key={index} />
-          ))}
-        </div>
-      ) : null}
-      <p className="wf-ai-transcript" aria-live="polite" data-testid="workflow-ai-transcript">
-        {failure !== null ? (
-          <span className="wf-ai-hint">Nothing is recording. Your words stay on your device.</span>
-        ) : (
-          <>
-            {finalText}
-            <span className="wf-ai-dim">{interim}</span>
-            {finalText === "" && interim === "" ? (
-              <span className="wf-ai-dim">
-                Say the trigger, the people involved, and the steps.
-              </span>
-            ) : null}
-          </>
-        )}
-      </p>
-      {failure !== null ? (
-        <p className="wf-ai-hint" role="alert" data-testid="workflow-ai-talk-failure">
-          {failure}
-        </p>
-      ) : (
-        <p className="wf-ai-hint">
-          You can fix any word before I draft. Say the trigger, who is involved, and what should
-          happen.
-        </p>
-      )}
-      <div className="wf-ai-talk-actions">
-        {failure !== null ? (
-          <Button size="sm" variant="secondary" onClick={onCancel}>
-            Back to typing
-          </Button>
-        ) : (
-          <>
-            <Button size="sm" variant="secondary" onClick={() => setPaused((value) => !value)}>
-              <Icon name={paused ? "play" : "pause"} size={15} /> {paused ? "Resume" : "Pause"}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                cancelledRef.current = true;
-                onCancel();
-              }}
-            >
-              Cancel
-            </Button>
-            <span className="wf-ai-sp" />
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={finish}
-              disabled={stopping}
-              data-testid="workflow-ai-stop"
-            >
-              <Icon name="stop" size={15} /> {stopping ? "Finishing the words…" : "Stop and review"}
-            </Button>
-          </>
-        )}
-      </div>
-    </div>
   );
 }
 
