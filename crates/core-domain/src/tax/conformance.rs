@@ -1,4 +1,5 @@
-//! EN 16931 conformance vectors adapted from the `billing` crate.
+//! Tax arithmetic conformance vectors adapted from the `billing` crate's
+//! EN 16931 implementation.
 //!
 //! Source: <https://github.com/hupe1980/billing> version 0.21.0 (crate
 //! `billing` 0.21.0), licensed MIT OR Apache-2.0.
@@ -6,8 +7,10 @@
 //!
 //! Vectors are adapted from the crate README and from `tests/vat_lines.rs`,
 //! `tests/rules.rs`, `tests/credits.rs` and `tests/split.rs` to Marula's
-//! integer-minor request/assessment shapes. No dependency on the source crate
-//! is added, and `Money` remains the only money type.
+//! integer-minor request/assessment shapes. The gross-group net split follows
+//! the crate's documented rule; it is not prescribed by the standard itself.
+//! No dependency on the source crate is added, and `Money` remains the only
+//! money type.
 
 use super::*;
 use crate::money::CurrencyCode;
@@ -265,6 +268,59 @@ fn inclusive_group_remainders_follow_net_shares() {
     assert_eq!(assessment.tax_total.minor, 8);
     assert_eq!(assessment.gross_total.minor, 50);
     assert_eq!(assessment.rounding_adjustment.minor, -2);
+}
+
+/// `tests/vat_lines.rs` remainder ordering and `tests/split.rs`: residuals
+/// follow exact line-net remainders, not rounded net weights. Four gross
+/// lines 1.40, 0.46, 0.01, 0.01 at 19% inclusive have exact net remainders
+/// 77/119, 78/119, 100/119, 100/119 and split to nets 1.17, 0.39, 0.01, 0.01.
+#[test]
+fn inclusive_group_residuals_follow_exact_net_remainders() {
+    let lines = [140, 46, 1, 1]
+        .iter()
+        .enumerate()
+        .map(|(i, amount)| {
+            line(
+                &format!("l{i}"),
+                *amount,
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Inclusive,
+                0,
+            )
+        })
+        .collect();
+    let mut req = request(currency("EUR"), lines);
+    req.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
+    let assessment = provider().calculate(&req).unwrap();
+    let nets: Vec<i64> = assessment.lines.iter().map(|l| l.base.minor).collect();
+    assert_eq!(nets, vec![117, 39, 1, 1]);
+    assert_eq!(assessment.subtotal_net.minor, 158);
+    assert_eq!(assessment.tax_total.minor, 30);
+    assert_eq!(assessment.gross_total.minor, 188);
+    assert_eq!(assessment.rounding_adjustment.minor, 1);
+}
+
+/// Signed lines never reach grouping: a negative line amount is rejected
+/// before `apply_group_rounding` runs.
+#[test]
+fn signed_inclusive_lines_are_rejected_before_grouping() {
+    let lines = [119, -119]
+        .iter()
+        .enumerate()
+        .map(|(i, amount)| {
+            line(
+                &format!("l{i}"),
+                *amount,
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Inclusive,
+                0,
+            )
+        })
+        .collect();
+    let mut req = request(currency("EUR"), lines);
+    req.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
+    let err = provider().calculate(&req).unwrap_err();
+    assert!(err.to_string().contains("must not be negative"), "{err}");
 }
 
 /// `tests/split.rs::ties_go_to_the_lowest_index`: equal remainders allocate

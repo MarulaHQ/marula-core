@@ -49,11 +49,12 @@ or a live rate lookup.
   (`hupe1980/billing` 0.21.0, MIT OR Apache-2.0, EN 16931 invoice arithmetic)
   was spiked against Marula's integer-minor `Money`. The verdict is to port
   its documented EN 16931 arithmetic and selected conformance vectors into
-  `core-domain`, not to depend on the crate. Adopted rules: tax rounding under
-  BR-CO-17, grouping by category and rate, half-even rounding, allocating net
-  shares in a gross group by largest remainder, and negating a credit note from
-  its source. Not adopted: the crate dependency, `rust_decimal` and its second
-  money type.
+  `core-domain`, not to depend on the crate. Adopted rules from the crate: tax
+  rounding under BR-CO-17, grouping by category and rate, half-even rounding,
+  allocating net shares in a gross group by largest remainder, and negating a
+  credit note from its source. The gross-group split is the crate's documented
+  rule, not a requirement of the standard. Not adopted: the crate dependency,
+  `rust_decimal` and its second money type.
   Vectors live in `crates/core-domain/src/tax/conformance.rs` with the crate's
   MIT/Apache attribution; `Money` remains the only money type.
 - **Starter data is copied, never mutated.** Starter releases and tax-code
