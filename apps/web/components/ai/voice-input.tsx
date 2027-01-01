@@ -122,6 +122,12 @@ export function VoiceInput({
   const onActiveChangeRef = useRef(onActiveChange);
   const baseRef = useRef(value);
   const lastEmittedRef = useRef(value);
+  // The exact pieces the last emit appended: the base it used and the speech
+  // segment (including the separator) it added. Reconciliation removes only
+  // that appended segment from an external update, never a matching word
+  // inside the original prompt.
+  const emittedBaseRef = useRef("");
+  const emittedSegmentRef = useRef("");
   const finalRef = useRef("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const finishRef = useRef(false);
@@ -138,17 +144,21 @@ export function VoiceInput({
   // An external edit can land while dictation is open (an upload appends text
   // to the prompt, or the user types). Rebase the voice pass onto that latest
   // value instead of rebuilding from the activation snapshot. If the external
-  // value already contains emitted speech, strip that speech from the base so
-  // the next emit appends it once more, after the external text.
+  // value still contains the exact output our last emit produced, remove only
+  // the speech segment that emit appended, so the next emit appends it once
+  // more after the external text. Matching the whole prior output first avoids
+  // mistaking the same words in the original prompt for dictated speech.
   if (active && value !== lastEmittedRef.current) {
-    const spoken = finalRef.current.trim();
     let nextBase = value;
-    if (spoken !== "") {
-      const at = nextBase.indexOf(spoken);
-      if (at >= 0) {
-        const before = nextBase.slice(0, at).trimEnd();
-        const after = nextBase.slice(at + spoken.length).trim();
-        nextBase = [before, after].filter((part) => part !== "").join("\n\n");
+    const priorOutput = lastEmittedRef.current;
+    const segment = emittedSegmentRef.current;
+    if (segment !== "") {
+      const priorAt = value.lastIndexOf(priorOutput);
+      if (priorAt >= 0) {
+        const segmentStart = priorAt + emittedBaseRef.current.length;
+        nextBase =
+          value.slice(0, segmentStart) +
+          value.slice(segmentStart + segment.length);
       }
     }
     baseRef.current = nextBase;
@@ -156,8 +166,14 @@ export function VoiceInput({
   }
 
   const emitCurrent = useCallback(() => {
-    const next = mergeSpeech(baseRef.current, finalRef.current);
+    const base = baseRef.current;
+    const spoken = finalRef.current.trim();
+    const basePart = base.trim() === "" ? "" : base.trimEnd();
+    const segment = spoken === "" ? "" : basePart === "" ? spoken : `\n\n${spoken}`;
+    const next = mergeSpeech(base, finalRef.current);
     if (next !== lastEmittedRef.current) {
+      emittedBaseRef.current = basePart;
+      emittedSegmentRef.current = segment;
       lastEmittedRef.current = next;
       onChangeRef.current(next);
     }
@@ -177,6 +193,8 @@ export function VoiceInput({
     if (!active) return;
     baseRef.current = valueRef.current;
     lastEmittedRef.current = valueRef.current;
+    emittedBaseRef.current = "";
+    emittedSegmentRef.current = "";
     finalRef.current = "";
     cancelledRef.current = false;
     finishedRef.current = false;
@@ -332,6 +350,8 @@ export function VoiceInput({
     }
     finalRef.current = "";
     lastEmittedRef.current = baseRef.current;
+    emittedBaseRef.current = "";
+    emittedSegmentRef.current = "";
     onChangeRef.current(baseRef.current);
     setInterim("");
     setFinalText("");

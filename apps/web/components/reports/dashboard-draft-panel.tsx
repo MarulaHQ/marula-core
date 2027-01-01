@@ -6,20 +6,22 @@
  * assistant surface, plain read-back, findings per card, and an explicit
  * accept that writes only through the existing routes.
  */
-import { Button, Input, Spinner } from "@marula-core/ui";
+import { Button, Dialog, DialogContent, Input, Spinner } from "@marula-core/ui";
 import { Callout, Icon, Pill } from "@marula-core/ui/kit";
 import { useCallback, useState } from "react";
 import {
   acceptDashboardDraft,
+  applyDashboardCardEdit,
   retryDashboardPlacement,
+  verifyDashboardCardEdit,
   type CreatedDashboardCard,
   type DashboardAcceptFailure,
   type DashboardAcceptMode,
   type DashboardAcceptOutcome,
 } from "../../lib/dashboard-authoring";
+import type { components } from "@marula-core/sdk";
 import type { CardVocabulary, WidgetPlacement } from "../../lib/dashboards";
 import { friendlyMutationText } from "../../lib/error-copy";
-import { encodeSpecToQuery } from "../../lib/report-spec-codec";
 import {
   DRAFT_STATUS_LABEL,
   DRAFT_STATUS_TONE,
@@ -33,11 +35,13 @@ import {
   type DraftFinding,
   type DraftStatus,
   type DraftVerification,
+  type ReportSpec,
 } from "../../lib/report-authoring";
 import { AiGateNotice } from "./ai-gate-notice";
 import { DiffList } from "./diff-list";
 import { TranscriptPanel } from "./transcript-panel";
 import { cardHeightClass, cardSpanClass } from "../dashboards/card-size-control";
+import { ReportBuilder } from "../report-builder";
 
 export interface DashboardDraftRecovery {
   answer: AuthorReportResponse;
@@ -51,6 +55,8 @@ export interface DashboardDraftRecovery {
 
 export interface DashboardDraftPanelProps {
   vocabulary: CardVocabulary;
+  /** The report catalog the embedded builder edits a card against. */
+  builderCatalog?: components["schemas"]["CatalogView"][] | null;
   currentPlacementCount: number;
   onAccepted: (result: {
     cards: CreatedDashboardCard[];
@@ -146,12 +152,16 @@ function CardReview({
   nameDisabled,
   onName,
   verification,
+  onEdit,
+  editDisabled,
 }: {
   card: DashboardCardDraft;
   name: string;
   nameDisabled: boolean;
   onName: (value: string) => void;
   verification: DraftVerification | null;
+  onEdit: () => void;
+  editDisabled: boolean;
 }): React.JSX.Element {
   const findings = (verification?.findings ?? []).filter(
     (finding) => finding.card_index === card.card_index,
@@ -182,15 +192,16 @@ function CardReview({
           />
         </label>
         <div className="flex items-center gap-3">
-          <a
+          <Button
+            variant="ghost"
+            size="sm"
             className="text-[12px] font-semibold underline underline-offset-2"
-            href={`/reports?spec=${encodeSpecToQuery(card.spec)}`}
-            target="_blank"
-            rel="noreferrer"
+            onClick={onEdit}
+            disabled={editDisabled}
             data-testid={`dashboard-card-edit-${card.card_index}`}
           >
             Edit in builder
-          </a>
+          </Button>
           <Pill tone={card.valid && findings.length === 0 ? "success" : "attention"} dot>
             {card.valid && findings.length === 0 ? "Checked" : "Needs fixes"}
           </Pill>
@@ -255,6 +266,7 @@ function CardReview({
 
 export function DashboardDraftPanel({
   vocabulary,
+  builderCatalog = null,
   currentPlacementCount,
   onAccepted,
   onOpenDashboard,
@@ -284,6 +296,13 @@ export function DashboardDraftPanel({
     cards: CreatedDashboardCard[];
     mode: DashboardAcceptMode;
   } | null>(null);
+  const [editTarget, setEditTarget] = useState<{
+    cardIndex: number;
+    spec: ReportSpec;
+    nonce: number;
+  } | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const draft: DashboardDraft | null = answer?.dashboard ?? null;
   const verification = answer?.verification ?? null;
@@ -312,6 +331,8 @@ export function DashboardDraftPanel({
 
   const generate = useCallback(async () => {
     if (hasSavedReports || accepting || status === "drafting") return;
+    setEditTarget(null);
+    setEditError(null);
     setStatus("drafting");
     setRefusal(null);
     setAcceptError(null);
@@ -333,6 +354,8 @@ export function DashboardDraftPanel({
 
   const reject = useCallback(() => {
     if (hasSavedReports) return;
+    setEditTarget(null);
+    setEditError(null);
     setAnswer(null);
     setRefusal(null);
     setAcceptError(null);
@@ -423,6 +446,51 @@ export function DashboardDraftPanel({
     verifiedClean,
     vocabulary,
   ]);
+
+  const openEditor = useCallback(
+    (card: DashboardCardDraft) => {
+      if (accepting || status === "accepted" || hasSavedReports) return;
+      setEditError(null);
+      setEditTarget({ cardIndex: card.card_index, spec: card.spec, nonce: Date.now() });
+    },
+    [accepting, hasSavedReports, status],
+  );
+
+  const returnEditedCard = useCallback(
+    async (spec: ReportSpec) => {
+      if (editTarget === null || answer === null || draft === null) return;
+      const card = draft.cards.find((item) => item.card_index === editTarget.cardIndex);
+      if (card === undefined) return;
+      setEditBusy(true);
+      setEditError(null);
+      try {
+        const check = await verifyDashboardCardEdit({ spec, card: card.card });
+        const updated = applyDashboardCardEdit({
+          answer,
+          cardIndex: editTarget.cardIndex,
+          spec,
+          check,
+        });
+        setAnswer(updated);
+        setStatus(dashboardDraftStatusOf(updated, false));
+        if (check.ok) {
+          setKeys(undefined);
+          setFailure(null);
+          setAcceptError(null);
+          setEditTarget(null);
+        } else {
+          setEditError(check.message);
+        }
+      } catch (error) {
+        setEditError(
+          friendlyMutationText(error, "The edited card could not be checked. Try again."),
+        );
+      } finally {
+        setEditBusy(false);
+      }
+    },
+    [answer, draft, editTarget],
+  );
 
   const retryPlacement = useCallback(async () => {
     if (recovery === null || recovery.failure.cards.length === 0) return;
@@ -616,6 +684,10 @@ export function DashboardDraftPanel({
                           )
                         }
                         verification={verification}
+                        onEdit={() => openEditor(card)}
+                        editDisabled={
+                          status === "accepted" || accepting || hasSavedReports
+                        }
                       />
                     </div>
                   </div>
@@ -745,6 +817,53 @@ export function DashboardDraftPanel({
           again when you are ready.
         </Callout>
       ) : null}
+
+      <Dialog
+        open={editTarget !== null}
+        onOpenChange={(next) => {
+          if (!next && editBusy) return;
+          if (!next) setEditTarget(null);
+        }}
+      >
+        <DialogContent
+          title={
+            editTarget === null
+              ? "Edit card in builder"
+              : `Edit card ${editTarget.cardIndex + 1} in builder`
+          }
+          description="Change the card's report in the existing builder, then return it to the dashboard draft. The server re-checks the edited card before it can be accepted."
+          width={1040}
+        >
+          {editTarget !== null ? (
+            <div className="max-h-[min(78vh,760px)] overflow-y-auto p-4">
+              <ReportBuilder
+                key={`${editTarget.cardIndex}:${editTarget.nonce}`}
+                catalog={builderCatalog}
+                editingDef={null}
+                canPublish={false}
+                onSaved={() => {}}
+                onCancelEdit={() => {
+                  if (!editBusy) setEditTarget(null);
+                }}
+                runToken={null}
+                seedSpec={{
+                  spec: editTarget.spec,
+                  nonce: editTarget.nonce,
+                }}
+                returnToDraft={{
+                  label: "Use this card in the draft",
+                  busy: editBusy,
+                  error: editError,
+                  onReturn: (spec) => void returnEditedCard(spec),
+                  onCancel: () => {
+                    if (!editBusy) setEditTarget(null);
+                  },
+                }}
+              />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

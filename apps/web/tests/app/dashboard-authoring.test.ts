@@ -500,6 +500,48 @@ describe("acceptDashboardDraft", () => {
     }
   });
 
+  it("treats a rejected definitions read as a preflight failure and writes nothing", async () => {
+    const api = setup();
+    const inner = currentFetchRouter();
+    setFetchRouter(async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? new URL(input)
+          : input instanceof URL
+            ? input
+            : new URL(input.url);
+      const method =
+        typeof input !== "string" && !(input instanceof URL)
+          ? input.method
+          : (init?.method ?? "GET");
+      if (
+        url.pathname.endsWith("/api/v1/report-definitions") &&
+        method.toUpperCase() === "GET"
+      ) {
+        throw new TypeError("network down");
+      }
+      if (inner === null) throw new Error("no inner router");
+      return inner(input, init);
+    });
+    try {
+      const outcome = await acceptDashboardDraft({
+        draft: draftFixture(),
+        names: ["Tickets by priority", "Open tickets"],
+        mode: "add",
+        vocabulary: VOCAB,
+        verifiedClean: true,
+      });
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.stage).toBe("preflight");
+      expect(outcome.message).toMatch(/Saved reports could not be checked/i);
+      expect(api.createCalls).toBe(0);
+      expect(api.putCalls).toBe(0);
+    } finally {
+      setFetchRouter(inner);
+    }
+  });
+
   it("names both reports and the rollback failure when cleanup is refused", async () => {
     const api = setup({ failCreateAt: 2 });
     api.mock.on("DELETE", "/api/v1/report-definitions/00000000-0000-4000-8000-00000000e001", () => ({

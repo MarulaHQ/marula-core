@@ -65,6 +65,7 @@ import {
   widgetDef,
   widgetVisible,
 } from "../../lib/dashboards";
+import type { components } from "@marula-core/sdk";
 import type {
   CardSize,
   CardVocabulary,
@@ -109,6 +110,12 @@ export default function DashboardsPage() {
   // arrangement cannot be read (writing anything would replace it).
   const [placements, setPlacements] = useState<WidgetPlacement[] | null>(null);
   const [vocabulary, setVocabulary] = useState<CardVocabulary | null>(null);
+  // The builder's view catalogue, carried alongside the card vocabulary so a
+  // dashboard card can be edited in the existing report builder without a
+  // second catalog read.
+  const [builderCatalog, setBuilderCatalog] = useState<
+    components["schemas"]["CatalogView"][] | null
+  >(null);
   const [readOnlyReason, setReadOnlyReason] = useState<ReadOnlyReason | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -133,6 +140,11 @@ export default function DashboardsPage() {
   // flight while the arrangement changed may describe a removed or replaced
   // placement, so its pages are ignored rather than restored under that id.
   const arrangementRevision = useRef(0);
+  // Layout writes are serialized behind one queue and counted while pending.
+  // A boolean cleared by whichever write finishes first would re-enable
+  // draft acceptance while another write is still in flight.
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingWritesRef = useRef(0);
   const router = useRouter();
 
   const refreshDefinitions = useCallback(async () => {
@@ -156,14 +168,20 @@ export default function DashboardsPage() {
       catalog.error === undefined && catalog.data !== undefined
         ? cardVocabulary(catalog.data)
         : null;
+    const views =
+      catalog.error === undefined &&
+      catalog.data !== undefined &&
+      Array.isArray(catalog.data.views)
+        ? (catalog.data.views as components["schemas"]["CatalogView"][])
+        : null;
     if (vocab === null) {
-      return { vocab: null, next: null, reason: "catalogue" as const };
+      return { vocab: null, views: null, next: null, reason: "catalogue" as const };
     }
     // A failed settings read says "this user's arrangement is unknown", not
     // "this user has no arrangement". Falling through to the defaults here
     // would let the next resize overwrite the arrangement they still have.
     if (settings.error !== undefined) {
-      return { vocab, next: null, reason: "arrangement" as const };
+      return { vocab, views, next: null, reason: "arrangement" as const };
     }
     const stored = (settings.data ?? []).find((v) => v.key === WIDGET_ROWS_KEY);
     let decoded = defaultPlacements(vocab);
@@ -181,7 +199,7 @@ export default function DashboardsPage() {
         // grid. Every other problem leaves the document alone.
         decoded = defaultPlacements(vocab);
       } else {
-        return { vocab, next: null, reason: "arrangement" as const };
+        return { vocab, views, next: null, reason: "arrangement" as const };
       }
     }
     // Widgets no longer visible for this user (role change) drop out; the
@@ -193,7 +211,7 @@ export default function DashboardsPage() {
       const def = widgetDef(p.id);
       return def !== undefined && widgetVisible(def, manager);
     });
-    return { vocab, next, reason: null };
+    return { vocab, views, next, reason: null };
   }, [manager]);
 
   useEffect(() => {
@@ -274,9 +292,10 @@ export default function DashboardsPage() {
     if (auth.status !== "authed") return;
     let cancelled = false;
     void (async () => {
-      const { vocab, next, reason } = await resolveDashboard();
+      const { vocab, views, next, reason } = await resolveDashboard();
       if (cancelled) return;
       setVocabulary(vocab);
+      setBuilderCatalog(views);
       setPlacements(next);
       setReadOnlyReason(reason);
       setLoaded(true);
@@ -289,8 +308,9 @@ export default function DashboardsPage() {
   // Retry after a failed read: the same resolve, applied directly.
   const retry = useCallback(() => {
     void (async () => {
-      const { vocab, next, reason } = await resolveDashboard();
+      const { vocab, views, next, reason } = await resolveDashboard();
       setVocabulary(vocab);
+      setBuilderCatalog(views);
       setPlacements(next);
       setReadOnlyReason(reason);
       setLoaded(true);
@@ -300,29 +320,41 @@ export default function DashboardsPage() {
   const persist = useCallback(
     (next: WidgetPlacement[]) => {
       arrangementRevision.current += 1;
+      const revision = arrangementRevision.current;
+      const value = encodeWidgets(next);
       setPlacements(next);
       setSaveError(null);
+      pendingWritesRef.current += 1;
       setArrangementSaving(true);
-      void (async () => {
+      writeQueueRef.current = writeQueueRef.current.then(async () => {
         try {
           const res = await api.api.PUT("/api/v1/settings/user", {
-            body: { key: WIDGET_ROWS_KEY, value: encodeWidgets(next) },
+            body: { key: WIDGET_ROWS_KEY, value },
           });
-          if (res.error) {
-            const detail = friendlyMutationText(
-              res.error,
-              "the server refused the change",
-            );
-            setSaveError(`Your dashboard did not save — ${detail}. Your arrangement is still on screen; try again.`);
+          if (revision === arrangementRevision.current) {
+            if (res.error) {
+              const detail = friendlyMutationText(
+                res.error,
+                "the server refused the change",
+              );
+              setSaveError(`Your dashboard did not save — ${detail}. Your arrangement is still on screen; try again.`);
+            } else {
+              setSaveError(null);
+            }
           }
         } catch (e) {
-          setSaveError(
-            friendlyMutationText(e, "Your dashboard did not save — the network dropped. Your arrangement is still on screen; try again."),
-          );
+          if (revision === arrangementRevision.current) {
+            setSaveError(
+              friendlyMutationText(e, "Your dashboard did not save — the network dropped. Your arrangement is still on screen; try again."),
+            );
+          }
         } finally {
-          setArrangementSaving(false);
+          pendingWritesRef.current -= 1;
+          if (pendingWritesRef.current === 0) {
+            setArrangementSaving(false);
+          }
         }
-      })();
+      });
     },
     [],
   );
@@ -444,6 +476,7 @@ export default function DashboardsPage() {
               {vocabulary !== null ? (
                 <DescribeDashboardEntry
                   vocabulary={vocabulary}
+                  builderCatalog={builderCatalog}
                   currentPlacementCount={grid.length}
                   onAccepted={handleDashboardAccepted}
                   onOpenReports={() => router.push("/reports")}
@@ -650,8 +683,9 @@ export default function DashboardsPage() {
               onClick={() => {
                 setSaveError(null);
                 void (async () => {
-                  const { vocab, next, reason } = await resolveDashboard();
+                  const { vocab, views, next, reason } = await resolveDashboard();
                   setVocabulary(vocab);
+                  setBuilderCatalog(views);
                   setPlacements(next);
                   setReadOnlyReason(reason);
                 })();

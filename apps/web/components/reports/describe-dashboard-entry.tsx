@@ -7,6 +7,7 @@
 import { Button, Dialog, DialogContent, DialogTrigger } from "@marula-core/ui";
 import { useState } from "react";
 import type { CreatedDashboardCard, DashboardAcceptMode } from "../../lib/dashboard-authoring";
+import type { components } from "@marula-core/sdk";
 import type { CardVocabulary, WidgetPlacement } from "../../lib/dashboards";
 import {
   DashboardDraftPanel,
@@ -15,6 +16,7 @@ import {
 
 export interface DescribeDashboardEntryProps {
   vocabulary: CardVocabulary;
+  builderCatalog?: components["schemas"]["CatalogView"][] | null;
   currentPlacementCount: number;
   onAccepted: (result: {
     cards: CreatedDashboardCard[];
@@ -29,6 +31,7 @@ export interface DescribeDashboardEntryProps {
 
 export function DescribeDashboardEntry({
   vocabulary,
+  builderCatalog = null,
   currentPlacementCount,
   onAccepted,
   onOpenReports,
@@ -68,6 +71,7 @@ export function DescribeDashboardEntry({
           <DashboardDraftPanel
             key={run}
             vocabulary={vocabulary}
+            builderCatalog={builderCatalog}
             currentPlacementCount={currentPlacementCount}
             onAccepted={onAccepted}
             initialRecovery={recovery}

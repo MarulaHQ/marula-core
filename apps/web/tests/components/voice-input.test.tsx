@@ -110,6 +110,25 @@ describe("shared voice input", () => {
     );
   });
 
+  it("does not remove dictated words that already exist in the original prompt", async () => {
+    const recognitions = installSpeech();
+    render(<Harness initial="Show sales" />);
+    fireEvent.click(screen.getByTestId("test-talk"));
+    await waitFor(() => expect(recognitions[0]?.started).toBe(true));
+    act(() => emit(recognitions[0]!, "sales"));
+    expect(screen.getByTestId("value").textContent).toBe("Show sales\n\nsales");
+    // The upload completes after the speech has been emitted, so the external
+    // value contains both the prompt's "sales" and the appended speech.
+    fireEvent.click(screen.getByRole("button", { name: "Upload notes" }));
+    expect(screen.getByTestId("value").textContent).toBe(
+      "Show sales\n\nsales\n\nUploaded notes",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByTestId("value").textContent).toBe(
+      "Show sales\n\nUploaded notes",
+    );
+  });
+
   it("completes Stop and review when a paused stop has a pending onend", async () => {
     const recognitions = installSpeech();
     render(<Harness />);

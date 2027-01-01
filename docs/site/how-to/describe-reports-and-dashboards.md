@@ -59,9 +59,13 @@ create duplicates. Once reports from the draft exist, accepting again and
 handled in **Reports**. Before any report is created, **Reject** writes
 nothing.
 
-After acceptance, edit a card in the ordinary **Reports** builder. The
-dashboard draft creates saved-report cards only; built-in widgets and plugin
-widgets on the dashboard are not generated or deleted.
+Each card has **Edit in builder**, which opens the shared report builder for
+that card and returns the edited card to the draft. The server re-checks the
+edited card before acceptance, so a fixed card can clear a finding and the
+edited spec is what Accept saves. After acceptance, edit a card in the ordinary
+**Reports** builder. The dashboard draft creates saved-report cards only;
+built-in widgets and plugin widgets on the dashboard are not generated or
+deleted.
 
 ## Talk instead of typing
 

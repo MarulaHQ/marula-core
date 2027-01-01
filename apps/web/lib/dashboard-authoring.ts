@@ -18,8 +18,17 @@ import {
   type CardVocabulary,
   type WidgetPlacement,
 } from "./dashboards";
-import { friendlyMutationText } from "./error-copy";
-import type { DashboardDraft, ReportSpec, CardSpec } from "./report-authoring";
+import { envelopeOf, friendlyMutationText } from "./error-copy";
+import type {
+  AuthorReportResponse,
+  CardSpec,
+  DashboardCardDraft,
+  DashboardDraft,
+  DraftFinding,
+  DraftVerification,
+  ReportAuthoringIssue,
+  ReportSpec,
+} from "./report-authoring";
 
 export type DashboardAcceptMode = "add" | "replace";
 
@@ -508,4 +517,174 @@ export async function retryDashboardPlacement(args: {
     );
   }
   return { ok: true, cards: args.cards, placements: next, keys };
+}
+
+/** The card shape both surfaces derive from a spec's viz and dimensions. */
+export function cardShapeOf(spec: ReportSpec): string {
+  if (spec.viz === "table") return "table";
+  if (spec.viz === "stat") return "stat";
+  return (spec.group_by?.length ?? 0) === 0 ? "table" : "chart";
+}
+
+function editedCardReads(spec: ReportSpec, card: CardSpec): string {
+  const shape = cardShapeOf(spec);
+  const measures = spec.measures
+    .map((measure) =>
+      measure.agg === "count" && (measure.column ?? "") === ""
+        ? "count of rows"
+        : `${measure.agg} of ${measure.column ?? "rows"}`,
+    )
+    .join(", ");
+  const grouped =
+    spec.group_by === undefined || spec.group_by.length === 0
+      ? ""
+      : ` grouped by ${spec.group_by.map((column) => column.replace(/_/g, " ")).join(" and ")}`;
+  return `A ${shape} over ${spec.view.replace(/_/g, " ")}${grouped}, showing ${measures}. It spans the last ${card.window_days} days.`;
+}
+
+export type DashboardCardCheck =
+  | { ok: true; findings: []; issues: [] }
+  | {
+      ok: false;
+      message: string;
+      findings: DraftFinding[];
+      issues: ReportAuthoringIssue[];
+    };
+
+/**
+ * Re-verifies one edited dashboard card through the same inline run and card
+ * contract the authoring verifier uses. Nothing is saved: the server runs the
+ * edited spec + card, and a card the contract cannot draw comes back typed
+ * (`card_contract` with its failure slug).
+ */
+export async function verifyDashboardCardEdit(args: {
+  spec: ReportSpec;
+  card: CardSpec;
+}): Promise<DashboardCardCheck> {
+  const now = new Date();
+  const to = now.toISOString().slice(0, 10);
+  const days = Math.max(1, Math.trunc(args.card.window_days || 1));
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1)),
+  );
+  const from = start.toISOString().slice(0, 10);
+  try {
+    const { data, error } = await api.api.POST("/api/v1/reports/run-spec", {
+      body: { spec: args.spec, card: args.card, from, to, limit: 200 },
+    });
+    if (error === undefined && data !== undefined) {
+      return { ok: true, findings: [], issues: [] };
+    }
+    const envelope = envelopeOf(error);
+    const details = (envelope.details ?? {}) as Record<string, unknown>;
+    const reason = envelope.reason ?? "validation_failed";
+    const kind =
+      reason === "card_contract"
+        ? typeof details.failure === "string"
+          ? details.failure
+          : "card_contract"
+        : reason === "validation_failed"
+          ? "invalid_spec"
+          : reason;
+    const message =
+      envelope.message !== undefined &&
+      !envelope.message.trim().startsWith("{") &&
+      !envelope.message.includes("\n")
+        ? envelope.message
+        : friendlyMutationText(
+            error,
+            "The edited card did not pass the server check.",
+          );
+    return {
+      ok: false,
+      message,
+      findings: [{ kind, message }],
+      issues: [{ code: kind, path: "spec", message }],
+    };
+  } catch (error) {
+    const message = friendlyMutationText(
+      error,
+      "The edited card could not be checked. Try again.",
+    );
+    return {
+      ok: false,
+      message,
+      findings: [{ kind: "check_failed", message }],
+      issues: [{ code: "check_failed", path: "spec", message }],
+    };
+  }
+}
+
+/**
+ * Applies one re-verified card back into the dashboard answer. The card keeps
+ * its stored size/window/refresh and takes the edited spec; its strength is
+ * the re-run check, never the pre-edit `valid` flag.
+ */
+export function applyDashboardCardEdit(args: {
+  answer: AuthorReportResponse;
+  cardIndex: number;
+  spec: ReportSpec;
+  check: DashboardCardCheck;
+}): AuthorReportResponse {
+  const draft = args.answer.dashboard;
+  if (draft === undefined) return args.answer;
+  const existing = draft.cards.find((card) => card.card_index === args.cardIndex);
+  if (existing === undefined) return args.answer;
+  const findings: DraftFinding[] = args.check.findings.map((finding) => ({
+    ...finding,
+    card_index: args.cardIndex,
+  }));
+  const otherFindings = (args.answer.verification?.findings ?? []).filter(
+    (finding) => finding.card_index !== args.cardIndex,
+  );
+  const combined = [...otherFindings, ...findings];
+  const updatedCard: DashboardCardDraft = {
+    ...existing,
+    spec: args.spec,
+    shape: cardShapeOf(args.spec),
+    reads: editedCardReads(args.spec, existing.card),
+    valid: args.check.ok,
+    issues: args.check.ok
+      ? []
+      : args.check.issues.map((issue) => ({
+          ...issue,
+          card_index: args.cardIndex,
+        })),
+    diff: [],
+  };
+  const cards = draft.cards.map((card) =>
+    card.card_index === args.cardIndex ? updatedCard : card,
+  );
+  const updatedDraft: DashboardDraft = {
+    ...draft,
+    cards,
+    valid: cards.every((card) => card.valid),
+  };
+  const remainingIssues = args.answer.issues.filter(
+    (issue) => issue.card_index !== args.cardIndex,
+  );
+  const issues = args.check.ok
+    ? remainingIssues
+    : [...remainingIssues, ...updatedCard.issues];
+  const previous = args.answer.verification;
+  const verification: DraftVerification = {
+    ran: true,
+    checked:
+      previous !== undefined && previous.checked.length > 0
+        ? previous.checked
+        : [
+            "the spec and card pass the same boundary",
+            "the card can be drawn from real rows",
+          ],
+    attempts: [{ round: 0, findings: combined }],
+    repaired: previous?.repaired ?? [],
+    findings: combined,
+  };
+  return {
+    ...args.answer,
+    valid: updatedDraft.valid && combined.length === 0,
+    dashboard: updatedDraft,
+    issues,
+    verification,
+  };
 }
