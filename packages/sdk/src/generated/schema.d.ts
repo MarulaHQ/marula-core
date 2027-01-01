@@ -18870,6 +18870,16 @@ export interface components {
              */
             archived: boolean;
         };
+        /** @description A deterministic correction the server made to the model's proposed order. */
+        ArrangementAdjustment: {
+            card_index?: number | null;
+            /**
+             * @description Stable class: `empty`, `invalid_reference`, `out_of_range`, `duplicate`,
+             *     or `missing`.
+             */
+            kind: string;
+            message: string;
+        };
         /**
          * @description The single-article read surface (GET): article fields at the top
          *     level plus the sanitized read-only HTML projection the web client
@@ -19152,6 +19162,11 @@ export interface components {
              */
             surface_key: string;
             /**
+             * @description What to draft. Omitted means `report`, preserving the original single-card
+             *     contract; `dashboard` returns a multi-card draft with an arrangement.
+             */
+            target?: components["schemas"]["ReportAuthoringTarget"];
+            /**
              * @description The transcript to author from. TEXT ONLY: voice-note capture is its own
              *     lane, and this endpoint has no audio member to send one through.
              */
@@ -19160,6 +19175,7 @@ export interface components {
         AuthorReportResponse: {
             /** @description The catalogue the draft was validated against. */
             catalogue: components["schemas"]["AuthorReportCatalogue"];
+            dashboard?: components["schemas"]["DashboardDraft"] | null;
             /**
              * @description The changes the draft makes against the caller's current draft (or an
              *     empty base when generating fresh).
@@ -24711,6 +24727,50 @@ export interface components {
             org_id: string;
             /** @description The customization sections. Always fully serialized. */
             sections: components["schemas"]["ManifestSections"];
+        };
+        /** @description One card of a dashboard draft, with its own validation and review state. */
+        DashboardCardDraft: {
+            card: components["schemas"]["CardSpec"];
+            /** @description Zero-based position in the draft. Findings use the same index. */
+            card_index: number;
+            /** @description Structural diff against an empty card, so a reviewer sees every member. */
+            diff: components["schemas"]["ReportDiffEntry"][];
+            /** @description Typed registry or compile issues that belong to this card. */
+            issues: components["schemas"]["ReportAuthoringIssue"][];
+            /** @description Advisory card name, normalized to a non-empty unique value in the draft. */
+            name: string;
+            /** @description One plain-English sentence derived from the spec and card. */
+            reads: string;
+            /** @description `chart` | `stat` | `table`, derived from the spec. */
+            shape: string;
+            spec: components["schemas"]["ReportSpec"];
+            /** @description True only when this card passed validation. */
+            valid: boolean;
+        };
+        /**
+         * @description A validated multi-card dashboard proposal. `valid` covers the cards and the
+         *     arrangement; the response's top-level `valid` also requires a clean data
+         *     check.
+         */
+        DashboardDraft: {
+            /** @description Canonical order, containing every card exactly once. */
+            arrangement: components["schemas"]["DashboardPlacement"][];
+            /** @description Visible notes when the model's order needed normalization. */
+            arrangement_adjustments: components["schemas"]["ArrangementAdjustment"][];
+            cards: components["schemas"]["DashboardCardDraft"][];
+            /** @description Advisory proposal name from the model. */
+            name?: string | null;
+            /** @description True only when every card is individually valid. */
+            valid: boolean;
+        };
+        /**
+         * @description One placement in a canonical dashboard arrangement. Sizes are copied from
+         *     the card's validated `CardSpec`; order is the array order.
+         */
+        DashboardPlacement: {
+            card_index: number;
+            height: string;
+            span: string;
         };
         /** @description One dashboard as a JSON object keyed by widget id. */
         DashboardSnapshot: {
@@ -36655,12 +36715,20 @@ export interface components {
          *     report fails in report-shaped ways (`unknown_column`, `window_wider_…`).
          */
         ReportAuthoringIssue: {
+            /** @description The zero-based dashboard card this issue belongs to, when it has one. */
+            card_index?: number | null;
             /** @description A stable machine code (`unknown_column`, `invalid_card`, …). */
             code: string;
             message: string;
             /** @description The offending spec or card member, when known. */
             path?: string | null;
         };
+        /**
+         * @description What an authoring request is drafting. Reports are the original single-card
+         *     flow; dashboards add a multi-card draft over the same registry and data path.
+         * @enum {string}
+         */
+        ReportAuthoringTarget: "report" | "dashboard";
         /** @description GET /api/report-catalog envelope. */
         ReportCatalog: {
             /**

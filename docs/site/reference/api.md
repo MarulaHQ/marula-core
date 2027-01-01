@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**867 paths · 1139 operations · 1851 schemas.**
+**867 paths · 1139 operations · 1856 schemas.**
 
 ## accounting
 
@@ -1904,6 +1904,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-archivestockitemrequest"></a>`ArchiveStockItemRequest` | composite |  |
 | <a id="schema-archivetemplaterequest"></a>`ArchiveTemplateRequest` | object |  |
 | <a id="schema-archiveticketrequest"></a>`ArchiveTicketRequest` | object | The archive request body. |
+| <a id="schema-arrangementadjustment"></a>`ArrangementAdjustment` | object | A deterministic correction the server made to the model's proposed order. |
 | <a id="schema-articledetail"></a>`ArticleDetail` | composite | The single-article read surface (GET): article fields at the top level plus the sanitized read-only HTML projection the web client renders server-side — the editor package never ships in bundles that only read. |
 | <a id="schema-articlelistquery"></a>`ArticleListQuery` | object |  |
 | <a id="schema-articlemutationresponse"></a>`ArticleMutationResponse` | composite | Instant-first mutation response (IF2). |
@@ -2304,6 +2305,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-customdomaininstructions"></a>`CustomDomainInstructions` | object | Manual DNS setup instructions (the seam's none-mode), ready to render. |
 | <a id="schema-customdomainview"></a>`CustomDomainView` | object | GET response: current state + verification status + whether a DNS-provider plugin is installed (A8 (F)). |
 | <a id="schema-customizationmanifest"></a>`CustomizationManifest` | object | The customization manifest envelope, `manifest_version` 1. |
+| <a id="schema-dashboardcarddraft"></a>`DashboardCardDraft` | object | One card of a dashboard draft, with its own validation and review state. |
+| <a id="schema-dashboarddraft"></a>`DashboardDraft` | object | A validated multi-card dashboard proposal. `valid` covers the cards and the arrangement; the response's top-level `valid` also requires a clean data check. |
+| <a id="schema-dashboardplacement"></a>`DashboardPlacement` | object | One placement in a canonical dashboard arrangement. Sizes are copied from the card's validated `CardSpec`; order is the array order. |
 | <a id="schema-dashboardsnapshot"></a>`DashboardSnapshot` | object | One dashboard as a JSON object keyed by widget id. |
 | <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
 | <a id="schema-dataset"></a>`Dataset` | object |  |
@@ -3128,6 +3132,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-replysnippetslistresponse"></a>`ReplySnippetsListResponse` | object |  |
 | <a id="schema-replysnippetview"></a>`ReplySnippetView` | object | One canned reply in the org's snippet library. |
 | <a id="schema-reportauthoringissue"></a>`ReportAuthoringIssue` | object | One author-time refusal, pointed and stable so a UI can render it. The field names match `workflow_authoring::AuthoringIssue` so one review component can draw either surface's issues; the vocabulary is this module's because a report fails in report-shaped ways (`unknown_column`, `window_wider_…`). |
+| <a id="schema-reportauthoringtarget"></a>`ReportAuthoringTarget` | string | What an authoring request is drafting. Reports are the original single-card flow; dashboards add a multi-card draft over the same registry and data path. |
 | <a id="schema-reportcatalog"></a>`ReportCatalog` | object | GET /api/report-catalog envelope. |
 | <a id="schema-reportdefinitionlist"></a>`ReportDefinitionList` | object | GET /api/report-definitions envelope. |
 | <a id="schema-reportdefinitionmutationresponse"></a>`ReportDefinitionMutationResponse` | composite | Mutation envelope: applied definition (flattened) + read-your-write metadata (IF2). |
@@ -3669,4 +3674,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1851 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1856 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
