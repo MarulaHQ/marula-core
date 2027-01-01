@@ -649,18 +649,29 @@ impl PayrollProvider for AdpPaydataProvider {
         let settings = parse_settings(&ctx.settings).map_err(|err| ProviderError::Validation {
             detail: Some(format!("ADP settings are invalid: {err}")),
         })?;
-        let bytes = render_with_settings(
-            req.dataset,
-            req.workers,
-            req.pay_codes,
-            &settings,
-            MAX_ADP_ROWS,
-            MAX_ADP_BYTES,
-        )
+        let filename = format!("PR{}EPI.csv", settings.company_code);
+        // Rendering validates every mapping and aggregates the full dataset
+        // synchronously; keep that CPU work off the async runtime worker.
+        let dataset = req.dataset.clone();
+        let workers = req.workers.to_vec();
+        let pay_codes = req.pay_codes.to_vec();
+        let bytes = tokio::task::spawn_blocking(move || {
+            render_with_settings(
+                &dataset,
+                &workers,
+                &pay_codes,
+                &settings,
+                MAX_ADP_ROWS,
+                MAX_ADP_BYTES,
+            )
+        })
+        .await
+        .map_err(|err| ProviderError::Unavailable {
+            detail: Some(format!("ADP CSV rendering task failed: {err}")),
+        })?
         .map_err(|err| ProviderError::Validation {
             detail: Some(err.to_string()),
         })?;
-        let filename = format!("PR{}EPI.csv", settings.company_code);
         let sha256 = artifact_sha256(&bytes);
         Ok(GeneratedArtifact {
             filename,
