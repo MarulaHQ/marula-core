@@ -751,18 +751,23 @@ fn apply_group_rounding(
         let total_rate: i64 = rates.iter().sum();
         if inclusive {
             let total_gross: i128 = indices.iter().map(|i| lines[*i].gross as i128).sum();
-            let total_tax = div_half_even(
+            let total_tax_i128 = div_half_even(
                 total_gross * total_rate as i128,
                 RATE_SCALE + total_rate as i128,
-            ) as i64;
+            );
+            let total_net = i64::try_from(total_gross - total_tax_i128)
+                .map_err(|_| TaxError::Calculation("amount out of range".into()))?;
             let gross_weights: Vec<i128> =
                 indices.iter().map(|i| lines[*i].gross as i128).collect();
-            let allocated = allocate_proportional(total_tax, &gross_weights);
+            // EN 16931 splits a gross group into net shares by largest
+            // remainder; each line's net is the floor or ceiling of its exact
+            // net, and the line tax is the gross remainder.
+            let allocated_net = allocate_proportional(total_net, &gross_weights);
             for (pos, &idx) in indices.iter().enumerate() {
                 let old_tax = lines[idx].tax;
-                let line_tax = allocated[pos];
                 let gross = lines[idx].gross;
-                let net = gross - line_tax;
+                let net = allocated_net[pos];
+                let line_tax = gross - net;
                 lines[idx].base = net;
                 lines[idx].tax = line_tax;
                 let comp_weights: Vec<i128> = rates.iter().map(|r| *r as i128).collect();
