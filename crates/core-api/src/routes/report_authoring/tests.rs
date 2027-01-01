@@ -1072,10 +1072,9 @@ fn the_dashboard_prompt_catalogues_views_shapes_and_carries_no_columns() {
     ] {
         assert!(!prompt.contains(column), "prompt inlined column {column:?}");
     }
-    assert!(
-        super::MAX_DASHBOARD_AUTHORING_STEPS > MAX_AUTHORING_STEPS,
-        "a dashboard gets a larger step budget than a single report"
-    );
+    const {
+        assert!(super::MAX_DASHBOARD_AUTHORING_STEPS > MAX_AUTHORING_STEPS);
+    }
     let (prompt_chars, column_chars, views) = measure_dashboard_prompt_footprint();
     assert_eq!(views, super::authorable_views().count());
     assert!(prompt_chars > 0 && column_chars > 0);
