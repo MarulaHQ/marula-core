@@ -52,6 +52,8 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Hand your accountant a period](admin-accounting-package.md) — One period of money rows, each mapped to an account and traceable to its Marula record.
 - [Export approved time to payroll](admin-payroll-exports.md) — Connect a payroll provider, map workers and pay codes, preview the approved-time period, and generate, submit or download an export run with held and failed states explained.
 - [Export approved time to Gusto](admin-gusto-payroll-export.md) — Connect the bundled Gusto provider, map workers and pay codes, and download a Smart Import hours CSV for approved time.
+- [Export approved time to ADP Workforce Now](admin-adp-payroll-export.md) — Configure the ADP company code and mappings, download the paydata CSV, and import it in Workforce Now.
+- [Export approved time to Deel](admin-deel-payroll-export.md) — Connect Deel with an organization token, map contracts and shift types, submit approved time, and confirm the result.
 
 ## Workspace setup and administration guides (admins and service desk leads)
 

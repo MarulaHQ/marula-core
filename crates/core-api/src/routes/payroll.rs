@@ -128,9 +128,7 @@ async fn resolve_provider(
     provider_entry_key: Option<&str>,
 ) -> ApiResult<Option<ResolvedProvider>> {
     let Some(entry_key) = provider_entry_key else {
-        return Ok(
-            builtin_provider(state, key).map(|provider| ResolvedProvider { provider }),
-        );
+        return Ok(builtin_provider(state, key).map(|provider| ResolvedProvider { provider }));
     };
     let descriptor = payroll_plugin::resolve_plugin_descriptor(tx, org_id, key, entry_key).await?;
     Ok(descriptor.and_then(|d| {
@@ -1243,8 +1241,7 @@ pub async fn create_connection(
                     )));
                 }
             };
-        let settings =
-            payroll_plugin::validate_provider_settings(&descriptor, &settings)?;
+        let settings = payroll_plugin::validate_provider_settings(&descriptor, &settings)?;
         validate_secret_fields_for_descriptor(&descriptor, &secrets)?;
         if descriptor.bundled {
             payroll_plugin::ensure_bundled_provider_install(
@@ -2380,7 +2377,10 @@ fn provider_issue_detail(issues: &[String]) -> String {
     if joined.chars().count() <= MAX_PROVIDER_ISSUE_DETAIL_CHARS {
         return joined;
     }
-    let truncated: String = joined.chars().take(MAX_PROVIDER_ISSUE_DETAIL_CHARS).collect();
+    let truncated: String = joined
+        .chars()
+        .take(MAX_PROVIDER_ISSUE_DETAIL_CHARS)
+        .collect();
     format!(
         "{truncated}; ... provider issue detail truncated after {MAX_PROVIDER_ISSUE_DETAIL_CHARS} characters"
     )
@@ -2528,9 +2528,8 @@ async fn compute_run(state: &AppState, snapshot: &RunSnapshot) -> ApiResult<Comp
         computed.status = "held".into();
         computed.error_code = Some("mapping_incomplete".into());
         computed.error_detail = Some(snapshot.refusal.summary());
-        computed.refusal_json = Some(
-            serde_json::to_value(&snapshot.refusal).unwrap_or(Value::Null),
-        );
+        computed.refusal_json =
+            Some(serde_json::to_value(&snapshot.refusal).unwrap_or(Value::Null));
         return Ok(computed);
     }
     // Provider validation and artifact generation run outside every database
@@ -3917,4 +3916,64 @@ pub async fn download_artifact(
         .header("x-content-sha256", artifact.sha256.as_str())
         .body(Body::from(artifact.bytes))
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("artifact response build: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection_row() -> PayrollConnectionRow {
+        let now = Utc::now();
+        PayrollConnectionRow {
+            id: Uuid::now_v7(),
+            org_id: Uuid::now_v7(),
+            provider_key: "deel".into(),
+            provider_entry_key: None,
+            label: "Deel".into(),
+            base_url: None,
+            settings: json!({}),
+            sealed_secrets: None,
+            secret_version: 1,
+            mapping_version: 2,
+            status: "unconfigured".into(),
+            status_detail: None,
+            last_tested_at: None,
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+            worker_mapping_count: 0,
+            pay_code_mapping_count: 0,
+            run_count: 0,
+        }
+    }
+
+    #[test]
+    fn connection_snapshot_match_detects_mapping_and_connection_changes() {
+        let snapshot = connection_row();
+        let fresh = snapshot.clone();
+        assert!(connection_snapshot_unchanged(&snapshot, &fresh));
+
+        let mut mapping_changed = snapshot.clone();
+        mapping_changed.mapping_version += 1;
+        assert!(!connection_snapshot_unchanged(&snapshot, &mapping_changed));
+
+        let mut settings_changed = snapshot.clone();
+        settings_changed.settings = json!({ "company_code": "AB1" });
+        assert!(!connection_snapshot_unchanged(&snapshot, &settings_changed));
+
+        let mut secret_changed = snapshot.clone();
+        secret_changed.sealed_secrets = Some(vec![1, 2, 3]);
+        assert!(!connection_snapshot_unchanged(&snapshot, &secret_changed));
+    }
+
+    #[test]
+    fn provider_issue_detail_keeps_short_lists_and_marks_truncation() {
+        let short = vec!["issue one".to_string(), "issue two".to_string()];
+        assert_eq!(provider_issue_detail(&short), "issue one; issue two");
+
+        let long = vec!["x".repeat(MAX_PROVIDER_ISSUE_DETAIL_CHARS + 20)];
+        let detail = provider_issue_detail(&long);
+        assert!(detail.contains("truncated"));
+        assert!(detail.chars().count() > MAX_PROVIDER_ISSUE_DETAIL_CHARS);
+    }
 }

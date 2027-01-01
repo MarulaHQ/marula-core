@@ -336,9 +336,7 @@ pub fn validate_provider_settings(
         }
         let shape_ok = match field.format {
             ProviderSettingFormat::Text => true,
-            ProviderSettingFormat::Alphanumeric => {
-                value.chars().all(|c| c.is_ascii_alphanumeric())
-            }
+            ProviderSettingFormat::Alphanumeric => value.chars().all(|c| c.is_ascii_alphanumeric()),
             ProviderSettingFormat::Digits => value.chars().all(|c| c.is_ascii_digit()),
         };
         if !shape_ok {
@@ -1774,14 +1772,20 @@ mod tests {
         assert!(comma.to_string().contains("commas"), "{comma}");
         let shape = validate_provider_settings(&descriptor, &json!({ "company_code": "AB!" }))
             .expect_err("shape refused");
-        assert!(shape.to_string().contains("ASCII letters or digits"), "{shape}");
+        assert!(
+            shape.to_string().contains("ASCII letters or digits"),
+            "{shape}"
+        );
 
         // Providers without declared fields keep the permissive legacy map.
         assert!(generic_csv_descriptor().settings_fields.is_empty());
         assert!(stub_api_descriptor().settings_fields.is_empty());
         assert_eq!(
-            validate_provider_settings(&generic_csv_descriptor(), &json!({ "include_notes": true }))
-                .expect("legacy setting"),
+            validate_provider_settings(
+                &generic_csv_descriptor(),
+                &json!({ "include_notes": true })
+            )
+            .expect("legacy setting"),
             json!({ "include_notes": true })
         );
     }

@@ -12,12 +12,12 @@ Marula exports **approved time**. It does not run payroll, calculate withholding
 
 - **Payroll manage** (`payroll:manage`) to create connections, edit mappings, generate, submit, retry and download. **Payroll read** (`payroll:read`) opens the preview and history without those actions. The Owner and Admin presets carry both keys. Grant them to a custom role under **Settings → Team** for anyone else.
 - Approved time entries in the period. Draft, submitted and rejected entries are excluded and counted in the preview.
-- For an API provider, the provider's credential (its `api_key`-style secret) and any sandbox base URL you want to verify against. File-only providers such as Gusto need no credentials; see [Export approved time to Gusto](admin-gusto-payroll-export.md) for the Gusto Smart Import CSV flow and its field mapping.
+- For an API provider, the provider's credential (its `api_key`-style secret) and any sandbox base URL you want to verify against. File-only providers such as Gusto and ADP need no credentials; see [Export approved time to Gusto](admin-gusto-payroll-export.md), [Export approved time to ADP Workforce Now](admin-adp-payroll-export.md) and [Export approved time to Deel](admin-deel-payroll-export.md) for each provider's settings, mapping table and flow.
 
 ## 1. Add a provider connection
 
 1. Open **Settings → Payroll**.
-2. Under **Connections**, pick a provider, give the connection a label, and fill the credential field when the provider asks for one.
+2. Under **Connections**, pick a provider, give the connection a label, fill the provider's non-secret settings when it declares them (for example ADP's company code and optional batch id), and fill the credential field when the provider asks for one. Use **Edit settings** on an existing connection to change its declared settings.
 3. Press **Create connection**, then **Test connection**.
 
 There is one connection per provider per workspace. Credentials are write-only: Marula seals them at rest and only ever shows which fields are set (for example `credentials set: api_key`), never the value. A connection whose sealed credential can no longer be opened is marked unreadable and refuses operations that need it. Re-enter the credential with **Replace credentials**, then **Save credentials**, to repair it; **Clear stored credentials** in the same form removes it.
@@ -84,4 +84,5 @@ Run history is paged and filterable by status. Opening a run shows its dataset, 
 - [Payroll export reference](../reference/payroll-exports.md) — dataset columns, period boundary rules, statuses, mapping rules and the provider adapter contract.
 - [Understand role permissions](admin-roles-and-permissions.md) — how to grant the payroll permissions to a custom role.
 - [Export approved time to Gusto](admin-gusto-payroll-export.md) — the bundled Gusto Smart Import CSV provider, mapping table, sample bytes and import steps.
-- Provider setup pages for ADP and Deel land with those provider adapters.
+- [Export approved time to ADP Workforce Now](admin-adp-payroll-export.md) — configure the ADP company code and mappings, download the paydata CSV, and import it in Workforce Now.
+- [Export approved time to Deel](admin-deel-payroll-export.md) — connect Deel with an organization token, map contracts and shift types, submit approved time, and confirm the result.

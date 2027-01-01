@@ -67,7 +67,9 @@
         "how-to/operator-dead-work",
         "how-to/operator-object-integrity",
         "how-to/admin-payroll-exports",
-        "how-to/admin-gusto-payroll-export"
+        "how-to/admin-gusto-payroll-export",
+        "how-to/admin-adp-payroll-export",
+        "how-to/admin-deel-payroll-export"
       ]
     },
     {

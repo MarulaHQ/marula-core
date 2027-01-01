@@ -5019,7 +5019,10 @@ mod tests {
         let literal = &literal[..literal.find("]);").expect("the Set literal is terminated")];
         let mirror: BTreeSet<&str> = literal.split('"').skip(1).step_by(2).collect();
         let host: BTreeSet<&str> = RESERVED_PAYROLL_PROVIDER_KEYS.into_iter().collect();
-        assert_eq!(mirror, host, "the plugin-kit reserved payroll provider keys drifted");
+        assert_eq!(
+            mirror, host,
+            "the plugin-kit reserved payroll provider keys drifted"
+        );
     }
 
     #[test]
@@ -5072,14 +5075,9 @@ mod tests {
         assert!(api_err.to_string().contains("api_submission"));
 
         for reserved in ["generic_csv", "stub_api", "adp", "deel"] {
-            let reserved_err = parse(manifest(
-                reserved,
-                "file_artifact",
-                "text",
-                "Regular Hours",
-            ))
-            .validate()
-            .expect_err("built-in key is reserved");
+            let reserved_err = parse(manifest(reserved, "file_artifact", "text", "Regular Hours"))
+                .validate()
+                .expect_err("built-in key is reserved");
             assert!(reserved_err.to_string().contains("reserved"), "{reserved}");
         }
 

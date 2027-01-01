@@ -882,4 +882,223 @@ describe("/settings/payroll", () => {
     );
     expect(screen.getByTestId(`payroll-history-retry-${failed.id}`)).toHaveTextContent("Retry");
   });
+
+  it("provider settings: renders declared fields, clears drafts on provider switch, and keeps input on validation errors", async () => {
+    baseRoutes(OWNER_ME, []);
+    mock.on("GET", "/api/v1/org/payroll/providers", () => ({
+      json: {
+        providers: [
+          ...PROVIDERS.providers,
+          {
+            key: "adp",
+            display_name: "ADP Workforce Now (Paydata file)",
+            handoff_mode: "file_artifact",
+            supports_connection_test: true,
+            supports_mapping_validation: true,
+            supports_status_reconciliation: false,
+            supports_worker_refresh: false,
+            secret_fields: [],
+            settings_fields: [
+              {
+                key: "company_code",
+                label: "Company code",
+                hint: "3-character ADP company code.",
+                required: true,
+                default: null,
+                format: "alphanumeric",
+                min_len: 3,
+                max_len: 3,
+                uppercase: true,
+              },
+              {
+                key: "batch_id",
+                label: "Batch ID",
+                hint: "Optional 1-6 character batch identifier.",
+                required: false,
+                default: null,
+                format: "alphanumeric",
+                min_len: 1,
+                max_len: 6,
+                uppercase: true,
+              },
+              {
+                key: "pay_number",
+                label: "Pay number",
+                hint: "Optional payroll pay number.",
+                required: false,
+                default: "1",
+                format: "digits",
+                min_len: 1,
+                max_len: 2,
+                uppercase: false,
+              },
+            ],
+          },
+        ],
+      },
+    }));
+    let failCreate = true;
+    mock.on("POST", "/api/v1/org/payroll/connections", () => {
+      if (failCreate) {
+        return { status: 422, json: { error: { message: "company_code must be 3 characters" } } };
+      }
+      return {
+        json: connection({
+          id: STUB_CONN_ID,
+          provider_key: "adp",
+          provider_name: "ADP Workforce Now (Paydata file)",
+          label: "ADP",
+          settings: { company_code: "AB1", pay_number: "1" },
+        }),
+      };
+    });
+    renderPage();
+    await screen.findByTestId("payroll-connections-empty");
+    fireEvent.change(await screen.findByTestId("payroll-new-provider"), {
+      target: { value: "adp" },
+    });
+    expect((screen.getByTestId("payroll-new-setting-pay_number") as HTMLInputElement).value).toBe(
+      "1",
+    );
+    fireEvent.change(screen.getByTestId("payroll-new-setting-company_code"), {
+      target: { value: "AB1" },
+    });
+    fireEvent.change(screen.getByTestId("payroll-new-label"), {
+      target: { value: "ADP" },
+    });
+    fireEvent.click(screen.getByTestId("payroll-connection-create"));
+    expect(await screen.findByTestId("payroll-action-error")).toHaveTextContent(
+      "company_code must be 3 characters",
+    );
+    expect((screen.getByTestId("payroll-new-setting-company_code") as HTMLInputElement).value).toBe(
+      "AB1",
+    );
+    failCreate = false;
+    fireEvent.click(screen.getByTestId("payroll-connection-create"));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", "/api/v1/org/payroll/connections")).toHaveLength(2),
+    );
+    expect(mock.lastBody<Record<string, unknown>>("POST", "/api/v1/org/payroll/connections").settings).toEqual({
+      company_code: "AB1",
+      pay_number: "1",
+    });
+
+    // Switching away clears the draft; switching back restores defaults only.
+    fireEvent.change(screen.getByTestId("payroll-new-setting-company_code"), {
+      target: { value: "ZZ9" },
+    });
+    fireEvent.change(screen.getByTestId("payroll-new-provider"), {
+      target: { value: "generic_csv" },
+    });
+    expect(screen.queryByTestId("payroll-new-setting-company_code")).toBeNull();
+    fireEvent.change(screen.getByTestId("payroll-new-provider"), {
+      target: { value: "adp" },
+    });
+    expect((screen.getByTestId("payroll-new-setting-company_code") as HTMLInputElement).value).toBe(
+      "",
+    );
+  });
+
+  it("provider settings: edit keeps the operator's value when validation fails and saves on success", async () => {
+    const adpConn = connection({
+      id: STUB_CONN_ID,
+      provider_key: "adp",
+      provider_name: "ADP Workforce Now (Paydata file)",
+      label: "ADP",
+      settings: { company_code: "AB1", batch_id: "B1", pay_number: "1" },
+      run_count: 0,
+    });
+    baseRoutes(OWNER_ME, [adpConn]);
+    mock.on("GET", "/api/v1/org/payroll/providers", () => ({
+      json: {
+        providers: [
+          ...PROVIDERS.providers,
+          {
+            key: "adp",
+            display_name: "ADP Workforce Now (Paydata file)",
+            handoff_mode: "file_artifact",
+            supports_connection_test: true,
+            supports_mapping_validation: true,
+            supports_status_reconciliation: false,
+            supports_worker_refresh: false,
+            secret_fields: [],
+            settings_fields: [
+              {
+                key: "company_code",
+                label: "Company code",
+                hint: "3-character ADP company code.",
+                required: true,
+                default: null,
+                format: "alphanumeric",
+                min_len: 3,
+                max_len: 3,
+                uppercase: true,
+              },
+              {
+                key: "batch_id",
+                label: "Batch ID",
+                hint: "Optional 1-6 character batch identifier.",
+                required: false,
+                default: null,
+                format: "alphanumeric",
+                min_len: 1,
+                max_len: 6,
+                uppercase: true,
+              },
+              {
+                key: "pay_number",
+                label: "Pay number",
+                hint: "Optional payroll pay number.",
+                required: false,
+                default: "1",
+                format: "digits",
+                min_len: 1,
+                max_len: 2,
+                uppercase: false,
+              },
+            ],
+          },
+        ],
+      },
+    }));
+    let failPatch = true;
+    mock.on("PATCH", `/api/v1/org/payroll/connections/${STUB_CONN_ID}`, () => {
+      if (failPatch) {
+        return { status: 422, json: { error: { message: "company_code must be 3 characters" } } };
+      }
+      return {
+        json: { ...adpConn, settings: { company_code: "ZZ9", batch_id: "B2", pay_number: "2" } },
+      };
+    });
+    renderPage();
+    await screen.findByTestId(`payroll-connection-${STUB_CONN_ID}`);
+    fireEvent.click(screen.getByTestId(`payroll-connection-settings-edit-${STUB_CONN_ID}`));
+    const input = screen.getByTestId(
+      `payroll-edit-setting-${STUB_CONN_ID}-company_code`,
+    ) as HTMLInputElement;
+    expect(input.value).toBe("AB1");
+    fireEvent.change(input, { target: { value: "ZZ9" } });
+    fireEvent.change(screen.getByTestId(`payroll-edit-setting-${STUB_CONN_ID}-batch_id`), {
+      target: { value: "B2" },
+    });
+    fireEvent.change(screen.getByTestId(`payroll-edit-setting-${STUB_CONN_ID}-pay_number`), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByTestId(`payroll-edit-settings-save-${STUB_CONN_ID}`));
+    expect(await screen.findByTestId(`payroll-edit-settings-error-${STUB_CONN_ID}`)).toHaveTextContent(
+      "company_code must be 3 characters",
+    );
+    expect(input.value).toBe("ZZ9");
+    failPatch = false;
+    fireEvent.click(screen.getByTestId(`payroll-edit-settings-save-${STUB_CONN_ID}`));
+    await waitFor(() =>
+      expect(mock.callsTo("PATCH", `/api/v1/org/payroll/connections/${STUB_CONN_ID}`)).toHaveLength(2),
+    );
+    expect(mock.lastBody<Record<string, unknown>>("PATCH", `/api/v1/org/payroll/connections/${STUB_CONN_ID}`).settings).toEqual({
+      company_code: "ZZ9",
+      batch_id: "B2",
+      pay_number: "2",
+    });
+    expect(await screen.findByTestId("payroll-action-notice")).toHaveTextContent("Updated settings");
+  });
 });
