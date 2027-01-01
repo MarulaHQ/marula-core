@@ -73,6 +73,7 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ("ai", Gate::Session),
     ("alert-sources", Gate::All(&["special:manage_plugins"])),
     ("alerts", Gate::All(&["tickets:view"])),
+    ("analytics", Gate::All(&["reporting:view"])),
     ("appointment-requests", Gate::All(&["scheduling:view"])),
     ("appointments", Gate::All(&["scheduling:view"])),
     ("assets", Gate::All(&["clients:view"])),
@@ -82,6 +83,7 @@ pub const NAMESPACE_GATES: &[(&str, Gate)] = &[
     ),
     ("automation-rules", Gate::All(&["admin:view"])),
     ("availability", Gate::All(&["scheduling:view"])),
+    ("bi-connections", Gate::All(&["special:manage_api_keys"])),
     ("billing", Gate::All(&["commercial:view"])),
     ("board-groups", Gate::All(&["tickets:view"])),
     ("boards", Gate::All(&["tickets:view"])),
@@ -226,6 +228,27 @@ pub const TOOL_GATES: &[(&str, Gate)] = &[
     (
         "accounting_package",
         Gate::All(&["commercial:view", "financial:read"]),
+    ),
+    (
+        "analytics_churn_cohorts",
+        Gate::All(&[
+            "reporting:view",
+            "clients:view",
+            "invoicing:view",
+            "financial:read",
+        ]),
+    ),
+    (
+        "analytics_mrr_variance",
+        Gate::All(&["reporting:view", "invoicing:view", "financial:read"]),
+    ),
+    (
+        "analytics_profitability",
+        Gate::All(&["reporting:view", "invoicing:view", "financial:read"]),
+    ),
+    (
+        "analytics_profitability_facts",
+        Gate::All(&["reporting:view", "invoicing:view", "financial:read"]),
     ),
     (
         "billing_preview",

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT inputs::text FROM workflow_schedules\n              WHERE org_id = $1 AND workflow_id = $2 AND subject_kind = 'client' AND subject_id = $3\n              LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inputs",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "023bd8ec30a6646f265e18c24ba4660b20bd678536d7d079d18440af43d0e84b"
+}

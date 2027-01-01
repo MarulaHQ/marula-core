@@ -17351,6 +17351,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/backup-verification/clients/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/backup-verification/clients/{client_id} */
+        get: operations["backup_verification_client"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/backup-verification/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/backup-verification/queue */
+        get: operations["backup_verification_queue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/capabilities": {
         parameters: {
             query?: never;
@@ -21725,6 +21759,22 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             withheld_reason?: string | null;
+        };
+        ClientVerificationQuery: {
+            /** Format: int64 */
+            limit?: number | null;
+        };
+        ClientVerificationView: {
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            followups: components["schemas"]["VerificationFollowupView"][];
+            /** Format: date-time */
+            last_restore_at?: string | null;
+            last_verification?: components["schemas"]["VerificationPeriodView"] | null;
+            /** Format: int64 */
+            open_followups: number;
+            periods: components["schemas"]["VerificationPeriodView"][];
         };
         /**
          * @description The client's full resolved workflow: one entry per registry declaration,
@@ -35102,7 +35152,7 @@ export interface components {
              * @description `<namespace>:read` | `<namespace>:write`.
              * @enum {string}
              */
-            capability: "accounting:read" | "accounting:write" | "acquisition-costs:read" | "acquisition-costs:write" | "admin:read" | "admin:write" | "agent-proposals:read" | "agent-proposals:write" | "agent-skills:read" | "agent-skills:write" | "ai:read" | "ai:write" | "alert-sources:read" | "alert-sources:write" | "alerts:read" | "alerts:write" | "appointment-requests:read" | "appointment-requests:write" | "appointments:read" | "appointments:write" | "assets:read" | "assets:write" | "audit-events:read" | "audit-events:write" | "automation-rules:read" | "automation-rules:write" | "availability:read" | "availability:write" | "billing:read" | "billing:write" | "board-groups:read" | "board-groups:write" | "boards:read" | "boards:write" | "calendar:read" | "calendar:write" | "calendar-exclusions:read" | "calendar-exclusions:write" | "calendar-sync:read" | "calendar-sync:write" | "catalog-items:read" | "catalog-items:write" | "client-loans:read" | "client-loans:write" | "clients:read" | "clients:write" | "config-items:read" | "config-items:write" | "connector-connections:read" | "connector-connections:write" | "connectors:read" | "connectors:write" | "contracts:read" | "contracts:write" | "credit-notes:read" | "credit-notes:write" | "dashboards:read" | "dashboards:write" | "day-pack:read" | "day-pack:write" | "dedupe:read" | "dedupe:write" | "directory-groups:read" | "directory-groups:write" | "dispatch:read" | "dispatch:write" | "dispatch-connector:read" | "dispatch-connector:write" | "documents:read" | "documents:write" | "entity-dedupe:read" | "entity-dedupe:write" | "event-types:read" | "event-types:write" | "ewaste:read" | "ewaste:write" | "fx:read" | "fx:write" | "imports:read" | "imports:write" | "inventory:read" | "inventory:write" | "invoice-candidates:read" | "invoice-candidates:write" | "invoices:read" | "invoices:write" | "kb:read" | "kb:write" | "knowledge:read" | "knowledge:write" | "label-templates:read" | "label-templates:write" | "meeting-types:read" | "meeting-types:write" | "notification-org-defaults:read" | "notification-org-defaults:write" | "notification-preferences:read" | "notification-preferences:write" | "notifications:read" | "notifications:write" | "on-call-blocks:read" | "on-call-blocks:write" | "org:read" | "org:write" | "orgs:read" | "orgs:write" | "pipeline:read" | "pipeline:write" | "plugins:read" | "plugins:write" | "pm-schedules:read" | "pm-schedules:write" | "project-invoice-candidates:read" | "project-invoice-candidates:write" | "project-pods:read" | "project-pods:write" | "project-templates:read" | "project-templates:write" | "project-views:read" | "project-views:write" | "projects:read" | "projects:write" | "provenance:read" | "provenance:write" | "purchase-orders:read" | "purchase-orders:write" | "purchase-receipts:read" | "purchase-receipts:write" | "quotes:read" | "quotes:write" | "rag:read" | "rag:write" | "records:read" | "records:write" | "reply-snippets:read" | "reply-snippets:write" | "report-catalog:read" | "report-catalog:write" | "report-definitions:read" | "report-definitions:write" | "report-schedules:read" | "report-schedules:write" | "reports:read" | "reports:write" | "roles:read" | "roles:write" | "scheduling-groups:read" | "scheduling-groups:write" | "scheduling-links:read" | "scheduling-links:write" | "scorecards:read" | "scorecards:write" | "search:read" | "search:write" | "settings:read" | "settings:write" | "sla:read" | "sla:write" | "stock:read" | "stock:write" | "stock-items:read" | "stock-items:write" | "stock-locations:read" | "stock-locations:write" | "stock-serials:read" | "stock-serials:write" | "tags:read" | "tags:write" | "taxonomy:read" | "taxonomy:write" | "templates:read" | "templates:write" | "tickets:read" | "tickets:write" | "time-categories:read" | "time-categories:write" | "time-entries:read" | "time-entries:write" | "time-gaps:read" | "time-gaps:write" | "time-settings:read" | "time-settings:write" | "timers:read" | "timers:write" | "tool-checkouts:read" | "tool-checkouts:write" | "tool-kits:read" | "tool-kits:write" | "tools:read" | "tools:write" | "vendor-rentals:read" | "vendor-rentals:write" | "vendors:read" | "vendors:write" | "workflow-overrides:read" | "workflow-overrides:write" | "workflow-tasks:read" | "workflow-tasks:write" | "workflows:read" | "workflows:write" | "workspace:read" | "workspace:write" | "tickets_correspondence:read";
+            capability: "accounting:read" | "accounting:write" | "acquisition-costs:read" | "acquisition-costs:write" | "admin:read" | "admin:write" | "agent-proposals:read" | "agent-proposals:write" | "agent-skills:read" | "agent-skills:write" | "ai:read" | "ai:write" | "alert-sources:read" | "alert-sources:write" | "alerts:read" | "alerts:write" | "analytics:read" | "analytics:write" | "appointment-requests:read" | "appointment-requests:write" | "appointments:read" | "appointments:write" | "assets:read" | "assets:write" | "audit-events:read" | "audit-events:write" | "automation-rules:read" | "automation-rules:write" | "availability:read" | "availability:write" | "bi-connections:read" | "bi-connections:write" | "billing:read" | "billing:write" | "board-groups:read" | "board-groups:write" | "boards:read" | "boards:write" | "calendar:read" | "calendar:write" | "calendar-exclusions:read" | "calendar-exclusions:write" | "calendar-sync:read" | "calendar-sync:write" | "catalog-items:read" | "catalog-items:write" | "client-loans:read" | "client-loans:write" | "clients:read" | "clients:write" | "config-items:read" | "config-items:write" | "connector-connections:read" | "connector-connections:write" | "connectors:read" | "connectors:write" | "contracts:read" | "contracts:write" | "credit-notes:read" | "credit-notes:write" | "dashboards:read" | "dashboards:write" | "day-pack:read" | "day-pack:write" | "dedupe:read" | "dedupe:write" | "directory-groups:read" | "directory-groups:write" | "dispatch:read" | "dispatch:write" | "dispatch-connector:read" | "dispatch-connector:write" | "documents:read" | "documents:write" | "entity-dedupe:read" | "entity-dedupe:write" | "event-types:read" | "event-types:write" | "ewaste:read" | "ewaste:write" | "fx:read" | "fx:write" | "imports:read" | "imports:write" | "inventory:read" | "inventory:write" | "invoice-candidates:read" | "invoice-candidates:write" | "invoices:read" | "invoices:write" | "kb:read" | "kb:write" | "knowledge:read" | "knowledge:write" | "label-templates:read" | "label-templates:write" | "meeting-types:read" | "meeting-types:write" | "notification-org-defaults:read" | "notification-org-defaults:write" | "notification-preferences:read" | "notification-preferences:write" | "notifications:read" | "notifications:write" | "on-call-blocks:read" | "on-call-blocks:write" | "org:read" | "org:write" | "orgs:read" | "orgs:write" | "pipeline:read" | "pipeline:write" | "plugins:read" | "plugins:write" | "pm-schedules:read" | "pm-schedules:write" | "project-invoice-candidates:read" | "project-invoice-candidates:write" | "project-pods:read" | "project-pods:write" | "project-templates:read" | "project-templates:write" | "project-views:read" | "project-views:write" | "projects:read" | "projects:write" | "provenance:read" | "provenance:write" | "purchase-orders:read" | "purchase-orders:write" | "purchase-receipts:read" | "purchase-receipts:write" | "quotes:read" | "quotes:write" | "rag:read" | "rag:write" | "records:read" | "records:write" | "reply-snippets:read" | "reply-snippets:write" | "report-catalog:read" | "report-catalog:write" | "report-definitions:read" | "report-definitions:write" | "report-schedules:read" | "report-schedules:write" | "reports:read" | "reports:write" | "roles:read" | "roles:write" | "scheduling-groups:read" | "scheduling-groups:write" | "scheduling-links:read" | "scheduling-links:write" | "scorecards:read" | "scorecards:write" | "search:read" | "search:write" | "settings:read" | "settings:write" | "sla:read" | "sla:write" | "stock:read" | "stock:write" | "stock-items:read" | "stock-items:write" | "stock-locations:read" | "stock-locations:write" | "stock-serials:read" | "stock-serials:write" | "tags:read" | "tags:write" | "taxonomy:read" | "taxonomy:write" | "templates:read" | "templates:write" | "tickets:read" | "tickets:write" | "time-categories:read" | "time-categories:write" | "time-entries:read" | "time-entries:write" | "time-gaps:read" | "time-gaps:write" | "time-settings:read" | "time-settings:write" | "timers:read" | "timers:write" | "tool-checkouts:read" | "tool-checkouts:write" | "tool-kits:read" | "tool-kits:write" | "tools:read" | "tools:write" | "vendor-rentals:read" | "vendor-rentals:write" | "vendors:read" | "vendors:write" | "workflow-overrides:read" | "workflow-overrides:write" | "workflow-tasks:read" | "workflow-tasks:write" | "workflows:read" | "workflows:write" | "workspace:read" | "workspace:write" | "tickets_correspondence:read";
             mode: components["schemas"]["CapabilityMode"];
         };
         PutChecklistTemplateRequest: {
@@ -37799,6 +37849,8 @@ export interface components {
             enabled: boolean;
             /** Format: uuid */
             id: string;
+            /** @description Typed per-schedule inputs handed to every run of this schedule. */
+            inputs?: unknown;
             last_error?: string | null;
             /** Format: date-time */
             last_run_at?: string | null;
@@ -42820,6 +42872,22 @@ export interface components {
             /** @description The category slug, or null (unclassified — a blocker, not a blank). */
             work_type?: string | null;
         };
+        VerificationFollowupView: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            failure_kind: string;
+            /** Format: uuid */
+            id: string;
+            period_key: string;
+            /** Format: date-time */
+            resolved_at?: string | null;
+            status: string;
+            summary: string;
+            /** Format: uuid */
+            ticket_id?: string | null;
+        };
         /** @description One ticket (or project phase) group with its running totals. */
         VerificationGroupView: {
             entries: components["schemas"]["VerificationEntryView"][];
@@ -42842,6 +42910,60 @@ export interface components {
              * @description Group minutes after adjustments.
              */
             total_minutes: number;
+        };
+        VerificationPeriodView: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: uuid */
+            id: string;
+            period_key: string;
+            restore_due: boolean;
+            restore_evidence?: string | null;
+            restore_notes?: string | null;
+            restore_result?: string | null;
+            /** Format: date-time */
+            restore_verified_at?: string | null;
+            /** Format: uuid */
+            restore_verified_by?: string | null;
+            /** Format: uuid */
+            run_id?: string | null;
+            /** Format: date-time */
+            slot?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            verification_evidence?: string | null;
+            verification_notes?: string | null;
+            verification_result?: string | null;
+            /** Format: date-time */
+            verified_at?: string | null;
+            /** Format: uuid */
+            verified_by?: string | null;
+            /** Format: uuid */
+            workflow_id?: string | null;
+        };
+        VerificationQueueRow: {
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: uuid */
+            period_id: string;
+            period_key: string;
+            restore_due: boolean;
+            restore_result?: string | null;
+            /** @description `failing`, `overdue` or `attention`. */
+            state: string;
+            verification_result?: string | null;
+        };
+        VerificationQueueView: {
+            next_cursor?: string | null;
+            rows: components["schemas"]["VerificationQueueRow"][];
+            total: number;
         };
         /** @description The full workspace response. */
         VerificationWorkspace: {
@@ -43310,6 +43432,8 @@ export interface components {
             day_of_month?: number | null;
             day_of_week?: number | null;
             enabled?: boolean | null;
+            /** @description Typed inputs matching the workflow document's declared inputs. */
+            inputs?: unknown;
             name: string;
             /** @description `organization` (default) or `subject`. */
             scope_kind?: string | null;
@@ -43346,6 +43470,7 @@ export interface components {
             /** @description Present-but-null clears the day; omit to keep the stored value. */
             day_of_week?: number | null;
             enabled?: boolean | null;
+            inputs?: unknown;
             name?: string | null;
             scope_kind?: string | null;
             subject_id?: string | null;
@@ -82505,6 +82630,65 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    backup_verification_client: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientVerificationView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description client not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    backup_verification_queue: {
+        parameters: {
+            query?: {
+                /** @description Continuation cursor returned as `next_cursor` by the previous page. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerificationQueueView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             422: components["responses"]["ValidationFailed"];
         };
     };

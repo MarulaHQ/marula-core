@@ -610,6 +610,8 @@ use utoipa::OpenApi;
         crate::routes::workflow_nodes::get_node,
         crate::routes::workflow_nodes::list_plugin_nodes,
         // the workflow run ledger (Wave 43 lane 14)
+        crate::routes::backup_verification::queue,
+        crate::routes::backup_verification::client_history,
         crate::routes::workflow_runs::list,
         crate::routes::workflow_runs::get,
         crate::routes::workflow_runs::list_steps,
@@ -2342,6 +2344,12 @@ use utoipa::OpenApi;
         crate::routes::workflow_nodes::PluginNodeView,
         crate::routes::workflow_nodes::PluginNodeListView,
         // the workflow run ledger (Wave 43 lane 14)
+        crate::routes::backup_verification::VerificationPeriodView,
+        crate::routes::backup_verification::VerificationFollowupView,
+        crate::routes::backup_verification::ClientVerificationQuery,
+        crate::routes::backup_verification::ClientVerificationView,
+        crate::routes::backup_verification::VerificationQueueRow,
+        crate::routes::backup_verification::VerificationQueueView,
         crate::routes::workflow_runs::RunView,
         crate::routes::workflow_runs::RunListResponse,
         crate::routes::workflow_runs::RunStepView,

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE workflow_followups\n                    SET status = 'resolved', resolved_at = $4,\n                        resolved_by_run_id = $5, resolution_note = $6, updated_at = now()\n                  WHERE org_id = $1 AND client_id = $2 AND period_key = $3\n                    AND failure_kind = $7 AND status = 'open'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9eef92e1eca74951c049a146ff99b95bc3c4e3203f69efd3466cfa0109fadc1b"
+}

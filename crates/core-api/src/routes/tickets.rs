@@ -50,6 +50,25 @@ pub(crate) async fn require_ticket_visible(
     Ok(())
 }
 
+async fn validate_ticket_refs(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    site_id: Option<Uuid>,
+    contact_id: Option<Uuid>,
+) -> ApiResult<()> {
+    if let Some(site_id) = site_id {
+        core_db::clients::get_site(&mut *conn, org_id, site_id)
+            .await
+            .map_err(|_| ApiError::Validation("unknown siteId".into()))?;
+    }
+    if let Some(contact_id) = contact_id {
+        core_db::clients::get_contact(&mut *conn, org_id, contact_id)
+            .await
+            .map_err(|_| ApiError::Validation("unknown contactId".into()))?;
+    }
+    Ok(())
+}
+
 /// The visibility inputs the SQL list filter takes, or `None` for a caller
 /// that must not be filtered (none today — every staff path passes Some).
 fn visibility_of(
@@ -917,6 +936,7 @@ pub async fn create(
             )
             .await?;
         }
+        validate_ticket_refs(&mut ctx.tx, org_id, req.site_id, req.contact_id).await?;
         let status = core_db::boards::default_status_for_board(&mut *ctx.tx, req.board_id).await?;
         let (prefix, seq) = core_db::orgs::next_ticket_number(&mut *ctx.tx, org_id).await?;
         let number = format!("{prefix}-{seq}");
@@ -1253,6 +1273,13 @@ pub async fn patch(
             )
             .await?;
         }
+        validate_ticket_refs(
+            &mut ctx.tx,
+            org_id,
+            req.site_id.flatten(),
+            req.contact_id.flatten(),
+        )
+        .await?;
         // Classification validation (Wave 11 lane 3): the node must exist
         // in this org and not be retired; clearing is always legal. A
         // retired node already ON the ticket stays (retirement never
