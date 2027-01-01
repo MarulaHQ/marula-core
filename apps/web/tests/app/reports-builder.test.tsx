@@ -205,6 +205,169 @@ describe("/reports builder integration", () => {
     cleanup();
   });
 
+  it("saves a described draft's card settings from the builder deep link", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-15T12:00:00Z"));
+    seedAuthTokens();
+    try {
+      const mock = setupApi();
+      const card = {
+        size: { span: "full" as const, height: "tall" as const },
+        window_days: 90,
+        refresh: { every_minutes: 15, reach_days: 0 },
+      };
+      const specQuery = encodeSpecToQuery(
+        {
+          view: "tickets",
+          filters: [],
+          group_by: ["priority"],
+          measures: [{ agg: "count" }],
+          viz: "bar",
+        },
+        undefined,
+        card,
+      );
+      window.history.replaceState(null, "", `/reports?spec=${specQuery}`);
+      render(
+        <AuthProvider>
+          <ReportsPage />
+        </AuthProvider>,
+      );
+
+      await waitFor(
+        () => expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1),
+        { timeout: 5000 },
+      );
+      // The default preview uses the linked card's 90-day window, not the
+      // inline endpoint's 30-day default.
+      const preview = mock.lastBody<{ from: string | null; to: string | null }>(
+        "POST",
+        "/api/v1/reports/run-spec",
+      );
+      expect(preview.from).toBe("2026-10-18");
+      expect(preview.to).toBe("2027-01-15");
+
+      fireEvent.click(await screen.findByRole("button", { name: "Save report" }, { timeout: 5000 }));
+      fireEvent.change(await screen.findByLabelText("Name"), {
+        target: { value: "Ninety day tickets" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(mock.callsTo("POST", "/api/v1/report-definitions").length).toBe(1),
+      );
+      const body = mock.lastBody<{ card: typeof card }>(
+        "POST",
+        "/api/v1/report-definitions",
+      );
+      expect(body.card).toEqual(card);
+      window.history.replaceState(null, "", "/reports");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps explicit deep-link bounds instead of the linked card's window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-15T12:00:00Z"));
+    seedAuthTokens();
+    try {
+      const mock = setupApi();
+      const card = {
+        size: { span: "full" as const, height: "tall" as const },
+        window_days: 90,
+        refresh: { every_minutes: 15, reach_days: 0 },
+      };
+      const specQuery = encodeSpecToQuery(
+        {
+          view: "tickets",
+          filters: [],
+          group_by: ["priority"],
+          measures: [{ agg: "count" }],
+          viz: "bar",
+        },
+        { from: "2026-09-01", to: "2026-09-30" },
+        card,
+      );
+      window.history.replaceState(null, "", `/reports?spec=${specQuery}`);
+      render(
+        <AuthProvider>
+          <ReportsPage />
+        </AuthProvider>,
+      );
+
+      await waitFor(
+        () => expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1),
+        { timeout: 5000 },
+      );
+      const preview = mock.lastBody<{ from: string | null; to: string | null }>(
+        "POST",
+        "/api/v1/reports/run-spec",
+      );
+      expect(preview.from).toBe("2026-09-01");
+      expect(preview.to).toBe("2026-09-30");
+      window.history.replaceState(null, "", "/reports");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("edits a cardless saved definition after a card-bearing deep link without reusing the seed", async () => {
+    const mock = setupApi();
+    mock.on("GET", "/api/v1/report-definitions", () => ({
+      json: {
+        definitions: [{ ...DEFINITIONS.definitions[0], card: null }],
+      },
+    }));
+    mock.on("PUT", `/api/v1/report-definitions/${DEF_ID}`, () => ({
+      json: { ...DEFINITIONS.definitions[0], card: null, mutation: {} },
+    }));
+    const card = {
+      size: { span: "full" as const, height: "tall" as const },
+      window_days: 90,
+      refresh: { every_minutes: 15, reach_days: 0 },
+    };
+    const specQuery = encodeSpecToQuery(
+      {
+        view: "time_entries",
+        filters: [],
+        group_by: ["user_id"],
+        measures: [{ agg: "sum", column: "minutes" }],
+        viz: "bar",
+      },
+      undefined,
+      card,
+    );
+    window.history.replaceState(null, "", `/reports?spec=${specQuery}`);
+    render(
+      <AuthProvider>
+        <ReportsPage />
+      </AuthProvider>,
+    );
+
+    await waitFor(
+      () => expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1),
+      { timeout: 5000 },
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: "Saved reports" }, { timeout: 5000 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }, { timeout: 5000 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save changes" }, { timeout: 5000 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", `/api/v1/report-definitions/${DEF_ID}`).length).toBe(1),
+    );
+    const body = mock.lastBody<{
+      spec: { view: string; group_by?: string[] };
+      card: unknown;
+    }>("PUT", `/api/v1/report-definitions/${DEF_ID}`);
+    expect(body.spec.view).toBe("tickets");
+    expect(body.spec.group_by).toEqual(["priority"]);
+    expect(body.card).toBeNull();
+    window.history.replaceState(null, "", "/reports");
+    cleanup();
+  });
+
   it("runs a saved report through its definition run endpoint and renders rows", async () => {
     const mock = setupApi();
     render(
@@ -393,6 +556,13 @@ const AUTHORED = {
   usage: { prompt_tokens: 12, completion_tokens: 8, steps: 1 },
   model_info: { provider: "openai", model: "marula-test-chat", resolution: "requested" },
   catalogue: { views: 1, shapes: 3, rules: 3, prompt_chars: 120 },
+  verification: {
+    ran: true,
+    checked: ["a chart has rows"],
+    attempts: [{ round: 0, findings: [] }],
+    repaired: [],
+    findings: [],
+  },
 };
 
 function setupAuthoring(
@@ -495,30 +665,42 @@ describe("/reports describe-it entry (Wave 46 lane 6)", () => {
     cleanup();
   });
 
-  it("states the mic as not available instead of shipping a dead control", async () => {
-    setupAuthoring();
-    render(
-      <AuthProvider>
-        <ReportsPage />
-      </AuthProvider>,
-    );
+  it("states on-device speech as unavailable instead of shipping a dead control", async () => {
+    const original = window as unknown as Record<string, unknown>;
+    const speech = original.SpeechRecognition;
+    const webkit = original.webkitSpeechRecognition;
+    delete original.SpeechRecognition;
+    delete original.webkitSpeechRecognition;
+    try {
+      setupAuthoring();
+      render(
+        <AuthProvider>
+          <ReportsPage />
+        </AuthProvider>,
+      );
 
-    fireEvent.click(await screen.findByTestId("reports-describe-entry", {}, { timeout: 5000 }));
-    const mic = await screen.findByTestId("transcript-voice-unavailable");
+      fireEvent.click(
+        await screen.findByTestId("reports-describe-entry", {}, { timeout: 5000 }),
+      );
+      const mic = await screen.findByTestId("transcript-voice");
 
-    // It is an affordance with a stated reason, not a live recorder and not a
-    // silent omission.
-    expect(mic).toHaveAttribute("aria-disabled", "true");
-    expect(mic).toHaveAttribute("data-state", "unavailable");
-    expect(mic).toHaveTextContent(/voice note/i);
-    const describedBy = mic.getAttribute("aria-describedby") ?? "";
-    expect(describedBy).not.toBe("");
-    expect(document.getElementById(describedBy)).toHaveTextContent(
-      /Voice capture is not available yet/i,
-    );
-    // No audio control exists anywhere on the surface.
-    expect(document.querySelector("audio")).toBeNull();
-    cleanup();
+      // It is an affordance with a stated reason, not a live recorder and not a
+      // silent omission.
+      expect(mic).toHaveAttribute("aria-disabled", "true");
+      expect(mic).toHaveAttribute("data-state", "unsupported");
+      expect(mic).toHaveTextContent(/unavailable/i);
+      const describedBy = mic.getAttribute("aria-describedby") ?? "";
+      expect(describedBy).not.toBe("");
+      expect(document.getElementById(describedBy)).toHaveTextContent(
+        /no on-device speech recognition/i,
+      );
+      // No audio control exists anywhere on the surface.
+      expect(document.querySelector("audio")).toBeNull();
+    } finally {
+      if (speech !== undefined) original.SpeechRecognition = speech;
+      if (webkit !== undefined) original.webkitSpeechRecognition = webkit;
+      cleanup();
+    }
   });
 
   it("renders an AI refusal as a reason with its remedy, never as a draft", async () => {

@@ -2237,7 +2237,11 @@ use utoipa::OpenApi;
         crate::routes::report_authoring::AuthorReportRequest,
         crate::routes::report_authoring::AuthorReportResponse,
         crate::routes::report_authoring::AuthorReportCatalogue,
+        crate::routes::report_authoring::AuthoringTarget,
         crate::routes::report_authoring::ReportDraft,
+        crate::routes::report_authoring::DashboardDraft,
+        crate::routes::report_authoring::DashboardCardDraft,
+        crate::routes::report_authoring::DashboardPlacement,
         crate::routes::report_authoring::ReportAuthoringIssue,
         crate::routes::report_authoring::ReportDiffEntry,
         // money authoring

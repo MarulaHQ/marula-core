@@ -9,7 +9,7 @@ the [changelog](CHANGELOG.md) records what changed. The capability breakdown
 behind this page is in the [feature matrix](docs/feature-matrix.md). The live
 board is the [public roadmap](https://github.com/orgs/MarulaHQ/projects/3).
 
-Last updated 2026-12-30.
+Last updated 2026-12-31.
 
 ## Shipped
 
@@ -30,6 +30,18 @@ Last updated 2026-12-30.
   speech or an uploaded document and the agent drafts it from your catalogue,
   past quotes, budget and terms, shows what it understood, and hands the draft
   to the ordinary builder. Nothing is saved until a person saves it.
+- **Reports and dashboards, described.** Say what you want to see, typed or
+  spoken on your device, and the agent drafts it from the views, measures,
+  filters, charts and cards the product already serves: the right lens, the
+  right chart, the cards sized and placed where they read best. Before it hands
+  the draft over it runs every card against your own data and checks what it
+  built: a chart with nothing to plot, a card that resolves to no rows, a
+  filter nobody thought to widen. It repairs what it can within a bounded
+  budget and says plainly what it could not. Every draft lands in the existing
+  report builder and dashboard grid as a proposal you edit and approve, saves
+  through the existing routes, and reports partial failure honestly when a
+  multi-card save cannot finish. Under the same per-surface gate as every other
+  AI help.
 - **Business analytics.** Four reports over one shared mart layer: utilisation
   trends by user or team (and logged/billable minutes by client); forecast-vs-actual MRR with expected,
   invoiced and collected amounts plus movement classes; profitability by
@@ -115,17 +127,6 @@ Last updated 2026-12-30.
 
 ## Later
 
-- **Reports and dashboards, described.** Say what you want to see, typed or
-  spoken, and the agent drafts it from the views, measures, filters, charts and
-  cards the product already serves: the right lens, the right chart, the cards
-  sized and placed where they read best, and the delivery schedule if you named
-  one. Before it hands the draft over it runs the thing against your own data
-  and checks what it built: a chart with nothing to plot, a card that resolves
-  to no rows, a filter nobody thought to widen. It fixes what it can, and says
-  plainly what it could not. Every draft lands in the builders you already use
-  as a proposal you edit and approve, under the same per-surface gate as every
-  other AI help
-  ([#128](https://github.com/MarulaHQ/marula-core/issues/128)).
 - **Your own language.** The interface, the emails, the help text and the client
   portal read in the language the person uses. British and American English are
   two locales, not one with a spelling switch: dates, money, numbers and the

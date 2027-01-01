@@ -22,9 +22,9 @@
 //! - **No draft row, no migration.** Wave 46 gives this row no migration, so
 //!   the "draft row" the close-out UI shows is this response object plus client
 //!   state with a status. Nothing about a draft survives the request.
-//! - **A transcript, never audio.** The caller supplies text. Voice-note
-//!   capture is its own lane; this module never sees a media type, a duration
-//!   or an upload.
+//! - **A transcript, never audio.** The caller supplies text, typed or
+//!   dictated through the browser's on-device speech recognition. This module
+//!   never sees a media type, a duration or an upload.
 //! - **Catalogue, not schemas (prompt shape).** The system prompt carries the
 //!   compact catalogue — each view's slug and what it holds, the card shape
 //!   prose, the card rules, the span/height vocabulary — and NO column lists.
@@ -76,8 +76,8 @@ use core_domain::entities::{Actor, AuditEvent};
 use core_domain::policy::{Action, Module, Permission};
 use core_reports::catalog::{FilterOp, ValueType};
 use core_reports::{
-    CardShape, CardSpan, CardSpec, MeasureSpec, ReportSpec, ReportsError, RunWindow, SpecFilter,
-    ViewId,
+    CardHeight, CardShape, CardSpan, CardSpec, MeasureSpec, ReportSpec, ReportsError, RunWindow,
+    SpecFilter, ViewId,
 };
 
 /// The name of the on-demand column tool. Stable: it is the tool id the model
@@ -90,6 +90,40 @@ pub const VIEW_COLUMNS_TOOL: &str = "get_view_columns";
 /// catalogue already bounds. Refused typed rather than truncated, because a
 /// silently shortened transcript would author something nobody asked for.
 pub const MAX_TRANSCRIPT_CHARS: usize = 8_000;
+
+/// The most cards one described dashboard may carry. A dashboard a person can
+/// read at a glance has a handful of cards; a longer list is a report or a
+/// second dashboard, not a richer one.
+pub const MAX_DASHBOARD_CARDS: usize = 8;
+
+/// The authoring step budget for a dashboard. One card takes a column lookup
+/// and a verification call like a report does, and a dashboard has several
+/// cards plus bounded repair rounds, so the shared report/automation cap is
+/// too small for a normal multi-card session.
+pub const MAX_DASHBOARD_AUTHORING_STEPS: usize = 24;
+
+/// What one authoring request produces: the existing single report/card draft,
+/// or a multi-card dashboard draft. Additive: the default is `report`, so every
+/// caller that predates dashboards keeps its exact request shape.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoringTarget {
+    /// One report spec, card and read-back (`spec`/`card` may carry an edit base).
+    #[default]
+    Report,
+    /// A transcript-only dashboard of 1 to 8 cards with a normalized arrangement.
+    Dashboard,
+}
+
+impl AuthoringTarget {
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            AuthoringTarget::Report => "report",
+            AuthoringTarget::Dashboard => "dashboard",
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The compact catalogue (prompt: views, shapes, rules — never columns)
@@ -174,54 +208,124 @@ pub fn view_columns_tool() -> Value {
     })
 }
 
-/// The system prompt: the authoring contract plus the compact catalogue. No
-/// column lists — their absence is the point.
+/// The report authoring contract: the system prompt a single-report request
+/// hears. No column lists — their absence is the point.
 pub fn report_authoring_system_prompt() -> String {
     let mut prompt = String::new();
-    prompt.push_str(
-        "You author Marula reports from a caller's transcript.\n\
-         \n\
-         Emit ONLY a JSON object, no prose and no code fences, shaped:\n\
-         {\"name\": <string>,\n\
-          \"spec\": {\"view\": <view slug>, \"filters\": [{\"column\": <string>, \
-         \"op\": <operator>, \"value\": <typed operand, omitted when the operator takes none>}], \
-         \"group_by\": [<column>], \"measures\": [{\"agg\": <aggregate>, \"column\": <string, \
-         omitted for count(*)>}], \"viz\": <viz slug>},\n\
-          \"card\": {\"size\": {\"span\": <span>, \"height\": <height>}, \
-         \"window_days\": <integer>, \"refresh\": {\"every_minutes\": <integer>, \
-         \"reach_days\": <integer>}}}\n\
-         \n\
-         Rules the validator enforces (a draft that breaks one comes back rejected):\n\
-         - `spec.view` must be one of the view slugs in the catalogue below.\n\
-         - At most 8 filters. Each names a column from that view's FILTERABLE list \
-           (call get_view_columns to see it). Operators: eq, not_eq, lt, lt_eq, gt, gt_eq \
-           take a value; is_null and is_not_null take none. The value's type must match the \
-           column: a uuid filter takes a uuid string, a text column a string, a date column \
-           YYYY-MM-DD, a timestamp an RFC 3339 instant, an int column an integer, a bool \
-           true or false. One filter per (column, operator).\n\
-         - At most 3 group-by dimensions, any COLUMN of the view except org_id, which is \
-           the tenancy seam and never a report dimension. No dimension twice. An empty \
-           group_by means one grand-total row.\n\
-         - Between 1 and 4 measures. `count` may omit its column; sum, avg, min and max \
-           require one, and only accept the types the catalogue allows (sum and avg need a \
-           number; min and max need a number or a date/timestamp). No two measures may \
-           produce the same output column.\n\
-         - `viz` is one of: bar, line, pie, stat, table. The card SHAPE is derived from the \
-           spec, never sent: a chart needs a group-by dimension, a stat needs exactly one \
-           measure and no dimension, a table is what is left.\n\
-         - A `stat` is refused if it carries a second measure or any dimension.\n\
-         - `card.window_days` is 1 to 366. `card.refresh.every_minutes` is 5 to 43200. The \
-           window may not exceed the refresh reach, where `reach_days: 0` means the whole \
-           window. The refresh may not be slower than the window it displays.\n\
-         - The card must draw something. A chart or table whose filters resolve to zero rows \
-           is refused, so prefer a filter the data can satisfy or a stat whose number is a \
-           legitimate zero.\n\
-         \n\
-         When you are unsure which columns a view has, call get_view_columns(view) first; you \
-         may call it for several views before answering.\n\
-         \n",
-    );
+    prompt.push_str(REPORT_AUTHORING_INSTRUCTIONS);
+    push_authoring_catalogue(&mut prompt);
+    prompt
+}
 
+/// The dashboard authoring contract: the same catalogue and spec rules plus
+/// the multi-card envelope, keys, arrangement and card cap.
+pub fn dashboard_authoring_system_prompt() -> String {
+    let mut prompt = String::new();
+    prompt.push_str(DASHBOARD_AUTHORING_INSTRUCTIONS);
+    prompt.push('\n');
+    prompt.push_str(REPORT_AUTHORING_RULES);
+    push_authoring_catalogue(&mut prompt);
+    prompt
+}
+
+/// The system prompt for one target.
+pub fn authoring_system_prompt(target: AuthoringTarget) -> String {
+    match target {
+        AuthoringTarget::Report => report_authoring_system_prompt(),
+        AuthoringTarget::Dashboard => dashboard_authoring_system_prompt(),
+    }
+}
+
+const REPORT_AUTHORING_RULES: &str = "\
+Rules the validator enforces (a draft that breaks one comes back rejected):
+- `spec.view` must be one of the view slugs in the catalogue below.
+- At most 8 filters. Each names a column from that view's FILTERABLE list \
+  (call get_view_columns to see it). Operators: eq, not_eq, lt, lt_eq, gt, gt_eq \
+  take a value; is_null and is_not_null take none. The value's type must match the \
+  column: a uuid filter takes a uuid string, a text column a string, a date column \
+  YYYY-MM-DD, a timestamp an RFC 3339 instant, an int column an integer, a bool \
+  true or false. One filter per (column, operator).
+- At most 3 group-by dimensions, any COLUMN of the view except org_id, which is \
+  the tenancy seam and never a report dimension. No dimension twice. An empty \
+  group_by means one grand-total row.
+- Between 1 and 4 measures. `count` may omit its column; sum, avg, min and max \
+  require one, and only accept the types the catalogue allows (sum and avg need a \
+  number; min and max need a number or a date/timestamp). No two measures may \
+  produce the same output column.
+- `viz` is one of: bar, line, pie, stat, table. The card SHAPE is derived from the \
+  spec, never sent: a chart needs a group-by dimension, a stat needs exactly one \
+  measure and no dimension, a table is what is left.
+- A `stat` is refused if it carries a second measure or any dimension.
+- `card.window_days` is 1 to 366. `card.refresh.every_minutes` is 5 to 43200. The \
+  window may not exceed the refresh reach, where `reach_days: 0` means the whole \
+  window. The refresh may not be slower than the window it displays.
+- The card must draw something. A chart or table whose filters resolve to zero rows \
+  is refused, so prefer a filter the data can satisfy or a stat whose number is a \
+  legitimate zero.
+
+When you are unsure which columns a view has, call get_view_columns(view) first; you \
+may call it for several views before answering.
+";
+
+const REPORT_AUTHORING_INSTRUCTIONS: &str = "\
+You author Marula reports from a caller's transcript.
+
+Emit ONLY a JSON object, no prose and no code fences, shaped:
+{\"name\": <string>,
+ \"spec\": {\"view\": <view slug>, \"filters\": [{\"column\": <string>, \"op\": <operator>, \"value\": <typed operand, omitted when the operator takes none>}], \"group_by\": [<column>], \"measures\": [{\"agg\": <aggregate>, \"column\": <string, omitted for count(*)>}], \"viz\": <viz slug>},
+ \"card\": {\"size\": {\"span\": <span>, \"height\": <height>}, \"window_days\": <integer>, \"refresh\": {\"every_minutes\": <integer>, \"reach_days\": <integer>}}}
+
+Rules the validator enforces (a draft that breaks one comes back rejected):
+- `spec.view` must be one of the view slugs in the catalogue below.
+- At most 8 filters. Each names a column from that view's FILTERABLE list \
+  (call get_view_columns to see it). Operators: eq, not_eq, lt, lt_eq, gt, gt_eq \
+  take a value; is_null and is_not_null take none. The value's type must match the \
+  column: a uuid filter takes a uuid string, a text column a string, a date column \
+  YYYY-MM-DD, a timestamp an RFC 3339 instant, an int column an integer, a bool \
+  true or false. One filter per (column, operator).
+- At most 3 group-by dimensions, any COLUMN of the view except org_id, which is \
+  the tenancy seam and never a report dimension. No dimension twice. An empty \
+  group_by means one grand-total row.
+- Between 1 and 4 measures. `count` may omit its column; sum, avg, min and max \
+  require one, and only accept the types the catalogue allows (sum and avg need a \
+  number; min and max need a number or a date/timestamp). No two measures may \
+  produce the same output column.
+- `viz` is one of: bar, line, pie, stat, table. The card SHAPE is derived from the \
+  spec, never sent: a chart needs a group-by dimension, a stat needs exactly one \
+  measure and no dimension, a table is what is left.
+- A `stat` is refused if it carries a second measure or any dimension.
+- `card.window_days` is 1 to 366. `card.refresh.every_minutes` is 5 to 43200. The \
+  window may not exceed the refresh reach, where `reach_days: 0` means the whole \
+  window. The refresh may not be slower than the window it displays.
+- The card must draw something. A chart or table whose filters resolve to zero rows \
+  is refused, so prefer a filter the data can satisfy or a stat whose number is a \
+  legitimate zero.
+
+When you are unsure which columns a view has, call get_view_columns(view) first; you \
+may call it for several views before answering.
+";
+
+const DASHBOARD_AUTHORING_INSTRUCTIONS: &str = "\
+You author Marula dashboards from a caller's transcript.
+
+Emit ONLY a JSON object, no prose and no code fences, shaped:
+{\"name\": <optional draft label>,
+ \"cards\": [{\"key\": <short unique key>, \"name\": <card name, max 200 characters>, \"spec\": <report spec>, \"card\": <card>}],
+ \"arrangement\": [{\"card\": <card key>, \"span\": <span, optional>, \"height\": <height, optional>}]}
+
+Each card's `spec` and `card` use the same JSON shapes as a report:
+{\"view\": <view slug>, \"filters\": [{\"column\": <string>, \"op\": <operator>, \"value\": <typed operand, omitted when the operator takes none>}], \"group_by\": [<column>], \"measures\": [{\"agg\": <aggregate>, \"column\": <string, omitted for count(*)>}], \"viz\": <viz slug>}
+{\"size\": {\"span\": <span>, \"height\": <height>}, \"window_days\": <integer>, \"refresh\": {\"every_minutes\": <integer>, \"reach_days\": <integer>}}
+
+Rules the validator enforces for a dashboard:
+- Between 1 and 8 cards. Every card has a unique key; a missing key becomes card_1, card_2, ...
+- Each card's `spec` and `card` follow the same rules as a report, below. Call verify_report_draft for a card when you want to know whether it draws.
+- `arrangement` is the dashboard order, top to bottom. It names cards by key and may list each card once. Omit it to use declaration order. A slot's `span` or `height` overrides that card's size and is written back to the card; only order, span and height are kept.
+- A card omitted from `arrangement` is appended in declaration order.
+- The dashboard name is advisory only; each card's `name` is the saved report name.
+";
+
+fn push_authoring_catalogue(prompt: &mut String) {
     prompt.push_str("VIEW CATALOGUE (slug — what it holds):\n");
     for view in authorable_views() {
         prompt.push_str(&format!("- {} — {}\n", view.slug(), view_blurb(view)));
@@ -245,13 +349,12 @@ pub fn report_authoring_system_prompt() -> String {
             .map(|s| s.slug())
             .collect::<Vec<_>>()
             .join(", "),
-        core_reports::CardHeight::ALL
+        CardHeight::ALL
             .iter()
             .map(|h| h.slug())
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    prompt
 }
 
 /// The value class slug for a column type (`uuid | text | timestamp | date |
@@ -336,6 +439,10 @@ pub struct ReportAuthoringIssue {
     /// The offending spec or card member, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The dashboard card this issue belongs to, zero-based. `None` for a
+    /// single-report issue or a dashboard-wide issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_index: Option<usize>,
     pub message: String,
 }
 
@@ -344,7 +451,21 @@ impl ReportAuthoringIssue {
         Self {
             code: code.to_string(),
             path,
+            card_index: None,
             message,
+        }
+    }
+
+    fn for_card(card_index: usize, code: &str, path: Option<String>, message: String) -> Self {
+        let path = Some(match path {
+            Some(member) if !member.is_empty() => format!("cards[{card_index}].{member}"),
+            _ => format!("cards[{card_index}]"),
+        });
+        Self {
+            code: code.to_string(),
+            path,
+            card_index: Some(card_index),
+            message: format!("Card {}: {message}", card_index + 1),
         }
     }
 }
@@ -389,6 +510,73 @@ pub struct ReportDraft {
     /// card, so it cannot drift from the data the way a model-written summary
     /// can.
     pub reads: String,
+}
+
+/// One validated multi-card dashboard draft. The dashboard itself has no
+/// stored entity or name; `name` is the model's advisory label and only each
+/// card's `name` is persisted (as its report-definition name).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DashboardDraft {
+    /// Advisory draft label from the model's answer envelope. Never stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// One sentence saying what the dashboard shows, derived from its cards.
+    pub reads: String,
+    /// Cards in declaration order; every card carries its original zero-based
+    /// `index` and its effective (arrangement-normalized) size.
+    pub cards: Vec<DashboardCardDraft>,
+    /// The normalized display order and slot sizes.
+    pub arrangement: Vec<DashboardPlacement>,
+}
+
+/// One card of a dashboard draft, validated and with its plain-English
+/// read-back and structural additions against a fresh base.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DashboardCardDraft {
+    /// Zero-based position in the model's `cards` array.
+    pub index: usize,
+    /// The card's saved report-definition name, when the model named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub spec: ReportSpec,
+    /// The card with the arrangement's effective span/height written back.
+    pub card: CardSpec,
+    /// `chart` | `stat` | `table`, from `CardShape::of(&spec)`.
+    pub shape: String,
+    /// One sentence saying what this card shows.
+    pub reads: String,
+    /// Structural additions against a fresh base (a card has no prior draft).
+    pub diff: Vec<ReportDiffEntry>,
+}
+
+/// One normalized dashboard slot: a card reference plus its effective size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct DashboardPlacement {
+    /// The zero-based `index` of the card in `cards`.
+    pub card_index: usize,
+    /// The effective span, written back into that card's `CardSpec.size`.
+    pub span: CardSpan,
+    /// The effective height, written back into that card's `CardSpec.size`.
+    pub height: CardHeight,
+}
+
+/// The result of parsing one raw dashboard answer: the draft (present when the
+/// cards decoded and keyed cleanly) and any typed issues.
+#[derive(Debug, Clone)]
+pub struct ParsedDashboardDraft {
+    pub dashboard: Option<DashboardDraft>,
+    pub issues: Vec<ReportAuthoringIssue>,
+    /// The raw card keys aligned with `dashboard.cards`, kept so a repair that
+    /// reorders cards can still recognise the same card across rounds.
+    card_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct DashboardCardCandidate {
+    key: String,
+    name: Option<String>,
+    spec: ReportSpec,
+    card: CardSpec,
 }
 
 /// The model's answer envelope. `spec` and `card` are the accepted fields; `name`
@@ -534,6 +722,408 @@ pub fn parse_report_output(
         None
     };
     ParsedReportDraft { draft, issues }
+}
+
+/// The full parse+validate+normalize path one raw dashboard answer takes.
+///
+/// Structural failures (no cards, too many cards, an undecodable card, a
+/// duplicate key) return typed issues and no draft. Arrangement problems are
+/// typed too, but the cards still normalize best-effort so a reviewer can see
+/// them; `valid` is false either way because `issues` is non-empty.
+pub fn parse_dashboard_output(
+    raw: &str,
+    scope: core_reports::Scope,
+    now: chrono::DateTime<Utc>,
+) -> ParsedDashboardDraft {
+    let Some(value) = extract_json_object(raw) else {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues: vec![ReportAuthoringIssue::new(
+                "not_json",
+                None,
+                "the model's answer contained no JSON object".to_string(),
+            )],
+            card_keys: Vec::new(),
+        };
+    };
+    let Some(object) = value.as_object() else {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues: vec![ReportAuthoringIssue::new(
+                "not_json",
+                None,
+                "the model's answer was not a JSON object".to_string(),
+            )],
+            card_keys: Vec::new(),
+        };
+    };
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let Some(cards_array) = object.get("cards").and_then(Value::as_array) else {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues: vec![ReportAuthoringIssue::new(
+                "no_cards",
+                Some("cards".to_string()),
+                "the dashboard carried no `cards` array".to_string(),
+            )],
+            card_keys: Vec::new(),
+        };
+    };
+    if cards_array.is_empty() {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues: vec![ReportAuthoringIssue::new(
+                "no_cards",
+                Some("cards".to_string()),
+                "a dashboard needs at least one card".to_string(),
+            )],
+            card_keys: Vec::new(),
+        };
+    }
+    if cards_array.len() > MAX_DASHBOARD_CARDS {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues: vec![ReportAuthoringIssue::new(
+                "too_many_cards",
+                Some("cards".to_string()),
+                format!(
+                    "the dashboard carried {} cards; at most {MAX_DASHBOARD_CARDS} are allowed",
+                    cards_array.len()
+                ),
+            )],
+            card_keys: Vec::new(),
+        };
+    }
+
+    let mut issues: Vec<ReportAuthoringIssue> = Vec::new();
+    let mut seen_keys: Vec<String> = Vec::new();
+    let mut candidates: Vec<Option<DashboardCardCandidate>> = Vec::new();
+    let mut structural_failed = false;
+
+    for (index, raw_card) in cards_array.iter().enumerate() {
+        let Some(card_object) = raw_card.as_object() else {
+            issues.push(ReportAuthoringIssue::for_card(
+                index,
+                "bad_card_shape",
+                None,
+                "each card must be a JSON object".to_string(),
+            ));
+            structural_failed = true;
+            candidates.push(None);
+            continue;
+        };
+        let raw_key = card_object
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let key = if raw_key.is_empty() {
+            format!("card_{}", index + 1)
+        } else {
+            raw_key.to_string()
+        };
+        if seen_keys.iter().any(|seen| seen == &key) {
+            issues.push(ReportAuthoringIssue::for_card(
+                index,
+                "duplicate_card_key",
+                Some("key".to_string()),
+                format!("card key {key:?} is already used by an earlier card"),
+            ));
+            structural_failed = true;
+        } else {
+            seen_keys.push(key.clone());
+        }
+        let card_name = card_object
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let spec = match card_object.get("spec") {
+            Some(spec_value) => match serde_json::from_value::<ReportSpec>(spec_value.clone()) {
+                Ok(spec) => Some(spec),
+                Err(error) => {
+                    issues.push(ReportAuthoringIssue::for_card(
+                        index,
+                        "bad_spec_shape",
+                        Some("spec".to_string()),
+                        format!("the spec does not deserialize: {error}"),
+                    ));
+                    structural_failed = true;
+                    None
+                }
+            },
+            None => {
+                issues.push(ReportAuthoringIssue::for_card(
+                    index,
+                    "bad_spec_shape",
+                    Some("spec".to_string()),
+                    "the card has no `spec` object".to_string(),
+                ));
+                structural_failed = true;
+                None
+            }
+        };
+        let card = match card_object.get("card") {
+            Some(card_value) => match serde_json::from_value::<CardSpec>(card_value.clone()) {
+                Ok(card) => Some(card),
+                Err(error) => {
+                    issues.push(ReportAuthoringIssue::for_card(
+                        index,
+                        "bad_card_shape",
+                        Some("card".to_string()),
+                        format!("the card does not deserialize: {error}"),
+                    ));
+                    structural_failed = true;
+                    None
+                }
+            },
+            None => {
+                issues.push(ReportAuthoringIssue::for_card(
+                    index,
+                    "bad_card_shape",
+                    Some("card".to_string()),
+                    "the card has no `card` object".to_string(),
+                ));
+                structural_failed = true;
+                None
+            }
+        };
+        match (spec, card) {
+            (Some(spec), Some(card)) => {
+                for issue in validate_candidate(&spec, Some(&card), scope, now) {
+                    issues.push(ReportAuthoringIssue::for_card(
+                        index,
+                        &issue.code,
+                        issue.path,
+                        issue.message,
+                    ));
+                }
+                candidates.push(Some(DashboardCardCandidate {
+                    key,
+                    name: card_name,
+                    spec,
+                    card,
+                }));
+            }
+            _ => candidates.push(None),
+        }
+    }
+
+    if structural_failed || candidates.iter().any(Option::is_none) {
+        return ParsedDashboardDraft {
+            dashboard: None,
+            issues,
+            card_keys: Vec::new(),
+        };
+    }
+    let mut cards_meta: Vec<DashboardCardCandidate> = candidates.into_iter().flatten().collect();
+
+    let mut order: Vec<usize> = Vec::new();
+    match object.get("arrangement") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(entries)) => {
+            for (slot, entry) in entries.iter().enumerate() {
+                let Some(entry_object) = entry.as_object() else {
+                    issues.push(ReportAuthoringIssue::new(
+                        "invalid_arrangement",
+                        Some(format!("arrangement[{slot}]")),
+                        "each arrangement slot must be an object with a `card` key".to_string(),
+                    ));
+                    continue;
+                };
+                let key = entry_object
+                    .get("card")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty());
+                let Some(key) = key else {
+                    issues.push(ReportAuthoringIssue::new(
+                        "invalid_arrangement",
+                        Some(format!("arrangement[{slot}].card")),
+                        "the arrangement slot has no card key".to_string(),
+                    ));
+                    continue;
+                };
+                let Some(card_index) = cards_meta
+                    .iter()
+                    .position(|candidate| candidate.key.as_str() == key)
+                else {
+                    issues.push(ReportAuthoringIssue::new(
+                        "unknown_arrangement_card",
+                        Some(format!("arrangement[{slot}].card")),
+                        format!("the arrangement references unknown card {key:?}"),
+                    ));
+                    continue;
+                };
+                if order.contains(&card_index) {
+                    issues.push(ReportAuthoringIssue {
+                        code: "duplicate_arrangement_card".to_string(),
+                        path: Some(format!("arrangement[{slot}].card")),
+                        card_index: Some(card_index),
+                        message: format!(
+                            "Card {}: the arrangement lists card {key:?} more than once",
+                            card_index + 1
+                        ),
+                    });
+                    continue;
+                }
+                let span = match entry_object.get("span") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(slug)) => match CardSpan::parse(slug) {
+                        Some(span) => Some(span),
+                        None => {
+                            issues.push(ReportAuthoringIssue {
+                                code: "invalid_arrangement".to_string(),
+                                path: Some(format!("arrangement[{slot}].span")),
+                                card_index: Some(card_index),
+                                message: format!(
+                                    "Card {}: span must be one of {}",
+                                    card_index + 1,
+                                    CardSpan::ALL
+                                        .iter()
+                                        .map(|span| span.slug())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                            });
+                            None
+                        }
+                    },
+                    Some(_) => {
+                        issues.push(ReportAuthoringIssue {
+                            code: "invalid_arrangement".to_string(),
+                            path: Some(format!("arrangement[{slot}].span")),
+                            card_index: Some(card_index),
+                            message: format!("Card {}: span must be a size slug", card_index + 1),
+                        });
+                        None
+                    }
+                };
+                let height = match entry_object.get("height") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(slug)) => match CardHeight::parse(slug) {
+                        Some(height) => Some(height),
+                        None => {
+                            issues.push(ReportAuthoringIssue {
+                                code: "invalid_arrangement".to_string(),
+                                path: Some(format!("arrangement[{slot}].height")),
+                                card_index: Some(card_index),
+                                message: format!(
+                                    "Card {}: height must be one of {}",
+                                    card_index + 1,
+                                    CardHeight::ALL
+                                        .iter()
+                                        .map(|height| height.slug())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                            });
+                            None
+                        }
+                    },
+                    Some(_) => {
+                        issues.push(ReportAuthoringIssue {
+                            code: "invalid_arrangement".to_string(),
+                            path: Some(format!("arrangement[{slot}].height")),
+                            card_index: Some(card_index),
+                            message: format!("Card {}: height must be a size slug", card_index + 1),
+                        });
+                        None
+                    }
+                };
+                if let Some(span) = span {
+                    cards_meta[card_index].card.size.span = span;
+                }
+                if let Some(height) = height {
+                    cards_meta[card_index].card.size.height = height;
+                }
+                order.push(card_index);
+            }
+        }
+        Some(_) => {
+            issues.push(ReportAuthoringIssue::new(
+                "invalid_arrangement",
+                Some("arrangement".to_string()),
+                "the arrangement must be a list of slots".to_string(),
+            ));
+        }
+    }
+    // Cards the arrangement did not name are appended in declaration order.
+    for index in 0..cards_meta.len() {
+        if !order.contains(&index) {
+            order.push(index);
+        }
+    }
+
+    let mut cards: Vec<DashboardCardDraft> = Vec::with_capacity(cards_meta.len());
+    for (index, candidate) in cards_meta.iter().enumerate() {
+        let shape = CardShape::of(&candidate.spec).slug().to_string();
+        let reads = describe_report(&candidate.spec, &candidate.card);
+        let diff = diff_drafts(
+            None,
+            &ReportDraft {
+                name: candidate.name.clone(),
+                spec: candidate.spec.clone(),
+                card: candidate.card,
+                shape: shape.clone(),
+                reads: reads.clone(),
+            },
+        );
+        cards.push(DashboardCardDraft {
+            index,
+            name: candidate.name.clone(),
+            spec: candidate.spec.clone(),
+            card: candidate.card,
+            shape,
+            reads,
+            diff,
+        });
+    }
+    let arrangement: Vec<DashboardPlacement> = order
+        .into_iter()
+        .filter_map(|card_index| {
+            cards_meta
+                .get(card_index)
+                .map(|candidate| DashboardPlacement {
+                    card_index,
+                    span: candidate.card.size.span,
+                    height: candidate.card.size.height,
+                })
+        })
+        .collect();
+    let reads = if cards.is_empty() {
+        "An empty dashboard.".to_string()
+    } else {
+        let parts = cards
+            .iter()
+            .map(|card| {
+                let label = card
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Card {}", card.index + 1));
+                format!("{label}: {}", card.reads)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let card_word = if cards.len() == 1 { "card" } else { "cards" };
+        format!("A dashboard of {} {card_word} — {parts}", cards.len())
+    };
+    ParsedDashboardDraft {
+        dashboard: Some(DashboardDraft {
+            name,
+            reads,
+            cards,
+            arrangement,
+        }),
+        issues,
+        card_keys: cards_meta.iter().map(|card| card.key.clone()).collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -931,7 +1521,7 @@ pub struct DraftFinding {
     /// A stable machine class.
     pub kind: String,
     /// The dashboard card this finding belongs to, zero-based. `None` for a
-    /// report, which draws one card.
+    /// report or a dashboard-wide finding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_index: Option<usize>,
     /// One sentence a reviewer can act on.
@@ -1187,9 +1777,16 @@ pub async fn verify_dashboard(
 ) -> Vec<DraftFinding> {
     let mut findings = Vec::new();
     for (index, card) in cards.iter().enumerate() {
-        findings.extend(
-            verify_candidate(verifier, &card.spec, &card.card, scope, now, Some(index)).await,
-        );
+        let mut card_findings =
+            verify_candidate(verifier, &card.spec, &card.card, scope, now, Some(index)).await;
+        // A verifier that forgets to carry the index cannot drop which card
+        // failed: the dashboard finding is always tagged with its card.
+        for finding in &mut card_findings {
+            if finding.card_index.is_none() {
+                finding.card_index = Some(index);
+            }
+        }
+        findings.extend(card_findings);
     }
     findings
 }
@@ -1230,18 +1827,126 @@ impl DraftVerification {
     }
 }
 
-/// Findings an earlier round produced that the final answer no longer has.
+/// A finding compared across rounds by its final card index, class and
+/// message body, ignoring the card number a reorder changes.
+#[derive(PartialEq, Eq)]
+struct FindingIdentity {
+    card_index: Option<usize>,
+    kind: String,
+    message: String,
+}
+
+fn finding_message_core(finding: &DraftFinding) -> String {
+    let Some(index) = finding.card_index else {
+        return finding.message.clone();
+    };
+    let number = index + 1;
+    for prefix in [format!("Card {number}'s "), format!("Card {number}: ")] {
+        if let Some(rest) = finding.message.strip_prefix(&prefix) {
+            return rest.to_string();
+        }
+    }
+    finding.message.clone()
+}
+
+fn finding_identity(finding: &DraftFinding, final_index: Option<usize>) -> FindingIdentity {
+    FindingIdentity {
+        card_index: final_index,
+        kind: finding.kind.clone(),
+        message: finding_message_core(finding),
+    }
+}
+
+/// Finds where a historical card's key sits in the final answer. A repair can
+/// also replace a card's key; when the card count is unchanged and the final
+/// card at that position is new, treat that position as the same card.
+fn resolve_final_card_index(
+    old_index: usize,
+    attempt_keys: &[String],
+    final_keys: &[String],
+) -> Option<usize> {
+    let old_key = attempt_keys.get(old_index)?;
+    if let Some(new_index) = final_keys.iter().position(|key| key == old_key) {
+        return Some(new_index);
+    }
+    if final_keys.len() == attempt_keys.len() {
+        let candidate = final_keys.get(old_index)?;
+        if !attempt_keys.iter().any(|key| key == candidate) {
+            return Some(old_index);
+        }
+    }
+    None
+}
+
+/// Maps a historical finding onto the same card's final index, updating the
+/// "Card N" prefix when the card moved.
+fn map_repaired_finding(finding: &DraftFinding, final_index: Option<usize>) -> DraftFinding {
+    let Some(new_index) = final_index else {
+        return finding.clone();
+    };
+    let mut message = finding.message.clone();
+    if let Some(old_index) = finding.card_index {
+        if old_index != new_index {
+            let old_subject = format!("Card {}'s ", old_index + 1);
+            let new_subject = format!("Card {}'s ", new_index + 1);
+            if let Some(rest) = message.strip_prefix(&old_subject) {
+                message = format!("{new_subject}{rest}");
+            } else {
+                let old_stem = format!("Card {}: ", old_index + 1);
+                let new_stem = format!("Card {}: ", new_index + 1);
+                if let Some(rest) = message.strip_prefix(&old_stem) {
+                    message = format!("{new_stem}{rest}");
+                }
+            }
+        }
+    }
+    DraftFinding {
+        kind: finding.kind.clone(),
+        card_index: Some(new_index),
+        message,
+    }
+}
+
+/// Findings an earlier round produced that the final answer no longer has,
+/// matched by stable card identity rather than by position. A failure that
+/// simply moved to a new index with its card is still present, not repaired.
+/// A removed card has no row to show the note under, so its finding is not
+/// returned.
 fn repaired_findings(
     attempts: &[VerificationAttempt],
+    attempt_card_keys: &[Vec<String>],
+    final_card_keys: &[String],
     remaining: &[DraftFinding],
 ) -> Vec<DraftFinding> {
+    let remaining_identities: Vec<FindingIdentity> = remaining
+        .iter()
+        .map(|finding| finding_identity(finding, finding.card_index))
+        .collect();
     let mut cleared: Vec<DraftFinding> = Vec::new();
-    for attempt in attempts {
+    let mut cleared_identities: Vec<FindingIdentity> = Vec::new();
+    for (round, attempt) in attempts.iter().enumerate() {
+        let keys = attempt_card_keys
+            .get(round)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for finding in &attempt.findings {
-            if remaining.contains(finding) || cleared.contains(finding) {
+            let final_index = match finding.card_index {
+                None => None,
+                Some(old_index) => {
+                    let Some(new_index) =
+                        resolve_final_card_index(old_index, keys, final_card_keys)
+                    else {
+                        continue;
+                    };
+                    Some(new_index)
+                }
+            };
+            let identity = finding_identity(finding, final_index);
+            if remaining_identities.contains(&identity) || cleared_identities.contains(&identity) {
                 continue;
             }
-            cleared.push(finding.clone());
+            cleared.push(map_repaired_finding(finding, final_index));
+            cleared_identities.push(identity);
         }
     }
     cleared
@@ -1249,19 +1954,33 @@ fn repaired_findings(
 
 /// The repair instruction the loop sends back: a typed reason per finding, so
 /// the model is told which card failed and how, not that something "was wrong".
-fn repair_prompt(findings: &[DraftFinding]) -> String {
-    let mut prompt = String::from(
-        "The data check ran your draft through the real report path and it cannot be \
-         drawn:\n",
-    );
+fn repair_prompt(target: AuthoringTarget, findings: &[DraftFinding]) -> String {
+    let mut prompt = match target {
+        AuthoringTarget::Report => String::from(
+            "The data check ran your draft through the real report path and it cannot be \
+             drawn:\n",
+        ),
+        AuthoringTarget::Dashboard => String::from(
+            "The data check ran your dashboard through the real report path and it cannot \
+             be drawn:\n",
+        ),
+    };
     for finding in findings {
         prompt.push_str(&format!("- {}: {}\n", finding.kind, finding.message));
     }
-    prompt.push_str(
-        "\nAnswer again with a corrected JSON object of the same shape. Change only what \
-         the findings name: a window the data can fill, a dimension the chart can plot, a \
-         stat with one measure, or a table for what is left.\n",
-    );
+    prompt.push_str(match target {
+        AuthoringTarget::Report => {
+            "\nAnswer again with a corrected JSON object of the same shape. Change only what \
+             the findings name: a window the data can fill, a dimension the chart can plot, a \
+             stat with one measure, or a table for what is left.\n"
+        }
+        AuthoringTarget::Dashboard => {
+            "\nAnswer again with the full corrected dashboard JSON object of the same shape \
+             (every card and the arrangement). Change only what the findings name: a window \
+             the data can fill, a dimension the chart can plot, a stat with one measure, or \
+             a table for what is left.\n"
+        }
+    });
     prompt
 }
 
@@ -1273,9 +1992,13 @@ fn repair_prompt(findings: &[DraftFinding]) -> String {
 /// without HTTP or a database.
 #[derive(Debug, Clone)]
 pub struct ReportAuthoringOutcome {
+    /// Which target this run authored.
+    pub target: AuthoringTarget,
     /// The validated draft, when the answer carried a valid spec + card pair.
     pub draft: Option<ReportDraft>,
-    /// Typed issues; empty means `draft` is present and saveable.
+    /// The normalized dashboard draft for a dashboard target.
+    pub dashboard: Option<DashboardDraft>,
+    /// Typed issues; empty means the draft is present and saveable.
     pub issues: Vec<ReportAuthoringIssue>,
     pub tool_calls: Vec<AuthoringToolCall>,
     pub steps: usize,
@@ -1290,13 +2013,14 @@ pub struct ReportAuthoringOutcome {
 }
 
 impl ReportAuthoringOutcome {
-    /// A draft is clean only when it exists, no registry issue survives, no
-    /// verification finding survives, and the model actually answered. A
-    /// transport failure is never clean, and neither is a draft the data check
-    /// could not draw.
+    /// A draft is clean only when it exists, no registry issue survives, the
+    /// data check actually ran and left no finding, and the model actually
+    /// answered. A transport failure is never clean, an unchecked draft is
+    /// never clean, and neither is a draft the data check could not draw.
     pub fn valid(&self) -> bool {
-        self.draft.is_some()
+        (self.draft.is_some() || self.dashboard.is_some())
             && self.issues.is_empty()
+            && self.verification.ran
             && self.verification.findings.is_empty()
             && self.transport_error.is_none()
     }
@@ -1305,22 +2029,42 @@ impl ReportAuthoringOutcome {
 /// Builds the initial message list: the compact system prompt plus the
 /// transcript (and the caller's current draft when editing).
 pub fn build_messages(transcript: &str, base: Option<&CurrentDraft>) -> Vec<LoopMessage> {
+    build_messages_for(AuthoringTarget::Report, transcript, base)
+}
+
+/// Builds the initial message list for one target. A dashboard is authored
+/// from the transcript only; a report may carry the caller's current draft.
+pub fn build_messages_for(
+    target: AuthoringTarget,
+    transcript: &str,
+    base: Option<&CurrentDraft>,
+) -> Vec<LoopMessage> {
     let mut messages = vec![LoopMessage {
         role: "system".to_string(),
-        content: report_authoring_system_prompt(),
+        content: authoring_system_prompt(target),
         tool_calls: None,
         tool_call_id: None,
     }];
     let mut user = String::new();
-    user.push_str("Describe the report you want:\n");
-    user.push_str(transcript);
-    if let Some(base) = base {
-        user.push_str("\n\nThe report currently looks like this — edit it, keeping what works:\n");
-        let mut current = json!({ "name": base.name, "spec": base.spec });
-        if let Some(card) = base.card {
-            current["card"] = json!(card);
+    match target {
+        AuthoringTarget::Report => {
+            user.push_str("Describe the report you want:\n");
+            user.push_str(transcript);
+            if let Some(base) = base {
+                user.push_str(
+                    "\n\nThe report currently looks like this — edit it, keeping what works:\n",
+                );
+                let mut current = json!({ "name": base.name, "spec": base.spec });
+                if let Some(card) = base.card {
+                    current["card"] = json!(card);
+                }
+                user.push_str(&current.to_string());
+            }
         }
-        user.push_str(&current.to_string());
+        AuthoringTarget::Dashboard => {
+            user.push_str("Describe the dashboard you want:\n");
+            user.push_str(transcript);
+        }
     }
     messages.push(LoopMessage {
         role: "user".to_string(),
@@ -1334,6 +2078,7 @@ pub fn build_messages(transcript: &str, base: Option<&CurrentDraft>) -> Vec<Loop
 /// One authoring call's inputs: what it authors from, for whom, anchored when,
 /// and how much verification it may spend.
 pub struct AuthoringRun<'a> {
+    pub target: AuthoringTarget,
     pub transcript: &'a str,
     pub base: Option<&'a CurrentDraft>,
     pub scope: core_reports::Scope,
@@ -1359,6 +2104,7 @@ pub async fn run_authoring_loop(
     run: AuthoringRun<'_>,
 ) -> ReportAuthoringOutcome {
     let AuthoringRun {
+        target,
         transcript,
         base,
         scope,
@@ -1370,7 +2116,7 @@ pub async fn run_authoring_loop(
     if verification.verifier.is_some() {
         tools.push(verify_draft_tool());
     }
-    let mut messages = build_messages(transcript, base);
+    let mut messages = build_messages_for(target, transcript, base);
     let mut steps = 0usize;
     let mut prompt_tokens = 0u32;
     let mut completion_tokens = 0u32;
@@ -1386,7 +2132,11 @@ pub async fn run_authoring_loop(
         ..DraftVerification::default()
     };
     let mut draft: Option<ReportDraft> = None;
+    let mut dashboard: Option<DashboardDraft> = None;
     let mut issues: Vec<ReportAuthoringIssue> = Vec::new();
+    let mut surviving_findings: Vec<DraftFinding> = Vec::new();
+    let mut attempt_card_keys: Vec<Vec<String>> = Vec::new();
+    let mut final_card_keys: Vec<String> = Vec::new();
 
     'repair: loop {
         let mut final_content = String::new();
@@ -1443,6 +2193,82 @@ pub async fn run_authoring_loop(
             }
         }
 
+        if target == AuthoringTarget::Dashboard {
+            let parsed = if final_content.is_empty() {
+                ParsedDashboardDraft {
+                    dashboard: None,
+                    issues: vec![ReportAuthoringIssue::new(
+                        "no_answer",
+                        None,
+                        "the model produced no final answer".to_string(),
+                    )],
+                    card_keys: Vec::new(),
+                }
+            } else {
+                parse_dashboard_output(&final_content, scope, now)
+            };
+            let Some(candidate) = parsed.dashboard else {
+                // A repair that did not yield a usable answer cannot clear the
+                // findings the previous verified attempt left behind.
+                log.findings = surviving_findings.clone();
+                issues = parsed.issues;
+                break;
+            };
+            let card_keys = parsed.card_keys;
+            final_card_keys = card_keys.clone();
+            let Some(verifier) = verification.verifier else {
+                issues = parsed.issues;
+                dashboard = Some(candidate);
+                break;
+            };
+            let cards: Vec<DashboardCard> = candidate
+                .cards
+                .iter()
+                .map(|card| DashboardCard {
+                    spec: card.spec.clone(),
+                    card: card.card,
+                })
+                .collect();
+            let findings = verify_dashboard(verifier, &cards, scope, now).await;
+            log.attempts.push(VerificationAttempt {
+                round: log.attempts.len(),
+                findings: findings.clone(),
+            });
+            attempt_card_keys.push(card_keys);
+            surviving_findings = findings.clone();
+            if findings.is_empty() && parsed.issues.is_empty() {
+                dashboard = Some(candidate);
+                break;
+            }
+            let mut reasons: Vec<DraftFinding> = findings.clone();
+            for issue in &parsed.issues {
+                let finding =
+                    DraftFinding::new(&issue.code, issue.card_index, issue.message.clone());
+                if !reasons.contains(&finding) {
+                    reasons.push(finding);
+                }
+            }
+            // The first check is not a repair round: the cap counts the repairs
+            // after it. A transport that has already failed or an exhausted
+            // step budget gets no further call.
+            if log.attempts.len() > verification.rounds
+                || transport_error.is_some()
+                || steps >= max_steps.max(1)
+            {
+                log.findings = findings.clone();
+                issues = merge_dashboard_issues(parsed.issues, &findings);
+                dashboard = Some(candidate);
+                break;
+            }
+            messages.push(LoopMessage {
+                role: "user".to_string(),
+                content: repair_prompt(target, &reasons),
+                tool_calls: None,
+                tool_call_id: None,
+            });
+            continue 'repair;
+        }
+
         let parsed = if final_content.is_empty() {
             ParsedReportDraft {
                 draft: None,
@@ -1458,7 +2284,10 @@ pub async fn run_authoring_loop(
 
         let Some(candidate) = parsed.draft else {
             // The registry refused the answer: a repair prompt cannot help a
-            // draft that never parsed, and the issues already say why.
+            // draft that never parsed, and the issues already say why. A
+            // failed repair must not mark the previous verified findings as
+            // repaired.
+            log.findings = surviving_findings.clone();
             issues = parsed.issues;
             break;
         };
@@ -1473,13 +2302,18 @@ pub async fn run_authoring_loop(
             round: log.attempts.len(),
             findings: findings.clone(),
         });
+        surviving_findings = findings.clone();
         if findings.is_empty() {
             draft = Some(candidate);
             break;
         }
         // The first check is not a repair round: the cap counts the repairs
-        // after it. A transport that has already failed gets no further call.
-        if log.attempts.len() > verification.rounds || transport_error.is_some() {
+        // after it. A transport that has already failed or an exhausted step
+        // budget gets no further call.
+        if log.attempts.len() > verification.rounds
+            || transport_error.is_some()
+            || steps >= max_steps.max(1)
+        {
             log.findings = findings.clone();
             issues = findings.iter().map(finding_as_issue).collect();
             draft = Some(candidate);
@@ -1487,7 +2321,7 @@ pub async fn run_authoring_loop(
         }
         messages.push(LoopMessage {
             role: "user".to_string(),
-            content: repair_prompt(&findings),
+            content: repair_prompt(target, &findings),
             tool_calls: None,
             tool_call_id: None,
         });
@@ -1504,9 +2338,16 @@ pub async fn run_authoring_loop(
         ));
     }
 
-    log.repaired = repaired_findings(&log.attempts, &log.findings);
+    log.repaired = repaired_findings(
+        &log.attempts,
+        &attempt_card_keys,
+        &final_card_keys,
+        &log.findings,
+    );
     ReportAuthoringOutcome {
+        target,
         draft,
+        dashboard,
         issues,
         tool_calls,
         steps,
@@ -1536,13 +2377,33 @@ fn tool_argument(arguments: &Value) -> String {
 /// A surviving finding as a registry-shaped issue, so a client that reads only
 /// `issues` still tells the reviewer the draft is not clean.
 fn finding_as_issue(finding: &DraftFinding) -> ReportAuthoringIssue {
-    ReportAuthoringIssue::new(
-        &finding.kind,
-        finding
-            .card_index
-            .map(|index| format!("card[{}]", index + 1)),
-        finding.message.clone(),
-    )
+    ReportAuthoringIssue {
+        code: finding.kind.clone(),
+        path: finding.card_index.map(|index| format!("cards[{index}]")),
+        card_index: finding.card_index,
+        message: finding.message.clone(),
+    }
+}
+
+/// Merges parsed issues with surviving findings as issues, deduped by
+/// `(code, card_index, message)` so a card validation issue is printed once.
+fn merge_dashboard_issues(
+    parsed: Vec<ReportAuthoringIssue>,
+    findings: &[DraftFinding],
+) -> Vec<ReportAuthoringIssue> {
+    let mut issues = parsed;
+    for finding in findings {
+        let issue = finding_as_issue(finding);
+        let duplicate = issues.iter().any(|existing| {
+            existing.code == issue.code
+                && existing.card_index == issue.card_index
+                && existing.message == issue.message
+        });
+        if !duplicate {
+            issues.push(issue);
+        }
+    }
+    issues
 }
 
 /// Dispatches one tool call. The column fetch and the verification are the two
@@ -1680,6 +2541,72 @@ pub fn measure_corpus(
     }
 }
 
+/// The measured rates for the dashboard corpus. Counts the JSON extraction
+/// step, the real dashboard boundary, each refusal class, and how many cards a
+/// parsed dashboard carried.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DashboardCorpusMeasurement {
+    pub total: usize,
+    pub json_extracted: usize,
+    pub boundary_valid: usize,
+    pub boundary_rejected: usize,
+    pub valid_json_rate: f64,
+    pub boundary_rejection_rate: f64,
+    pub issue_classes: BTreeMap<String, usize>,
+    pub card_counts: BTreeMap<usize, usize>,
+}
+
+/// Runs a dashboard corpus through the real parse+validate+normalize path.
+/// Pure — no model, no I/O.
+pub fn measure_dashboard_corpus(
+    samples: &[AuthoringSample],
+    scope: core_reports::Scope,
+    now: chrono::DateTime<Utc>,
+) -> DashboardCorpusMeasurement {
+    let total = samples.len();
+    let mut json_extracted = 0usize;
+    let mut boundary_valid = 0usize;
+    let mut issue_classes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut card_counts: BTreeMap<usize, usize> = BTreeMap::new();
+    for sample in samples {
+        let parsed = parse_dashboard_output(&sample.candidate, scope, now);
+        for issue in &parsed.issues {
+            *issue_classes.entry(issue.code.clone()).or_default() += 1;
+        }
+        let not_json = parsed
+            .issues
+            .first()
+            .is_some_and(|issue| issue.code == "not_json");
+        if !not_json {
+            json_extracted += 1;
+            if parsed.issues.is_empty() && parsed.dashboard.is_some() {
+                boundary_valid += 1;
+            }
+        }
+        if let Some(dashboard) = parsed.dashboard {
+            *card_counts.entry(dashboard.cards.len()).or_default() += 1;
+        }
+    }
+    let boundary_rejected = json_extracted - boundary_valid;
+    let rate = |n: usize| {
+        if total == 0 {
+            0.0
+        } else {
+            n as f64 / total as f64
+        }
+    };
+    DashboardCorpusMeasurement {
+        total,
+        json_extracted,
+        boundary_valid,
+        boundary_rejected,
+        valid_json_rate: rate(json_extracted),
+        boundary_rejection_rate: rate(boundary_rejected),
+        issue_classes,
+        card_counts,
+    }
+}
+
 /// The verification rates a set of loop outcomes can prove. Deterministic: it
 /// counts what the loop recorded, so it is evidence about the loop and the
 /// boundary, not about a live model's intent.
@@ -1754,7 +2681,17 @@ pub fn measure_verification(outcomes: &[ReportAuthoringOutcome]) -> Verification
 ///   "the catalogue is smaller than the columns", which at a small catalogue
 ///   it is not (the rules prose dominates).
 pub fn measure_prompt_footprint() -> (usize, usize, usize) {
-    let compact = report_authoring_system_prompt().len();
+    prompt_footprint(&report_authoring_system_prompt())
+}
+
+/// The dashboard prompt's footprint, measured the same way as the report
+/// prompt so the extra multi-card instructions are visible as a number.
+pub fn measure_dashboard_prompt_footprint() -> (usize, usize, usize) {
+    prompt_footprint(&dashboard_authoring_system_prompt())
+}
+
+fn prompt_footprint(prompt: &str) -> (usize, usize, usize) {
+    let compact = prompt.len();
     let mut inline = String::new();
     let mut views = 0usize;
     for view in authorable_views() {
@@ -1784,13 +2721,17 @@ pub struct AuthorReportRequest {
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub surface_key: String,
-    /// The transcript to author from. TEXT ONLY: voice-note capture is its own
-    /// lane, and this endpoint has no audio member to send one through.
+    /// The transcript to author from. TEXT ONLY: speech is turned into text in
+    /// the browser, and this endpoint has no audio member to send one through.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,7998}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub transcript: String,
+    /// What to author: `report` (the default, one spec + card) or `dashboard`
+    /// (a multi-card draft from the transcript only).
+    #[serde(default)]
+    pub target: AuthoringTarget,
     /// The spec of the report being edited. Validated first, so the returned
     /// diff is against a spec the reviewer could have saved.
     #[serde(default)]
@@ -1826,18 +2767,30 @@ pub struct AuthorReportCatalogue {
     /// the model was told, and the number the on-demand-columns posture keeps
     /// small as columns grow.
     pub prompt_chars: usize,
+    /// The dashboard card cap, when this request target is a dashboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cards: Option<usize>,
+    /// The authoring step cap that applied to this request.
+    pub max_steps: usize,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthorReportResponse {
-    /// True when `draft` is present and passed the save/run boundary.
+    /// True only when `draft` or `dashboard` is present, `issues` is empty,
+    /// `verification.ran` is true with no findings, and no transport error
+    /// occurred. An unchecked draft is never valid.
     pub valid: bool,
     /// Always false — this endpoint never writes.
     pub saved: bool,
-    /// The validated draft, when the model produced one.
+    /// The validated draft, when the model produced one. Always absent for a
+    /// dashboard target, which answers in `dashboard`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<ReportDraft>,
-    /// Typed validation issues; empty means `draft` is present and saveable.
+    /// The normalized multi-card draft, when the target was `dashboard`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<DashboardDraft>,
+    /// Typed validation issues; empty means `draft`/`dashboard` is present and
+    /// saveable.
     pub issues: Vec<ReportAuthoringIssue>,
     /// The changes the draft makes against the caller's current draft (or an
     /// empty base when generating fresh).
@@ -1856,6 +2809,18 @@ pub struct AuthorReportResponse {
     pub error: Option<String>,
 }
 
+/// Checks the view gate for every card of a dashboard draft, so a forbidden
+/// card is refused before any part of the draft is returned.
+pub(crate) fn require_dashboard_view_gates(
+    principal: &core_domain::entities::Principal,
+    dashboard: &DashboardDraft,
+) -> ApiResult<()> {
+    for card in &dashboard.cards {
+        crate::routes::report_defs::require_view_gate(principal, card.spec.view)?;
+    }
+    Ok(())
+}
+
 /// The report-definitions slice of the authoring surface, built per generation
 /// so both mounts (`/api/v1` canonical + `/api` legacy alias) register the route
 /// through one merge line in `routes::mod`.
@@ -1863,7 +2828,12 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
     Router::new().route(&format!("{}/reports/author", gen.base()), post(author))
 }
 
-/// POST /api/reports/author — author a report draft from a transcript.
+/// POST /api/reports/author — author a report or dashboard draft from a
+/// transcript. `target` defaults to `report`; a `dashboard` request is
+/// transcript-only (a spec or card with it is a typed 422). Issues and
+/// verification findings from a dashboard carry `card_index` when they belong
+/// to one card; dashboard-wide issues (for example `no_cards`) may omit it. A
+/// draft is `valid` only after the data check ran and left nothing failing.
 ///
 /// Reporting-create gated: the permission the save route needs is the
 /// permission a draft needs, so a viewer can never be handed a proposal they
@@ -1879,8 +2849,8 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
     request_body = AuthorReportRequest,
     responses(
         (status = 200, body = AuthorReportResponse),
-        (status = 422, description = "the request or the base draft did not validate"),
-        (status = 403, description = "AI admission refused (typed reason in the envelope)")
+        (status = 422, description = "the request or the base draft did not validate (including a spec/card sent with target dashboard)"),
+        (status = 403, description = "AI admission refused (typed reason in the envelope) or a card's view gate is forbidden")
     )
 )]
 pub async fn author(
@@ -1923,6 +2893,12 @@ pub async fn author(
             "transcript must be at most {MAX_TRANSCRIPT_CHARS} characters"
         )));
     }
+    let target = req.target;
+    if target == AuthoringTarget::Dashboard && (req.spec.is_some() || req.card.is_some()) {
+        return Err(ApiError::Validation(
+            "dashboard drafts build from the transcript only; send no spec or card".into(),
+        ));
+    }
 
     // The compile check runs with the caller's own scope, so a draft that would
     // be narrowed differently for this user is checked as this user.
@@ -1936,31 +2912,36 @@ pub async fn author(
     // A base draft must itself be saveable, so the diff is meaningful. A report
     // definition may store a card and may not, so the card half is optional:
     // half a card with no spec is not a report and is refused as a caller bug.
-    let base = match (req.spec.clone(), req.card) {
-        (Some(spec), card) => {
-            let issues = validate_candidate(&spec, card.as_ref(), scope, now);
-            if !issues.is_empty() {
-                return Err(ApiError::Validation(format!(
-                    "the current draft does not validate: {}",
-                    issues
-                        .iter()
-                        .map(|i| i.message.clone())
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                )));
+    // A dashboard is authored from the transcript only and has no edit base.
+    let base = if target == AuthoringTarget::Dashboard {
+        None
+    } else {
+        match (req.spec.clone(), req.card) {
+            (Some(spec), card) => {
+                let issues = validate_candidate(&spec, card.as_ref(), scope, now);
+                if !issues.is_empty() {
+                    return Err(ApiError::Validation(format!(
+                        "the current draft does not validate: {}",
+                        issues
+                            .iter()
+                            .map(|i| i.message.clone())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )));
+                }
+                Some(CurrentDraft {
+                    name: req.name.clone(),
+                    spec,
+                    card,
+                })
             }
-            Some(CurrentDraft {
-                name: req.name.clone(),
-                spec,
-                card,
-            })
+            (None, Some(_)) => {
+                return Err(ApiError::Validation(
+                    "a card without a spec is not a report; send the spec too".into(),
+                ))
+            }
+            (None, None) => None,
         }
-        (None, Some(_)) => {
-            return Err(ApiError::Validation(
-                "a card without a spec is not a report; send the spec too".into(),
-            ))
-        }
-        (None, None) => None,
     };
     if let Some(base) = base.as_ref() {
         crate::routes::report_defs::require_view_gate(&authed.principal, base.spec.view)?;
@@ -1986,11 +2967,16 @@ pub async fn author(
 
     // --- the loop, on the shared transport seam ----------------------------
     let transport = chat_runner::resolve_transport(org_id, &call);
+    let step_cap = match target {
+        AuthoringTarget::Report => MAX_AUTHORING_STEPS,
+        AuthoringTarget::Dashboard => MAX_DASHBOARD_AUTHORING_STEPS,
+    };
     let max_steps = req
         .max_steps
         .map(|n| n as usize)
-        .unwrap_or(MAX_AUTHORING_STEPS)
-        .min(MAX_AUTHORING_STEPS);
+        .unwrap_or(step_cap)
+        .min(step_cap)
+        .max(1);
     // The verifier is the production port: it runs a candidate through
     // `report_defs::run_inline_spec`, the function `POST /api/reports/run-spec`
     // runs, on this request's reporting pool.
@@ -2003,6 +2989,7 @@ pub async fn author(
         transport.as_ref(),
         &call.model,
         AuthoringRun {
+            target,
             transcript: &transcript,
             base: base.as_ref(),
             scope,
@@ -2019,6 +3006,12 @@ pub async fn author(
     if let Some(draft) = outcome.draft.as_ref() {
         crate::routes::report_defs::require_view_gate(&authed.principal, draft.spec.view)?;
     }
+    // Every card's view gate is checked before any dashboard draft is handed
+    // back, so one forbidden card cannot leak its shape or data through a
+    // permitted neighbour.
+    if let Some(dashboard) = outcome.dashboard.as_ref() {
+        require_dashboard_view_gates(&authed.principal, dashboard)?;
+    }
 
     let diff = match &outcome.draft {
         Some(draft) => diff_drafts(base.as_ref(), draft),
@@ -2028,6 +3021,7 @@ pub async fn author(
         valid: outcome.valid(),
         saved: false,
         draft: outcome.draft.clone(),
+        dashboard: outcome.dashboard.clone(),
         issues: outcome.issues.clone(),
         diff,
         tool_calls: outcome.tool_calls.clone(),
@@ -2045,7 +3039,12 @@ pub async fn author(
             views: authorable_views().count(),
             shapes: core_reports::shape_catalogue().len(),
             rules: core_reports::rules().len(),
-            prompt_chars: report_authoring_system_prompt().len(),
+            prompt_chars: authoring_system_prompt(target).len(),
+            max_cards: match target {
+                AuthoringTarget::Report => None,
+                AuthoringTarget::Dashboard => Some(MAX_DASHBOARD_CARDS),
+            },
+            max_steps,
         },
         verification: outcome.verification.clone(),
         error: outcome.transport_error.clone(),
@@ -2105,6 +3104,12 @@ async fn record_authoring_usage(
                 "surface": call.surface_key,
                 "provider": call.provider,
                 "model": call.model,
+                "target": outcome.target.slug(),
+                "cards": outcome
+                    .dashboard
+                    .as_ref()
+                    .map(|dashboard| dashboard.cards.len())
+                    .unwrap_or(0),
                 "steps": outcome.steps,
                 "valid": outcome.valid(),
                 "verification_ran": outcome.verification.ran,
@@ -2116,6 +3121,17 @@ async fn record_authoring_usage(
                     .iter()
                     .flat_map(|attempt| attempt.findings.iter())
                     .map(|finding| finding.kind.clone())
+                    .collect::<Vec<_>>(),
+                "finding_cards": outcome
+                    .verification
+                    .attempts
+                    .iter()
+                    .flat_map(|attempt| attempt.findings.iter())
+                    .filter(|finding| finding.card_index.is_some())
+                    .map(|finding| json!({
+                        "card_index": finding.card_index,
+                        "kind": finding.kind,
+                    }))
                     .collect::<Vec<_>>(),
             }),
             ip: None,

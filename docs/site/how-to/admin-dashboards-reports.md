@@ -42,9 +42,11 @@ Open **Reports → Builder**. Choose your data view, grouping, measure, filter c
 
 The builder compiles and previews your query on demand without cluttering your saved list. When the numbers look right, click **Save** so your team can run the report anytime or attach it to an email schedule. For the exact columns available in each view, see [How to report against the read model](read-model.md).
 
+If you would rather describe the report or a whole dashboard in words, typed or spoken on your device, use **Describe a report** on **Reports**, **Describe a dashboard** on **Dashboards**, or `/reports/author`, and review the checked proposal before saving. See [How to describe a report or dashboard](describe-reports-dashboards.md).
+
 ## 4. Schedule recurring email digests
 
-Open **Reports → Schedules** to send saved reports automatically on a recurring cadence (for example, the preloaded *"Weekly ticket digest"*). Scheduled report emails use your workspace email transport and respect each recipient's notification quiet hours. Each recipient must hold the dataset's view gate — financial reports require `invoicing:view` and `financial:read`, and client lifecycle/cohort reports require `clients:view` — checked when the schedule is saved and again before every send; a recipient who loses access is recorded as `permission_denied` instead of being emailed.
+Open **Reports → Schedules** to send saved reports automatically on a recurring cadence (for example, the preloaded *"Weekly ticket digest"*). Scheduled report emails use your workspace email transport and respect each recipient's notification quiet hours. Each recipient must hold the dataset's view gate (financial reports require `invoicing:view` and `financial:read`, and client lifecycle/cohort reports require `clients:view`), checked when the schedule is saved and again before every send. A recipient who loses access is recorded as `permission_denied` instead of being emailed.
 
 ## 5. Review technician scorecards and CSAT
 
