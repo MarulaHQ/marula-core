@@ -415,12 +415,7 @@ impl ReportAuthoringIssue {
         }
     }
 
-    fn for_card(
-        code: &str,
-        path: Option<String>,
-        card_index: usize,
-        message: String,
-    ) -> Self {
+    fn for_card(code: &str, path: Option<String>, card_index: usize, message: String) -> Self {
         Self {
             code: code.to_string(),
             path,

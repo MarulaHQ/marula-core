@@ -6,8 +6,8 @@
 //! list of those cards on the existing twelve-column flow grid.
 
 use super::{
-    diff_drafts, describe_report, finding_as_issue, validate_candidate, DraftFinding,
-    ReportAuthoringIssue, ReportDraft, ReportDiffEntry,
+    describe_report, diff_drafts, finding_as_issue, validate_candidate, DraftFinding,
+    ReportAuthoringIssue, ReportDiffEntry, ReportDraft,
 };
 use crate::routes::workflow_authoring::extract_json_object;
 use core_reports::{CardShape, CardSpec, ReportSpec};
@@ -120,7 +120,12 @@ struct RawDashboardEnvelope {
 
 fn clip_name(raw: &str) -> String {
     let trimmed = raw.trim();
-    trimmed.chars().take(200).collect::<String>().trim().to_string()
+    trimmed
+        .chars()
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn normalized_names(names: Vec<Option<String>>) -> Vec<String> {
@@ -198,7 +203,8 @@ pub fn normalize_arrangement(
         None => adjustments.push(ArrangementAdjustment {
             kind: "empty".to_string(),
             card_index: None,
-            message: "The draft did not propose an order; cards are kept in draft order.".to_string(),
+            message: "The draft did not propose an order; cards are kept in draft order."
+                .to_string(),
         }),
     }
 
@@ -250,8 +256,7 @@ pub fn parse_dashboard_output(
             )],
         };
     };
-    let envelope: RawDashboardEnvelope =
-        serde_json::from_value(value.clone()).unwrap_or_default();
+    let envelope: RawDashboardEnvelope = serde_json::from_value(value.clone()).unwrap_or_default();
     let Some(raw_cards) = value.get("cards").and_then(Value::as_array) else {
         return ParsedDashboardDraft {
             draft: None,
@@ -290,10 +295,7 @@ pub fn parse_dashboard_output(
         Vec::with_capacity(raw_cards.len());
     let mut issues = Vec::new();
     for (index, item) in raw_cards.iter().enumerate() {
-        let name = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let name = item.get("name").and_then(Value::as_str).map(str::to_string);
         let spec = match item
             .get("spec")
             .cloned()
@@ -379,7 +381,10 @@ pub fn parse_dashboard_output(
     let valid = cards.iter().all(|card| card.valid);
     ParsedDashboardDraft {
         draft: Some(DashboardDraft {
-            name: envelope.name.map(|name| clip_name(&name)).filter(|name| !name.is_empty()),
+            name: envelope
+                .name
+                .map(|name| clip_name(&name))
+                .filter(|name| !name.is_empty()),
             cards,
             arrangement,
             arrangement_adjustments,

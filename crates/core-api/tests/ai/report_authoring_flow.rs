@@ -592,7 +592,10 @@ async fn a_dashboard_draft_checks_every_card_and_returns_an_arrangement() {
     let body = body_json(response).await;
     assert_eq!(body["valid"], json!(true), "{body}");
     assert_eq!(body["saved"], json!(false));
-    assert!(body.get("draft").is_none(), "dashboard target returns no single draft");
+    assert!(
+        body.get("draft").is_none(),
+        "dashboard target returns no single draft"
+    );
     assert_eq!(body["dashboard"]["cards"].as_array().map(Vec::len), Some(2));
     assert_eq!(body["dashboard"]["valid"], json!(true));
     assert_eq!(
@@ -605,10 +608,7 @@ async fn a_dashboard_draft_checks_every_card_and_returns_an_arrangement() {
         vec![1, 0],
         "duplicate and out-of-range references are normalized; the missing card is appended"
     );
-    assert_eq!(
-        body["dashboard"]["arrangement"][0]["span"],
-        json!("third")
-    );
+    assert_eq!(body["dashboard"]["arrangement"][0]["span"], json!("third"));
     assert_eq!(body["dashboard"]["arrangement"][1]["span"], json!("half"));
     let kinds: Vec<&str> = body["dashboard"]["arrangement_adjustments"]
         .as_array()
@@ -926,8 +926,7 @@ impl DraftVerifier for DashboardCardVerifier {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<DraftFinding>> + Send + 'a>> {
         let failure = {
             let mut failed = self.failed.lock().expect("failed lock poisoned");
-            let should_fail =
-                card_index == Some(self.card) && (self.always || !*failed);
+            let should_fail = card_index == Some(self.card) && (self.always || !*failed);
             if should_fail {
                 *failed = true;
             }
@@ -1308,22 +1307,34 @@ async fn measurement_report_is_recorded() {
     assert_eq!(loop_measure.unrepairable, 1);
     assert_eq!(loop_measure.rounds_to_repair, vec![2]);
     assert_eq!(
-        dashboard_realistic_measure.boundary_valid,
-        dashboard_realistic_measure.total,
+        dashboard_realistic_measure.boundary_valid, dashboard_realistic_measure.total,
         "every realistic dashboard validates: {dashboard_realistic_measure:?}"
     );
     assert!(
         dashboard_boundary_measure.boundary_rejected >= 4,
         "the dashboard boundary rejects each malformation: {dashboard_boundary_measure:?}"
     );
-    for class in ["not_json", "bad_card_shape", "unknown_column", "too_many_cards"] {
+    for class in [
+        "not_json",
+        "bad_card_shape",
+        "unknown_column",
+        "too_many_cards",
+    ] {
         assert!(
             dashboard_boundary_measure.issue_classes.contains_key(class),
             "missing dashboard issue class {class}: {dashboard_boundary_measure:?}"
         );
     }
-    assert!(dashboard_clean.valid(), "clean dashboard: {:?}", dashboard_clean.issues);
-    assert!(dashboard_repaired.valid(), "repaired dashboard: {:?}", dashboard_repaired.issues);
+    assert!(
+        dashboard_clean.valid(),
+        "clean dashboard: {:?}",
+        dashboard_clean.issues
+    );
+    assert!(
+        dashboard_repaired.valid(),
+        "repaired dashboard: {:?}",
+        dashboard_repaired.issues
+    );
     assert!(!dashboard_exhausted.valid());
     assert!(!dashboard_unchecked.valid());
     assert!(!dashboard_unchecked.verification.ran);

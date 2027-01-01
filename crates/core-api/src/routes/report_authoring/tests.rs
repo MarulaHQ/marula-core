@@ -1210,7 +1210,10 @@ async fn dashboard_loop_checks_every_card_and_repairs_with_the_card_index() {
     assert_eq!(draft.cards.len(), 2);
     assert_eq!(outcome.verification.attempts.len(), 2);
     assert_eq!(outcome.verification.attempts[0].findings.len(), 1);
-    assert_eq!(outcome.verification.attempts[0].findings[0].card_index, Some(1));
+    assert_eq!(
+        outcome.verification.attempts[0].findings[0].card_index,
+        Some(1)
+    );
     assert_eq!(*verifier.calls.lock().expect("calls lock poisoned"), 4);
     let prompts = transport.prompts();
     assert!(prompts[1].contains("Card 2"), "{}", prompts[1]);
@@ -1298,7 +1301,9 @@ fn dashboard_measurement_counts_valid_and_bad_candidates_by_class() {
         },
         AuthoringSample {
             name: "too many cards".to_string(),
-            candidate: json!({ "cards": (0..=MAX_DASHBOARD_CARDS).map(|_| json!({})).collect::<Vec<_>>() }).to_string(),
+            candidate:
+                json!({ "cards": (0..=MAX_DASHBOARD_CARDS).map(|_| json!({})).collect::<Vec<_>>() })
+                    .to_string(),
         },
     ];
     let measured = measure_dashboard_corpus(&samples, core_reports::Scope::OrgWide, now());
