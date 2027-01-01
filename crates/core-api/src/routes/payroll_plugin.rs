@@ -584,6 +584,33 @@ pub async fn find_descriptor_for_connection(
         .find(|d| d.key == key && d.plugin_entry_key.as_deref() == provider_entry_key))
 }
 
+/// Identifies the pinned plugin install version and module behind a provider
+/// surface entry, so a run build can reject a plugin change between mapping
+/// validation and artifact generation.
+pub async fn plugin_provider_revision(
+    tx: &mut PgConnection,
+    org_id: Uuid,
+    entry_key: &str,
+) -> core_db::DbResult<Option<String>> {
+    let Some(entry) =
+        plugin_surface::get_entry_by_key(&mut *tx, org_id, "payroll_provider", entry_key).await?
+    else {
+        return Ok(None);
+    };
+    let install = match core_db::plugins::get_install(&mut *tx, org_id, entry.install_id).await {
+        Ok(install) => install,
+        Err(core_db::DbError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if install.status != PluginInstallStatus::Enabled || install.revoked_at.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{}:{}:{}",
+        install.catalog_id, install.version, install.module_digest
+    )))
+}
+
 /// Validates a worker mapping value against the provider declaration on save.
 pub fn validate_worker_id(descriptor: &ProviderDescriptor, value: &str) -> Result<(), String> {
     let trimmed = value.trim();

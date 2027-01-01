@@ -2349,6 +2349,9 @@ struct RetrySource {
 struct RunSnapshot {
     conn: PayrollConnectionRow,
     provider: Arc<dyn PayrollProvider>,
+    /// Pinned plugin install revision for a plugin provider, rechecked in the
+    /// final write so validation and generation cannot mix plugin versions.
+    plugin_revision: Option<String>,
     dataset: PayrollDataset,
     mapping: MappingSnapshot,
     refusal: MappingRefusal,
@@ -2494,6 +2497,12 @@ async fn snapshot_run(
                 conn.provider_key
             ))
         })?;
+        let plugin_revision = match conn.provider_entry_key.as_deref() {
+            Some(entry_key) => {
+                payroll_plugin::plugin_provider_revision(&mut ctx.tx, org_id, entry_key).await?
+            }
+            None => None,
+        };
         let timezone = resolve_timezone(&mut ctx, org_id, input.timezone).await?;
         let period = core_payroll::PayPeriod {
             from: input.period_from,
@@ -2514,6 +2523,7 @@ async fn snapshot_run(
             RunSnapshot {
                 conn,
                 provider: resolved.provider,
+                plugin_revision,
                 dataset,
                 mapping,
                 refusal,
@@ -2540,8 +2550,8 @@ async fn compute_run(state: &AppState, snapshot: &RunSnapshot) -> ApiResult<Comp
         return Ok(computed);
     }
     // Provider validation and artifact generation run outside every database
-    // transaction. The final write rechecks the connection snapshot and
-    // mapping version before persisting a run.
+    // transaction. The final write rechecks the connection snapshot, mapping
+    // version and pinned plugin revision before persisting a run.
     let pctx = provider_context(state, &snapshot.conn)?;
     let validation_request = core_payroll::MappingValidationRequest {
         workers: snapshot.mapping.workers.clone(),
@@ -2627,6 +2637,22 @@ async fn write_run(
             }
             return Err(ApiError::Conflict(
                 "the connection or its mappings changed while the provider was validating; create the run again"
+                    .into(),
+            ));
+        }
+        let current_plugin_revision = match fresh.provider_entry_key.as_deref() {
+            Some(entry_key) => {
+                payroll_plugin::plugin_provider_revision(&mut ctx.tx, org_id, entry_key).await?
+            }
+            None => None,
+        };
+        if current_plugin_revision != snapshot.plugin_revision {
+            let key = write.key;
+            if let Some(key) = key {
+                instant::release_claim(&mut ctx, key).await?;
+            }
+            return Err(ApiError::Conflict(
+                "the payroll provider plugin changed while it was validating; create the run again"
                     .into(),
             ));
         }
