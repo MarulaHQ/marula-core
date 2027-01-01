@@ -1247,7 +1247,10 @@ pub async fn create_connection(
             };
         let settings = payroll_plugin::validate_provider_settings(&descriptor, &settings)?;
         validate_secret_fields_for_descriptor(&descriptor, &secrets)?;
-        if descriptor.bundled {
+        // Only the bundled Gusto plugin needs its install provisioned. Built-in
+        // Core providers such as ADP and Deel run in-process and must stay
+        // usable even when the Gusto plugin install is disabled or revoked.
+        if descriptor.bundled && descriptor.plugin_entry_key.is_some() {
             payroll_plugin::ensure_bundled_provider_install(
                 state_ref, &mut ctx, org_id, &actor, staff_id,
             )
