@@ -1671,12 +1671,39 @@ pub async fn enqueue_rendered_outbound(
     ticket_id: Option<Uuid>,
     sources: RenderedSources,
 ) -> ApiResult<Uuid> {
+    enqueue_rendered_outbound_with_id(
+        tx,
+        mail,
+        org_id,
+        to,
+        subject,
+        body,
+        ticket_id,
+        sources,
+        emails::new_outbound_message_id(),
+    )
+    .await
+    .map(|(id, _)| id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn enqueue_rendered_outbound_with_id(
+    tx: &mut Tx,
+    mail: &MailStack,
+    org_id: Uuid,
+    to: &str,
+    subject: &str,
+    body: &str,
+    ticket_id: Option<Uuid>,
+    sources: RenderedSources,
+    rfc_message_id: String,
+) -> ApiResult<(Uuid, bool)> {
     let identity = resolve_mail_identity(tx, org_id, ticket_id, mail).await?;
-    let message_id = emails::enqueue_outbound(
+    let (message_id, created) = emails::enqueue_outbound_idempotent(
         tx,
         emails::NewOutbound {
             org_id,
-            rfc_message_id: emails::new_outbound_message_id(),
+            rfc_message_id,
             in_reply_to: None,
             references: vec![],
             subject: subject.to_string(),
@@ -1694,22 +1721,24 @@ pub async fn enqueue_rendered_outbound(
         },
     )
     .await?;
-    emit_event(
-        tx,
-        org_id,
-        types::EMAIL_MESSAGE_RECORDED,
-        "email_message",
-        Some(message_id),
-        &json!({
-            "message_id": message_id,
-            "direction": "outbound",
-            "outcome": "queued",
-            "ticket_id": ticket_id,
-            "comment_id": null,
-        }),
-    )
-    .await?;
-    Ok(message_id)
+    if created {
+        emit_event(
+            tx,
+            org_id,
+            types::EMAIL_MESSAGE_RECORDED,
+            "email_message",
+            Some(message_id),
+            &json!({
+                "message_id": message_id,
+                "direction": "outbound",
+                "outcome": "queued",
+                "ticket_id": ticket_id,
+                "comment_id": null,
+            }),
+        )
+        .await?;
+    }
+    Ok((message_id, created))
 }
 
 /// Outbox insert for non-OrgTx contexts (the webhook pipeline). OrgTx's

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n           SELECT 1 FROM automation_rules\n            WHERE org_id = $1 AND id = $2\n              AND definition IS NOT NULL\n              AND (definition::text LIKE '%backupVerification.open%'\n                   OR template_key = 'backup-verification')\n         )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "00d268416452a94e3109256822af9302c2f51d154e7180c719ae22e6566ad85c"
+}

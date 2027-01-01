@@ -8,3 +8,4 @@
 //! established the pattern with the ticket status transition.
 
 pub mod tickets;
+pub mod workflow_actions;

@@ -239,6 +239,57 @@ where
     Ok(row_to_project(row)?)
 }
 
+/// Look up a project by its organization-unique name, for workflow actions
+/// that explicitly reuse an existing onboarding project on a restart.
+pub async fn find_project_by_name<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    name: &str,
+) -> DbResult<Option<Project>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query!(
+        r#"SELECT id, org_id, client_id, name, description, status, billing_method,
+                  budget_minor, currency, start_date, due_date, billing_contract_id,
+                  client_hold_reason, pre_hold_status, created_at, updated_at
+           FROM projects
+           WHERE org_id = $1 AND name = $2"#,
+        org_id,
+        name,
+    )
+    .fetch_optional(executor)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Project {
+        id: row.id,
+        org_id: row.org_id,
+        client_id: row.client_id,
+        name: row.name,
+        description: row.description,
+        status: row.status.parse().map_err(|e| decode_err("status", e))?,
+        billing_method: row
+            .billing_method
+            .parse()
+            .map_err(|e| decode_err("billing_method", e))?,
+        budget_minor: row.budget_minor,
+        currency: row.currency,
+        start_date: row.start_date,
+        due_date: row.due_date,
+        billing_contract_id: row.billing_contract_id,
+        client_hold_reason: row.client_hold_reason,
+        pre_hold_status: row
+            .pre_hold_status
+            .map(|raw| raw.parse())
+            .transpose()
+            .map_err(|e| decode_err("pre_hold_status", e))?,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
+}
+
 /// Pre-insert name-uniqueness check for a typed 409 (the UNIQUE(org_id,
 /// name) constraint stays as the concurrent-write backstop).
 pub async fn project_name_taken<'e, E>(executor: E, org_id: Uuid, name: &str) -> DbResult<bool>
@@ -2454,4 +2505,28 @@ where
             duration_minutes: row.get("duration_minutes"),
         })
         .collect())
+}
+
+/// Open project tasks assigned to one staff user, for offboarding handover.
+/// Runtime query assembled from the closed `TASK_COLS` fragment so the
+/// projection matches the task read model; no user input enters the SQL text.
+pub async fn open_tasks_for_assignee(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> DbResult<Vec<ProjectTask>> {
+    let sql = format!(
+        "SELECT {TASK_COLS} FROM project_tasks
+          WHERE org_id = $1 AND assignee_id = $2
+            AND status NOT IN ('completed', 'cancelled')
+          ORDER BY due_at NULLS LAST, created_at, id"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    rows.into_iter()
+        .map(|row| row_to_task(row).map_err(DbError::from))
+        .collect()
 }

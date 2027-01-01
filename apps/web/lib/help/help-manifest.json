@@ -318,6 +318,30 @@
           "title": "How to use workflow templates and default workflows"
         },
         {
+          "path": "how-to/admin-workflow-new-client-onboarding",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "How to use the new-client onboarding workflow"
+        },
+        {
+          "path": "how-to/admin-workflow-offboarding",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "How to run an offboarding workflow"
+        },
+        {
+          "path": "how-to/admin-workflow-ticket-triage",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "How to triage and route tickets with the built-in workflow"
+        },
+        {
+          "path": "how-to/admin-workflow-backup-verification",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "How to run backup verification for a client"
+        },
+        {
           "path": "how-to/admin-workflow-studio",
           "audience": "admin",
           "updated": "2026-12-30",

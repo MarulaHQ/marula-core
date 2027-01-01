@@ -114,6 +114,8 @@ async fn prepare_start(
     subject_id_raw: Option<Uuid>,
     inputs_raw: Option<&Value>,
     require_owner_authority: bool,
+    create_missing_subject: bool,
+    idempotency_key: Option<&str>,
 ) -> ApiResult<PreparedStart> {
     let record =
         core_db::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await?;
@@ -133,21 +135,19 @@ async fn prepare_start(
         doc.validate_authority(&principal.permissions, &policy)
             .map_err(|e| ApiError::Forbidden(e.to_string()))?;
     }
-    let subject_kind = match subject_kind_raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let kind = AutomationSubjectKind::parse(raw)
-                .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {raw:?}")))?;
-            if kind != record.subject_kind {
-                return Err(ApiError::Validation(format!(
-                    "workflow acts on subject kind {}; got subject_kind {:?}",
-                    record.subject_kind.as_str(),
-                    raw
-                )));
-            }
-            kind
-        }
+    let requested_kind = match subject_kind_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => AutomationSubjectKind::parse(raw)
+            .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {raw:?}")))?,
         None => record.subject_kind,
     };
+    if !doc.accepts_subject_kind(record.subject_kind, requested_kind) {
+        return Err(ApiError::Validation(format!(
+            "workflow acts on subject kind {}; got subject_kind {:?}",
+            record.subject_kind.as_str(),
+            requested_kind.as_str()
+        )));
+    }
+    let subject_kind = requested_kind;
     let d = descriptor(subject_kind);
     require_permission(
         principal,
@@ -156,10 +156,16 @@ async fn prepare_start(
             action: d.action,
         },
     )?;
-    let subject_id = if d.requires_id {
-        Some(subject_id_raw.ok_or_else(|| {
-            ApiError::Validation("subject_id is required for this subject kind".into())
-        })?)
+    let mut subject_id = if d.requires_id {
+        match subject_id_raw {
+            Some(id) => Some(id),
+            None if subject_kind == AutomationSubjectKind::Client && doc.allow_new_subject => None,
+            None => {
+                return Err(ApiError::Validation(
+                    "subject_id is required for this subject kind".into(),
+                ))
+            }
+        }
     } else {
         if subject_id_raw.is_some() {
             return Err(ApiError::Validation(
@@ -168,21 +174,140 @@ async fn prepare_start(
         }
         None
     };
-    let resolved =
-        core_db::workflow_subjects::resolve_subject(&mut *conn, org_id, subject_kind, subject_id)
+    let inputs = validate_inputs(&doc.inputs, inputs_raw).map_err(ApiError::Validation)?;
+    let snapshot = if subject_id.is_none() && d.requires_id {
+        if create_missing_subject {
+            let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) else {
+                return Err(ApiError::Validation(
+                    "starting this workflow for a new client requires an idempotency_key so a retry cannot create a duplicate client"
+                        .into(),
+                ));
+            };
+            let _ = key;
+            require_permission(
+                principal,
+                Permission::Matrix {
+                    module: Module::Clients,
+                    action: Action::Create,
+                },
+            )?;
+            let name = inputs
+                .get("new_client_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::Validation(
+                        "new_client_name is required when no subject_id is supplied".into(),
+                    )
+                })?;
+            let notes = inputs
+                .get("new_client_notes")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let today = chrono::Utc::now().date_naive();
+            let created = core_db::clients::create_client_started(
+                &mut *conn,
+                org_id,
+                Uuid::now_v7(),
+                name,
+                notes,
+                today,
+            )
+            .await?;
+            core_db::client_lifecycle::insert_event(
+                &mut *conn,
+                org_id,
+                created.id,
+                Uuid::now_v7(),
+                core_domain::entities::ClientLifecycleState::Active,
+                created.lifecycle_started_on,
+                None,
+                Some(principal.user.id),
+                "live",
+                created.created_at,
+            )
+            .await?;
+            let client = core_db::clients::get_client(&mut *conn, org_id, created.id).await?;
+            core_db::outbox::insert_with_conn(
+                &mut *conn,
+                Uuid::now_v7(),
+                org_id,
+                types::CLIENT_CREATED,
+                "client",
+                Some(&client.id.to_string()),
+                &serde_json::to_value(core_domain::events::ClientCreated {
+                    client_id: client.id,
+                    name: client.name.clone(),
+                })
+                .unwrap_or_default(),
+            )
+            .await?;
+            core_db::audit::insert(
+                &mut *conn,
+                &core_domain::entities::AuditEvent {
+                    id: Uuid::now_v7(),
+                    org_id,
+                    actor: core_domain::entities::Actor::Human(principal.user.id),
+                    action: "client.created".into(),
+                    entity_type: Some("client".into()),
+                    entity_id: Some(client.id.to_string()),
+                    detail: json!({ "name": client.name, "via_workflow_start": true }),
+                    ip: None,
+                    occurred_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            subject_id = Some(client.id);
+            let resolved = core_db::workflow_subjects::resolve_subject(
+                &mut *conn,
+                org_id,
+                subject_kind,
+                subject_id,
+            )
             .await
             .map_err(|_| ApiError::NotFound)?;
-    if let Some(client_id) = resolved.client_id {
-        crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
+            resolved.snapshot
+        } else {
+            json!({ "inputs": serde_json::to_value(&inputs).unwrap_or(Value::Null) })
+        }
+    } else {
+        let resolved = core_db::workflow_subjects::resolve_subject(
+            &mut *conn,
+            org_id,
+            subject_kind,
+            subject_id,
+        )
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+        if let Some(client_id) = resolved.client_id {
+            crate::routes::clients::require_client_visible(
+                &mut *conn, org_id, client_id, principal,
+            )
             .await?;
+        }
+        resolved.snapshot
+    };
+    if doc.refuses_duplicate_active()
+        && core_db::workflow_runs::has_active_for_subject(
+            &mut *conn,
+            org_id,
+            workflow_id,
+            subject_kind.as_str(),
+            subject_id,
+        )
+        .await?
+    {
+        return Err(ApiError::Conflict(
+            "workflow already has an active run for this subject".into(),
+        ));
     }
-    let inputs = validate_inputs(&doc.inputs, inputs_raw).map_err(ApiError::Validation)?;
     Ok(PreparedStart {
         record,
         doc,
         subject_kind,
         subject_id,
-        snapshot: resolved.snapshot,
+        snapshot,
         inputs,
     })
 }
@@ -257,6 +382,8 @@ pub async fn run_manual(
                 req.subject_id,
                 req.inputs.as_ref(),
                 true,
+                true,
+                key.as_deref(),
             )
             .await?;
             let event = manual_event(&prep);
@@ -419,6 +546,8 @@ pub async fn simulate(
                 req.subject_id,
                 req.inputs.as_ref(),
                 true,
+                false,
+                None,
             )
             .await?;
             let event = manual_event(&prep);
@@ -571,7 +700,14 @@ pub async fn applicable(
     let rows = core_db::automations::list_workflow_documents(&mut *tx.tx, org_id).await?;
     let mut workflows = Vec::new();
     for row in rows {
-        if !row.enabled || row.subject_kind != kind {
+        if !row.enabled {
+            continue;
+        }
+        let doc = match WorkflowDocument::parse(&row.definition) {
+            Ok(doc) => doc,
+            Err(_) => continue,
+        };
+        if !doc.accepts_subject_kind(row.subject_kind, kind) {
             continue;
         }
         let filter = match WorkflowTriggerFilter::from_value(Some(&row.trigger_filter)) {
@@ -581,10 +717,6 @@ pub async fn applicable(
         if !filter.matches(kind, &resolved.snapshot) {
             continue;
         }
-        let doc = match WorkflowDocument::parse(&row.definition) {
-            Ok(doc) => doc,
-            Err(_) => continue,
-        };
         let meta = doc.execution_metadata();
         workflows.push(ApplicableWorkflowView {
             id: row.id,

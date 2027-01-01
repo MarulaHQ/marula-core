@@ -1097,6 +1097,66 @@ pub struct NewOutbound {
     pub template_source: Option<String>,
 }
 
+pub async fn enqueue_outbound_idempotent(
+    conn: &mut PgConnection,
+    o: NewOutbound,
+) -> DbResult<(Uuid, bool)> {
+    let msg_id = Uuid::now_v7();
+    let to_addresses: Vec<String> = o
+        .to_addresses
+        .iter()
+        .map(|address| address.trim().to_ascii_lowercase())
+        .collect();
+    let inserted = sqlx::query!(
+        r#"INSERT INTO email_messages (id, org_id, direction, rfc_message_id, in_reply_to,
+                                       email_refs, subject, from_address, from_name,
+                                       to_addresses, body_text, body_html, ticket_id,
+                                       scan_status, transport, signature_source, greeting_source,
+                                       template_source)
+           VALUES ($1, $2, 'outbound', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'skipped', $13, $14, $15, $16)
+           ON CONFLICT (org_id, rfc_message_id) DO NOTHING"#,
+        msg_id,
+        o.org_id,
+        o.rfc_message_id,
+        o.in_reply_to,
+        &o.references,
+        o.subject,
+        o.from_address,
+        o.from_name,
+        &to_addresses,
+        o.body_text,
+        o.body_html,
+        o.ticket_id,
+        o.transport,
+        o.signature_source,
+        o.greeting_source,
+        o.template_source,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        let existing: Uuid = sqlx::query_scalar!(
+            "SELECT id FROM email_messages WHERE org_id = $1 AND rfc_message_id = $2",
+            o.org_id,
+            o.rfc_message_id
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        return Ok((existing, false));
+    }
+    let ledger_id = Uuid::now_v7();
+    sqlx::query!(
+        r#"INSERT INTO email_outbound (id, org_id, email_message_id)
+           VALUES ($1, $2, $3)"#,
+        ledger_id,
+        o.org_id,
+        msg_id,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok((msg_id, true))
+}
+
 pub async fn enqueue_outbound(conn: &mut PgConnection, o: NewOutbound) -> DbResult<Uuid> {
     let msg_id = Uuid::now_v7();
     // Recipients land lowercase, the same convention the inbound path already

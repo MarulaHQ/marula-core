@@ -599,6 +599,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::TicketSetTags),
     )
+    .executable()
     .idempotent(DomainOp::TicketSetTags.idempotent())
     .emits(&["ticket.tags_changed"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"tags":{"type":"array","items":{"type":"string","maxLength":60},"maxItems":32},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["tags"]}"#)
@@ -664,6 +665,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::TicketMoveToBoard),
     )
+    .executable()
     .idempotent(DomainOp::TicketMoveToBoard.idempotent())
     .emits(&["ticket.board_moved"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"boardId":{"type":"string","format":"uuid"},"status":{"type":"string","maxLength":80},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["boardId"]}"#)
@@ -759,6 +761,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::ClientCreate),
     )
+    .executable()
     .idempotent(DomainOp::ClientCreate.idempotent())
     .emits(&["client.created"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"maxLength":200},"externalRef":{"type":"string","maxLength":120},"notes":{"type":"string","maxLength":20000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["name"]}"#)
@@ -798,6 +801,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::ContactCreate),
     )
+    .executable()
     .idempotent(DomainOp::ContactCreate.idempotent())
     .emits(&["contact.created"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"email":{"type":"string","maxLength":320},"phone":{"type":"string","maxLength":40},"role":{"type":"string","maxLength":120},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
@@ -824,6 +828,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::SiteCreate),
     )
+    .executable()
     .idempotent(DomainOp::SiteCreate.idempotent())
     .emits(&["site.created"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"address":{"type":"object"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
@@ -1044,6 +1049,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::EmailSend),
     )
+    .executable()
     .idempotent(DomainOp::EmailSend.idempotent())
     .emits(&["email.message_recorded"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"to":{"type":"string","maxLength":320},"subject":{"type":"string","maxLength":400},"body":{"type":"string","minLength":1,"maxLength":100000},"ticketId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["to","subject","body"]}"#)
@@ -1370,9 +1376,10 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::ProjectCreate),
     )
+    .executable()
     .idempotent(DomainOp::ProjectCreate.idempotent())
     .emits(&["project.created"])
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"startsAt":{"type":"string"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"clientId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"description":{"type":"string","maxLength":20000},"startsAt":{"type":"string"},"dueDate":{"type":"string"},"reuseExisting":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["clientId","name"]}"#)
     .output(r#"{"type":"object","properties":{"projectId":{"type":"string","format":"uuid"}}}"#),
 
     ACTION_PROJECT_PHASE_COMPLETE: NodeType::new(
@@ -1396,10 +1403,11 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::ProjectTaskCreate),
     )
+    .executable()
     .idempotent(DomainOp::ProjectTaskCreate.idempotent())
     .emits(&["project.task_created"])
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"phaseId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":300},"assigneeId":{"type":"string","format":"uuid"},"dueAt":{"type":"string"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["phaseId","name"]}"#)
-    .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"}}}"#),
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"projectId":{"type":"string","format":"uuid"},"phaseId":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":300},"description":{"type":"string","maxLength":20000},"assigneeId":{"type":"string","format":"uuid"},"dueAt":{"type":"string"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["projectId","name"]}"#)
+    .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"},"projectId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"},"dueAt":{"type":"string","format":"date-time"}}}"#),
 
     ACTION_PROJECT_TASK_COMPLETE: NodeType::new(
         "projectTask.complete",
@@ -1755,4 +1763,160 @@ declare_nodes! {
     )
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"template":{"type":"string","minLength":1,"maxLength":20000},"fields":{"type":"object"}},"required":["template"]}"#)
     .output(r#"{"type":"object","properties":{"text":{"type":"string"}}}"#),
+
+// ---------------------------------------------------------------------------
+// Default-workflow wave 1 actions (issues #411, #413, #414)
+// ---------------------------------------------------------------------------
+
+    ACTION_TICKET_APPLY_SLA: NodeType::new(
+        "ticket.applySla",
+        "Apply SLA policy",
+        "Recalculates a ticket's SLA clocks under a named policy or the organisation default. A safe-to-repeat state setter; it never fakes a first-response time.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::TicketApplySla),
+    )
+    .executable()
+    .idempotent(DomainOp::TicketApplySla.idempotent())
+    .emits(&["ticket.updated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"policyId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"policyId":{"type":"string","format":"uuid"},"priority":{"type":"string"},"firstResponseDue":{"type":"string","format":"date-time"},"resolutionDue":{"type":"string","format":"date-time"},"recalculated":{"type":"boolean"}}}"#),
+
+    ACTION_TICKET_VERIFY_FIRST_RESPONSE: NodeType::new(
+        "ticket.verifyFirstResponse",
+        "Verify first response",
+        "Confirms a real staff-authored response exists on the ticket, links its comment and records the first-response timestamp once. Refuses with a typed error when no staff response exists; never fabricates one.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::TicketVerifyFirstResponse),
+    )
+    .executable()
+    .idempotent(DomainOp::TicketVerifyFirstResponse.idempotent())
+    .emits(&["ticket.updated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"commentId":{"type":"string","format":"uuid"},"respondedAt":{"type":"string","format":"date-time"},"firstResponseDue":{"type":"string","format":"date-time"},"verified":{"type":"boolean"}}}"#),
+
+    ACTION_PORTAL_USER_DISABLE: NodeType::new(
+        "portalUser.disable",
+        "Disable portal user",
+        "Disables a client portal identity through the existing portal-admin path. Blocks login and every authenticated portal request immediately; history is preserved and nothing is deleted.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PortalUserDisable),
+    )
+    .executable()
+    .idempotent(DomainOp::PortalUserDisable.idempotent())
+    .emits(&["portal_user.updated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"portalUserId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"email":{"type":"string","maxLength":320},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"portalUserId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"status":{"type":"string"},"disabledAt":{"type":"string","format":"date-time"}}}"#),
+
+    ACTION_USER_DISABLE: NodeType::new(
+        "user.disable",
+        "Disable staff account",
+        "Deactivates a staff account through the existing org-user management path, revoking live sessions and emitting user.deactivated. Refuses self-deactivation and the last active owner/admin; never hard-deletes history.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::UserDisable),
+    )
+    .executable()
+    .idempotent(DomainOp::UserDisable.idempotent())
+    .emits(&["user.deactivated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to disable; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"email":{"type":"string"},"deactivatedAt":{"type":"string","format":"date-time"},"sessionsRevoked":{"type":"integer"},"alreadyInactive":{"type":"boolean"}}}"#),
+
+    ACTION_API_KEY_REVOKE_OWNED: NodeType::new(
+        "apiKey.revokeOwned",
+        "Revoke owned API keys",
+        "Revokes every active org API key created by the named staff user. Returns key ids and names only, never key material, and is safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::ApiKeyRevokeOwned),
+    )
+    .executable()
+    .idempotent(DomainOp::ApiKeyRevokeOwned.idempotent())
+    .emits(&["api_key.revoked"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user whose keys to revoke; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"revokedIds":{"type":"array","items":{"type":"string"}},"count":{"type":"integer"}}}"#),
+
+    ACTION_USER_OFFBOARDING_INVENTORY: NodeType::new(
+        "user.offboardingInventory",
+        "List offboarding inventory",
+        "Reads the real records associated with a staff user for offboarding: owned API keys, open assigned tickets and project tasks, open tool custody and owned share links. Never returns secret values.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::UserOffboardingInventory),
+    )
+    .executable()
+    .idempotent(DomainOp::UserOffboardingInventory.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to inspect; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"apiKeys":{"type":"array","items":{"type":"object"}},"openTickets":{"type":"array","items":{"type":"object"}},"projectTasks":{"type":"array","items":{"type":"object"}},"toolCheckouts":{"type":"array","items":{"type":"object"}},"shareLinks":{"type":"array","items":{"type":"object"}}}}"#),
+
+    ACTION_USER_REASSIGN_OPEN_WORK: NodeType::new(
+        "user.reassignOpenWork",
+        "Reassign open work",
+        "Reassigns open tickets and open project tasks assigned to one staff user to another active user, emitting the normal assignment events. Safe to repeat; already reassigned items are untouched.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::UserReassignOpenWork),
+    )
+    .executable()
+    .idempotent(DomainOp::UserReassignOpenWork.idempotent())
+    .emits(&["ticket.assigned", "project.task_updated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"fromUserId":{"type":"string","format":"uuid","description":"The leaving user; omit to use the user subject"},"toUserId":{"type":"string","format":"uuid"},"includeTickets":{"type":"boolean"},"includeProjectTasks":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["toUserId"]}"#)
+    .output(r#"{"type":"object","properties":{"fromUserId":{"type":"string","format":"uuid"},"toUserId":{"type":"string","format":"uuid"},"reassignedTicketIds":{"type":"array","items":{"type":"string"}},"reassignedProjectTaskIds":{"type":"array","items":{"type":"string"}},"tickets":{"type":"integer"},"projectTasks":{"type":"integer"}}}"#),
+
+    ACTION_SECRET_REVOKE_OWNED_SHARES: NodeType::new(
+        "secret.revokeOwnedShares",
+        "Revoke owned share links",
+        "Revokes live one-time share links created by a staff user. Returns share ids and labels only; no secret values are read into the run.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::SecretRevokeOwnedShares),
+    )
+    .executable()
+    .idempotent(DomainOp::SecretRevokeOwnedShares.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user whose share links to revoke; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"revokedShareIds":{"type":"array","items":{"type":"string"}},"count":{"type":"integer"}}}"#),
+
+    ACTION_BACKUP_VERIFICATION_OPEN: NodeType::new(
+        "backupVerification.open",
+        "Open verification period",
+        "Opens the verification record for this client and period, decides whether the periodic restore check is due (never silently skipped) and returns the period identity. Safe to repeat for the same period.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::BackupVerificationOpen),
+    )
+    .executable()
+    .idempotent(DomainOp::BackupVerificationOpen.idempotent())
+    .emits(&["workflow.verification_opened"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"periodKey":{"type":"string","maxLength":64},"dueAt":{"type":"string","format":"date-time"},"restoreEveryN":{"type":"integer","minimum":1,"maximum":365},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"periodId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"periodKey":{"type":"string"},"dueAt":{"type":"string","format":"date-time"},"restoreDue":{"type":"boolean"},"previousRestoreAt":{"type":"string","format":"date-time"}}}"#),
+
+    ACTION_BACKUP_VERIFICATION_RECORD: NodeType::new(
+        "backupVerification.record",
+        "Record verification result",
+        "Records a typed verification or restore result with notes, evidence and the real actor. A failure opens at most one follow-up for the client, period and failure kind; a later pass resolves it. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::BackupVerificationRecord),
+    )
+    .executable()
+    .idempotent(DomainOp::BackupVerificationRecord.idempotent())
+    .emits(&["workflow.verification_recorded"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["verification","restore"]},"result":{"type":"string","enum":["pass","fail","not_verified"]},"notes":{"type":"string","maxLength":8000},"evidence":{"type":"string","maxLength":4000},"completedBy":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},"periodId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["kind","result"]}"#)
+    .output(r#"{"type":"object","properties":{"periodId":{"type":"string","format":"uuid"},"periodKey":{"type":"string"},"kind":{"type":"string"},"result":{"type":"string"},"followUpId":{"type":"string","format":"uuid"},"ticketId":{"type":"string","format":"uuid"},"resolvedFollowUps":{"type":"integer"}}}"#),
+
+    ACTION_PROJECT_TASK_ASSIGN: NodeType::new(
+        "projectTask.assign",
+        "Assign project task",
+        "Reassigns a project task to an active staff user. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::ProjectTaskAssign),
+    )
+    .executable()
+    .idempotent(DomainOp::ProjectTaskAssign.idempotent())
+    .emits(&["project.task_updated"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["taskId","assigneeId"]}"#)
+    .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"}}}"#),
 }

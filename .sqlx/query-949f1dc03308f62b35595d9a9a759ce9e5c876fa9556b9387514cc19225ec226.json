@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT max(restore_verified_at) FROM workflow_verification_results\n          WHERE org_id = $1 AND client_id = $2 AND restore_result = 'pass'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "949f1dc03308f62b35595d9a9a759ce9e5c876fa9556b9387514cc19225ec226"
+}
