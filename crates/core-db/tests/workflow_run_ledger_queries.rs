@@ -189,6 +189,7 @@ async fn a_retry_creates_a_new_row_and_refuses_to_repeat_a_non_idempotent_step()
         Some(json!({"ticketId": "abc"})),
         None,
         None,
+        None,
     )
     .await
     .expect("finish created");
@@ -209,6 +210,7 @@ async fn a_retry_creates_a_new_row_and_refuses_to_repeat_a_non_idempotent_step()
         None,
         Some("smtp_unreachable"),
         Some("connection refused"),
+        None,
     )
     .await
     .expect("finish send");
@@ -324,6 +326,7 @@ async fn a_safe_retry_records_a_new_row_that_points_back_at_the_failed_one() {
         Some(json!({"changed": ["title"]})),
         None,
         None,
+        None,
     )
     .await
     .expect("finish first");
@@ -344,6 +347,7 @@ async fn a_safe_retry_records_a_new_row_that_points_back_at_the_failed_one() {
         None,
         Some("validation_failed"),
         Some("field 'due_at' rejected"),
+        None,
     )
     .await
     .expect("finish second");
@@ -467,6 +471,7 @@ async fn an_in_run_retry_of_a_step_appends_an_attempt_instead_of_overwriting_it(
         None,
         Some("transient"),
         Some("timeout"),
+        None,
     )
     .await
     .expect("finish attempt 1");
@@ -504,6 +509,7 @@ async fn an_in_run_retry_of_a_step_appends_an_attempt_instead_of_overwriting_it(
         org,
         attempt_one,
         StepStatus::Succeeded,
+        None,
         None,
         None,
         None,
@@ -979,6 +985,7 @@ async fn the_retention_window_is_configurable_and_only_ever_sweeps_finished_runs
         None,
         None,
         None,
+        None,
     )
     .await
     .expect("finish old step");
@@ -1015,6 +1022,7 @@ async fn the_retention_window_is_configurable_and_only_ever_sweeps_finished_runs
         StepStatus::Failed,
         None,
         Some("x"),
+        None,
         None,
     )
     .await
@@ -1414,6 +1422,7 @@ async fn a_failed_run(conn: &mut PgConnection, org: Uuid, rule: Uuid) -> Uuid {
         Some(json!({"changed": ["title"]})),
         None,
         None,
+        None,
     )
     .await
     .expect("finish first");
@@ -1434,6 +1443,7 @@ async fn a_failed_run(conn: &mut PgConnection, org: Uuid, rule: Uuid) -> Uuid {
         None,
         Some("validation_failed"),
         Some("field 'due_at' rejected"),
+        None,
     )
     .await
     .expect("finish second");
@@ -1819,4 +1829,83 @@ async fn purging_an_outbox_event_releases_the_run_that_came_from_it() {
     );
     assert_eq!(survivor.rule_name, "Escalate overdue tickets");
     assert_eq!(survivor.status, RunStatus::Running);
+}
+
+#[tokio::test]
+async fn recovery_continuations_persist_on_finished_and_parked_steps() {
+    // Slots 91095 (org), 91096 (rule).
+    let db = test_db().await;
+    let org = seed_org(&db, 91095, "ledger-91095").await;
+    let rule = seed_rule(&db, org, 91096, "Escalate overdue tickets").await;
+    let mut tx = org_tx(&db.app, org).await;
+    let run = core_db::workflow_runs::insert_run(
+        &mut tx,
+        org,
+        &new_run(Some(rule), RunTrigger::Event),
+        RunStatus::Running,
+    )
+    .await
+    .expect("run insert");
+    let continued = json!({
+        "kind": "continue",
+        "index": 9,
+        "edges": { "labels": ["error"] },
+        "last_error": { "errorClass": "expired" }
+    });
+    let finished = add_step(
+        &mut tx,
+        org,
+        run.id,
+        0,
+        "value.reference",
+        json!({"path": "x"}),
+    )
+    .await;
+    core_db::workflow_runs::finish_step(
+        &mut tx,
+        org,
+        finished,
+        StepStatus::Succeeded,
+        Some(json!({"ok": true})),
+        None,
+        None,
+        Some(continued.clone()),
+    )
+    .await
+    .expect("finish with continuation");
+    let parked_recovery = json!({"kind": "parked", "cursor": {"index": 10}});
+    let parked = add_step(
+        &mut tx,
+        org,
+        run.id,
+        1,
+        "flow.delay",
+        json!({"duration": "1h"}),
+    )
+    .await;
+    core_db::workflow_runs::park_step(
+        &mut tx,
+        org,
+        parked,
+        json!({"parked": true}),
+        Some(parked_recovery.clone()),
+    )
+    .await
+    .expect("park with continuation");
+    let rows = core_db::workflow_runs::steps_for_run(&mut tx, org, run.id)
+        .await
+        .expect("steps");
+    let finished_row = rows
+        .iter()
+        .find(|row| row.id == finished)
+        .expect("finished row");
+    assert_eq!(finished_row.status, StepStatus::Succeeded);
+    assert_eq!(finished_row.recovery, Some(continued));
+    let parked_row = rows
+        .iter()
+        .find(|row| row.id == parked)
+        .expect("parked row");
+    assert_eq!(parked_row.status, StepStatus::Waiting);
+    assert_eq!(parked_row.recovery, Some(parked_recovery));
+    tx.commit().await.expect("commit");
 }

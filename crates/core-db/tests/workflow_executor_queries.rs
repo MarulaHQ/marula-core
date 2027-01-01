@@ -289,7 +289,7 @@ async fn a_parked_step_is_waiting_not_finished() {
         )
         .await
         .expect("step insert");
-        runs::park_step(&mut tx, org, step.id, json!({ "parked": true }))
+        runs::park_step(&mut tx, org, step.id, json!({ "parked": true }), None)
             .await
             .expect("park step");
         let steps = runs::steps_for_run(&mut tx, org, run).await.expect("steps");

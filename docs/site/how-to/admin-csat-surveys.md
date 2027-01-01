@@ -61,7 +61,7 @@ trigger or removing `csat.request` changes when or whether surveys run.
   "invalid, used, or expired" page, never a second ballot.
 - **Quiet hours** (optional `HH:MM` window in the org timezone): surveys
   arriving inside the window are deferred to its end, then sent. Leave both
-  bounds empty to send as soon as a survey is queued.
+  bounds empty and set no delay to send as soon as a survey is queued.
 - **Delay**: optional wait before a survey becomes due. The worker's deferred
   sweep sends it when the time arrives, including across quiet hours.
 

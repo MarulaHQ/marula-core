@@ -66,7 +66,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Run and schedule workflows](admin-workflows.md) — Start workflows on demand or on a schedule, assign human tasks, preview changes and separate deterministic work from AI-augmented steps.
 - [Use the Workflow Studio canvas](admin-workflow-studio.md) — Build on the drag-and-drop canvas, use template nodes, advanced view, test runs and lifecycle safety controls.
 - [Use workflow templates and default workflows](admin-workflow-templates.md) — Browse templates, create drafts, fork, archive, confirm setup and apply template updates.
-- [Configure ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md) — Edit, enable and disable seeded confirmations, arrival triage, status/board follow-ups, CSAT and post-close work.
+- [Configure ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md) — Set up the seeded confirmation, arrival triage, status and board follow-up, CSAT and post-close workflows.
 - [Use people, channels and data templates](admin-workflow-people-data.md) — Choose people and channels, compose data-templated messages and preview output without sending.
 - [Build a workflow with AI](admin-workflow-ai-authoring.md) — Describe a workflow in plain language, review the draft and understand AI-assisted authoring.
 - [Complete workflow tasks and read runs](admin-workflow-tasks-runs.md) — Complete tasks with evidence, inspect the run ledger and start manual workflows from records.

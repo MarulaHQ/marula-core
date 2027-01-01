@@ -93,8 +93,10 @@ function timeError(raw: string): string | null {
 export default function SurveysSettingsPage() {
   const auth = useRequireAuth();
   const authed = auth.status === "authed";
-  const isAdmin = (auth.me?.permissions ?? []).includes("special:manage_plugins") ||
-    (auth.me?.permissions ?? []).includes("settings:manage");
+  // Saving edits the ticket-closed-csat workflow document, whose route
+  // requires admin:edit. Loading uses admin:view; other admin grants stay
+  // read-only here instead of surfacing a save the API would reject.
+  const isAdmin = (auth.me?.permissions ?? []).includes("admin:edit");
 
   const [workflow, setWorkflow] = useState<WorkflowDocumentView | null>(null);
   const [loading, setLoading] = useState(true);

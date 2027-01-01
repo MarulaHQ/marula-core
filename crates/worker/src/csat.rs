@@ -21,6 +21,8 @@ pub const DEFAULT_INTERVAL_SECS: u64 = 60;
 pub struct CsatSweepConfig {
     pub core_api_url: String,
     pub internal_token: Option<String>,
+    /// Process transport label used when the org has no stored setting.
+    pub fallback_transport: String,
 }
 
 /// Runs the deferred-survey sweep until shutdown.
@@ -59,7 +61,7 @@ pub(crate) async fn sweep_due(pool: &PgPool, config: &CsatSweepConfig) -> anyhow
     let due = core_db::csat::due(pool, chrono::Utc::now(), 200).await?;
     let mut sent = 0_usize;
     for survey in due {
-        if mail_transport_unavailable(pool, survey.org_id).await {
+        if mail_transport_unavailable(pool, survey.org_id, &config.fallback_transport).await {
             core_db::csat::mark_skipped(pool, survey.org_id, survey.id, "transport_not_configured")
                 .await?;
             continue;
@@ -143,10 +145,14 @@ async fn request_send(
 /// Transport resolution, worker-side: mirror of the mail_config seam. The
 /// authoritative per-org resolution still happens in core-api at enqueue
 /// time; this check only decides whether to mark the row skipped.
-async fn mail_transport_unavailable(pool: &PgPool, org_id: uuid::Uuid) -> bool {
+async fn mail_transport_unavailable(pool: &PgPool, org_id: uuid::Uuid, fallback: &str) -> bool {
     match core_db::settings::get_org_value(pool, org_id, registry::EMAIL_TRANSPORT).await {
-        Ok(Some(value)) => value.as_str() == Some("none"),
-        _ => false,
+        Ok(Some(value)) => match value.as_str().map(str::trim) {
+            Some(stored) if !stored.is_empty() => stored == "none",
+            _ => fallback == "none",
+        },
+        Ok(None) => fallback == "none",
+        Err(_) => false,
     }
 }
 

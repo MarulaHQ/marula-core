@@ -188,6 +188,7 @@ pub struct RunStepRow {
     pub output: Option<Value>,
     pub error_code: Option<String>,
     pub error: Option<String>,
+    pub recovery: Option<Value>,
     pub ai: Option<Value>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -275,7 +276,7 @@ const RUN_COLUMNS: &str = "id, org_id, rule_id, rule_name, rule_version, rule_de
 
 /// The step's ledger columns, in the order every read selects them.
 const STEP_COLUMNS: &str = "id, org_id, run_id, step_index, node_id, node_label, attempt, \
-     iteration, status, input, output, error_code, error, ai, started_at, finished_at";
+     iteration, status, input, output, error_code, error, recovery, ai, started_at, finished_at";
 
 // --- the write contract the executor consumes, in call order ----------------
 //
@@ -597,6 +598,7 @@ pub async fn insert_step(
 /// Records a step's outcome. Guarded on the step still being in flight, so
 /// a double-finish fails instead of overwriting the first answer — the
 /// operator is looking at exactly that row.
+#[allow(clippy::too_many_arguments)]
 pub async fn finish_step(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -605,23 +607,25 @@ pub async fn finish_step(
     output: Option<Value>,
     error_code: Option<&str>,
     error: Option<&str>,
+    recovery: Option<Value>,
 ) -> DbResult<()> {
     debug_assert!(
         !matches!(status, StepStatus::Running | StepStatus::Waiting),
         "finish_step takes a terminal step status"
     );
-    let res = sqlx::query(
+    let res = sqlx::query!(
         "UPDATE workflow_run_steps
          SET status = $3, output = $4, error_code = $5, error = $6,
-             finished_at = now()
+             recovery = $7, finished_at = now()
          WHERE org_id = $1 AND id = $2 AND status IN ('running','waiting')",
+        org_id,
+        step_id,
+        status.as_str(),
+        output,
+        error_code,
+        error,
+        recovery,
     )
-    .bind(org_id)
-    .bind(step_id)
-    .bind(status.as_str())
-    .bind(output)
-    .bind(error_code)
-    .bind(error)
     .execute(&mut *conn)
     .await?;
     if res.rows_affected() == 0 {
@@ -639,15 +643,17 @@ pub async fn park_step(
     org_id: Uuid,
     step_id: Uuid,
     output: Value,
+    recovery: Option<Value>,
 ) -> DbResult<()> {
-    let res = sqlx::query(
+    let res = sqlx::query!(
         "UPDATE workflow_run_steps
-         SET status = 'waiting', output = $3
+         SET status = 'waiting', output = $3, recovery = $4
          WHERE org_id = $1 AND id = $2 AND status = 'running'",
+        org_id,
+        step_id,
+        output,
+        recovery,
     )
-    .bind(org_id)
-    .bind(step_id)
-    .bind(output)
     .execute(&mut *conn)
     .await?;
     if res.rows_affected() == 0 {
@@ -1132,6 +1138,7 @@ fn step_from_row(row: &sqlx::postgres::PgRow) -> RunStepRow {
         output: row.get("output"),
         error_code: row.get("error_code"),
         error: row.get("error"),
+        recovery: row.get("recovery"),
         ai: row.try_get("ai").unwrap_or(None),
         started_at: row.get("started_at"),
         finished_at: row.get("finished_at"),

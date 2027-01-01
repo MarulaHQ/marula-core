@@ -276,6 +276,9 @@ async fn activation_for_template(
             ))
         }
         LegacySeedPolicy::CsatSettings => {
+            if !legacy {
+                return Ok((prepared, default_activation(template)));
+            }
             let send =
                 crate::settings::get_org_value(&mut *conn, org_id, registry::CSAT_SEND_ON_RESOLVE)
                     .await?

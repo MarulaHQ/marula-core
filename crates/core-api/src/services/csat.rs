@@ -28,7 +28,7 @@ pub async fn request_survey(
     params: &Value,
 ) -> ApiResult<Value> {
     // None-mode honesty: no transport means no survey row and no fake queue.
-    if mail_transport_unavailable(&mut ctx.tx, org_id).await? {
+    if mail_transport_unavailable(&mut ctx.tx, state, org_id).await? {
         return Ok(json!({
             "ticketId": ticket_id,
             "surveyId": Value::Null,
@@ -325,15 +325,20 @@ pub async fn send_queued_survey(
 
 async fn mail_transport_unavailable(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
     org_id: Uuid,
 ) -> ApiResult<bool> {
     let value = core_db::settings::get_org_value(&mut **tx, org_id, registry::EMAIL_TRANSPORT)
         .await
         .map_err(ApiError::from)?;
-    Ok(value
-        .and_then(|v| v.as_str().map(str::to_string))
-        .as_deref()
-        == Some("none"))
+    let effective = value
+        .as_ref()
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| state.mail.transport.name().to_string());
+    Ok(effective == "none")
 }
 
 async fn org_i64(

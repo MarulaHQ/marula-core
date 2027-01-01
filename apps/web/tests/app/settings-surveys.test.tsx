@@ -49,7 +49,7 @@ function setupApi() {
       email: "owner@marula.test",
       display_name: "Owner",
       timezone: "UTC",
-      permissions: ["settings:manage", "admin:edit"],
+      permissions: ["admin:view", "admin:edit"],
       roles: ["owner"],
     },
   }));
@@ -150,6 +150,36 @@ describe("/settings/surveys", () => {
     cleanup();
   });
 
+  it("keeps the form read-only for admin grants without admin:edit", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["admin:view", "settings:manage", "special:manage_plugins"],
+        roles: ["custom"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [DOC] } }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("Open in Workflow Studio")).toBeInTheDocument();
+    expect(screen.queryByTestId("csat-save")).not.toBeInTheDocument();
+    expect(screen.getByTestId("csat-send-on-resolve")).toBeDisabled();
+    expect(screen.getByTestId("csat-min-interval")).toBeDisabled();
+    cleanup();
+  });
+
   it("disables saving when the CSAT default workflow is missing", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({
@@ -159,7 +189,7 @@ describe("/settings/surveys", () => {
         email: "owner@marula.test",
         display_name: "Owner",
         timezone: "UTC",
-        permissions: ["settings:manage", "admin:edit"],
+        permissions: ["admin:view", "admin:edit"],
         roles: ["owner"],
       },
     }));
@@ -190,7 +220,7 @@ describe("/settings/surveys", () => {
         email: "owner@marula.test",
         display_name: "Owner",
         timezone: "UTC",
-        permissions: ["settings:manage", "admin:edit"],
+        permissions: ["admin:view", "admin:edit"],
         roles: ["owner"],
       },
     }));

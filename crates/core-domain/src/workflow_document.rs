@@ -1632,7 +1632,8 @@ pub struct ForeachResume {
 
 /// Which outgoing edges of a node fire after it succeeds. Most nodes fire
 /// all of them; a branch or switch fires exactly one labelled arm.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EdgeOutcome {
     All,
     Labels(Vec<String>),

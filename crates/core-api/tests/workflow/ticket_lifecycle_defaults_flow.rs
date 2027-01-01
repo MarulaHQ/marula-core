@@ -32,10 +32,19 @@ const LIFECYCLE_KEYS: [&str; 6] = [
 ];
 
 async fn boot() -> (AppState, axum::Router) {
+    boot_with_transport(core_mail::TransportKind::Postmark {
+        server_token: "test-server-token".into(),
+        base_url: "http://127.0.0.1:9".into(),
+    })
+    .await
+}
+
+async fn boot_with_transport(transport: core_mail::TransportKind) -> (AppState, axum::Router) {
     let state = state_with(|config| {
         config.secret_key = core_api::config::SecretKey::new([59; 32]);
         config.internal_token = Some(INTERNAL_TOKEN.to_string());
         config.email_internal_token = Some(INTERNAL_TOKEN.to_string());
+        config.email_transport = transport;
     })
     .await;
     let app = core_api::routes::build_router(state.clone());
@@ -208,6 +217,46 @@ async fn internal_post(app: &axum::Router, path: &str, body: Value) -> axum::res
         .expect("internal response")
 }
 
+async fn seed_inbound_message(
+    state: &AppState,
+    org_id: Uuid,
+    ticket_id: Uuid,
+    from_address: &str,
+    subject: &str,
+    rfc_message_id: &str,
+) {
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org(&mut tx, org_id).await.expect("set_org");
+    core_db::emails::insert_message(
+        &mut tx,
+        &core_db::emails::NewMessage {
+            id: Uuid::now_v7(),
+            org_id,
+            direction: core_domain::entities::EmailDirection::Inbound,
+            rfc_message_id: rfc_message_id.to_string(),
+            in_reply_to: None,
+            email_refs: vec![],
+            subject: Some(subject.to_string()),
+            from_address: from_address.to_string(),
+            from_name: Some("Sender".into()),
+            to_addresses: vec!["help@lifecycle.test".into()],
+            body_text: Some("It is down.".into()),
+            ticket_id: Some(ticket_id),
+            comment_id: None,
+            scan_status: core_domain::entities::ScanStatus::Clean,
+            transport: "webhook".into(),
+            sender_binding: core_domain::entities::SenderBindingState::NotRequired,
+            sender_binding_reason: None,
+            sender_binding_candidate_ticket_id: None,
+            sender_binding_proposal: None,
+        },
+    )
+    .await
+    .expect("inbound row")
+    .expect("inserted");
+    tx.commit().await.expect("commit");
+}
+
 fn ticket_context(ticket_id: Uuid, event_type: &str, call_scope: &str, node_key: &str) -> Value {
     json!({
         "event": { "ticket_id": ticket_id },
@@ -283,10 +332,9 @@ async fn add_user_with_role(state: &AppState, org_id: Uuid, builtin: &str) -> Uu
     id
 }
 
-/// Remove the six #559 installs from an already-registered org and mark it as
-/// one that existed before these defaults shipped, so the next sync exercises
-/// the real upgrade path.
-async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64, &str, &str)>) {
+/// Remove the six #559 installs from an already-registered org so the next
+/// sync exercises the seeding path again.
+async fn clear_lifecycle_installs(state: &AppState, org: &Org) {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org.org_id)
         .await
@@ -310,10 +358,14 @@ async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64
     .await
     .expect("delete installs");
     for workflow_id in installs {
-        sqlx::query!("DELETE FROM automation_rules WHERE id = $1", workflow_id)
-            .execute(&mut *tx)
-            .await
-            .expect("delete workflow");
+        sqlx::query!(
+            "DELETE FROM automation_rules WHERE id = $1 AND org_id = $2",
+            workflow_id,
+            org.org_id,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("delete workflow");
     }
     sqlx::query!(
         "DELETE FROM workflow_template_org_state WHERE org_id = $1",
@@ -322,6 +374,18 @@ async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64
     .execute(&mut *tx)
     .await
     .expect("delete state");
+    tx.commit().await.expect("commit");
+}
+
+/// Remove the six #559 installs from an already-registered org and mark it as
+/// one that existed before these defaults shipped, so the next sync exercises
+/// the real upgrade path.
+async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64, &str, &str)>) {
+    clear_lifecycle_installs(state, org).await;
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org(&mut tx, org.org_id)
+        .await
+        .expect("set_org");
     sqlx::query!(
         "UPDATE templates SET subject = $2, body = $3 \
          WHERE org_id = $1 AND kind = 'email' AND slug = 'ticket_created_confirmation'",
@@ -510,6 +574,38 @@ async fn fresh_org_gets_paused_ticket_lifecycle_defaults_with_full_lifecycle() {
         .clone();
     assert_eq!(reset["definition"], shipped, "reset restores shipped copy");
     assert!(audit_count(&state, org.org_id, "workflow.template_reset").await >= 1);
+}
+
+#[tokio::test]
+async fn unmarked_org_gets_paused_csat_default_even_with_send_setting_before_sync() {
+    let (state, app) = boot().await;
+    let org = test_org(&app, "lifecycle-unmarked").await;
+    clear_lifecycle_installs(&state, &org).await;
+    {
+        let mut tx = state.pool.begin().await.expect("tx");
+        core_db::set_org(&mut tx, org.org_id)
+            .await
+            .expect("set_org");
+        for (key, value) in [
+            (registry::CSAT_SEND_ON_RESOLVE, json!(true)),
+            (registry::CSAT_MIN_INTERVAL_HOURS, json!(48)),
+        ] {
+            core_db::settings::upsert_org_setting(&mut tx, org.org_id, key, &value, org.user_id)
+                .await
+                .expect("csat setting");
+        }
+        tx.commit().await.expect("commit");
+    }
+    assert_eq!(sync_templates(&state, org.org_id, org.user_id).await, 6);
+    let docs = documents(&app, &org.token).await;
+    let csat = document_for(&docs, TICKET_CLOSED_CSAT_KEY);
+    assert_eq!(csat["enabled"], json!(false), "unmarked org stays paused");
+    assert_eq!(csat["lifecycle_state"], json!("paused"));
+    assert_eq!(
+        input_default(&csat["definition"], "min_interval_hours"),
+        json!(168),
+        "unmarked org gets the shipped defaults"
+    );
 }
 
 // ===========================================================================
@@ -710,8 +806,7 @@ async fn legacy_org_migration_preserves_confirmation_and_maps_csat_settings() {
     core_db::set_org(&mut tx, enabled_org.org_id)
         .await
         .expect("set_org");
-    // SET is a session utility statement, not a query a checked macro can prepare.
-    sqlx::query("SET LOCAL ROLE marula_app")
+    sqlx::query!("SET LOCAL ROLE marula_app")
         .execute(&mut *tx)
         .await
         .expect("app role");
@@ -862,6 +957,99 @@ async fn legacy_migration_preserves_html_long_copy_and_normalizes_bad_quiet_hour
     );
 }
 
+#[tokio::test]
+async fn confirmation_reaches_unknown_inbound_sender_without_contact() {
+    let (state, app) = boot().await;
+    let org = test_org(&app, "lifecycle-unknown-sender").await;
+    let board = default_board(&app, &org).await;
+    let ticket = create_ticket(&app, &org, board, "Unknown sender", None, None).await;
+    let sender = format!("stranger-{}@lifecycle.test", Uuid::now_v7().simple());
+    let inbound_rfc = format!(
+        "stranger-inbound-{}@lifecycle.test",
+        Uuid::now_v7().simple()
+    );
+    seed_inbound_message(
+        &state,
+        org.org_id,
+        ticket,
+        &sender,
+        "Help please",
+        &inbound_rfc,
+    )
+    .await;
+    let response = seam_node(
+        &app,
+        org.org_id,
+        org.user_id,
+        "ticket.sendConfirmation",
+        json!({}),
+        ticket_context(ticket, "ticket.created", "run-unknown", "send_confirmation"),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "unknown sender confirmation");
+    let output = body_json(response).await["output"].clone();
+    assert_eq!(output["status"], json!("queued"));
+    assert_eq!(output["to"], json!(sender));
+    assert_eq!(output["threaded"], json!(true));
+    assert_eq!(
+        confirmation_outbound_count(&state, org.org_id, ticket).await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn request_survey_without_org_setting_and_process_none_creates_no_survey() {
+    let (state, app) = boot_with_transport(core_mail::TransportKind::None).await;
+    let org = test_org(&app, "lifecycle-process-none").await;
+    let board = default_board(&app, &org).await;
+    let client = create_client(&app, &org, "No Transport Client").await;
+    let email = format!("none-{}@lifecycle.test", Uuid::now_v7().simple());
+    let contact = create_contact(&app, &org, client, &email).await;
+    let ticket = create_ticket(
+        &app,
+        &org,
+        board,
+        "Process none ticket",
+        Some(client),
+        Some(contact),
+    )
+    .await;
+    let response = seam_node(
+        &app,
+        org.org_id,
+        org.user_id,
+        "csat.request",
+        json!({ "minIntervalHours": 0, "tokenTtlDays": 14 }),
+        ticket_context(
+            ticket,
+            "ticket.closed",
+            "run-process-none",
+            "request_survey",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        body_json(response).await["output"]["status"],
+        json!("transport_not_configured")
+    );
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org(&mut tx, org.org_id)
+        .await
+        .expect("set_org");
+    let rows: i64 = sqlx::query_scalar!(
+        "SELECT count(*)::bigint FROM csat_surveys WHERE org_id = $1 AND ticket_id = $2",
+        org.org_id,
+        ticket,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("none rows")
+    .unwrap_or(0);
+    tx.commit().await.expect("commit");
+    assert_eq!(rows, 0, "process none transport creates no survey row");
+}
+
 // ===========================================================================
 // 3. Code-backed nodes: threading, dedup, policy, checklist and permissions
 // ===========================================================================
@@ -887,40 +1075,15 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
     // Seed the inbound message that opened the ticket so confirmation can
     // thread to it.
     let inbound_rfc = format!("inbound-{}@lifecycle.test", Uuid::now_v7().simple());
-    {
-        let mut tx = state.pool.begin().await.expect("tx");
-        core_db::set_org(&mut tx, org.org_id)
-            .await
-            .expect("set_org");
-        core_db::emails::insert_message(
-            &mut tx,
-            &core_db::emails::NewMessage {
-                id: Uuid::now_v7(),
-                org_id: org.org_id,
-                direction: core_domain::entities::EmailDirection::Inbound,
-                rfc_message_id: inbound_rfc.clone(),
-                in_reply_to: None,
-                email_refs: vec![],
-                subject: Some("Printer is down".into()),
-                from_address: email.clone(),
-                from_name: Some("Client Contact".into()),
-                to_addresses: vec!["help@lifecycle.test".into()],
-                body_text: Some("It is down.".into()),
-                ticket_id: Some(ticket),
-                comment_id: None,
-                scan_status: core_domain::entities::ScanStatus::Clean,
-                transport: "webhook".into(),
-                sender_binding: core_domain::entities::SenderBindingState::NotRequired,
-                sender_binding_reason: None,
-                sender_binding_candidate_ticket_id: None,
-                sender_binding_proposal: None,
-            },
-        )
-        .await
-        .expect("inbound row")
-        .expect("inserted");
-        tx.commit().await.expect("commit");
-    }
+    seed_inbound_message(
+        &state,
+        org.org_id,
+        ticket,
+        &email,
+        "Printer is down",
+        &inbound_rfc,
+    )
+    .await;
 
     // Confirmation: rendered copy, threaded headers, deterministic Message-ID
     // and a replayed node call settling the same ledger row.

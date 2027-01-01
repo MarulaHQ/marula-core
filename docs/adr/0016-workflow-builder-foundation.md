@@ -87,9 +87,10 @@ The foundation above still stands: one versioned document, a closed registry, or
 records the boundary added by the workflow-defaults programme (issue #559).
 The workflow engine is the primary customization path for ticket-lifecycle
 behavior. Deterministic side effects ship as versioned default workflows with
-editable inputs, not as new bespoke consumers or settings-only switches. Core
-keeps safety, identity, accounting, permission and gate invariants; code-backed
-nodes carry complex internal mechanics; default workflows own when, scope and
-what happens. No arbitrary code or eval enters a document. Legacy
-`automation_rules` converge into workflow documents with one execution owner
-under issue #561, and hard-coded side effects need a recorded invariant reason.
+editable inputs, not as new custom consumers or settings-only switches. Core
+checks the caller's identity and permissions and enforces the workflow gates.
+Every action is recorded. Code-backed nodes carry complex internal mechanics.
+Default workflows decide when a workflow runs and what it changes. No arbitrary
+code or eval enters a document. Legacy `automation_rules` converge into workflow
+documents with one execution owner under issue #561, and hard-coded side effects
+need a recorded invariant reason.
