@@ -532,10 +532,12 @@ describe("/settings/payroll", () => {
     });
     fireEvent.change(screen.getByTestId("payroll-period-from"), { target: { value: "2026-03-01" } });
     fireEvent.change(screen.getByTestId("payroll-period-to"), { target: { value: "2026-03-07" } });
-    fireEvent.click(screen.getByTestId("payroll-generate-button"));
+    fireEvent.click(screen.getByRole("button", { name: "Generate export run" }));
     expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Ready");
-    expect(screen.queryByTestId("payroll-run-submit")).toBeNull();
-    expect(screen.getByTestId("payroll-run-download")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Submit to provider" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Download payroll-2026-03-01-to-2026-03-07.csv" }),
+    ).toBeDefined();
     expect(screen.getByTestId("payroll-run-result")).toHaveTextContent(
       "Provider handoff details are unavailable, so submission is disabled.",
     );

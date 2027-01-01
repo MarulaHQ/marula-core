@@ -411,7 +411,10 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
         own components, automation actions run consented built-in effects,
         triggers name the event types the plugin publishes for rules to fire
         on, and validators are JSON-Schema checks. The plugin contributes no
-        executable code to these surfaces.
+        executable code to those surfaces.
+        {payrollProviders.length > 0
+          ? " Payroll providers run the plugin's WebAssembly module through the plugin host to validate mappings and generate export artifacts."
+          : null}
       </p>
     </div>
   );
