@@ -1,5 +1,5 @@
 ---
-description: "Export approved time to Deel as approved Time Tracking shifts: set up the API token, map contracts and shift types, then preview, submit and reconcile an export run."
+description: "Export approved time to Deel as approved Time Tracking shifts: set up the API token, map contracts and shift types, then submit and reconcile."
 ---
 
 # Export approved time to Deel

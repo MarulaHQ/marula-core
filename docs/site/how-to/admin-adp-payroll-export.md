@@ -1,5 +1,5 @@
 ---
-description: "Export approved time to ADP Workforce Now as a Paydata Import batch CSV: set the company code, map ADP File # values and earning codes, then download and import the file in Workforce Now."
+description: "Export approved time to ADP Workforce Now as a Paydata Import CSV: set the company code, map File # and earning codes, then download the file."
 ---
 
 # Export approved time to ADP Workforce Now
