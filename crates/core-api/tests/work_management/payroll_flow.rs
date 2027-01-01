@@ -2566,7 +2566,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .any(|g| g == "payroll.providers"));
     assert_eq!(
         install_row.module_digest,
-        "ab596d0d54f78ec663528fcf14c90b8916c78dd9cc2b13c4a920ca7f0125fd3d"
+        "fc9ae36411feabc21c7405040734759fd964cb14b8745d9dd147205b2208c37d"
     );
     let surface_row = sqlx::query!(
         r#"SELECT surface, entry_key FROM plugin_surface_entries
@@ -2892,6 +2892,80 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
     assert_eq!(reexport["run_version"], json!(2));
     assert_eq!(reexport["previous_run_id"], json!(run_id));
     assert_eq!(reexport["content_hash"], json!(GUSTO_GOLDEN_SHA256));
+
+    // Two workers sharing one Gusto employee ID would write two CSV rows for
+    // one employee; the run stays held with an itemised refusal until fixed.
+    let duplicate = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{sam_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "7757869431" })),
+    )
+    .await;
+    assert_eq!(duplicate.status(), 200, "duplicate mapping save is allowed");
+    let duplicate_run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(duplicate_run["status"], json!("held"));
+    assert_eq!(
+        duplicate_run["error_code"],
+        json!("provider_mapping_rejected")
+    );
+    assert_eq!(duplicate_run["has_artifact"], json!(false));
+    let detail = duplicate_run["error_detail"]
+        .as_str()
+        .expect("duplicate refusal detail");
+    assert!(
+        detail.contains("duplicate Gusto employee ID `7757869431`"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&owner_user_id.to_string()) && detail.contains(&sam_user_id.to_string()),
+        "the refusal names both workers: {detail}"
+    );
+    let restored = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{sam_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "100200300" })),
+    )
+    .await;
+    assert_eq!(restored.status(), 200, "restore Sam's Gusto employee ID");
+    let fixed_run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(fixed_run["status"], json!("ready"), "run: {fixed_run}");
+    assert_eq!(fixed_run["has_artifact"], json!(true));
 
     // Removing a pay-code mapping holds the next run with an itemised refusal.
     let remove = send(

@@ -535,25 +535,25 @@ pub async fn get_install(
     row_to_install(&row)
 }
 
-/// Locks one org install row (`FOR UPDATE`) and returns it. A multi-step
-/// build holds this lock so the install's pinned version, digest and
-/// derived surface declaration cannot change between validation and
-/// generation.
+/// Locks one org install row (`FOR NO KEY UPDATE`) and returns it. A
+/// multi-step build holds this lock so the install's pinned version, digest
+/// and derived surface declaration cannot change between validation and
+/// generation. `FOR NO KEY UPDATE` still serializes with install updates and
+/// deletion, while allowing the foreign-key key-share check from a worker
+/// failure's first `plugin_install_health` insert in its own transaction.
 pub async fn lock_install(
     tx: &mut PgConnection,
     org_id: Uuid,
     install_id: Uuid,
 ) -> DbResult<PluginInstall> {
-    let locked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM plugin_installs WHERE org_id = $1 AND id = $2 FOR UPDATE",
+    sqlx::query_scalar!(
+        "SELECT id FROM plugin_installs WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE",
+        org_id,
+        install_id
     )
-    .bind(org_id)
-    .bind(install_id)
     .fetch_optional(&mut *tx)
-    .await?;
-    if locked.is_none() {
-        return Err(DbError::NotFound);
-    }
+    .await?
+    .ok_or(DbError::NotFound)?;
     get_install(tx, org_id, install_id).await
 }
 

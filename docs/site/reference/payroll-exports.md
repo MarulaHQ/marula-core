@@ -66,7 +66,7 @@ Mappings belong to one connection, per organization.
 
 Rules:
 
-- A mapping is validated when saved (non-empty bounded provider id/code, the worker must belong to the workspace including inactive members, and for a plugin provider the declared worker-id format and allowed pay types) and at export time (provider-side validation).
+- A mapping is validated when saved (non-empty bounded provider id/code, the worker must belong to the workspace including inactive members, and for a plugin provider the declared worker-id format and allowed pay types) and at export time (provider-side validation). Gusto also refuses two workers mapped to the same Gusto employee ID, holding the run with an itemised refusal naming both mappings.
 - An unmapped worker or pay code **holds** the export with a typed, itemised refusal naming every affected person, entry id and minutes. No default substitution and no silent drop occurs.
 - The mapping surface offers standard keys, live time categories, and historical keys from approved entries, including retired category slugs and uncatalogued work types, so every key in a refusal can be mapped.
 - Every mapping change bumps the connection's `mapping_version`. Each export run snapshots the mapping set and version it used. Changing or deleting a mapping never rewrites past runs.

@@ -66,7 +66,7 @@ The golden fixture lives at `plugins/wasm/gusto-payroll/tests/golden/gusto-smart
 
 Select the Gusto connection under **Mappings**. The health line and guidance show the mapping version, unmapped workers, unmapped pay codes and the Gusto-specific hints.
 
-- **Workers:** enter the worker's **Gusto employee ID** or worker code shown in Gusto's employee record or on Gusto's downloaded CSV template (letters and digits, for example `5G9934`; numeric employee IDs also work). Spaces and other punctuation are refused on save, and an empty id is refused. Names in the file come from the worker display name and Gusto matches rows by the employee ID.
+- **Workers:** enter the worker's **Gusto employee ID** or worker code shown in Gusto's employee record or on Gusto's downloaded CSV template (letters and digits, for example `5G9934`; numeric employee IDs also work). Spaces and other punctuation are refused on save, and an empty id is refused. Names in the file come from the worker display name and Gusto matches rows by the employee ID. Each Gusto employee ID may be assigned to only one worker; two workers with the same ID hold the run with an itemised refusal naming both workers until one mapping is corrected.
 - **Pay codes:** map every offered Marula work type, time category and standard key (`unclassified`, `non_billable`, `leave`) to a Gusto hours column: Regular hours, Overtime hours, Double overtime hours, Vacation hours, Sick hours or Holiday hours. Unknown values are refused on save.
 
 No default is substituted. Unmapped workers or pay codes hold the run with an itemised refusal naming the people, entries and minutes. Mapping changes never rewrite earlier runs.

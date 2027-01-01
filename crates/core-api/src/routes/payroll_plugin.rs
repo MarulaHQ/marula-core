@@ -52,7 +52,7 @@ pub const BUNDLED_GUSTO_VERSION: &str = "1.0.0";
 /// against this digest before admission to the org's artifact store. A test
 /// fails if the checked-in bytes drift from the pin.
 pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
-    "ab596d0d54f78ec663528fcf14c90b8916c78dd9cc2b13c4a920ca7f0125fd3d";
+    "fc9ae36411feabc21c7405040734759fd964cb14b8745d9dd147205b2208c37d";
 
 /// Catalog slugs reserved for plugins compiled into the Core release. Tenant
 /// publish and staged-import paths must not create or append these entries.

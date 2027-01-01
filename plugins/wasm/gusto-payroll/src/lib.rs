@@ -546,6 +546,29 @@ fn validate_workers_and_codes(
             ));
         }
     }
+    let mut mappings: Vec<(&str, &str)> = workers
+        .iter()
+        .map(|worker| (worker.provider_worker_id.trim(), worker.user_id.as_str()))
+        .filter(|(provider_worker_id, _)| valid_worker_id(provider_worker_id))
+        .collect();
+    mappings.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    let mut start = 0;
+    while start < mappings.len() {
+        let provider_worker_id = mappings[start].0;
+        let mut end = start + 1;
+        while end < mappings.len() && mappings[end].0 == provider_worker_id {
+            end += 1;
+        }
+        for left in start..end {
+            for right in (left + 1)..end {
+                issues.push(format!(
+                    "duplicate Gusto employee ID `{provider_worker_id}`: worker {} and worker {} are both mapped to it",
+                    mappings[left].1, mappings[right].1
+                ));
+            }
+        }
+        start = end;
+    }
     if pay_codes.is_empty() {
         issues.push("no pay-code mappings are configured".to_string());
     }
@@ -978,6 +1001,27 @@ mod tests {
         let refused = reply(&req);
         assert_eq!(refused["ok"], false);
         assert_eq!(refused["error"]["code"], "validation_rejected");
+    }
+
+    #[test]
+    fn duplicate_gusto_employee_id_is_refused_by_validation_and_generation() {
+        let mut validate = request("validate_mappings");
+        validate["workers"][1]["provider_worker_id"] = json!("7757869431");
+        let out = reply(&validate);
+        assert_eq!(out["ok"], true, "reply: {out}");
+        let issues = out["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "issues: {issues:?}");
+        let issue = issues[0].as_str().unwrap();
+        assert!(issue.contains("duplicate Gusto employee ID `7757869431`"));
+        assert!(issue.contains("u-1") && issue.contains("u-2"), "{issue}");
+
+        let mut generate = request("generate_artifact");
+        generate["workers"][1]["provider_worker_id"] = json!("7757869431");
+        let refused = reply(&generate);
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["error"]["code"], "validation_rejected");
+        let detail = refused["error"]["detail"].as_str().unwrap();
+        assert!(detail.contains("u-1") && detail.contains("u-2"), "{detail}");
     }
 
     #[test]
