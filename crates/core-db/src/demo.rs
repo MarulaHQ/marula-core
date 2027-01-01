@@ -514,6 +514,9 @@ async fn seed_inner(pool: &PgPool, opts: &DemoSeedOptions) -> DemoResult<DemoSee
         .await?;
     }
     let owner = demo_uuid(10);
+    // Tax foundation (issue #426): the demo org is created after migrations,
+    // so seed the same default tax-code vocabulary a registered org gets.
+    crate::tax::ensure_default_tax_codes(&mut tx, DEMO_ORG_ID, Some(owner)).await?;
     crate::workflow_templates::sync_org_templates(&mut tx, DEMO_ORG_ID, Some(owner)).await?;
     let dispatcher = demo_uuid(11);
     let tech = demo_uuid(12);

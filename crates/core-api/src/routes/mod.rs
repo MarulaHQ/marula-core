@@ -165,6 +165,7 @@ pub mod sla_admin;
 pub mod stock;
 pub mod stripe_webhook;
 pub mod tags;
+pub mod tax;
 pub mod taxonomy;
 pub mod templates;
 pub mod ticket_emails;
@@ -1839,6 +1840,91 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
             &rp("/org/payroll/runs/{id}/artifact"),
             get(payroll::download_artifact),
         )
+        // Tax foundation (issue #426): tax profiles, registrations/nexus,
+        // exemption certificates, taxonomy/mappings, versioned releases and
+        // the deterministic preview calculator. Tax IDs are masked for
+        // read-only callers and never logged or emitted raw.
+        .route(
+            &rp("/tax/org-profile"),
+            get(tax::get_org_profile).patch(tax::update_org_profile),
+        )
+        .route(
+            &rp("/tax/registrations"),
+            get(tax::list_registrations).post(tax::upsert_registration),
+        )
+        .route(
+            &rp("/tax/nexus"),
+            get(tax::list_nexus).post(tax::upsert_nexus),
+        )
+        .route(
+            &rp("/tax/clients/{client_id}/profile"),
+            get(tax::get_client_profile).put(tax::put_client_profile),
+        )
+        .route(
+            &rp("/tax/vendors/{vendor_id}/profile"),
+            get(tax::get_vendor_profile).put(tax::put_vendor_profile),
+        )
+        .route(
+            &rp("/tax/exemptions"),
+            get(tax::list_exemptions).post(tax::create_exemption),
+        )
+        .route(
+            &rp("/tax/exemptions/{id}/verify"),
+            post(tax::verify_exemption),
+        )
+        .route(&rp("/tax/exemptions/{id}/void"), post(tax::void_exemption))
+        .route(
+            &rp("/tax/exemptions/{id}/attachment"),
+            get(tax::download_exemption_attachment)
+                .post(tax::upload_exemption_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    state.config.max_upload_bytes.max(1024 * 1024) as usize,
+                )),
+        )
+        .route(
+            &rp("/tax/codes"),
+            get(tax::list_tax_codes).post(tax::upsert_tax_code),
+        )
+        .route(&rp("/tax/starter-codes"), get(tax::list_starter_codes))
+        .route(&rp("/tax/codes/from-starter"), post(tax::copy_starter_code))
+        .route(&rp("/tax/codes/{id}/retire"), post(tax::retire_tax_code))
+        .route(
+            &rp("/tax/codes/{id}/mappings"),
+            get(tax::list_code_mappings).put(tax::put_code_mapping),
+        )
+        .route(
+            &rp("/tax/starter-releases"),
+            get(tax::list_starter_releases),
+        )
+        .route(
+            &rp("/tax/releases"),
+            get(tax::list_releases).post(tax::create_release),
+        )
+        .route(
+            &rp("/tax/releases/from-starter"),
+            post(tax::copy_starter_release),
+        )
+        .route(
+            &rp("/tax/releases/{id}"),
+            get(tax::get_release).patch(tax::update_release_draft),
+        )
+        .route(
+            &rp("/tax/releases/{id}/publish"),
+            post(tax::publish_release),
+        )
+        .route(
+            &rp("/tax/releases/{id}/activate"),
+            post(tax::activate_release),
+        )
+        .route(&rp("/tax/releases/{id}/retire"), post(tax::retire_release))
+        .route(
+            &rp("/tax/releases/{id}/deactivate"),
+            post(tax::deactivate_release),
+        )
+        .route(&rp("/tax/calculate"), post(tax::calculate))
+        .route(&rp("/tax/validate-tax-id"), post(tax::validate_tax_id))
+        .route(&rp("/tax/validate-code"), post(tax::validate_code))
+        .route(&rp("/tax/validate-profile"), post(tax::validate_profile))
         // import framework (the private build tracker D2): org-admin gated CSV/JSON mapper.
         // The two payload-heavy posts raise axum's default body cap like
         // attachments do; chunk/batch ids flow through the path.

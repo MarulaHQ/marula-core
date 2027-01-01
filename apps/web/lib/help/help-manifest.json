@@ -892,6 +892,22 @@
           "title": "Export approved time to Gusto"
         }
       ]
+    },
+    "settings-tax": {
+      "docs": [
+        {
+          "path": "how-to/admin-tax-configuration",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "How to configure tax profiles, codes and releases"
+        },
+        {
+          "path": "reference/tax-schemas",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "Tax foundation reference"
+        }
+      ]
     }
   }
 }

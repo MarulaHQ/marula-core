@@ -191,7 +191,8 @@ cmd_up() {
   "$DOCKER" run -d --name "$pg_name" \
     --label "marula.gate-db=1" --label "marula.gate-db.run=$run" \
     -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
-    -p "127.0.0.1:$pg_port:5432" "$PG_IMAGE" >/dev/null \
+    -p "127.0.0.1:$pg_port:5432" "$PG_IMAGE" \
+    -c "max_locks_per_transaction=512" >/dev/null \
     || die "could not start Postgres (docker down?)"
 
   local server_url="postgres://postgres:postgres@127.0.0.1:${pg_port}/postgres"

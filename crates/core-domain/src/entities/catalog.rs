@@ -28,6 +28,11 @@ pub struct CatalogItem {
     pub unit_price_minor: i64,
     pub cost_minor: i64,
     pub taxable: bool,
+    /// Nullable default sale tax code (issue 426). `taxable` stays readable
+    /// as the legacy compatibility flag.
+    pub default_sale_tax_code_id: Option<uuid::Uuid>,
+    /// `exclusive` | `inclusive`; NULL inherits the org/client default.
+    pub pricing_behavior: Option<String>,
     pub category: Option<String>,
     pub group_name: Option<String>,
     pub active: bool,
@@ -60,6 +65,13 @@ impl CatalogItem {
             ));
         }
         crate::money::CurrencyCode::parse_historical(&self.currency)?;
+        if let Some(behavior) = &self.pricing_behavior {
+            if behavior != "exclusive" && behavior != "inclusive" {
+                return Err(DomainError::Validation(
+                    "pricing behavior must be exclusive or inclusive".into(),
+                ));
+            }
+        }
         if self.unit_price_minor < 0 {
             return Err(DomainError::Validation(
                 "unit price must not be negative".into(),
@@ -88,6 +100,8 @@ mod tests {
             unit_price_minor: 9_900,
             cost_minor: 4_000,
             taxable: true,
+            default_sale_tax_code_id: None,
+            pricing_behavior: None,
             category: Some("Managed services".into()),
             group_name: None,
             active: true,

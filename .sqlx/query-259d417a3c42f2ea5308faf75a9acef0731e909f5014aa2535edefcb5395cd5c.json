@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO catalog_items (id, org_id, name, sku, description, unit, currency,\n                                      unit_price_minor, cost_minor, taxable,\n                                      default_sale_tax_code_id, pricing_behavior, category,\n                                      group_name, active, created_by)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "259d417a3c42f2ea5308faf75a9acef0731e909f5014aa2535edefcb5395cd5c"
+}

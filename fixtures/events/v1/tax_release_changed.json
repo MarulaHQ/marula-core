@@ -1,0 +1,13 @@
+{
+  "event_type": "tax.release_changed",
+  "entity": "tax_release",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "release_id": "00000000-0000-0000-0000-000000000009",
+    "label": "Starter 2026",
+    "status": "published",
+    "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

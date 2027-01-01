@@ -108,6 +108,10 @@ for f in "$migrations_dir"/*.sql; do
     # 0281: widen report_definitions.kind for the new curated analytics marts.
     # Every existing kind stays admitted and no rows change.
     '0281_analytics_marts.sql:ALTER TABLE report_definitions DROP CONSTRAINT report_definitions_kind_check;'
+    # 0340: widen attachment owner/link checks to admit tax exemption
+    # certificates; every existing shape stays admitted and no row changes.
+    '0340_tax_foundation.sql:ALTER TABLE attachments DROP CONSTRAINT attachments_owner_shape;'
+    '0340_tax_foundation.sql:ALTER TABLE attachments DROP CONSTRAINT attachments_link_shape;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do

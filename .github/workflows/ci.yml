@@ -176,6 +176,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -377,6 +378,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -532,6 +534,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -665,6 +668,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -920,6 +924,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_upgrade
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -1212,6 +1217,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -1252,6 +1258,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: marula_test
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"

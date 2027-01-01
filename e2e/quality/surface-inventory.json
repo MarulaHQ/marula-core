@@ -109,6 +109,7 @@
     { "id": "settings-email-templates-id", "path": "/settings/email/templates/[id]", "area": "settings", "auth": "staff", "dynamic": true, "critical": false },
     { "id": "settings-export", "path": "/settings/export", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-fx", "path": "/settings/fx", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
+    { "id": "settings-tax", "path": "/settings/tax", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-general", "path": "/settings/general", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-integrations", "path": "/settings/integrations", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-inventory", "path": "/settings/inventory", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },

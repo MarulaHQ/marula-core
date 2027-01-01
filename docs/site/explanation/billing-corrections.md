@@ -29,13 +29,13 @@ So the paths forward are all forward:
 - **Credit notes** derive from the invoice and live in their own
   lifecycle. Applying or refunding one leaves a usage trail, and voiding
   one is a recorded state on the note. A credit correcting a foreign invoice
-  inherits that invoice's locked FX snapshot; a free-standing foreign credit
+  inherits that invoice's locked FX snapshot. A free-standing foreign credit
   carries an explicit source rate. Applying a credit uses the credit's own
   locked snapshot, never a fresh rate over an older document, and the
   snapshot is never rewritten by apply, refund or void.
 - **Physical credits** name what happened to the returned unit: sale-stock
   restock, pool commission, refurbishment hold, parts use or e-waste custody.
-  The credit line and its movement or custody record cite each other; when the
+  The credit line and its movement or custody record cite each other. When the
   charge was already invoiced, the corrected invoice line is cited too. A
   physical credit made before an invoice exists has no invoice line to cite
   and retires the charge from the invoicing feed. Each stock use can be
@@ -77,29 +77,33 @@ issues. The difference is that the sign-off is claimed by the run that
 covers it, which turns "was this period checked, and by whom?" into one
 lookup instead of an archaeology project.
 
-## Why invoices carry no tax
+## Where tax sits now
 
-Tax is absent by design, and the boundary was drawn deliberately when
-invoicing shipped:
+Tax snapshots are an intended stored fact on Marula's own documents once
+document integration ships, with ledger posting, returns, remittance and
+statutory e-invoicing clearance left to the accounting system and specialist
+providers.
 
-- **Totals are line sums.** An invoice total is what its lines add up to.
-- **No tax engine runs on invoices.** Nothing is computed, stored, or
-  rounded per jurisdiction, rate, or exemption.
-- **The purchase-order number is the print boundary, not a tax field.**
-  A contract's PO is copied onto every invoice it produces so the client's
-  own paperwork matches. It is a reference, not a liability.
+- The tax foundation owns the organisation's legal profile and registrations,
+  its nexus records and the client and vendor tax profiles. It also owns
+  exemption certificates, tax codes and versioned effective-dated releases.
+  Its deterministic table engine calculates exclusive or inclusive prices,
+  multi-jurisdiction components, exemptions and reverse charge with integer
+  arithmetic.
+- Quotes, invoices and credit notes will stamp an immutable tax snapshot when
+  document integration consumes the engine. Until that integration ships, the
+  foundation's admin surface and preview calculation are available without
+  changing document totals.
+- The purchase-order number remains a print reference, not a tax field.
 
-The consequence for an integrator is concrete: if a client needs tax on
-the invoice document, that calculation happens in the accounting system
-the invoice is exported to, using the lines as its input. Marula's job
-ends at an accurate, complete, immutable set of lines.
-
-The agreement shapes that produce those lines are in
-[contract relationship types](contract-relationship-types.md), and the
-data model behind them is in the
-[billing schema reference](../reference/billing-schemas.md). The task
-paths are [verifying a period](../how-to/admin-billing-verification.md)
-and [pricing a contract](../how-to/admin-contract-types.md).
+The agreement shapes that produce invoice lines are in
+[contract relationship types](contract-relationship-types.md), the tax
+boundary is in [the tax boundary](tax-boundary.md), and the data model is in
+the [billing schema reference](../reference/billing-schemas.md) and the
+[tax schema reference](../reference/tax-schemas.md). The task paths are
+[verifying a period](../how-to/admin-billing-verification.md),
+[pricing a contract](../how-to/admin-contract-types.md) and
+[configuring tax](../how-to/admin-tax-configuration.md).
 
 ## The reason this is boring on purpose
 

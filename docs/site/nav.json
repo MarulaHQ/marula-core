@@ -107,6 +107,7 @@
         "how-to/admin-billing-verification",
         "how-to/admin-contract-types",
         "how-to/admin-fx-rates",
+        "how-to/admin-tax-configuration",
         "how-to/admin-accounting-package"
       ]
     },
@@ -162,6 +163,7 @@
         "reference/openapi",
         "reference/glossary",
         "reference/billing-schemas",
+        "reference/tax-schemas",
         "reference/payroll-exports",
         "reference/read-model",
         "reference/analytics-metrics",
@@ -195,6 +197,7 @@
         "explanation/billing-corrections",
         "explanation/contract-relationship-types",
         "explanation/fx-additivity",
+        "explanation/tax-boundary",
         "explanation/kb-class-categories",
         "explanation/portal-isolation",
         "explanation/upgrade-policy",

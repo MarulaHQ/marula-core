@@ -13,6 +13,7 @@ chrono-tz = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
+stdnum = { workspace = true }
 hmac = { workspace = true }
 subtle = { workspace = true }
 url = { workspace = true }

@@ -353,7 +353,6 @@ pub async fn register(
     // The system-outbound email copies (migration 0182): editable org
     // rows the enqueue lookup reads by the outbound kind's fixed slug.
     core_db::templates::seed_outbound_email_templates(&mut tx, org_id).await?;
-
     core_db::users::create_user(
         &mut *tx,
         user_id,
@@ -364,6 +363,11 @@ pub async fn register(
         req.timezone.as_deref().unwrap_or("UTC"),
     )
     .await?;
+
+    // Tax foundation (issue #426): every new org starts with its editable
+    // standard/zero tax-code vocabulary; rates come from releases. Seeded
+    // after the owner exists so `created_by` satisfies its FK.
+    core_db::tax::ensure_default_tax_codes(&mut tx, org_id, Some(user_id)).await?;
 
     // The 5 immutable secret-category defaults (ADR 0006/0004 — the
     // same tree migration 0078 backfilled for orgs existing pre-0078),

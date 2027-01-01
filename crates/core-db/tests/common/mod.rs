@@ -117,7 +117,11 @@ async fn bootstrap() -> &'static Bootstrap {
             .with_reuse(ReuseDirective::Always)
             .with_env_var("POSTGRES_USER", "marula")
             .with_env_var("POSTGRES_PASSWORD", "marula")
-            .with_env_var("POSTGRES_DB", "marula_test");
+            .with_env_var("POSTGRES_DB", "marula_test")
+            .with_env_var(
+                "POSTGRES_INITDB_ARGS",
+                "--set max_locks_per_transaction=512",
+            );
             let container = request
                 .start()
                 .await

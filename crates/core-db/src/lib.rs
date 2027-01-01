@@ -135,6 +135,7 @@ pub mod sign_offs;
 pub mod sla;
 pub mod stock;
 pub mod tags;
+pub mod tax;
 pub mod taxonomy;
 pub mod templates;
 pub mod theme_packs;

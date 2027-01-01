@@ -45,6 +45,9 @@ const ADMIN_MODULE = [
   "/settings/object-integrity",
 ];
 const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host", "/settings/payroll"];
+// Tax settings read `tax:read`. Bookkeeper and Auditor hold it; Dispatcher,
+// Technician, Senior Tech and Read-only do not.
+const TAX_SETTINGS = ["/settings/tax"];
 // The run ledger reads `admin:view`, so every role without the Admin module
 // gets its typed refusal while the authoring list above it still opens.
 const AUTOMATION_RUNS = ["/automations/runs"];
@@ -74,6 +77,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/self-host",
     "/settings/reporting",
     "/settings/payroll",
+    ...TAX_SETTINGS,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],
@@ -81,6 +85,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
     "/settings/reporting",
+    ...TAX_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -89,6 +94,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
     "/settings/reporting",
+    ...TAX_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -119,6 +125,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/self-host",
     "/settings/reporting",
     "/settings/payroll",
+    ...TAX_SETTINGS,
     ...REPORTS_AUTHOR,
   ],
 };

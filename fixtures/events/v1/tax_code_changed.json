@@ -1,0 +1,12 @@
+{
+  "event_type": "tax.code_changed",
+  "entity": "tax_code",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "tax_code_id": "00000000-0000-0000-0000-000000000008",
+    "code": "standard",
+    "active": true
+  }
+}

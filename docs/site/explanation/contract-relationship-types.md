@@ -82,15 +82,14 @@ Contracts carry an optional `po_number` that copies onto every invoice
 the contract produces — the reference the client's AP system matches
 against.
 
-Tax is deliberately absent. The invoicing migration (0036) drew the
-boundary: no tax engine on invoices, totals are line sums, and tax is
-an accounting-export concern configured in QuickBooks or Xero where the
-operator's accountant controls it. That boundary still stands. Quotes
-carry a tax estimate for the sales moment only. Invoices do not. The
-corrections side of the same boundary (why every fix is a new document
-rather than an edit) is in [billing corrections](billing-corrections.md).
-The task path for configuring these shapes is [how to price a service
-contract](../how-to/admin-contract-types.md).
+Tax snapshots are an intended stored fact on Marula documents through the tax
+foundation: the engine calculates from configured profiles, tax codes and
+effective-dated releases, and documents will record immutable snapshots when
+the document integration consumes it. Ledger posting, returns, remittance and
+statutory e-invoicing clearance remain outside Core. See [the tax boundary](tax-boundary.md)
+and [billing corrections](billing-corrections.md). The task paths are
+[configuring tax](../how-to/admin-tax-configuration.md) and
+[pricing a service contract](../how-to/admin-contract-types.md).
 
 ## Why the engine is one pure function
 

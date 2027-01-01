@@ -45,6 +45,7 @@ pub mod search;
 pub mod settings;
 pub mod sla_engine;
 pub mod status;
+pub mod tax;
 pub mod templates;
 pub mod theme_pack;
 pub mod time_audit;

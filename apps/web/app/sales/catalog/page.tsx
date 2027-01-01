@@ -46,7 +46,10 @@ import {
 import { useDataSurfacePrefs } from "../../../lib/data-surface-prefs";
 import { MoneyCard, MoneyHeader, MoneyPillTag, MoneyStatPill } from "../../../components/money";
 
-type CatalogItem = components["schemas"]["CatalogItemView"];
+type CatalogItem = components["schemas"]["CatalogItemView"] & {
+  default_sale_tax_code_id?: string | null;
+  pricing_behavior?: string | null;
+};
 
 interface CatalogForm {
   name: string;
@@ -59,6 +62,8 @@ interface CatalogForm {
   sku: string;
   description: string;
   taxable: boolean;
+  defaultSaleTaxCodeId: string;
+  pricingBehavior: string;
 }
 
 const EMPTY_FORM: CatalogForm = {
@@ -72,6 +77,8 @@ const EMPTY_FORM: CatalogForm = {
   sku: "",
   description: "",
   taxable: true,
+  defaultSaleTaxCodeId: "",
+  pricingBehavior: "",
 };
 
 function toMinor(major: string, currency: string): number | undefined {
@@ -140,6 +147,8 @@ export default function CatalogPage(): ReactNode {
       sku: item.sku ?? "",
       description: item.description ?? "",
       taxable: item.taxable,
+      defaultSaleTaxCodeId: item.default_sale_tax_code_id ?? "",
+      pricingBehavior: item.pricing_behavior ?? "",
     });
     setFormError(null);
     setEditOpen(true);
@@ -166,6 +175,8 @@ export default function CatalogPage(): ReactNode {
           unit_price_minor: unitPriceMinor,
           cost_minor: costMinor,
           taxable: form.taxable,
+          default_sale_tax_code_id: form.defaultSaleTaxCodeId.trim() === "" ? null : form.defaultSaleTaxCodeId.trim(),
+          pricing_behavior: form.pricingBehavior === "" ? null : form.pricingBehavior,
           category: form.category.trim() === "" ? null : form.category,
           group_name: form.groupName.trim() === "" ? null : form.groupName,
           sku: form.sku.trim() === "" ? null : form.sku,
@@ -184,6 +195,8 @@ export default function CatalogPage(): ReactNode {
               unit_price_minor: unitPriceMinor,
               cost_minor: costMinor,
               taxable: form.taxable,
+              default_sale_tax_code_id: form.defaultSaleTaxCodeId.trim() === "" ? null : form.defaultSaleTaxCodeId.trim(),
+              pricing_behavior: form.pricingBehavior === "" ? null : form.pricingBehavior,
               active: true,
               category: form.category.trim() === "" ? null : form.category,
               group_name: form.groupName.trim() === "" ? null : form.groupName,
@@ -218,6 +231,8 @@ export default function CatalogPage(): ReactNode {
           unit_price_minor: unitPriceMinor,
           cost_minor: costMinor,
           taxable: form.taxable,
+          default_sale_tax_code_id: form.defaultSaleTaxCodeId.trim() === "" ? null : form.defaultSaleTaxCodeId.trim(),
+          pricing_behavior: form.pricingBehavior === "" ? null : form.pricingBehavior,
           category: form.category.trim() === "" ? null : form.category,
           group_name: form.groupName.trim() === "" ? null : form.groupName,
           sku: form.sku.trim() === "" ? null : form.sku,
@@ -236,6 +251,8 @@ export default function CatalogPage(): ReactNode {
                     unit_price_minor: unitPriceMinor,
                     cost_minor: costMinor,
                     taxable: form.taxable,
+                    default_sale_tax_code_id: form.defaultSaleTaxCodeId.trim() === "" ? null : form.defaultSaleTaxCodeId.trim(),
+                    pricing_behavior: form.pricingBehavior === "" ? null : form.pricingBehavior,
                     category: form.category.trim() === "" ? null : form.category,
                     group_name: form.groupName.trim() === "" ? null : form.groupName,
                     sku: form.sku.trim() === "" ? null : form.sku,
@@ -406,7 +423,7 @@ export default function CatalogPage(): ReactNode {
                     pill={item.active ? { label: "active", family: "green" } : { label: "archived", family: "neutral" }}
                   />
                   <span className="">{item.sku ?? "—"}</span>
-                  <span>{item.taxable ? "taxable" : "exempt"}</span>
+                  <span>{item.pricing_behavior ? `${item.pricing_behavior} tax` : item.taxable ? "taxable (legacy)" : "zero/exempt (legacy)"}</span>
                   {item.group_name != null && item.group_name !== "" ? (
                     <span style={{ color: "var(--m-text-muted)" }}>{item.group_name}</span>
                   ) : null}
@@ -527,13 +544,41 @@ export default function CatalogPage(): ReactNode {
               <Label htmlFor="catalog-description">Description</Label>
               <Input id="catalog-description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid gap-1">
+                <Label htmlFor="catalog-tax-code">Default sale tax code ID</Label>
+                <Input
+                  id="catalog-tax-code"
+                  value={form.defaultSaleTaxCodeId}
+                  onChange={(e) => setForm({ ...form, defaultSaleTaxCodeId: e.target.value })}
+                  data-testid="catalog-tax-code"
+                />
+                <FieldHint>Optional. The new fields configure the tax foundation; the legacy taxable checkbox still controls existing quote behavior.</FieldHint>
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="catalog-pricing-behavior">Pricing behavior</Label>
+                <select
+                  id="catalog-pricing-behavior"
+                  aria-label="Pricing behavior"
+                  data-testid="catalog-pricing-behavior"
+                  value={form.pricingBehavior}
+                  onChange={(e) => setForm({ ...form, pricingBehavior: e.target.value })}
+                  className="h-[var(--m-density-control)] rounded-[var(--m-radius-control)] border px-2 text-[13px]"
+                  style={{ borderColor: "var(--m-border)", background: "var(--m-surface)", color: "var(--m-text)" }}
+                >
+                  <option value="">Inherit</option>
+                  <option value="exclusive">Exclusive</option>
+                  <option value="inclusive">Inclusive</option>
+                </select>
+              </div>
+            </div>
             <label className="flex items-center gap-2 text-xs" style={{ color: "var(--m-text-secondary)" }}>
               <input
                 type="checkbox"
                 checked={form.taxable}
                 onChange={(e) => setForm({ ...form, taxable: e.target.checked })}
               />
-              Taxable by default in quote lines
+              Legacy taxable flag (still controls existing quote behavior; the new fields configure the tax foundation)
             </label>
             {formError !== null && (
               <p className="text-xs" style={{ color: "var(--m-status-danger-fg)" }} role="alert" data-testid="catalog-form-error">

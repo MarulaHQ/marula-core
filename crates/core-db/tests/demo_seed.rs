@@ -567,6 +567,147 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
 }
 
 #[tokio::test]
+async fn reset_wipes_published_tax_config_and_exemption_attachment() {
+    let (db, _guard) = fresh_demo_db().await;
+    let client_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM clients WHERE org_id = $1 LIMIT 1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&db.admin)
+            .await
+            .expect("demo client");
+    let release_id = uuid::Uuid::now_v7();
+    let rule_id = uuid::Uuid::now_v7();
+    let exemption_id = uuid::Uuid::now_v7();
+    let attachment_id = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO tax_table_releases
+            (id, org_id, label, status)
+         VALUES ($1, $2, 'Reset regression release', 'draft')",
+    )
+    .bind(release_id)
+    .bind(DEMO_ORG_ID)
+    .execute(&db.admin)
+    .await
+    .expect("draft release");
+    sqlx::query(
+        "INSERT INTO tax_rules
+            (id, org_id, release_id, country, treatment, priority)
+         VALUES ($1, $2, $3, 'ZA', 'standard', 10)",
+    )
+    .bind(rule_id)
+    .bind(DEMO_ORG_ID)
+    .bind(release_id)
+    .execute(&db.admin)
+    .await
+    .expect("tax rule");
+    sqlx::query(
+        "INSERT INTO tax_rates
+            (id, org_id, release_id, rule_id, authority, level, rate_e8)
+         VALUES ($1, $2, $3, $4, 'SARS', 'country', 15000000)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(DEMO_ORG_ID)
+    .bind(release_id)
+    .bind(rule_id)
+    .execute(&db.admin)
+    .await
+    .expect("tax rate");
+    sqlx::query(
+        "UPDATE tax_table_releases
+            SET status = 'published', content_hash = $3, published_at = now()
+          WHERE org_id = $1 AND id = $2",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(release_id)
+    .bind("a".repeat(64))
+    .execute(&db.admin)
+    .await
+    .expect("publish release");
+    sqlx::query(
+        "INSERT INTO tax_org_settings (org_id, selected_release_id)
+         VALUES ($1, $2)
+         ON CONFLICT (org_id) DO UPDATE SET selected_release_id = EXCLUDED.selected_release_id",
+    )
+    .bind(DEMO_ORG_ID)
+    .bind(release_id)
+    .execute(&db.admin)
+    .await
+    .expect("selected release");
+    sqlx::query(
+        "INSERT INTO tax_exemptions
+            (id, org_id, client_id, jurisdiction_country, exemption_type, certificate_number)
+         VALUES ($1, $2, $3, 'ZA', 'resale', 'RESET-CERT-1')",
+    )
+    .bind(exemption_id)
+    .bind(DEMO_ORG_ID)
+    .bind(client_id)
+    .execute(&db.admin)
+    .await
+    .expect("exemption");
+    sqlx::query(
+        "INSERT INTO attachments
+            (id, org_id, kind, tax_exemption_id, filename, content_type,
+             size_bytes, sha256, storage_key)
+         VALUES ($1, $2, 'tax_exemption'::attachment_kind, $3, 'cert.pdf',
+                 'application/pdf', 16, $4, $5)",
+    )
+    .bind(attachment_id)
+    .bind(DEMO_ORG_ID)
+    .bind(exemption_id)
+    .bind("b".repeat(64))
+    .bind(format!("tax/{attachment_id}.pdf"))
+    .execute(&db.admin)
+    .await
+    .expect("exemption attachment");
+
+    let report = demo::reset(&db.app, &opts())
+        .await
+        .expect("reset with tax config");
+    assert_eq!(report.org_id, DEMO_ORG_ID);
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tax_table_releases WHERE org_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&db.admin)
+            .await
+            .expect("count remaining releases");
+    assert_eq!(remaining, 0, "releases must be wiped by reset");
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM tax_rules WHERE org_id = $1")
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&db.admin)
+        .await
+        .expect("count remaining rules");
+    assert_eq!(remaining, 0, "rules must be wiped by reset");
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM tax_rates WHERE org_id = $1")
+        .bind(DEMO_ORG_ID)
+        .fetch_one(&db.admin)
+        .await
+        .expect("count remaining rates");
+    assert_eq!(remaining, 0, "rates must be wiped by reset");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tax_org_settings WHERE org_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&db.admin)
+            .await
+            .expect("count remaining settings");
+    assert_eq!(remaining, 0, "settings must be wiped by reset");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tax_exemptions WHERE org_id = $1")
+            .bind(DEMO_ORG_ID)
+            .fetch_one(&db.admin)
+            .await
+            .expect("count remaining exemptions");
+    assert_eq!(remaining, 0, "exemptions must be wiped by reset");
+    let attachments: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM attachments WHERE org_id = $1 AND tax_exemption_id IS NOT NULL",
+    )
+    .bind(DEMO_ORG_ID)
+    .fetch_one(&db.admin)
+    .await
+    .expect("count remaining attachments");
+    assert_eq!(attachments, 0, "tax exemption attachments must be wiped");
+}
+
+#[tokio::test]
 async fn demo_logins_verify_against_the_shared_password() {
     use argon2::PasswordVerifier;
 

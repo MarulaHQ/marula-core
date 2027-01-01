@@ -991,6 +991,7 @@ if [ "${MODE:-}" = "isolated" ]; then
     -c "auto_explain.log_buffers=on"
     -c "auto_explain.log_format=json"
     -c "io_method=worker"
+    -c "max_locks_per_transaction=512"
   )
   if [ "$DB_IMAGE" = "extensions" ]; then
     PG_SERVER_ARGS[1]="shared_preload_libraries=pg_stat_statements,auto_explain,pg_cron,vchord"

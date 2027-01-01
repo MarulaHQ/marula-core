@@ -796,6 +796,40 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "payroll_submission_exists",
             "a payroll submission with this request key already exists",
         )),
+        // Migration 0340/0341: tax vocabulary, releases, registrations and
+        // profiles each surface a typed conflict.
+        "uq_tax_codes_org_code" | "uq_tax_codes_org_code_ci" | "uq_tax_codes_org_id" => Some((
+            "tax_code_exists",
+            "a tax code with this code already exists in the workspace",
+        )),
+        "uq_tax_code_mappings_target" => Some((
+            "tax_code_mapping_exists",
+            "that tax code already has a mapping for this target",
+        )),
+        "uq_tax_releases_org_label" | "uq_tax_releases_org_id" => Some((
+            "tax_release_exists",
+            "a tax release with this label already exists",
+        )),
+        "uq_tax_registrations_number" => Some((
+            "tax_registration_exists",
+            "this registration number already exists for that jurisdiction",
+        )),
+        "uq_client_tax_profiles_client" => Some((
+            "client_tax_profile_exists",
+            "this client already has a tax profile",
+        )),
+        "uq_vendor_tax_profiles_vendor" => Some((
+            "vendor_tax_profile_exists",
+            "this vendor already has a tax profile",
+        )),
+        "uq_tax_exemptions_attachment" => Some((
+            "tax_exemption_attachment_exists",
+            "this exemption already has a certificate attachment",
+        )),
+        "uq_tax_rules_org_id" | "uq_tax_rates_org_id" => Some((
+            "tax_rule_exists",
+            "a tax rule with this id already exists in the workspace",
+        )),
         // Migration 0291: a payroll provider key is an organization-wide
         // namespace across plugin installs; a racing install gets a typed 409.
         "uq_plugin_surface_entries_payroll_provider_key" => Some((
@@ -1608,6 +1642,16 @@ mod tests {
             // Migration 0289: default-workflow verification period and follow-up.
             "uq_workflow_verification_results_period",
             "uq_workflow_followups_period_kind",
+            // Migration 0340/0341: tax foundation constraints.
+            "uq_tax_codes_org_code",
+            "uq_tax_codes_org_code_ci",
+            "uq_tax_code_mappings_target",
+            "uq_tax_releases_org_label",
+            "uq_tax_registrations_number",
+            "uq_client_tax_profiles_client",
+            "uq_vendor_tax_profiles_vendor",
+            "uq_tax_exemptions_attachment",
+            "uq_tax_rules_org_id",
             "uq_plugin_surface_entries_payroll_provider_key",
         ];
         let mut seen = std::collections::HashSet::new();
@@ -1623,11 +1667,12 @@ mod tests {
         // collisions are the same UX problem), the two SSO name pairs
         // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
         // a deployment-wide collision of the same name are the same answer to
-        // the admin), and the two credit-disposition indexes (same promise: one
-        // physical disposition per charge; the two workflow verification
-        // constraints and the payroll provider key each answer their own
-        // kind). So 42 constraints map to 37 distinct codes.
-        assert_eq!(seen.len(), 37, "unexpected reason-code fan-out: {seen:?}");
+        // the admin), the two credit-disposition indexes (same promise: one
+        // physical disposition per charge), the two workflow verification
+        // constraints and the payroll provider key each answer their own kind,
+        // and the two tax-code constraints share one promise (one code per
+        // workspace). So 50 constraints map to 45 distinct codes.
+        assert_eq!(seen.len(), 45, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)
