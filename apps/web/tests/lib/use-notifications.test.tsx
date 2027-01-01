@@ -109,6 +109,9 @@ async function mount(mock: MockApi) {
   await waitFor(() => {
     expect(screen.getByTestId("status")).toHaveTextContent("authed");
   });
+  // Flush the passive effects that subscribe the live bus before publishing a
+  // frame, so a slow worker cannot race the subscription and see no bump.
+  await act(async () => {});
   // The shell snapshot primed the badge: no cold-load unread-count or inbox
   // request was sent.
   expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(0);
