@@ -1241,7 +1241,7 @@ async fn measurement_report_is_recorded() {
     // Dashboard loop cases: clean, one failing card repaired, the same failure
     // surviving the cap, and a no-verifier outcome that must never be clean.
     let dashboard_answer = dashboard_two_cards(json!([0, 1])).to_string();
-    let clean_card_verifier = DashboardCardVerifier::once(1);
+    let clean_card_verifier = ScriptedVerifier::failing(0);
     let dashboard_clean = run_dashboard_loop_with(
         vec![answer_turn_at(&dashboard_answer)],
         Verification::with_rounds(&clean_card_verifier, 2),
