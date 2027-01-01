@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.client_id, c.email AS contact_email,\n                  cc.email AS client_contact_email\n           FROM tickets t\n           LEFT JOIN contacts c ON c.org_id = t.org_id AND c.id = t.contact_id\n           LEFT JOIN LATERAL (\n             SELECT email FROM contacts\n             WHERE contacts.org_id = t.org_id\n               AND t.client_id IS NOT NULL\n               AND contacts.client_id = t.client_id\n               AND email IS NOT NULL AND email <> ''\n             ORDER BY created_at\n             LIMIT 1\n           ) cc ON true\n           WHERE t.org_id = $1 AND t.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "contact_email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_contact_email",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c7beebf54484531991d232e685b93c6ab7183b279cb13d56e2f2901df7fcb539"
+}

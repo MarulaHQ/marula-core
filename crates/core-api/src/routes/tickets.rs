@@ -1007,6 +1007,7 @@ pub async fn create(
                 client_id: ticket.client_id,
                 assignee_id: ticket.assignee_id,
                 created_at: ticket.created_at,
+                source: None,
             })
             .unwrap_or_default(),
         )

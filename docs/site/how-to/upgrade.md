@@ -117,6 +117,26 @@ releases, so volumes written by an earlier release stay writable.
 
 ## 6. Verify
 
+### Workflow defaults after upgrade
+
+Releases that ship ticket lifecycle defaults mark existing organisations in
+migration 0290. On the worker's first boot after upgrade, template sync adds
+the new defaults once:
+
+- The inbound email confirmation is enabled, with the organisation's stored
+  confirmation copy moved into the workflow inputs.
+- CSAT on close is enabled when `csat.send_on_resolve` was on. It stays paused
+  when that setting was off. Its interval, link validity and quiet hours are
+  copied into the workflow inputs.
+- The arrival, status, board move and post-close defaults install paused.
+- Every installation writes `workflow.template_installed` to the audit log.
+
+New organisations register with all side-effecting defaults paused. Spot-check
+**Automations → Workflows** and the audit log after upgrade. Edit or disable
+the workflows there, not the retired settings paths. See
+[Ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md) and
+[CSAT surveys](admin-csat-surveys.md).
+
 The same conformance suites CI runs against the [upgrade
 fixtures](../reference/upgrade-matrix.md) (API/event conformance) are what
 you should sanity-check against your deployment. If something behaves

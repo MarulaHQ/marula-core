@@ -613,6 +613,7 @@ declare_nodes! {
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::TicketAddChecklistItem),
     )
+    .executable()
     .idempotent(DomainOp::TicketAddChecklistItem.idempotent())
     .emits(&["ticket.checklist_updated"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"text":{"type":"string","minLength":1,"maxLength":500},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["text"]}"#)
@@ -1084,15 +1085,30 @@ declare_nodes! {
     ACTION_CSAT_REQUEST: NodeType::new(
         "csat.request",
         "Request CSAT response",
-        "Sends a satisfaction survey to the ticket's requester. Not safe to repeat: a second run is a second survey.",
+        "Queues and sends a satisfaction survey to the ticket's requester when the per-client interval, quiet hours and transport policy allow it. Not safe to repeat: a second run is a second survey.",
         NodeFamily::Action,
         NodeTier::A,
         ExecutorPath::DomainWrapper(DomainOp::CsatRequest),
     )
+    .executable()
     .idempotent(DomainOp::CsatRequest.idempotent())
     .emits(&["csat.survey_sent"])
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"delay":{"type":"string","maxLength":32},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
-    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"tokenId":{"type":"string","format":"uuid"}}}"#),
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"minIntervalHours":{"type":"integer","minimum":0,"maximum":8760,"description":"Skip when this client received a survey within this many hours. Defaults to the org setting (168)."},"tokenTtlDays":{"type":"integer","minimum":1,"maximum":90,"description":"Days the single-use response link stays valid. Defaults to the org setting (14)."},"quietFrom":{"type":"string","maxLength":5,"description":"Local HH:MM start of quiet hours; empty disables the window."},"quietUntil":{"type":"string","maxLength":5,"description":"Local HH:MM end of quiet hours; empty disables the window."},"delay":{"type":"string","maxLength":32,"description":"Optional delay before the survey becomes due, e.g. 24h or 30m."},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"surveyId":{"type":"string","format":"uuid"},"status":{"type":"string"},"scheduledFor":{"type":"string","format":"date-time"}}}"#),
+
+    ACTION_TICKET_SEND_CONFIRMATION: NodeType::new(
+        "ticket.sendConfirmation",
+        "Send ticket received confirmation",
+        "Sends the requester the ticket-received confirmation through the outbound mail ledger, threaded to the inbound message that opened the ticket. Subject and body are editable templates from the workflow; omit both to use the org's stored confirmation template. Not safe to repeat: a second run is a second email.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::TicketSendConfirmation),
+    )
+    .executable()
+    .idempotent(DomainOp::TicketSendConfirmation.idempotent())
+    .emits(&["email.message_recorded"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to confirm; omit to use the ticket that triggered the run"},"subject":{"type":"string","maxLength":400,"description":"Subject template. Supports {{ticket.number}}, {{ticket.summary}}, {{ticket.priority}} and the other email template variables."},"body":{"type":"string","maxLength":50000,"description":"Body template. Supports the same closed email template variables."},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"to":{"type":"string"},"status":{"type":"string"},"threaded":{"type":"boolean"}}}"#),
 
     ACTION_PORTAL_NOTIFY: NodeType::new(
         "portal.notify",

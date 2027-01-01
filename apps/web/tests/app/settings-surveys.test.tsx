@@ -1,0 +1,229 @@
+// Integration test: /settings/surveys edits the seeded ticket-closed-csat
+// default workflow rather than a separate settings store.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AuthProvider } from "../../lib/api";
+import SurveysSettingsPage from "../../app/settings/surveys/page";
+import { MockApi, seedAuthTokens } from "../helpers/mock-api";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  usePathname: () => "/settings/surveys",
+}));
+
+const DOC = {
+  id: "wf-csat",
+  name: "CSAT survey on close",
+  enabled: false,
+  trigger_event: "ticket.closed",
+  revision: 3,
+  subject_kind: "ticket",
+  created_by: "user-1",
+  template_key: "ticket-closed-csat",
+  template_version: 1,
+  lifecycle_state: "paused",
+  definition: {
+    version: "1",
+    loop_max_depth: 1,
+    execution_mode: "deterministic",
+    subject_kinds: ["ticket"],
+    duplicate_policy: "refuse_active",
+    inputs: [
+      { key: "min_interval_hours", type: "number", default: 168 },
+      { key: "token_ttl_days", type: "number", default: 14 },
+      { key: "quiet_from", type: "long_text", default: "" },
+      { key: "quiet_until", type: "long_text", default: "" },
+      { key: "delay", type: "long_text", default: "" },
+    ],
+    nodes: [{ id: "stop", node_type: "flow.stop", params: {} }],
+    edges: [],
+  },
+};
+
+function setupApi() {
+  const mock = new MockApi();
+  mock.on("GET", "/api/v1/me", () => ({
+    json: {
+      user_id: "user-1",
+      org_id: "org-1",
+      email: "owner@marula.test",
+      display_name: "Owner",
+      timezone: "UTC",
+      permissions: ["settings:manage", "admin:edit"],
+      roles: ["owner"],
+    },
+  }));
+  mock.on("GET", "/api/v1/settings/org", () => ({
+    json: [{ key: "email.transport", value: "smtp" }],
+  }));
+  mock.on("GET", "/api/v1/settings/registry", () => ({
+    json: { settings: [] },
+  }));
+  mock.on("GET", "/api/v1/workflows/documents", () => ({
+    json: { documents: [DOC] },
+  }));
+  mock.install();
+  return mock;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  seedAuthTokens();
+});
+
+describe("/settings/surveys", () => {
+  it("loads the CSAT default workflow and saves its inputs + enabled state", async () => {
+    const mock = setupApi();
+    let patchBody: unknown = null;
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", ({ body }) => {
+      patchBody = body;
+      return {
+        json: {
+          ...DOC,
+          ...(body as Record<string, unknown>),
+          revision: 4,
+          lifecycle_state: "active",
+        },
+      };
+    });
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Open in Workflow Studio");
+    const send = screen.getByTestId("csat-send-on-resolve") as HTMLInputElement;
+    expect(send.checked).toBe(false);
+    expect((screen.getByTestId("csat-min-interval") as HTMLInputElement).value).toBe("168");
+
+    fireEvent.click(send);
+    fireEvent.change(screen.getByTestId("csat-min-interval"), { target: { value: "48" } });
+    fireEvent.change(screen.getByTestId("csat-token-ttl"), { target: { value: "21" } });
+    fireEvent.change(screen.getByTestId("csat-quiet-from"), { target: { value: "22:00" } });
+    fireEvent.change(screen.getByTestId("csat-quiet-until"), { target: { value: "07:00" } });
+    fireEvent.change(screen.getByTestId("csat-delay"), { target: { value: "2h" } });
+    fireEvent.click(screen.getByTestId("csat-save"));
+
+    await waitFor(() => expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(1));
+    expect(patchBody).toMatchObject({ enabled: true, expected_revision: 3 });
+    const inputs = (patchBody as { definition: { inputs: Array<{ key: string; default: unknown }> } })
+      .definition.inputs;
+    const defaults = Object.fromEntries(inputs.map((i) => [i.key, i.default]));
+    expect(defaults).toEqual({
+      min_interval_hours: 48,
+      token_ttl_days: 21,
+      quiet_from: "22:00",
+      quiet_until: "07:00",
+      delay: "2h",
+    });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("disables saving when the CSAT default workflow is missing", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["settings:manage", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [] } }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    expect(
+      await screen.findByText(/default workflow is not installed for this workspace/),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("csat-save")).toBeDisabled();
+    cleanup();
+  });
+
+  it("shows a load error with retry instead of claiming the workflow is missing", async () => {
+    const mock = new MockApi();
+    let fail = true;
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["settings:manage", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () =>
+      fail
+        ? { status: 503, json: { error: { message: "temporarily unavailable" } } }
+        : { json: { documents: [DOC] } },
+    );
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not load|temporarily/);
+    expect(screen.queryByText(/not installed for this workspace/)).not.toBeInTheDocument();
+    fail = false;
+    fireEvent.click(screen.getByTestId("csat-retry"));
+    expect(await screen.findByText("Open in Workflow Studio")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("keeps the edits and allows retry after a rejected save", async () => {
+    const mock = setupApi();
+    let fail = true;
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", ({ body }) => {
+      if (fail) {
+        return {
+          status: 422,
+          json: { error: { message: "the workflow owner is blocked", reason: "forbidden" } },
+        };
+      }
+      return {
+        json: { ...DOC, ...(body as Record<string, unknown>), revision: 4, lifecycle_state: "active" },
+      };
+    });
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    fireEvent.click(screen.getByTestId("csat-send-on-resolve"));
+    fireEvent.change(screen.getByTestId("csat-min-interval"), { target: { value: "48" } });
+    fireEvent.click(screen.getByTestId("csat-save"));
+
+    expect(await screen.findByText("the workflow owner is blocked")).toBeInTheDocument();
+    expect((screen.getByTestId("csat-send-on-resolve") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("csat-min-interval") as HTMLInputElement).value).toBe("48");
+    const save = screen.getByTestId("csat-save") as HTMLButtonElement;
+    expect(save).toBeEnabled();
+    expect(save).toHaveTextContent("Save changes");
+
+    fail = false;
+    fireEvent.click(save);
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(2);
+    cleanup();
+  });
+});

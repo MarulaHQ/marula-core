@@ -134,7 +134,6 @@ fn consumer_groups_for(config: &config::WorkerConfig) -> Vec<&'static str> {
         groups.push(search_indexer::CONSUMER_GROUP);
     }
     groups.push(automations::CONSUMER_GROUP);
-    groups.push(csat::CONSUMER_GROUP);
     groups.push(project_billing::CONSUMER_GROUP);
     groups.push(webhook_out::CONSUMER_GROUP);
     groups.push(workflow::CONSUMER_GROUP);
@@ -730,26 +729,29 @@ pub async fn run(
         });
     }
 
-    // CSAT surveys on resolution: ticket.closed → policy
-    // (send-on-resolve, per-client interval, quiet hours) → core-api-rendered
-    // tokenized mail. Disabled cleanly when no internal token is configured.
-    let csat_alive = Arc::new(AtomicBool::new(true));
-    if config.roles.realtime() {
-        let alive = Arc::clone(&csat_alive);
-        let pool = pool.clone();
-        let redis_url = config.redis_url.clone();
-        let csat_config = csat::CsatLoopConfig {
-            core_api_url: config.internal_api_url.clone(),
-            internal_token: config.internal_token.clone(),
-            deferred_sweep: !config.roles.drain(),
-        };
-        let shutdown = shutdown.clone();
-        let seen = shutdown.clone();
-        tokio::spawn(async move {
-            csat::run_csat(pool, redis_url, csat_config, shutdown).await;
-            alive.store(false, Ordering::Relaxed);
-            report_loop_exit(&seen, "csat loop");
-        });
+    // CSAT deferred-send sweep: the ticket.closed policy now runs as the
+    // seeded `ticket-closed-csat` workflow; this housekeeping loop only sends
+    // pending rows the workflow deferred (quiet hours or a delay).
+    if config.roles.housekeeping() {
+        if let Some(token) = config.internal_token.clone() {
+            let pool = pool.clone();
+            let csat_config = csat::CsatSweepConfig {
+                core_api_url: config.internal_api_url.clone(),
+                internal_token: Some(token),
+            };
+            let shutdown = shutdown.clone();
+            let seen = shutdown.clone();
+            let interval_secs = config.eval_interval_secs.max(5);
+            tokio::spawn(async move {
+                csat::run_csat_sweep(pool, interval_secs, csat_config, shutdown).await;
+                report_loop_exit(&seen, "csat sweep");
+            });
+        } else {
+            tracing::info!(
+                "csat deferred sweep disabled: MARULA_INTERNAL_TOKEN is unset, so no deferred \
+                 survey can be delivered"
+            );
+        }
     }
 
     // Project billing releases (Wave 39 lane 4): project.milestone_completed
@@ -1213,17 +1215,16 @@ mod tests {
         );
 
         let plain = consumer_groups_for(&config_with(&[]));
-        assert_eq!(plain.len(), 6);
+        assert_eq!(plain.len(), 5);
         assert_eq!(
             consumer_groups_for(&config_with(&[("WORKER_ROLES", "drain")])).len(),
-            6,
+            5,
             "drain mode still pre-creates every relay consumer group"
         );
         assert!(plain.contains(&notifier::CONSUMER_GROUP));
         assert!(!plain.contains(&search_indexer::CONSUMER_GROUP));
         assert!(!plain.contains(&decision::CONSUMER_GROUP));
         assert!(plain.contains(&automations::CONSUMER_GROUP));
-        assert!(plain.contains(&csat::CONSUMER_GROUP));
         assert!(plain.contains(&project_billing::CONSUMER_GROUP));
         assert!(plain.contains(&webhook_out::CONSUMER_GROUP));
         assert!(plain.contains(&workflow::CONSUMER_GROUP));
@@ -1235,7 +1236,7 @@ mod tests {
                 "6d657269-6469-616e-0000-000000000001",
             ),
         ]));
-        assert_eq!(full.len(), 8);
+        assert_eq!(full.len(), 7);
         assert!(full.contains(&search_indexer::CONSUMER_GROUP));
         assert!(full.contains(&decision::CONSUMER_GROUP));
     }

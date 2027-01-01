@@ -898,15 +898,8 @@ pub async fn process_inbound(
                 }
             }
             InboundOutcome::NewTicket => {
-                create_ticket_from_email(
-                    &mut tx,
-                    state.mail.as_ref(),
-                    org_id,
-                    board_id,
-                    &msg,
-                    body_text.as_deref(),
-                )
-                .await?
+                create_ticket_from_email(&mut tx, org_id, board_id, &msg, body_text.as_deref())
+                    .await?
             }
         }
     };
@@ -1294,10 +1287,9 @@ async fn notify_quarantine(
 
 /// Creates the autoresponder ticket for brand-new senders: requester
 /// resolution (org user → client contact), entry status, SLA init,
-/// `ticket.created`, and the v1 confirmation enqueue.
+/// `ticket.created` with its inbound-email source; the confirmation workflow owns the autoresponder.
 async fn create_ticket_from_email(
     tx: &mut Tx,
-    mail: &MailStack,
     org_id: Uuid,
     board_id: Uuid,
     msg: &core_mail::InboundEmail,
@@ -1372,35 +1364,16 @@ async fn create_ticket_from_email(
             client_id: ticket.client_id,
             assignee_id: ticket.assignee_id,
             created_at: ticket.created_at,
+            source: Some("inbound_email".to_string()),
         })
         .unwrap_or_default(),
     )
     .await?;
 
-    // v1 autoresponder: confirm receipt, threaded to the original message.
-    enqueue_outbound(
-        tx,
-        OutboundEnqueue {
-            mail,
-            org_id,
-            to_addresses: std::slice::from_ref(&msg.from_address).to_vec(),
-            kind: &core_mail::outbound::OutboundKind::TicketCreatedConfirmation {
-                ticket_number: ticket.number.0.clone(),
-                ticket_title: ticket.title.clone(),
-            },
-            in_reply_to: Some(msg.rfc_message_id.clone()),
-            references: vec![msg.rfc_message_id.clone()],
-            ticket_id: Some(ticket.id),
-            // The autoresponder is the product writing back to the sender
-            // of an inbound message: nobody in this org composed it, so no
-            // personal signature applies and the workspace's own block
-            // closes it.
-            signer: None,
-            overrides: EnvelopeOverrides::default(),
-        },
-    )
-    .await?;
-
+    // The received-confirmation mail is a seeded default workflow
+    // (`ticket-created-confirmation`, issue #559): it fires on this
+    // ticket.created event with source inbound_email and when disabled sends
+    // nothing, with no hidden fallback here.
     Ok((Some(ticket.id), None, InboundStatus::TicketCreated))
 }
 
@@ -1575,58 +1548,73 @@ async fn resolve_outbound_content(
 /// builtin rendering is the fallback — `template_source` on the ledger
 /// row and the event say which copy went out.
 pub async fn enqueue_outbound(tx: &mut Tx, req: OutboundEnqueue<'_>) -> ApiResult<()> {
+    enqueue_outbound_with_id(tx, req, None).await.map(|_| ())
+}
+
+/// Same as [`enqueue_outbound`], optionally with a deterministic RFC
+/// Message-ID. A caller that supplies an id gets the idempotent insert, so a
+/// replayed workflow node cannot write a second ledger row or email.
+pub async fn enqueue_outbound_with_id(
+    tx: &mut Tx,
+    req: OutboundEnqueue<'_>,
+    rfc_message_id: Option<String>,
+) -> ApiResult<(Option<Uuid>, bool)> {
     if req.to_addresses.is_empty() {
-        return Ok(());
+        return Ok((None, false));
     }
     let identity = resolve_mail_identity(tx, req.org_id, req.ticket_id, req.mail).await?;
     let envelope =
         resolve_envelope(tx, req.org_id, req.ticket_id, req.signer, &req.overrides).await?;
     let content = resolve_outbound_content(tx, req.org_id, req.kind).await?;
     let body = assemble_body(&envelope, &content.body);
-    let message_id = emails::enqueue_outbound(
-        tx,
-        emails::NewOutbound {
-            org_id: req.org_id,
-            rfc_message_id: emails::new_outbound_message_id(),
-            in_reply_to: req.in_reply_to.map(|r| normalize_message_key(&r)),
-            references: req
-                .references
-                .iter()
-                .map(|r| normalize_message_key(r))
-                .collect(),
-            subject: content.subject,
-            from_address: identity.from_address.clone(),
-            from_name: identity.from_name.clone(),
-            to_addresses: req.to_addresses.clone(),
-            body_text: body,
-            body_html: content.html,
-            ticket_id: req.ticket_id,
-            transport: identity.transport_label,
-            signature_source: Some(envelope.signature_source.as_str().to_string()),
-            greeting_source: Some(envelope.greeting_source.as_str().to_string()),
-            template_source: Some(content.template_source.as_str().to_string()),
-        },
-    )
-    .await?;
-    emit_event(
-        tx,
-        req.org_id,
-        types::EMAIL_MESSAGE_RECORDED,
-        "email_message",
-        Some(message_id),
-        &json!({
-            "message_id": message_id,
-            "direction": "outbound",
-            "outcome": "queued",
-            "ticket_id": req.ticket_id,
-            "comment_id": null,
-            "signature_source": envelope.signature_source.as_str(),
-            "greeting_source": envelope.greeting_source.as_str(),
-            "template_source": content.template_source.as_str(),
-        }),
-    )
-    .await?;
-    Ok(())
+    let deterministic = rfc_message_id.is_some();
+    let new = emails::NewOutbound {
+        org_id: req.org_id,
+        rfc_message_id: rfc_message_id.unwrap_or_else(emails::new_outbound_message_id),
+        in_reply_to: req.in_reply_to.map(|r| normalize_message_key(&r)),
+        references: req
+            .references
+            .iter()
+            .map(|r| normalize_message_key(r))
+            .collect(),
+        subject: content.subject,
+        from_address: identity.from_address.clone(),
+        from_name: identity.from_name.clone(),
+        to_addresses: req.to_addresses.clone(),
+        body_text: body,
+        body_html: content.html,
+        ticket_id: req.ticket_id,
+        transport: identity.transport_label,
+        signature_source: Some(envelope.signature_source.as_str().to_string()),
+        greeting_source: Some(envelope.greeting_source.as_str().to_string()),
+        template_source: Some(content.template_source.as_str().to_string()),
+    };
+    let (message_id, created) = if deterministic {
+        emails::enqueue_outbound_idempotent(tx, new).await?
+    } else {
+        (emails::enqueue_outbound(tx, new).await?, true)
+    };
+    if created {
+        emit_event(
+            tx,
+            req.org_id,
+            types::EMAIL_MESSAGE_RECORDED,
+            "email_message",
+            Some(message_id),
+            &json!({
+                "message_id": message_id,
+                "direction": "outbound",
+                "outcome": "queued",
+                "ticket_id": req.ticket_id,
+                "comment_id": null,
+                "signature_source": envelope.signature_source.as_str(),
+                "greeting_source": envelope.greeting_source.as_str(),
+                "template_source": content.template_source.as_str(),
+            }),
+        )
+        .await?;
+    }
+    Ok((Some(message_id), created))
 }
 
 /// The two provenance labels a caller-rendered message carries. The caller

@@ -18,6 +18,8 @@ Automation rules let your service desk handle repetitive routing and follow-ups 
 
 Instead of requiring custom scripts that break when an API field changes, automation rules in Marula are stored as structured trigger-and-action data rows ([see Why customizations are data](../explanation/customizations-are-data.md)). When you upgrade Marula, your rules migrate right alongside your boards and custom fields.
 
+Automation rules are the compatibility tier during the workflow transition. New user-customisable behavior ships as a default workflow in Workflow Studio (ADR 0041), and existing rules keep running while they converge into workflow documents. The seeded ticket lifecycle defaults replace the old hard-coded confirmation and CSAT consumers, not your own rules.
+
 ## 1. Choose a trigger and actions
 
 Open **Settings → Automations** and create a new rule:

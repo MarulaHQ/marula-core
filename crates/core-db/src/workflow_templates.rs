@@ -15,7 +15,9 @@ use crate::automations::WorkflowDocumentRecord;
 use crate::{DbError, DbResult};
 use chrono::{DateTime, Utc};
 use core_domain::automations::AutomationSubjectKind;
-use core_domain::workflow_templates::{self, WorkflowTemplate};
+use core_domain::entities::{Actor, AuditEvent};
+use core_domain::settings as registry;
+use core_domain::workflow_templates::{self, LegacySeedPolicy, WorkflowTemplate};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -127,6 +129,239 @@ async fn set_state_digest(conn: &mut PgConnection, org_id: Uuid, digest: &str) -
     Ok(())
 }
 
+/// Initial seeding decision for one default workflow copy.
+struct SeedActivation {
+    enabled: bool,
+    paused_at: Option<DateTime<Utc>>,
+    source: &'static str,
+    detail: Value,
+}
+
+fn default_activation(template: &WorkflowTemplate) -> SeedActivation {
+    let enabled = !template.external_side_effects;
+    SeedActivation {
+        enabled,
+        paused_at: if enabled { None } else { Some(Utc::now()) },
+        source: "default",
+        detail: serde_json::json!({}),
+    }
+}
+
+async fn legacy_org(conn: &mut PgConnection, org_id: Uuid) -> DbResult<bool> {
+    let marked: Option<bool> = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM workflow_legacy_orgs WHERE org_id = $1)",
+        org_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(marked.unwrap_or(false))
+}
+
+fn set_input_default(document: &mut Value, key: &str, value: Value) -> bool {
+    let Some(inputs) = document.get_mut("inputs").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    if let Some(input) = inputs
+        .iter_mut()
+        .find(|item| item.get("key").and_then(Value::as_str) == Some(key))
+    {
+        input["default"] = value;
+        return true;
+    }
+    false
+}
+
+fn apply_confirmation_copy(document: &mut Value, subject: Option<&str>, body: &str) {
+    if let Some(subject) = subject.map(str::trim).filter(|s| !s.is_empty()) {
+        set_input_default(
+            document,
+            "subject_template",
+            Value::String(subject.to_string()),
+        );
+    }
+    if !body.trim().is_empty() {
+        set_input_default(document, "body_template", Value::String(body.to_string()));
+    }
+}
+
+fn setting_string(value: Option<&Value>, fallback: &str) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn setting_i64(value: Option<&Value>, fallback: i64) -> i64 {
+    value.and_then(Value::as_i64).unwrap_or(fallback)
+}
+
+fn apply_csat_parameters(
+    document: &mut Value,
+    min_interval_hours: i64,
+    token_ttl_days: i64,
+    quiet_from: &str,
+    quiet_until: &str,
+) {
+    set_input_default(
+        document,
+        "min_interval_hours",
+        Value::Number(min_interval_hours.into()),
+    );
+    set_input_default(
+        document,
+        "token_ttl_days",
+        Value::Number(token_ttl_days.into()),
+    );
+    set_input_default(
+        document,
+        "quiet_from",
+        Value::String(quiet_from.to_string()),
+    );
+    set_input_default(
+        document,
+        "quiet_until",
+        Value::String(quiet_until.to_string()),
+    );
+}
+
+async fn activation_for_template(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    legacy: bool,
+    template: &WorkflowTemplate,
+) -> DbResult<(WorkflowTemplate, SeedActivation)> {
+    let mut prepared = template.clone();
+    let Some(policy) = workflow_templates::legacy_seed_policy(&template.key) else {
+        return Ok((prepared, default_activation(template)));
+    };
+    match policy {
+        LegacySeedPolicy::TicketConfirmation => {
+            if !legacy {
+                return Ok((prepared, default_activation(template)));
+            }
+            // Existing organisations sent the confirmation unconditionally.
+            // Preserve any org-edited stored copy by moving it into the
+            // workflow's editable inputs.
+            if let Some(entry) = crate::templates::find_org_template(
+                &mut *conn,
+                org_id,
+                "email",
+                "ticket_created_confirmation",
+            )
+            .await?
+            {
+                apply_confirmation_copy(
+                    &mut prepared.document,
+                    entry.subject.as_deref(),
+                    &entry.body,
+                );
+            }
+            Ok((
+                prepared,
+                SeedActivation {
+                    enabled: true,
+                    paused_at: None,
+                    source: "legacy_ticket_confirmation",
+                    detail: serde_json::json!({ "legacy_org": true }),
+                },
+            ))
+        }
+        LegacySeedPolicy::CsatSettings => {
+            let send =
+                crate::settings::get_org_value(&mut *conn, org_id, registry::CSAT_SEND_ON_RESOLVE)
+                    .await?
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+            let min_interval_hours = setting_i64(
+                crate::settings::get_org_value(
+                    &mut *conn,
+                    org_id,
+                    registry::CSAT_MIN_INTERVAL_HOURS,
+                )
+                .await?
+                .as_ref(),
+                168,
+            )
+            .clamp(0, 8_760);
+            let token_ttl_days = setting_i64(
+                crate::settings::get_org_value(&mut *conn, org_id, registry::CSAT_TOKEN_TTL_DAYS)
+                    .await?
+                    .as_ref(),
+                14,
+            )
+            .clamp(1, 90);
+            let quiet_from = setting_string(
+                crate::settings::get_org_value(&mut *conn, org_id, registry::CSAT_QUIET_FROM)
+                    .await?
+                    .as_ref(),
+                "",
+            );
+            let quiet_until = setting_string(
+                crate::settings::get_org_value(&mut *conn, org_id, registry::CSAT_QUIET_UNTIL)
+                    .await?
+                    .as_ref(),
+                "",
+            );
+            apply_csat_parameters(
+                &mut prepared.document,
+                min_interval_hours,
+                token_ttl_days,
+                &quiet_from,
+                &quiet_until,
+            );
+            Ok((
+                prepared,
+                SeedActivation {
+                    enabled: send,
+                    paused_at: if send { None } else { Some(Utc::now()) },
+                    source: "legacy_csat_settings",
+                    detail: serde_json::json!({
+                        "legacy_org": legacy,
+                        "csat_send_on_resolve": send,
+                        "min_interval_hours": min_interval_hours,
+                        "token_ttl_days": token_ttl_days,
+                        "quiet_from": quiet_from,
+                        "quiet_until": quiet_until,
+                    }),
+                },
+            ))
+        }
+    }
+}
+
+async fn record_default_install(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    workflow_id: Uuid,
+    template: &WorkflowTemplate,
+    activation: &SeedActivation,
+) -> DbResult<()> {
+    let detail = serde_json::json!({
+        "template_key": template.key,
+        "template_version": template.version,
+        "workflow_id": workflow_id,
+        "enabled": activation.enabled,
+        "paused": activation.paused_at.is_some(),
+        "source": activation.source,
+        "migration": activation.detail,
+    });
+    crate::audit::insert(
+        &mut *conn,
+        &AuditEvent {
+            id: Uuid::now_v7(),
+            org_id,
+            actor: Actor::System,
+            action: "workflow.template_installed".into(),
+            entity_type: Some("workflow".into()),
+            entity_id: Some(workflow_id.to_string()),
+            detail,
+            ip: None,
+            occurred_at: Utc::now(),
+        },
+    )
+    .await
+}
+
 /// Idempotently installs the default templates for one org.
 ///
 /// * Missing defaults are inserted as org-owned workflow rows and linked to
@@ -163,6 +398,7 @@ pub async fn sync_org_templates(
         return Ok(0);
     };
 
+    let legacy = legacy_org(conn, org_id).await?;
     let mut installed = 0usize;
     for template in workflow_templates::catalogue() {
         if !template.install_by_default {
@@ -178,7 +414,24 @@ pub async fn sync_org_templates(
         if existing.is_some() {
             continue;
         }
-        insert_template_workflow(conn, org_id, owner, &template).await?;
+        let (prepared, activation) =
+            activation_for_template(conn, org_id, legacy, &template).await?;
+        let rec = insert_template_workflow(
+            conn,
+            org_id,
+            owner,
+            &prepared,
+            &template.document,
+            &activation,
+        )
+        .await?;
+        // The one-time migration report covers every default an existing org
+        // gains during the upgrade, including the paused ones, so an operator
+        // can see exactly what was seeded and what stayed off. Fresh orgs get
+        // the safe defaults without an audit trail claiming a migration.
+        if legacy {
+            record_default_install(conn, org_id, rec.id, &prepared, &activation).await?;
+        }
         installed += 1;
     }
     set_state_digest(conn, org_id, &digest).await?;
@@ -224,6 +477,8 @@ async fn insert_template_workflow(
     org_id: Uuid,
     owner: Uuid,
     template: &WorkflowTemplate,
+    base_document: &Value,
+    activation: &SeedActivation,
 ) -> DbResult<WorkflowDocumentRecord> {
     let id = Uuid::now_v7();
     let name_exists: bool = sqlx::query_scalar(
@@ -250,12 +505,8 @@ async fn insert_template_workflow(
             name = format!("{base_name} ({})", &id.simple().to_string()[24..]);
         }
     }
-    let enabled = !template.external_side_effects;
-    let paused_at = if template.external_side_effects {
-        Some(Utc::now())
-    } else {
-        None
-    };
+    let enabled = activation.enabled;
+    let paused_at = activation.paused_at;
     let row = sqlx::query(
         r#"INSERT INTO automation_rules
              (id, org_id, subject_kind, name, trigger_event, conditions, actions,
@@ -294,7 +545,10 @@ async fn insert_template_workflow(
     .bind(workflow_id)
     .bind(&template.key)
     .bind(template.version as i32)
-    .bind(&template.document)
+    // The install baseline stays the shipped document even when the org copy
+    // starts with migrated legacy values; template updates therefore see
+    // those values as local customisation and preserve them.
+    .bind(base_document)
     .execute(&mut *conn)
     .await?;
     crate::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await

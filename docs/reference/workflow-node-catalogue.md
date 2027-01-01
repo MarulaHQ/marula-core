@@ -358,7 +358,7 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 
 | Domain | Nodes |
 |---|---|
-| Tickets | `ticket.create`, `ticket.update`, `ticket.transition`, `ticket.assign`, `ticket.comment`, `ticket.internalNote`, `ticket.setPriority`, `ticket.setTags`, `ticket.addChecklistItem`, `ticket.completeChecklistItem`, `ticket.link`, `ticket.merge`, `ticket.moveToBoard`, `ticket.setField`, `ticket.applySla`, `ticket.verifyFirstResponse` |
+| Tickets | `ticket.create`, `ticket.update`, `ticket.transition`, `ticket.assign`, `ticket.comment`, `ticket.internalNote`, `ticket.setPriority`, `ticket.setTags`, `ticket.addChecklistItem`, `ticket.completeChecklistItem`, `ticket.link`, `ticket.merge`, `ticket.moveToBoard`, `ticket.setField`, `ticket.applySla`, `ticket.verifyFirstResponse`, `ticket.sendConfirmation` |
 | Time | `timeEntry.log`, `timeEntry.update`, `timeEntry.submitForApproval`, `timer.start`, `timer.stop` |
 | Clients | `client.create`, `client.update`, `client.addNote`, `contact.create`, `contact.update`, `site.create` |
 | Money | `quote.create`, `quote.send`, `quote.convert`, `invoice.create`, `invoice.recordPayment`, `invoice.void`, `creditNote.issue`, `contract.create` |
@@ -370,6 +370,8 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
 | People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
+
+`csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. Both are code-backed: a document parameterises the policy and copy, never code.
 
 ### Tier B actions, all reached through one generic node
 

@@ -12,7 +12,7 @@ is planned. Every row is checked against the code, not against a plan.
 
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
-Last checked against `main` on 2026-12-30. The API column counts the documented
+Last checked against `main` on 2027-01-01. The API column counts the documented
 surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
@@ -180,6 +180,8 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | New-client onboarding default workflow | Starts for an existing or new client, materialises onboarding tasks and records portal, folder, welcome-email and handover evidence with completion gates | Web, API | Built | `crates/core-domain/src/workflow_templates/entries/new_client_onboarding.rs`, `crates/core-api/src/services/workflow_actions.rs` |
 | Offboarding default workflow | Staff and client-contact offboarding uses permission-checked account/portal disable and revocation actions. It includes open-work inventory and reassignment with waiver gates | Web, API | Built | `crates/core-domain/src/workflow_templates/entries/offboarding.rs`, `crates/core-api/src/services/workflow_actions.rs` |
 | Ticket triage and routing default workflow | New-ticket trigger or manual start with at most one active run per ticket, validated classification/routing/SLA writes and real first-response verification | Web, API | Built | `crates/core-domain/src/workflow_templates/entries/ticket_triage.rs`, `crates/core-api/src/routes/internal.rs` |
+| Ticket lifecycle default workflows | Deterministic editable defaults for inbound confirmations and arrival triage. They cover follow-ups after status or board moves, CSAT on close and post-close work. Legacy confirmation copy and CSAT settings migrate once, and fresh orgs start paused | Web, API | Built | `crates/core-domain/src/workflow_templates/entries/ticket_*.rs`, `crates/core-db/src/workflow_templates.rs`, `crates/core-api/src/services/workflow_actions.rs`, `crates/core-api/src/services/csat.rs` |
+| CSAT through the workflow engine | The `csat.request` node owns survey queueing, single-use tokens, interval, quiet hours and delay, while Settings → Surveys and Workflow Studio edit the same `ticket-closed-csat` document | Web, API | Built | `crates/core-api/src/services/csat.rs`, `crates/worker/src/csat.rs`, `crates/core-api/src/services/workflow_actions.rs` |
 | Backup verification default workflow | Per-client schedules with timezone-aware cadence, typed verification and restore results, deduped follow-ups and overdue detection in the worker | Web, API | Built | `crates/core-domain/src/workflow_templates/entries/backup_verification.rs`, `crates/core-db/src/backup_verification.rs`, `crates/worker/src/backup_verification_sweep.rs` |
 | Domain events | A typed event catalogue with a deprecation clock | API | Shipped | `crates/core-events` |
 | Outbound webhooks | Subscriptions, signed deliveries, a ledger and a test | Web, API | Shipped | `crates/core-api/src/routes/webhooks.rs` |

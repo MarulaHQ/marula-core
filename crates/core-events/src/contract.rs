@@ -610,6 +610,7 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
                 client_id: Some(su(3)),
                 assignee_id: Some(su(4)),
                 created_at: st(1),
+                source: None,
             }
         ),
     },

@@ -17,6 +17,14 @@ change is there: the workspace invitation, ticket-created confirmation, comment
 notification, invoice statement, magic-link sign-in, password reset and email
 verification.
 
+The ticket-created confirmation sent for inbound email now comes from the
+`ticket-created-confirmation` default workflow. Its editable
+subject and body are workflow inputs in **Automations → Workflows**; the
+`ticket_created_confirmation` row here remains the fallback for a custom
+workflow that omits both subject and body, and upgrade migration copies its
+content into the workflow inputs for existing organisations. Edit the workflow
+inputs to change the default confirmation.
+
 ## Prerequisites
 
 - Admin access to **Settings → Email**. Reading the list needs `admin:view`.

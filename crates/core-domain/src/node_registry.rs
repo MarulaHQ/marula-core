@@ -309,6 +309,7 @@ pub enum DomainOp {
     TicketSetField,
     TicketApplySla,
     TicketVerifyFirstResponse,
+    TicketSendConfirmation,
     // time
     TimeEntryLog,
     TimeEntryUpdate,
@@ -386,7 +387,7 @@ pub enum DomainOp {
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 79] = [
+    pub const ALL: [DomainOp; 80] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -403,6 +404,7 @@ impl DomainOp {
         Self::TicketSetField,
         Self::TicketApplySla,
         Self::TicketVerifyFirstResponse,
+        Self::TicketSendConfirmation,
         Self::TimeEntryLog,
         Self::TimeEntryUpdate,
         Self::TimeEntrySubmitForApproval,
@@ -488,6 +490,7 @@ impl DomainOp {
             Self::TicketSetField => "ticket.set_field",
             Self::TicketApplySla => "ticket.apply_sla",
             Self::TicketVerifyFirstResponse => "ticket.verify_first_response",
+            Self::TicketSendConfirmation => "ticket.send_confirmation",
             Self::TimeEntryLog => "time_entry.log",
             Self::TimeEntryUpdate => "time_entry.update",
             Self::TimeEntrySubmitForApproval => "time_entry.submit_for_approval",
@@ -577,7 +580,8 @@ impl DomainOp {
             | Self::TicketMoveToBoard
             | Self::TicketSetField
             | Self::TicketApplySla
-            | Self::TicketVerifyFirstResponse => "ticket",
+            | Self::TicketVerifyFirstResponse
+            | Self::TicketSendConfirmation => "ticket",
             Self::TimeEntryLog | Self::TimeEntryUpdate | Self::TimeEntrySubmitForApproval => {
                 "time_entry"
             }
@@ -650,6 +654,7 @@ impl DomainOp {
             Self::TicketSetField => "ticket.field_set",
             Self::TicketApplySla => "ticket.updated",
             Self::TicketVerifyFirstResponse => "ticket.updated",
+            Self::TicketSendConfirmation => "email.message_recorded",
             Self::TimeEntryLog => "time_entry.created",
             Self::TimeEntryUpdate => "time_entry.updated",
             Self::TimeEntrySubmitForApproval => "time_entry.approval_submitted",
@@ -729,6 +734,7 @@ impl DomainOp {
                 | Self::TicketComment
                 | Self::TicketInternalNote
                 | Self::TicketAddChecklistItem
+                | Self::TicketSendConfirmation
                 | Self::TicketMerge
                 | Self::TimeEntryLog
                 | Self::TimerStart
