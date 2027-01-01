@@ -70,6 +70,19 @@ fn ensure_bundled_catalog_owned(entry: &PluginCatalogEntry) -> ApiResult<()> {
     Ok(())
 }
 
+fn ensure_existing_bundled_catalog_owned(
+    entry: &PluginCatalogEntry,
+    install_catalog_id: Uuid,
+) -> ApiResult<()> {
+    if entry.id != install_catalog_id {
+        return Err(ApiError::Conflict(
+            "the bundled Gusto install points to a different catalog entry than the reserved slug"
+                .into(),
+        ));
+    }
+    ensure_bundled_catalog_owned(entry)
+}
+
 async fn ensure_bundled_entry_synced(
     tx: &mut PgConnection,
     org_id: Uuid,
@@ -509,6 +522,20 @@ pub async fn ensure_bundled_provider_install(
 
     let installs = core_db::plugins::list_installs(&mut ctx.tx, org_id).await?;
     if let Some(existing) = installs.into_iter().find(|i| i.slug == BUNDLED_GUSTO_SLUG) {
+        let catalog_entry = core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG)
+            .await
+            .map_err(|e| match e.normalized() {
+                core_db::DbError::NotFound => ApiError::Conflict(
+                    "the bundled Gusto catalog entry is missing for the install".into(),
+                ),
+                other => other.into(),
+            })?;
+        if catalog_entry.revoked_at.is_some() {
+            return Err(ApiError::Conflict(
+                "the bundled Gusto catalog entry is revoked".into(),
+            ));
+        }
+        ensure_existing_bundled_catalog_owned(&catalog_entry, existing.catalog_id)?;
         if existing.revoked_at.is_some() || existing.status == PluginInstallStatus::Revoked {
             return Err(ApiError::Conflict(
                 "the bundled Gusto payroll provider install is revoked; an admin must restore it in Settings → Plugins"
@@ -1485,6 +1512,46 @@ mod tests {
         assert!(validate_pay_code(&descriptor, "regular").is_ok());
         let err = validate_pay_code(&descriptor, "tips").expect_err("unknown code refused");
         assert!(err.contains("regular"), "allowed codes are named: {err}");
+    }
+
+    fn bundled_catalog_entry(origin_org_id: Option<Uuid>) -> PluginCatalogEntry {
+        let now = chrono::Utc::now();
+        PluginCatalogEntry {
+            id: Uuid::now_v7(),
+            slug: BUNDLED_GUSTO_SLUG.to_string(),
+            name: "Gusto Payroll".into(),
+            description: "bundled provider".into(),
+            publisher: "Marula".into(),
+            origin_org_id,
+            latest_version: Some(BUNDLED_GUSTO_VERSION.to_string()),
+            interface_version: PLUGIN_RUNTIME_INTERFACE_VERSION,
+            revoked_at: None,
+            revoked_reason: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn existing_bundled_install_rejects_workspace_owned_catalog_entry() {
+        let workspace_owned = bundled_catalog_entry(Some(Uuid::now_v7()));
+        let err = match ensure_existing_bundled_catalog_owned(&workspace_owned, workspace_owned.id)
+        {
+            Ok(()) => panic!("workspace-owned catalog entry must be refused"),
+            Err(error) => error,
+        };
+        assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+
+        let core_owned = bundled_catalog_entry(None);
+        ensure_existing_bundled_catalog_owned(&core_owned, core_owned.id)
+            .expect("Core-owned catalog entry is accepted");
+
+        let mismatched = bundled_catalog_entry(None);
+        let err = match ensure_existing_bundled_catalog_owned(&mismatched, Uuid::now_v7()) {
+            Ok(()) => panic!("catalog identity mismatch must be refused"),
+            Err(error) => error,
+        };
+        assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
     }
 
     #[test]
