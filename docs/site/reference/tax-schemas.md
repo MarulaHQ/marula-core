@@ -62,6 +62,10 @@ starter releases/codes, draft/publish/activate/retire releases, validation,
 and a no-mutation `POST /api/v1/tax/calculate`. Mutations use the instant-first
 idempotency/version envelope, audit rows and `tax.*` events.
 
-`core_domain::tax::TaxProvider` is the async trait seam. `TableTaxProvider` is
-the built-in deterministic implementation. Provider implementations use the
-same request and assessment contract.
+`core_domain::tax::TaxProvider` is the async trait seam (RPITIT, dyn-free,
+mirroring `FxRateProvider`). `TableTaxProvider` is the built-in deterministic
+implementation. Provider implementations use the same request and assessment
+contract. The EN 16931 conformance vectors in
+`crates/core-domain/src/tax/conformance.rs` are adapted from the
+`hupe1980/billing` crate (MIT OR Apache-2.0, version 0.21.0); see ADR 0041 for
+the spike verdict.

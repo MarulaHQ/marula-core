@@ -45,10 +45,17 @@ or a live rate lookup.
   point and credit-note negatives. A missing fact yields named `needs_review`
   reasons instead of a guess. The `TaxProvider` trait is the public contract
   #531 can externalize. No external provider ships in this issue.
-- **Arithmetic is ported, not floated.** The Rust `billing` crate (MIT/Apache,
-  EN 16931 arithmetic) was evaluated as a spike and reference. Its documented
-  arithmetic and conformance vectors are ported into `core-domain` with
-  attribution. There is no runtime dependency and no second money type.
+- **Arithmetic is ported, not floated.** The Rust `billing` crate
+  (`hupe1980/billing` 0.21.0, MIT OR Apache-2.0, EN 16931 invoice arithmetic)
+  was spiked against Marula's integer-minor `Money`. The verdict is to port
+  its documented EN 16931 arithmetic and selected conformance vectors into
+  `core-domain`, not to depend on the crate. Adopted rules: tax rounding under
+  BR-CO-17, grouping by category and rate, half-even rounding, allocating net
+  shares in a gross group by largest remainder, and negating a credit note from
+  its source. Not adopted: the crate dependency, `rust_decimal` and its second
+  money type.
+  Vectors live in `crates/core-domain/src/tax/conformance.rs` with the crate's
+  MIT/Apache attribution; `Money` remains the only money type.
 - **Starter data is copied, never mutated.** Starter releases and tax-code
   templates are code-owned reference data. An org copies one into its own
   draft release. Published releases are immutable, and corrections create a
