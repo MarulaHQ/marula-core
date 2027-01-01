@@ -395,6 +395,7 @@ fn credit_note_negates_the_source_assessment() {
     assert_eq!(assessment.subtotal_net.minor, -source.subtotal_net.minor);
     assert_eq!(assessment.tax_total.minor, -source.tax_total.minor);
     assert_eq!(assessment.gross_total.minor, -source.gross_total.minor);
+    assert_eq!(assessment.lines.len(), source.lines.len());
     for (credit_line, invoice_line) in assessment.lines.iter().zip(&source.lines) {
         assert_eq!(credit_line.base.minor, -invoice_line.base.minor);
         assert_eq!(credit_line.tax.minor, -invoice_line.tax.minor);
