@@ -438,6 +438,11 @@ pub async fn publish_catalog_entry(
             "slug must be lowercase letters, digits, '-' or '_'".into(),
         ));
     }
+    if super::payroll_plugin::is_reserved_catalog_slug(&slug) {
+        return Err(ApiError::Conflict(
+            "that catalog slug is reserved for a bundled Core plugin".into(),
+        ));
+    }
     let manifest = build_manifest(&req.name, &req.version, &req.manifest)?;
     parse_capability_keys(&manifest.capabilities)?;
     let now = chrono::Utc::now();
@@ -537,6 +542,11 @@ pub async fn append_catalog_version(
 ) -> ApiResult<(StatusCode, Json<CatalogEntryView>)> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_plugin_admin(&authed)?;
+    if super::payroll_plugin::is_reserved_catalog_slug(&slug) {
+        return Err(ApiError::Conflict(
+            "that catalog slug is reserved for a bundled Core plugin".into(),
+        ));
+    }
     let actor = authed.principal.user.id;
     let org_id = authed.principal.user.org_id;
     let now = chrono::Utc::now();

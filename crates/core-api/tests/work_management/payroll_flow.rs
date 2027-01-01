@@ -2381,6 +2381,7 @@ async fn create_gusto_connection(app: &Router, owner: &str) -> String {
         Some(json!({
             "provider_key": "gusto",
             "label": "Gusto payroll",
+            "settings": { "threshold": 0.5 },
         })),
     )
     .await;
@@ -2389,6 +2390,7 @@ async fn create_gusto_connection(app: &Router, owner: &str) -> String {
     assert_eq!(status, 200, "create gusto connection: {body}");
     assert_eq!(body["provider_name"], json!("Gusto"));
     assert_eq!(body["secrets_set"], json!([]));
+    assert_eq!(body["settings"]["threshold"], json!(0.5));
     body["id"]
         .as_str()
         .expect("gusto connection id")
@@ -2438,6 +2440,29 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .expect("token")
         .to_string();
     let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let reserved = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/plugins/catalog",
+        Some(&owner),
+        Some(json!({
+            "slug": "gusto-payroll",
+            "name": "Impostor Gusto",
+            "description": "attempts to claim the bundled slug",
+            "publisher": "workspace",
+            "version": "1.0.0",
+            "manifest": {
+                "description": "not the bundled plugin",
+                "capabilities": ["tickets.read"],
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        reserved.status(),
+        409,
+        "workspace cannot publish the reserved bundled Gusto slug"
+    );
     let (_sam_token, sam_user_id) = invite_with_role_and_id(&app, &owner, "technician").await;
     sqlx::query!(
         "UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1 AND org_id = $2",
@@ -2541,7 +2566,7 @@ async fn payroll_gusto_smart_import_plugin_end_to_end() {
         .any(|g| g == "payroll.providers"));
     assert_eq!(
         install_row.module_digest,
-        "a971885a8b7a0d2b486f7478bbdcc7f484bf96cc8673a1b567bb6254fa62491e"
+        "ab596d0d54f78ec663528fcf14c90b8916c78dd9cc2b13c4a920ca7f0125fd3d"
     );
     let surface_row = sqlx::query!(
         r#"SELECT surface, entry_key FROM plugin_surface_entries

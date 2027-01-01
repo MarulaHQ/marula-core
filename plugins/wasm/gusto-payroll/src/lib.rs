@@ -47,7 +47,7 @@ const MAX_EMPLOYEE_ID_LEN: usize = 32;
 enum Json {
     Null,
     Bool(bool),
-    Num(i64),
+    Num(String),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -70,7 +70,7 @@ impl Json {
 
     fn as_i64(&self) -> Option<i64> {
         match self {
-            Json::Num(n) => Some(*n),
+            Json::Num(text) => text.parse().ok(),
             _ => None,
         }
     }
@@ -150,16 +150,45 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        let digits_start = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.pos += 1;
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(()),
         }
-        if self.pos == digits_start {
-            return Err(());
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(());
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(());
+            }
         }
         let text = core::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        let n: i64 = text.parse().map_err(|_| ())?;
-        Ok(Json::Num(n))
+        Ok(Json::Num(text.to_string()))
     }
 
     fn string(&mut self) -> Result<String, ()> {
@@ -1043,5 +1072,28 @@ mod tests {
         assert_eq!(parsed.get("quote").unwrap().as_str(), Some("a\"b"));
         assert_eq!(parsed.get("n").unwrap().as_i64(), Some(42));
         assert!(parse_json(br#"{"n":1} trailing"#).is_err());
+    }
+
+    #[test]
+    fn parser_accepts_fractional_settings_but_payroll_minutes_stay_integers() {
+        let parsed =
+            parse_json(br#"{"threshold":0.5,"exp":1e3,"neg":-2.5,"big":12345678901234567890}"#)
+                .expect("full JSON number syntax parses");
+        assert_eq!(parsed.get("threshold").unwrap().as_i64(), None);
+        assert_eq!(parsed.get("exp").unwrap().as_i64(), None);
+        assert!(parse_json(br#"{"n":01}"#).is_err());
+        assert!(parse_json(br#"{"n":1.}"#).is_err());
+        assert!(parse_json(br#"{"n":1e}"#).is_err());
+
+        let mut test_req = request("test_connection");
+        test_req["context"]["settings"] = json!({"threshold": 0.5, "ratio": 1e-3});
+        let out = reply(&test_req);
+        assert_eq!(out["ok"], true, "fractional settings are ignored: {out}");
+
+        let mut frac_req = request("generate_artifact");
+        frac_req["dataset"]["worker_pay_code_totals"][0]["minutes"] = json!(1.5);
+        let out = reply(&frac_req);
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"]["code"], "validation_rejected");
     }
 }

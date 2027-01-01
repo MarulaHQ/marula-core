@@ -535,6 +535,28 @@ pub async fn get_install(
     row_to_install(&row)
 }
 
+/// Locks one org install row (`FOR UPDATE`) and returns it. A multi-step
+/// build holds this lock so the install's pinned version, digest and
+/// derived surface declaration cannot change between validation and
+/// generation.
+pub async fn lock_install(
+    tx: &mut PgConnection,
+    org_id: Uuid,
+    install_id: Uuid,
+) -> DbResult<PluginInstall> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM plugin_installs WHERE org_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(org_id)
+    .bind(install_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Err(DbError::NotFound);
+    }
+    get_install(tx, org_id, install_id).await
+}
+
 /// Updates status / pinned version / grant set. `None` leaves a field
 /// unchanged. Refuses to touch a revoked install (revocation is
 /// terminal; re-install is the only path back). The row lock makes the

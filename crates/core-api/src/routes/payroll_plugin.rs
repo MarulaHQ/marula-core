@@ -12,9 +12,9 @@
 //! Data minimisation: the guest receives only what the provider needs —
 //! provider metadata from the declaration, non-secret connection settings,
 //! mapped worker ids + display names, mapped pay codes and aggregated
-//! per-worker/per-pay-code minute totals. Raw time entries, notes, emails and
-//! sealed credentials are never sent. File-only providers declare no secret
-//! fields and receive no credential document.
+//! per-worker/per-pay-code minute totals. Raw time entries, notes and emails
+//! are never sent. The bundled Gusto provider declares no secret fields and
+//! receives no credential document.
 
 use crate::error::{ApiError, ApiResult};
 use crate::org_tx::OrgTx;
@@ -52,7 +52,39 @@ pub const BUNDLED_GUSTO_VERSION: &str = "1.0.0";
 /// against this digest before admission to the org's artifact store. A test
 /// fails if the checked-in bytes drift from the pin.
 pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
-    "a971885a8b7a0d2b486f7478bbdcc7f484bf96cc8673a1b567bb6254fa62491e";
+    "ab596d0d54f78ec663528fcf14c90b8916c78dd9cc2b13c4a920ca7f0125fd3d";
+
+/// Catalog slugs reserved for plugins compiled into the Core release. Tenant
+/// publish and staged-import paths must not create or append these entries.
+pub fn is_reserved_catalog_slug(slug: &str) -> bool {
+    slug == BUNDLED_GUSTO_SLUG
+}
+
+fn ensure_bundled_catalog_owned(entry: &PluginCatalogEntry) -> ApiResult<()> {
+    if entry.origin_org_id.is_some() {
+        return Err(ApiError::Conflict(
+            "the bundled Gusto catalog slug is reserved for the Core release; a workspace-owned catalog entry cannot provide it"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn ensure_bundled_entry_synced(
+    tx: &mut PgConnection,
+    org_id: Uuid,
+    version: &str,
+) -> ApiResult<()> {
+    let entry_key = format!("plugin.{BUNDLED_GUSTO_SLUG}.{BUNDLED_GUSTO_PROVIDER_KEY}");
+    plugin_surface::get_entry_by_key(&mut *tx, org_id, "payroll_provider", &entry_key)
+        .await?
+        .ok_or_else(|| {
+            ApiError::Conflict(format!(
+                "the bundled Gusto install pin {version:?} does not provide the Gusto payroll provider entry"
+            ))
+        })?;
+    Ok(())
+}
 
 const BUNDLED_CATALOG_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0486_0000_0000_7000_8000_0000_0000_0002;
@@ -272,23 +304,41 @@ pub async fn provider_catalog(
         }
     }
     let manifest = bundled_gusto_manifest()?;
-    if let Some(bundled) = descriptor_from_manifest(&manifest, true) {
-        if !seen.contains(&bundled.key) {
+    if let Some(compiled) = descriptor_from_manifest(&manifest, true) {
+        if !seen.contains(&compiled.key) {
             let installs = core_db::plugins::list_installs(&mut *tx, org_id).await?;
             let existing = installs.iter().find(|i| i.slug == BUNDLED_GUSTO_SLUG);
-            let available = match existing {
-                None => true,
-                Some(install) => {
-                    install.status == PluginInstallStatus::Enabled
+            let bundled = match existing {
+                None => Some(compiled),
+                Some(install)
+                    if install.status == PluginInstallStatus::Enabled
                         && install.revoked_at.is_none()
                         && install
                             .granted_capabilities
                             .iter()
-                            .any(|c| c == PluginCapability::PayrollProviders.as_str())
+                            .any(|c| c == PluginCapability::PayrollProviders.as_str()) =>
+                {
+                    // An existing install runs its PINNED version: advertise the
+                    // provider only when that version's manifest still declares
+                    // the Gusto provider, and use its declaration.
+                    match core_db::plugins::get_version(
+                        &mut *tx,
+                        install.catalog_id,
+                        &install.version,
+                    )
+                    .await
+                    {
+                        Ok(pinned) => descriptor_from_manifest(&pinned.manifest, true),
+                        Err(core_db::DbError::NotFound) => None,
+                        Err(error) => return Err(error.into()),
+                    }
                 }
+                Some(_) => None,
             };
-            if available {
-                out.push(bundled);
+            if let Some(bundled) = bundled {
+                if !seen.contains(&bundled.key) {
+                    out.push(bundled);
+                }
             }
         }
     }
@@ -305,10 +355,36 @@ pub async fn resolve_plugin_descriptor(
     key: &str,
     provider_entry_key: &str,
 ) -> core_db::DbResult<Option<ProviderDescriptor>> {
-    let descriptors = plugin_descriptors(tx, org_id).await?;
-    Ok(descriptors
-        .into_iter()
-        .find(|d| d.key == key && d.plugin_entry_key.as_deref() == Some(provider_entry_key)))
+    let entries = plugin_surface::list_entries(&mut *tx, org_id, "payroll_provider").await?;
+    let Some(candidate) = entries
+        .iter()
+        .find(|entry| entry.entry_key == provider_entry_key)
+    else {
+        return Ok(None);
+    };
+    // Lock the install before returning the descriptor; the build holds the
+    // lock until its transaction commits, so its pinned version and surface
+    // declaration stay fixed across validation and generation.
+    let install = match core_db::plugins::lock_install(tx, org_id, candidate.install_id).await {
+        Ok(install) => install,
+        Err(core_db::DbError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if install.status != PluginInstallStatus::Enabled || install.revoked_at.is_some() {
+        return Ok(None);
+    }
+    // Re-read after the lock: a concurrent update that committed while this
+    // transaction waited replaced the surface row with the new version's
+    // declaration.
+    let entries = plugin_surface::list_entries(&mut *tx, org_id, "payroll_provider").await?;
+    Ok(entries
+        .iter()
+        .filter(|entry| entry.install_id == install.id)
+        .filter_map(descriptor_from_entry)
+        .find(|descriptor| {
+            descriptor.key == key
+                && descriptor.plugin_entry_key.as_deref() == Some(provider_entry_key)
+        }))
 }
 
 /// Finds a provider descriptor by key from the catalogue (used by new
@@ -477,9 +553,16 @@ pub async fn ensure_bundled_provider_install(
         if pinned.version == BUNDLED_GUSTO_VERSION {
             ensure_bundled_manifest_matches(&pinned.manifest, &manifest)?;
         }
+        if descriptor_from_manifest(&pinned.manifest, true).is_none() {
+            return Err(ApiError::Conflict(format!(
+                "the bundled Gusto install pins version {:?}, which does not declare the Gusto payroll provider",
+                existing.version
+            )));
+        }
         plugin_host::surface::sync_install_surface(&mut ctx.tx, &existing, &pinned.manifest)
             .await
             .map_err(map_surface_sync_error)?;
+        ensure_bundled_entry_synced(&mut ctx.tx, org_id, &existing.version).await?;
         return Ok(());
     }
 
@@ -500,6 +583,7 @@ pub async fn ensure_bundled_provider_install(
                     "the bundled Gusto catalog entry is revoked".into(),
                 ));
             }
+            ensure_bundled_catalog_owned(&entry)?;
             entry
         }
         None => {
@@ -531,35 +615,39 @@ pub async fn ensure_bundled_provider_install(
             // signature, so `manifest_authenticated` stays false (honest about
             // the absence of a detached signature); the install path here does
             // not use the cross-org marketplace adoption guard.
-            core_db::plugins::ensure_catalog_entry_with_version(
+            let returned_id = core_db::plugins::ensure_catalog_entry_with_version(
                 &mut ctx.tx,
                 &entry,
                 &version,
                 false,
             )
             .await?;
-            core_db::audit::insert(
-                &mut *ctx.tx,
-                &audit_event(
-                    org_id,
-                    actor.clone(),
-                    "plugin.catalog_entry_created",
-                    "plugin_catalog_entry",
-                    &entry.id.to_string(),
-                    json!({
-                        "slug": BUNDLED_GUSTO_SLUG,
-                        "version": BUNDLED_GUSTO_VERSION,
-                        "publisher": "Marula",
-                        "trust": "core_bundled_sha256_pin",
-                        "module_digest": digest,
-                        "capabilities": manifest.capabilities,
-                    }),
-                ),
-            )
-            .await?;
-            core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG)
+            let stored = core_db::plugins::get_catalog_entry(&mut ctx.tx, BUNDLED_GUSTO_SLUG)
                 .await
-                .map_err(|e| e.normalized())?
+                .map_err(|e| e.normalized())?;
+            ensure_bundled_catalog_owned(&stored)?;
+            if returned_id == entry.id && stored.id == entry.id {
+                core_db::audit::insert(
+                    &mut *ctx.tx,
+                    &audit_event(
+                        org_id,
+                        actor.clone(),
+                        "plugin.catalog_entry_created",
+                        "plugin_catalog_entry",
+                        &entry.id.to_string(),
+                        json!({
+                            "slug": BUNDLED_GUSTO_SLUG,
+                            "version": BUNDLED_GUSTO_VERSION,
+                            "publisher": "Marula",
+                            "trust": "core_bundled_sha256_pin",
+                            "module_digest": digest,
+                            "capabilities": manifest.capabilities,
+                        }),
+                    ),
+                )
+                .await?;
+            }
+            stored
         }
     };
     // Ensure the pinned version exists and names the verified digest. The
@@ -639,6 +727,7 @@ pub async fn ensure_bundled_provider_install(
     plugin_host::surface::sync_install_surface(&mut ctx.tx, &enabled, &manifest)
         .await
         .map_err(map_surface_sync_error)?;
+    ensure_bundled_entry_synced(&mut ctx.tx, org_id, &enabled.version).await?;
     core_db::audit::insert(
         &mut *ctx.tx,
         &audit_event(
