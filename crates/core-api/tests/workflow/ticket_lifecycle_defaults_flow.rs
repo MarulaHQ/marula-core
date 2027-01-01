@@ -841,7 +841,7 @@ async fn legacy_migration_preserves_html_long_copy_and_normalizes_bad_quiet_hour
     let (state, app) = boot().await;
     let org = test_org(&app, "lifecycle-legacy-long").await;
     reset_to_legacy_org(&state, &org, Some((72, 30, "22:00", ""))).await;
-    let long_subject = format!("{} [{{{{ticket.number}}}}]", "S".repeat(420));
+    let long_subject = format!("{} [{{{{ticket.number}}}}]", "S".repeat(64_500));
     let long_body = "B".repeat(50_500);
     let legacy_html = "<p>Legacy HTML for {{ticket.number}}</p>";
     {
@@ -878,7 +878,8 @@ async fn legacy_migration_preserves_html_long_copy_and_normalizes_bad_quiet_hour
         json!(legacy_html)
     );
     core_domain::workflow_document::WorkflowDocument::parse(&confirmation["definition"])
-        .expect("migrated long copy validates at the 64k template limits");
+        .expect("migrated long copy validates at the template limits");
+    assert!(long_subject.chars().count() > 64_000);
     let csat = document_for(&docs, TICKET_CLOSED_CSAT_KEY);
     assert_eq!(input_default(&csat["definition"], "quiet_from"), json!(""));
     assert_eq!(input_default(&csat["definition"], "quiet_until"), json!(""));
@@ -932,7 +933,7 @@ async fn legacy_migration_preserves_html_long_copy_and_normalizes_bad_quiet_hour
     tx.commit().await.expect("commit");
     let subject = row.subject.expect("subject");
     let body_text = row.body_text.expect("body_text");
-    assert!(subject.starts_with(&"S".repeat(420)));
+    assert!(subject.starts_with(&"S".repeat(64_500)));
     assert!(body_text.contains(&"B".repeat(50_500)));
     let html = row.body_html.expect("html part persisted");
     let ticket_number: String = {

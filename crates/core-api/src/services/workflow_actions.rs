@@ -592,7 +592,10 @@ async fn ticket_send_confirmation(
     let subject = param_str(params, "subject").filter(|s| !s.trim().is_empty());
     let body = param_str(params, "body").filter(|s| !s.trim().is_empty());
     let html = param_str(params, "html").filter(|s| !s.trim().is_empty());
-    for (label, value) in [("subject", subject), ("body", body), ("html", html)] {
+    // The template editor limits body/html to 64000 characters but places no
+    // upper bound on subject. Preserve a migrated subject of any length; the
+    // body and HTML parts keep the editor's cap.
+    for (label, value) in [("body", body), ("html", html)] {
         if value.is_some_and(|text| text.chars().count() > 64_000) {
             return Err(ApiError::Validation(format!(
                 "ticket.sendConfirmation: {label} is at most 64000 characters"
