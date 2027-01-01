@@ -65,7 +65,8 @@ Period boundaries, timezone and DST follow the payroll foundation: local inclusi
 5. Optionally enter a **Batch ID** of 1–6 ASCII letters or digits. Leave it blank to use the period end date as `YYMMDD`.
 6. Optionally enter a **Pay number** of 1–2 digits. Leave it blank for `1`.
 7. Leave credential fields empty. ADP is file-only and refuses stored credentials.
-8. Press **Test connection**. The test validates the settings locally. It does not contact ADP and reports that ADP accepts the file only when an admin imports it in Workforce Now.
+8. Press **Create connection**.
+9. Press **Test connection**. The test validates the settings locally. It does not contact ADP and reports that ADP accepts the file only when an admin imports it in Workforce Now.
 
 Unknown setting keys, commas, control characters, overlong values and malformed values are refused when you save.
 
@@ -115,7 +116,7 @@ Re-exporting does not change anything in ADP. To correct a payroll you already i
 
 ## Account-specific layout caveat
 
-ADP company setups vary in enabled earning codes, optional columns, filename conventions and import path. The adapter emits one documented header-based paydata layout and does not claim that every ADP company accepts it unchanged. Confirm the header, column order, earning codes and filename against your company's Workforce Now paydata import specification before the first production import.
+ADP company setups vary in enabled earning codes, code and File # field widths, Pay# values, optional columns, line endings, filename conventions and import path. The adapter emits one documented header-based paydata layout and does not claim that every ADP company accepts it unchanged. Confirm the header, column order, field widths, earning codes, line endings and filename against your company's Workforce Now paydata import specification before the first production import.
 
 ## Maintainer test-company verification
 

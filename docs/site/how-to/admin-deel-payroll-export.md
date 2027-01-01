@@ -153,13 +153,14 @@ Press **Submit to provider** on a ready run. Marula sends shifts in artifact ord
 - Each shift key is derived from the run id and the shift's contract, date and type: `deel-` followed by 48 hex characters of SHA-256, 53 characters total. Repeating the same run reuses the same keys, so Deel returns existing shifts instead of creating duplicates.
 - Deel retains an idempotency key for 24 hours. If a run is resent after that window, reconcile the run against Deel first to avoid creating shifts twice.
 - If Deel answers a create with `PENDING` despite the requested `APPROVED` status, the adapter sends `PATCH /rest/time-tracking/shifts/{shift_id}` with `{"data":{"status":"APPROVED"}}` under a second stable key derived from the same run and shift. The shift counts only when the patch answers `APPROVED`. A shift that stays pending returns an uncertain result, never success.
-- If a later shift fails after earlier shifts were accepted, the adapter deletes the accepted shifts in reverse order with `DELETE /rest/time-tracking/shifts/{shift_id}`. A `200`, `204` or `404` delete response is accepted as clean. A `202` delete-pending response is uncertain, not success, and any delete failure leaves the outcome uncertain.
+- On a definitive rejection after earlier shifts were accepted, the adapter deletes the accepted shifts in reverse order with `DELETE /rest/time-tracking/shifts/{shift_id}`. A `200`, `204` or `404` delete response is accepted as clean. A `202` delete-pending response is uncertain, not success, and any delete failure leaves the outcome uncertain.
+- On an uncertain failure (network, provider unavailable, malformed response or unconfirmed approval), the adapter keeps the accepted shifts so a same-run resend reuses the same keys and resumes the batch instead of deleting a shift that Deel may still replay from its idempotency cache.
 
 Outcomes on failure:
 
-- **Definitive rejection with clean compensation:** the original typed error is returned and the run fails with nothing left in Deel.
-- **Uncertain original failure with clean compensation:** the run stays **Submitted** with `network_failed` or `provider_unavailable` and a bounded detail naming the shift ordinal, contract, date and type. The error carries no token, headers or request body.
-- **Compensation failed or returned `202`:** the run also stays **Submitted** and returns an uncertain error. Check Deel before resending.
+- **Definitive rejection with clean compensation:** the original typed error is returned and the run fails with nothing left in Deel. Retrying creates a new run with fresh idempotency keys.
+- **Uncertain original failure or unconfirmed approval:** accepted shifts are kept, not deleted. The run stays **Submitted** with `network_failed` or `provider_unavailable` and a bounded detail naming the shift ordinal, contract, date and type. Resending the same run reuses the same keys and resumes the batch, because Deel returns the existing shifts for those keys. The error carries no token, headers or request body.
+- **Compensation failed or returned `202` after a definitive rejection:** the run stays **Submitted** and returns an uncertain error. Some accepted shifts may already be deleted, so check Deel for the run's shifts before resending.
 
 On full success the receipt stores the ordered Deel shift IDs as a comma-separated `provider_reference` and marks the run **Succeeded**.
 
@@ -200,10 +201,10 @@ No Deel credentials or network calls are used in tests or CI. A maintainer with 
 3. Map a sandbox EOR, PEO, Global Payroll or HRIS direct contract, enable time tracking on that contract, and map Marula pay codes to the shift types the contract accepts.
 4. Generate a run for a short period with one approved entry per mapped shift type. Download the artifact and compare each request body with the request preview; confirm the SHA-256 and that no token or worker PII appears in the bytes.
 5. Submit the run. Confirm the receipt reference contains one ID per shift, then read each shift with `GET /rest/time-tracking/shifts/{shift_id}` and confirm `status` is `APPROVED`, with the expected contract, date, type and hours.
-6. Confirm reconciliation on the same run: it should report **Succeeded** without creating new shifts. Resend the same run and confirm Deel returns the same shift IDs.
+6. Test reconciliation and resend on a run that is still **Submitted** (for example after an uncertain network failure). Submitting a **Succeeded** run is a no-op and sends no provider requests, so it does not exercise reconciliation. On the submitted run, **Submit to provider** should reconcile through `GET` and confirm **Succeeded** without creating new shifts; a same-run resend reuses the same shift keys and should not create duplicate shifts.
 7. Test the pending path with a sandbox contract or token that returns `PENDING` from create: the adapter should send the approval `PATCH` and accept only an `APPROVED` answer.
-8. Test compensation by submitting a two-shift run whose second shift is rejected (for example a contract that rejects the second date or type). Confirm the first shift is deleted from Deel.
-9. Test mapping holds: an invalid contract ID, a duplicate contract ID, a terminated contract, a pay-as-you-go contract and a contract with time tracking disabled should each hold the run with an itemised issue and leave no shifts in Deel.
+8. Test compensation by submitting a two-shift run whose second shift is rejected (for example a contract that rejects the second date or type). Confirm the first shift is deleted from Deel and the run fails with the rejection.
+9. Test mapping holds: an invalid contract ID, a duplicate contract ID, a terminated contract, a pay-as-you-go contract and a contract with an unsupported type should each hold the run with an itemised issue and leave no shifts in Deel. A Deel validation error such as time tracking not enabled on the contract records the typed failure and Deel's message in the run detail.
 10. Confirm another organization cannot read the connection, mappings, runs or artifact. Confirm the token never appears in responses, run details, audit entries or events.
 
 ## Live verification status
