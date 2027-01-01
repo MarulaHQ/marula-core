@@ -145,6 +145,11 @@ function ReportsInner() {
   const searchParams = useSearchParams();
   const [seedSpec, setSeedSpec] = useState<DeepLinkSeed>(null);
   const landedRef = useRef<string | null>(null);
+  const onSeedConsumed = useCallback((nonce: number) => {
+    setSeedSpec((current) =>
+      current !== null && current.nonce === nonce ? null : current,
+    );
+  }, []);
   useEffect(() => {
     const raw = searchParams.get("spec");
     if (raw === null || landedRef.current === raw) return;
@@ -272,6 +277,7 @@ function ReportsInner() {
               onClick={() => {
                 const def = definitions?.find((d) => d.id === r.id);
                 if (def === undefined) return;
+                setSeedSpec(null);
                 setEditingDef(def);
                 setRunToken({ def, nonce: Date.now() });
                 setTab("builder");
@@ -285,6 +291,7 @@ function ReportsInner() {
               onClick={() => {
                 const def = definitions?.find((d) => d.id === r.id);
                 if (def === undefined) return;
+                setSeedSpec(null);
                 setEditingDef(def);
                 setTab("builder");
               }}
@@ -685,6 +692,7 @@ function ReportsInner() {
             canPublish={canPublish}
             runToken={runToken}
             seedSpec={seedSpec}
+            onSeedConsumed={onSeedConsumed}
             onSaved={() => {
               setEditingDef(null);
               void refreshDefinitions();

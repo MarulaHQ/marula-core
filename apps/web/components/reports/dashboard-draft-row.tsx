@@ -105,7 +105,8 @@ export function DashboardDraftRow({
     status === "ready" && dashboard !== null && !accepting && !accepted;
   const pendingUnconfirmed = acceptResult?.attempt.pendingUnconfirmed ?? null;
   const acceptLabel =
-    acceptResult?.outcome === "placement_failed"
+    acceptResult?.outcome === "placement_failed" ||
+    (acceptResult?.placementUnconfirmed === true && pendingUnconfirmed === null)
       ? "Retry placement"
       : acceptResult?.outcome === "failed" ||
           (acceptResult?.outcome === "preflight_failed" &&
@@ -460,11 +461,15 @@ export function DashboardDraftRow({
             </div>
           ) : null}
 
-          {acceptResult.outcome === "placement_failed" ? (
+          {acceptResult.placementUnconfirmed === true ? (
             <p className="text-[12px] text-muted-foreground">
-              {acceptResult.placementUnconfirmed === true
+              {acceptResult.outcome === "placement_failed"
                 ? "Your dashboard update did not return an answer, so it may already have applied. Retrying placement reads your dashboard first and does not create reports again."
-                : "Retrying placement writes only your dashboard arrangement. The saved reports above are not created again."}
+                : "An earlier dashboard update did not return an answer, so it may already have applied. Retrying placement reads your dashboard first and does not create reports again."}
+            </p>
+          ) : acceptResult.outcome === "placement_failed" ? (
+            <p className="text-[12px] text-muted-foreground">
+              Retrying placement writes only your dashboard arrangement. The saved reports above are not created again.
             </p>
           ) : null}
         </CardContent>

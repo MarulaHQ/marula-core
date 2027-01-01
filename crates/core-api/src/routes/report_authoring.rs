@@ -566,6 +566,9 @@ pub struct DashboardPlacement {
 pub struct ParsedDashboardDraft {
     pub dashboard: Option<DashboardDraft>,
     pub issues: Vec<ReportAuthoringIssue>,
+    /// The raw card keys aligned with `dashboard.cards`, kept so a repair that
+    /// reorders cards can still recognise the same card across rounds.
+    card_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -740,6 +743,7 @@ pub fn parse_dashboard_output(
                 None,
                 "the model's answer contained no JSON object".to_string(),
             )],
+            card_keys: Vec::new(),
         };
     };
     let Some(object) = value.as_object() else {
@@ -750,6 +754,7 @@ pub fn parse_dashboard_output(
                 None,
                 "the model's answer was not a JSON object".to_string(),
             )],
+            card_keys: Vec::new(),
         };
     };
     let name = object
@@ -766,6 +771,7 @@ pub fn parse_dashboard_output(
                 Some("cards".to_string()),
                 "the dashboard carried no `cards` array".to_string(),
             )],
+            card_keys: Vec::new(),
         };
     };
     if cards_array.is_empty() {
@@ -776,6 +782,7 @@ pub fn parse_dashboard_output(
                 Some("cards".to_string()),
                 "a dashboard needs at least one card".to_string(),
             )],
+            card_keys: Vec::new(),
         };
     }
     if cards_array.len() > MAX_DASHBOARD_CARDS {
@@ -789,6 +796,7 @@ pub fn parse_dashboard_output(
                     cards_array.len()
                 ),
             )],
+            card_keys: Vec::new(),
         };
     }
 
@@ -911,6 +919,7 @@ pub fn parse_dashboard_output(
         return ParsedDashboardDraft {
             dashboard: None,
             issues,
+            card_keys: Vec::new(),
         };
     }
     let mut cards_meta: Vec<DashboardCardCandidate> = candidates.into_iter().flatten().collect();
@@ -1113,6 +1122,7 @@ pub fn parse_dashboard_output(
             arrangement,
         }),
         issues,
+        card_keys: cards_meta.iter().map(|card| card.key.clone()).collect(),
     }
 }
 
@@ -1817,18 +1827,105 @@ impl DraftVerification {
     }
 }
 
-/// Findings an earlier round produced that the final answer no longer has.
+/// A finding compared across rounds by its stable card identity, class and
+/// message body, ignoring the card number a reorder changes.
+#[derive(PartialEq, Eq)]
+struct FindingIdentity {
+    card: Option<String>,
+    kind: String,
+    message: String,
+}
+
+fn finding_message_core(finding: &DraftFinding) -> String {
+    let Some(index) = finding.card_index else {
+        return finding.message.clone();
+    };
+    let number = index + 1;
+    for prefix in [format!("Card {number}'s "), format!("Card {number}: ")] {
+        if let Some(rest) = finding.message.strip_prefix(&prefix) {
+            return rest.to_string();
+        }
+    }
+    finding.message.clone()
+}
+
+fn finding_identity(finding: &DraftFinding, keys: &[String]) -> FindingIdentity {
+    let card = finding.card_index.map(|index| {
+        keys.get(index)
+            .cloned()
+            .unwrap_or_else(|| format!("index:{index}"))
+    });
+    FindingIdentity {
+        card,
+        kind: finding.kind.clone(),
+        message: finding_message_core(finding),
+    }
+}
+
+/// Maps a historical finding onto the same card's final index, updating the
+/// "Card N" prefix when the card moved. A card that is no longer present has
+/// no card row to show the note under, so its finding is not returned.
+fn map_repaired_finding(
+    finding: &DraftFinding,
+    attempt_keys: &[String],
+    final_keys: &[String],
+) -> Option<DraftFinding> {
+    let Some(old_index) = finding.card_index else {
+        return Some(finding.clone());
+    };
+    let key = attempt_keys.get(old_index)?;
+    let new_index = final_keys.iter().position(|final_key| final_key == key)?;
+    let mut message = finding.message.clone();
+    if old_index != new_index {
+        let old_subject = format!("Card {}'s ", old_index + 1);
+        let new_subject = format!("Card {}'s ", new_index + 1);
+        if let Some(rest) = message.strip_prefix(&old_subject) {
+            message = format!("{new_subject}{rest}");
+        } else {
+            let old_stem = format!("Card {}: ", old_index + 1);
+            let new_stem = format!("Card {}: ", new_index + 1);
+            if let Some(rest) = message.strip_prefix(&old_stem) {
+                message = format!("{new_stem}{rest}");
+            }
+        }
+    }
+    Some(DraftFinding {
+        kind: finding.kind.clone(),
+        card_index: Some(new_index),
+        message,
+    })
+}
+
+/// Findings an earlier round produced that the final answer no longer has,
+/// matched by stable card key rather than by position. A failure that simply
+/// moved to a new index with its card is still present, not repaired.
 fn repaired_findings(
     attempts: &[VerificationAttempt],
+    attempt_card_keys: &[Vec<String>],
+    final_card_keys: &[String],
     remaining: &[DraftFinding],
 ) -> Vec<DraftFinding> {
+    let remaining_identities: Vec<FindingIdentity> = remaining
+        .iter()
+        .map(|finding| finding_identity(finding, final_card_keys))
+        .collect();
     let mut cleared: Vec<DraftFinding> = Vec::new();
-    for attempt in attempts {
+    let mut cleared_identities: Vec<FindingIdentity> = Vec::new();
+    for (round, attempt) in attempts.iter().enumerate() {
+        let keys = attempt_card_keys
+            .get(round)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for finding in &attempt.findings {
-            if remaining.contains(finding) || cleared.contains(finding) {
+            let identity = finding_identity(finding, keys);
+            if remaining_identities.contains(&identity) || cleared_identities.contains(&identity) {
                 continue;
             }
-            cleared.push(finding.clone());
+            let Some(mapped) = map_repaired_finding(finding, keys, final_card_keys) else {
+                continue;
+            };
+            cleared.push(mapped);
+            cleared_identities.push(identity);
         }
     }
     cleared
@@ -2017,6 +2114,8 @@ pub async fn run_authoring_loop(
     let mut dashboard: Option<DashboardDraft> = None;
     let mut issues: Vec<ReportAuthoringIssue> = Vec::new();
     let mut surviving_findings: Vec<DraftFinding> = Vec::new();
+    let mut attempt_card_keys: Vec<Vec<String>> = Vec::new();
+    let mut final_card_keys: Vec<String> = Vec::new();
 
     'repair: loop {
         let mut final_content = String::new();
@@ -2082,6 +2181,7 @@ pub async fn run_authoring_loop(
                         None,
                         "the model produced no final answer".to_string(),
                     )],
+                    card_keys: Vec::new(),
                 }
             } else {
                 parse_dashboard_output(&final_content, scope, now)
@@ -2093,6 +2193,8 @@ pub async fn run_authoring_loop(
                 issues = parsed.issues;
                 break;
             };
+            let card_keys = parsed.card_keys;
+            final_card_keys = card_keys.clone();
             let Some(verifier) = verification.verifier else {
                 issues = parsed.issues;
                 dashboard = Some(candidate);
@@ -2111,6 +2213,7 @@ pub async fn run_authoring_loop(
                 round: log.attempts.len(),
                 findings: findings.clone(),
             });
+            attempt_card_keys.push(card_keys);
             surviving_findings = findings.clone();
             if findings.is_empty() && parsed.issues.is_empty() {
                 dashboard = Some(candidate);
@@ -2214,7 +2317,12 @@ pub async fn run_authoring_loop(
         ));
     }
 
-    log.repaired = repaired_findings(&log.attempts, &log.findings);
+    log.repaired = repaired_findings(
+        &log.attempts,
+        &attempt_card_keys,
+        &final_card_keys,
+        &log.findings,
+    );
     ReportAuthoringOutcome {
         target,
         draft,

@@ -87,15 +87,14 @@ function isCardSpec(x: unknown): x is CardSpec {
   if (card.size !== undefined) {
     if (card.size === null || typeof card.size !== "object") return false;
     const size = card.size as { span?: unknown; height?: unknown };
-    if (typeof size.span !== "string" || typeof size.height !== "string") return false;
+    if (size.span !== undefined && typeof size.span !== "string") return false;
+    if (size.height !== undefined && typeof size.height !== "string") return false;
   }
   if (card.refresh !== undefined) {
     if (card.refresh === null || typeof card.refresh !== "object") return false;
     const refresh = card.refresh as { every_minutes?: unknown; reach_days?: unknown };
-    if (
-      typeof refresh.every_minutes !== "number" ||
-      typeof refresh.reach_days !== "number"
-    ) {
+    if (typeof refresh.every_minutes !== "number") return false;
+    if (refresh.reach_days !== undefined && typeof refresh.reach_days !== "number") {
       return false;
     }
   }

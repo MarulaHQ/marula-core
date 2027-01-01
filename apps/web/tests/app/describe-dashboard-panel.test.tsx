@@ -370,6 +370,38 @@ describe("DescribeDashboardPanel", () => {
     expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(1);
   });
 
+  it("keeps an unconfirmed placement warning when a placement retry fails preflight", async () => {
+    const mock = setupApi();
+    mock.on("PUT", SETTINGS_PATH, () => ({
+      status: 503,
+      json: { error: { message: "upstream unavailable" } },
+    }));
+    renderPanel();
+    await describeDashboard();
+    await screen.findByTestId("dashboard-accept");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(
+      /All 2 reports were saved, but the dashboard update did not return an answer/,
+    );
+
+    mock.on("GET", DEFINITIONS_PATH, () => ({
+      status: 503,
+      json: { error: { message: "definitions down" } },
+    }));
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(/saved reports could not be read before saving/i);
+    expect(screen.getByTestId("dashboard-draft-row")).toHaveTextContent(
+      /earlier dashboard update did not return an answer/i,
+    );
+    expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry placement");
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    const note = await screen.findByTestId("dashboard-rejected-note");
+    expect(note).toHaveTextContent(/may already include these cards/i);
+    expect(note).not.toHaveTextContent(/Your dashboard arrangement was not changed/);
+    expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(1);
+  });
+
   it("rejects an unsaved draft and writes nothing", async () => {
     const mock = setupApi();
     renderPanel();

@@ -530,6 +530,12 @@ export interface DashboardAcceptAttempt {
    * original name and key must replay unchanged until a response resolves it.
    */
   pendingUnconfirmed?: { cardIndex: number; name: string } | null;
+  /**
+   * True while an earlier settings write may have committed without a
+   * response. Stays set across retries and preflight failures until a later
+   * placement write succeeds.
+   */
+  placementUnconfirmed?: boolean;
 }
 
 export interface DashboardAcceptFailure {
@@ -683,6 +689,7 @@ export async function acceptDashboardDraft(args: {
         created: { ...args.attempt.created },
         conflictedCard: args.attempt.conflictedCard,
         pendingUnconfirmed: args.attempt.pendingUnconfirmed ?? null,
+        placementUnconfirmed: args.attempt.placementUnconfirmed ?? false,
       }
     : createDashboardAttempt(dashboard);
   const createdList = (): DashboardCreatedCard[] => {
@@ -704,7 +711,7 @@ export async function acceptDashboardDraft(args: {
     failed: null,
     notAttempted: [],
     placementSaved: false,
-    placementUnconfirmed: false,
+    placementUnconfirmed: attempt.placementUnconfirmed === true,
     placements: null,
     unplacedReason: null,
     message,
@@ -974,14 +981,18 @@ export async function acceptDashboardDraft(args: {
     );
   }
   let placementError: string | null = null;
-  let placementUnconfirmed = false;
+  let placementUnconfirmed = attempt.placementUnconfirmed === true;
   try {
     const putResult = await api.api.PUT("/api/v1/settings/user", {
       body: { key: WIDGET_ROWS_KEY, value: encodeWidgets(next) },
     });
-    if (putResult.error !== undefined) {
+    if (putResult.error !== undefined || putResult.response?.ok === false) {
       const status = putResult.response?.status;
-      placementUnconfirmed = status === undefined || status === 408 || status >= 500;
+      placementUnconfirmed =
+        placementUnconfirmed ||
+        status === undefined ||
+        status === 408 ||
+        status >= 500;
       placementError =
         bodyMessage(putResult.error) ??
         friendlyMutationText(putResult.error, "the server refused the change");
@@ -990,6 +1001,7 @@ export async function acceptDashboardDraft(args: {
     placementUnconfirmed = true;
     placementError = friendlyMutationText(error, "the network dropped");
   }
+  attempt.placementUnconfirmed = placementUnconfirmed;
   if (placementError !== null) {
     return result(
       "placement_failed",
@@ -999,9 +1011,10 @@ export async function acceptDashboardDraft(args: {
       { placementUnconfirmed },
     );
   }
+  attempt.placementUnconfirmed = false;
   return result(
     "accepted",
     `Saved ${created.length} report${created.length === 1 ? "" : "s"} and updated your dashboard.`,
-    { placementSaved: true, placements: next },
+    { placementSaved: true, placements: next, placementUnconfirmed: false },
   );
 }

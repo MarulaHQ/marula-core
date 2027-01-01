@@ -187,10 +187,7 @@ export function DescribeDashboardPanel({
           ? pending.name || `Card ${pending.cardIndex + 1}`
           : null,
     );
-    setRejectedPlacementUnconfirmed(
-      acceptResult?.outcome === "placement_failed" &&
-        acceptResult.placementUnconfirmed === true,
-    );
+    setRejectedPlacementUnconfirmed(acceptResult?.placementUnconfirmed === true);
     setAnswer(null);
     setRefusal(null);
     setAttempt(null);

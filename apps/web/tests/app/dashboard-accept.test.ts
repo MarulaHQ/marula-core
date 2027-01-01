@@ -524,6 +524,105 @@ describe("acceptDashboardDraft", () => {
     expect(PUT).toHaveBeenCalledTimes(2);
   });
 
+  it("treats a non-ok settings response with no error body as an unconfirmed placement failure", async () => {
+    installReads();
+    installCreateSuccess();
+    PUT.mockResolvedValueOnce({
+      data: undefined,
+      error: undefined,
+      response: { ok: false, status: 503 },
+    });
+    installPutSuccess();
+
+    const first = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(first.outcome).toBe("placement_failed");
+    expect(first.placementSaved).toBe(false);
+    expect(first.placementUnconfirmed).toBe(true);
+    expect(first.attempt.placementUnconfirmed).toBe(true);
+
+    const retried = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      attempt: first.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(retried.outcome).toBe("accepted");
+    expect(retried.placementUnconfirmed).toBe(false);
+    expect(retried.attempt.placementUnconfirmed).toBe(false);
+  });
+
+  it("keeps an unconfirmed placement flag across a retry preflight failure", async () => {
+    let definitionsFail = false;
+    GET.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/settings/user") {
+        return {
+          data: settingsRow(JSON.stringify({ version: 2, widgets: [] })),
+          error: undefined,
+        };
+      }
+      if (path === "/api/v1/report-definitions") {
+        if (definitionsFail) {
+          return { data: undefined, error: { message: "definitions down" } };
+        }
+        return { data: { definitions: [] }, error: undefined };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    installCreateSuccess();
+    PUT.mockRejectedValueOnce(new Error("socket closed"));
+    installPutSuccess();
+
+    const first = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(first.outcome).toBe("placement_failed");
+    expect(first.placementUnconfirmed).toBe(true);
+
+    definitionsFail = true;
+    const blocked = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      attempt: first.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(blocked.outcome).toBe("preflight_failed");
+    expect(blocked.placementUnconfirmed).toBe(true);
+    expect(blocked.attempt.placementUnconfirmed).toBe(true);
+    expect(PUT).toHaveBeenCalledTimes(1);
+
+    definitionsFail = false;
+    const retried = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      attempt: blocked.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(retried.outcome).toBe("accepted");
+    expect(retried.placementUnconfirmed).toBe(false);
+    expect(PUT).toHaveBeenCalledTimes(2);
+  });
+
   it("saves definitions but does not write settings when the arrangement is unreadable", async () => {
     installReads({ settingsError: true });
     installCreateSuccess();

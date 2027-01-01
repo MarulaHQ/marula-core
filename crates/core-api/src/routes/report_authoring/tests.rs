@@ -1422,6 +1422,144 @@ async fn the_dashboard_loop_verifies_every_card_and_repairs_with_card_index() {
 }
 
 #[tokio::test]
+async fn a_reordered_dashboard_does_not_report_a_surviving_failure_as_repaired() {
+    let stat_json = json!({
+        "view": "tickets",
+        "filters": [],
+        "group_by": [],
+        "measures": [{ "agg": "count" }],
+        "viz": "stat"
+    });
+    let first = json!({
+        "cards": [
+            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+            dashboard_card("total", "Total", stat_json.clone(), card_json()),
+        ]
+    })
+    .to_string();
+    let second = json!({
+        "cards": [
+            dashboard_card("total", "Total", stat_json, card_json()),
+            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+        ]
+    })
+    .to_string();
+    let verifier = FakeVerifier::scripted(vec![
+        vec![no_rows(Some(0))],
+        Vec::new(),
+        Vec::new(),
+        vec![no_rows(Some(1))],
+    ]);
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: first,
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+        ModelTurn {
+            content: second,
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            target: AuthoringTarget::Dashboard,
+            transcript: "Two cards.",
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_DASHBOARD_AUTHORING_STEPS,
+            verification: Verification::with_rounds(&verifier, 1),
+        },
+    )
+    .await;
+    assert!(!outcome.valid());
+    assert_eq!(outcome.verification.attempts.len(), 2);
+    assert_eq!(
+        outcome.verification.attempts[0].findings,
+        vec![no_rows(Some(0))]
+    );
+    assert_eq!(
+        outcome.verification.attempts[1].findings,
+        vec![no_rows(Some(1))]
+    );
+    assert_eq!(outcome.verification.findings, vec![no_rows(Some(1))]);
+    assert!(
+        outcome.verification.repaired.is_empty(),
+        "an unchanged failure moved with its card and was not repaired"
+    );
+}
+
+#[tokio::test]
+async fn a_reordered_dashboard_maps_a_cleared_finding_to_the_final_card_index() {
+    let stat_json = json!({
+        "view": "tickets",
+        "filters": [],
+        "group_by": [],
+        "measures": [{ "agg": "count" }],
+        "viz": "stat"
+    });
+    let first = json!({
+        "cards": [
+            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+            dashboard_card("total", "Total", stat_json.clone(), card_json()),
+        ]
+    })
+    .to_string();
+    let second = json!({
+        "cards": [
+            dashboard_card("total", "Total", stat_json, card_json()),
+            dashboard_card("open", "Open", ticket_spec_json(), card_json()),
+        ]
+    })
+    .to_string();
+    let verifier = FakeVerifier::scripted(vec![
+        vec![no_rows(Some(0))],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]);
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: first,
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+        ModelTurn {
+            content: second,
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            target: AuthoringTarget::Dashboard,
+            transcript: "Two cards.",
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_DASHBOARD_AUTHORING_STEPS,
+            verification: Verification::new(&verifier),
+        },
+    )
+    .await;
+    assert!(outcome.valid(), "issues: {:?}", outcome.issues);
+    let dashboard = outcome.dashboard.expect("dashboard");
+    assert_eq!(dashboard.cards[0].name.as_deref(), Some("Total"));
+    assert_eq!(dashboard.cards[1].name.as_deref(), Some("Open"));
+    assert_eq!(outcome.verification.repaired, vec![no_rows(Some(1))]);
+}
+
+#[tokio::test]
 async fn dashboard_exhaustion_keeps_the_draft_but_marks_it_invalid() {
     let content = json!({
         "cards": [
