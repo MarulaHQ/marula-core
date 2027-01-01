@@ -556,6 +556,8 @@ export interface DashboardAcceptResult {
   failed: DashboardAcceptFailure | null;
   notAttempted: Array<{ cardIndex: number; name: string }>;
   placementSaved: boolean;
+  /** True when the settings write may have committed before its answer was lost. */
+  placementUnconfirmed?: boolean;
   placements: WidgetPlacement[] | null;
   unplacedReason: "unreadable" | "no-vocabulary" | "full" | null;
   message: string;
@@ -702,6 +704,7 @@ export async function acceptDashboardDraft(args: {
     failed: null,
     notAttempted: [],
     placementSaved: false,
+    placementUnconfirmed: false,
     placements: null,
     unplacedReason: null,
     message,
@@ -953,11 +956,16 @@ export async function acceptDashboardDraft(args: {
     }
     placementBase = fresh.placements;
   }
-  const proposedIds = new Set(proposed.map((placement) => placement.id));
-  const next = [
-    ...placementBase.filter((placement) => !proposedIds.has(placement.id)),
-    ...proposed,
-  ];
+  const next =
+    args.mode === "replace"
+      ? proposed
+      : [
+          ...placementBase,
+          ...proposed.filter(
+            (placement) =>
+              !placementBase.some((existing) => existing.id === placement.id),
+          ),
+        ];
   if (next.length > MAX_DASHBOARD_PLACEMENTS) {
     return result(
       "saved_unplaced",
@@ -966,22 +974,29 @@ export async function acceptDashboardDraft(args: {
     );
   }
   let placementError: string | null = null;
+  let placementUnconfirmed = false;
   try {
     const putResult = await api.api.PUT("/api/v1/settings/user", {
       body: { key: WIDGET_ROWS_KEY, value: encodeWidgets(next) },
     });
     if (putResult.error !== undefined) {
+      const status = putResult.response?.status;
+      placementUnconfirmed = status === undefined || status === 408 || status >= 500;
       placementError =
         bodyMessage(putResult.error) ??
         friendlyMutationText(putResult.error, "the server refused the change");
     }
   } catch (error) {
+    placementUnconfirmed = true;
     placementError = friendlyMutationText(error, "the network dropped");
   }
   if (placementError !== null) {
     return result(
       "placement_failed",
-      `All ${created.length} reports were saved, but the dashboard did not update — ${placementError}. Retry placement does not create the reports again.`,
+      placementUnconfirmed
+        ? `All ${created.length} reports were saved, but the dashboard update did not return an answer, so it may already have applied. Retry placement re-reads your dashboard and does not create the reports again.`
+        : `All ${created.length} reports were saved, but the dashboard did not update — ${placementError}. Retry placement does not create the reports again.`,
+      { placementUnconfirmed },
     );
   }
   return result(

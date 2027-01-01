@@ -1397,6 +1397,87 @@ describe("/dashboards unavailable saved reports (Wave 46 lane 6 follow-up)", () 
     cleanup();
   });
 
+  it("hides org-lens placements after dashboard acceptance and preserves them on later writes", async () => {
+    const mock = setupApi(MEMBER_ME, CATALOG, () => ({ json: DASHBOARD_AUTHORED }));
+    let created: Array<Record<string, unknown>> = [];
+    mock.on("GET", "/api/v1/report-definitions", () => ({
+      json: { definitions: created },
+    }));
+    mock.on("POST", "/api/v1/report-definitions", (ctx) => {
+      const body = ctx.body as {
+        name: string;
+        spec: unknown;
+        card: unknown;
+      };
+      const definition = {
+        id: `id-${body.name}`,
+        name: body.name,
+        description: null,
+        spec: body.spec,
+        card: body.card,
+        scope: "self",
+        created_by: ME_FIXTURE.user_id,
+        created_at: "2026-09-01T00:00:00Z",
+        updated_at: "2026-09-12T00:00:00Z",
+      };
+      created = [...created, definition];
+      return { json: { ...definition, mutation: {} } };
+    });
+    mock.setStored(
+      JSON.stringify({
+        version: 2,
+        widgets: [
+          {
+            id: "time_by_user:org",
+            size: { span: "half", height: "regular" },
+          },
+        ],
+      }),
+    );
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    fireEvent.click(
+      await screen.findByTestId("dashboard-describe-dashboard-entry", {}, { timeout: 5000 }),
+    );
+    const box = await screen.findByLabelText("What should this dashboard answer?");
+    fireEvent.change(box, { target: { value: "Open tickets and a total count." } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    await screen.findByTestId("dashboard-draft-row");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("dashboard-accept")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    const removeOpen = await screen.findByRole(
+      "button",
+      { name: "Remove Open tickets" },
+      { timeout: 5000 },
+    );
+    expect(screen.queryByText("Time by person")).not.toBeInTheDocument();
+
+    fireEvent.click(removeOpen);
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(2),
+    );
+    const saved = JSON.parse(
+      mock.lastBody<{ value: string }>("PUT", "/api/v1/settings/user").value,
+    ) as { widgets: Array<{ id: string }> };
+    expect(saved.widgets.map((widget) => widget.id)).toEqual([
+      "definition:id-Total tickets",
+      "time_by_user:org",
+    ]);
+  });
+
   it("keeps the dashboard dialog open while acceptance is running", async () => {
     const mock = setupApi(MANAGER_ME, CATALOG, () => ({ json: DASHBOARD_AUTHORED }));
     let release!: () => void;

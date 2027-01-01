@@ -205,6 +205,52 @@ describe("/reports builder integration", () => {
     cleanup();
   });
 
+  it("saves a described draft's card settings from the builder deep link", async () => {
+    const mock = setupApi();
+    const card = {
+      size: { span: "full" as const, height: "tall" as const },
+      window_days: 90,
+      refresh: { every_minutes: 15, reach_days: 0 },
+    };
+    const specQuery = encodeSpecToQuery(
+      {
+        view: "tickets",
+        filters: [],
+        group_by: ["priority"],
+        measures: [{ agg: "count" }],
+        viz: "bar",
+      },
+      undefined,
+      card,
+    );
+    window.history.replaceState(null, "", `/reports?spec=${specQuery}`);
+    render(
+      <AuthProvider>
+        <ReportsPage />
+      </AuthProvider>,
+    );
+
+    await waitFor(
+      () => expect(mock.callsTo("POST", "/api/v1/reports/run-spec").length).toBe(1),
+      { timeout: 5000 },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Save report" }, { timeout: 5000 }));
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Ninety day tickets" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", "/api/v1/report-definitions").length).toBe(1),
+    );
+    const body = mock.lastBody<{ card: typeof card }>(
+      "POST",
+      "/api/v1/report-definitions",
+    );
+    expect(body.card).toEqual(card);
+    window.history.replaceState(null, "", "/reports");
+    cleanup();
+  });
+
   it("runs a saved report through its definition run endpoint and renders rows", async () => {
     const mock = setupApi();
     render(

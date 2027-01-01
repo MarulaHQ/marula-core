@@ -62,6 +62,8 @@ export function DescribeDashboardPanel({
   const [rejectedUnconfirmed, setRejectedUnconfirmed] = useState<string | null>(
     null,
   );
+  const [rejectedPlacementUnconfirmed, setRejectedPlacementUnconfirmed] =
+    useState(false);
   const acceptedOutcome =
     acceptResult?.outcome === "accepted" ||
     acceptResult?.outcome === "saved_unplaced";
@@ -91,6 +93,7 @@ export function DescribeDashboardPanel({
     setAcceptResult(null);
     setRejectedCreated([]);
     setRejectedUnconfirmed(null);
+    setRejectedPlacementUnconfirmed(false);
     setAttempt(null);
     setAnswer(null);
     const outcome = await authorReportDraft({
@@ -184,6 +187,10 @@ export function DescribeDashboardPanel({
           ? pending.name || `Card ${pending.cardIndex + 1}`
           : null,
     );
+    setRejectedPlacementUnconfirmed(
+      acceptResult?.outcome === "placement_failed" &&
+        acceptResult.placementUnconfirmed === true,
+    );
     setAnswer(null);
     setRefusal(null);
     setAttempt(null);
@@ -268,7 +275,9 @@ export function DescribeDashboardPanel({
                   exist. Check the saved reports list before trying again.
                 </>
               ) : null}{" "}
-              Your dashboard arrangement was not changed.
+              {rejectedPlacementUnconfirmed
+                ? "The dashboard update did not return an answer, so your dashboard may already include these cards; check it before adding them again."
+                : "Your dashboard arrangement was not changed."}
             </>
           ) : (
             <>

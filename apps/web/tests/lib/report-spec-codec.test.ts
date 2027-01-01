@@ -32,6 +32,18 @@ describe("report-spec codec", () => {
     expect(back?.to).toBe("2026-09-19");
   });
 
+  it("round-trips card settings for a described draft builder link", () => {
+    const card: components["schemas"]["CardSpec"] = {
+      size: { span: "full", height: "tall" },
+      window_days: 90,
+      refresh: { every_minutes: 15, reach_days: 0 },
+    };
+    const back = decodeSpecFromQuery(encodeSpecToQuery(SPEC, undefined, card));
+    expect(back?.spec).toEqual(SPEC);
+    expect(back?.card).toEqual(card);
+    expect(decodeSpecFromQuery(encodeSpecToQuery(SPEC))?.card).toBeUndefined();
+  });
+
   it("accepts authorable analytics marts and rejects report-only margin links", () => {
     const mart: ReportSpec = {
       view: "profitability_daily",

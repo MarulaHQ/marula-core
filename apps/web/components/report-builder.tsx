@@ -128,9 +128,18 @@ export function ReportBuilder({
   /** Bumped by the page when a saved definition should run now. */
   runToken: { def: ReportDefinitionView; nonce: number } | null;
   /** Ad-hoc spec deep link (Wave 23 lane 1 items 2+3): /reports?spec=… */
-  seedSpec: { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number } | null;
+  seedSpec: {
+    spec: components["schemas"]["ReportSpec"];
+    card?: components["schemas"]["CardSpec"];
+    from?: string;
+    to?: string;
+    nonce: number;
+  } | null;
 }) {
   const [draft, setDraft] = useState<BuilderDraft>(() => emptyDraft());
+  // A described draft's card rides the deep link; saving the edited copy sends
+  // it back so the save route revalidates the spec and card together.
+  const [seedCard, setSeedCard] = useState<components["schemas"]["CardSpec"] | null>(null);
   const [page, setPage] = useState<ReportPage | null>(null);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
@@ -168,6 +177,7 @@ export function ReportBuilder({
     setSaveName(editingDef.name);
     setSaveDescription(editingDef.description ?? "");
     setSaveScope(editingDef.scope === "org" ? "org" : "self");
+    setSeedCard(null);
   }, [editingDef]);
 
   // Deep-link seeding (items 2+3): a ?spec= payload loads as an ad-hoc draft
@@ -188,6 +198,7 @@ export function ReportBuilder({
       from: seedSpec.from ?? "",
       to: seedSpec.to ?? "",
     });
+    setSeedCard(seedSpec.card ?? null);
     setAutoRun({ nonce: seedSpec.nonce });
   }, [seedSpec]);
 
@@ -263,9 +274,10 @@ export function ReportBuilder({
       description: saveDescription.trim() === "" ? null : saveDescription.trim(),
       spec: buildSpec(),
       // The builder does not edit a card, so it sends back the one the
-      // definition stores. A full-replace PUT that omitted it would clear the
-      // window, refresh and size the report was authored with (migration 0180).
-      card: editingDef?.card ?? null,
+      // definition stores or the one a described draft deep-linked. A
+      // full-replace PUT that omitted it would clear the window, refresh and
+      // size the report was authored with (migration 0180).
+      card: editingDef?.card ?? seedCard ?? null,
       scope: canPublish ? saveScope : ("self" as const),
       idempotency_key: idempotencyKey,
     };

@@ -490,7 +490,11 @@ describe("acceptDashboardDraft", () => {
   it("offers a placement-only retry after the settings PUT fails", async () => {
     installReads();
     installCreateSuccess();
-    PUT.mockResolvedValueOnce({ data: undefined, error: { message: "settings write refused" } });
+    PUT.mockResolvedValueOnce({
+      data: undefined,
+      error: { message: "settings write refused" },
+      response: { status: 403 },
+    });
     PUT.mockResolvedValueOnce({ data: { key: "dashboards.widgets" }, error: undefined });
 
     const first = await acceptDashboardDraft({
@@ -503,6 +507,7 @@ describe("acceptDashboardDraft", () => {
     });
     expect(first.outcome).toBe("placement_failed");
     expect(first.created).toHaveLength(2);
+    expect(first.placementUnconfirmed).toBe(false);
     expect(first.message).toMatch(/All 2 reports were saved, but the dashboard did not update/);
 
     const retried = await acceptDashboardDraft({
@@ -755,6 +760,8 @@ describe("acceptDashboardDraft", () => {
     });
     expect(first.outcome).toBe("placement_failed");
     expect(first.created).toHaveLength(2);
+    expect(first.placementUnconfirmed).toBe(true);
+    expect(first.message).toMatch(/did not return an answer/);
     expect(first.attempt.pendingUnconfirmed ?? null).toBeNull();
 
     const retried = await acceptDashboardDraft({
@@ -773,6 +780,68 @@ describe("acceptDashboardDraft", () => {
     ) as { widgets: Array<{ id: string }> };
     expect(finalWidgets.widgets).toHaveLength(16);
     expect(new Set(finalWidgets.widgets.map((widget) => widget.id)).size).toBe(16);
+  });
+
+  it("keeps another tab's edits to a placed card on an Add placement retry", async () => {
+    const cardA = {
+      id: "definition:a",
+      size: { span: "half", height: "regular" },
+    };
+    const editedTotal = {
+      id: "definition:id-total",
+      size: { span: "full", height: "tall" },
+    };
+    const editedOpen = {
+      id: "definition:id-open",
+      size: { span: "quarter", height: "compact" },
+    };
+    let storedWidgets = [cardA];
+    GET.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/settings/user") {
+        return { data: existingStore(storedWidgets), error: undefined };
+      }
+      if (path === "/api/v1/report-definitions") {
+        return { data: { definitions: [] }, error: undefined };
+      }
+      throw new Error(`unexpected GET ${path}`);
+    });
+    installCreateSuccess(["id-total", "id-open"]);
+    let putCalls = 0;
+    PUT.mockImplementation(async (_path: string, init: { body: { value: string } }) => {
+      putCalls += 1;
+      if (putCalls === 1) {
+        // The first write committed, then another tab resized both new cards
+        // before the lost response made this client retry placement.
+        storedWidgets = [cardA, editedTotal, editedOpen];
+        return { data: undefined, error: { message: "response lost" } };
+      }
+      return { data: { key: "dashboards.widgets" }, error: undefined };
+    });
+
+    const first = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(first.outcome).toBe("placement_failed");
+    const retried = await acceptDashboardDraft({
+      dashboard: DASHBOARD,
+      names: NAMES,
+      mode: "add",
+      attempt: first.attempt,
+      vocabulary: VOCAB,
+      verification: CLEAN,
+      issues: [],
+    });
+    expect(retried.outcome).toBe("accepted");
+    expect(putCalls).toBe(2);
+    const payload = JSON.parse(
+      (PUT.mock.calls[1] as [string, { body: { value: string } }])[1].body.value,
+    ) as { widgets: Array<{ id: string; size: { span: string; height: string } }> };
+    expect(payload.widgets).toEqual([cardA, editedTotal, editedOpen]);
   });
 
   it("generates distinct fallback keys for every card when crypto.randomUUID is unavailable", () => {

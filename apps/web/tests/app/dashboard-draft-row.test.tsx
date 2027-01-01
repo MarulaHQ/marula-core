@@ -11,6 +11,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DashboardDraftRow } from "../../components/reports/dashboard-draft-row";
+import { decodeSpecFromQuery } from "../../lib/report-spec-codec";
 import type {
   DashboardAcceptResult,
   DashboardDraft,
@@ -121,7 +122,14 @@ describe("DashboardDraftRow", () => {
 
     const edit = within(section1).getByTestId("dashboard-card-edit-1");
     expect(edit).toHaveTextContent("Edit in report builder");
-    expect(edit.getAttribute("href")).toMatch(/^\/reports\?spec=/);
+    const href = edit.getAttribute("href");
+    expect(href).toMatch(/^\/reports\?spec=/);
+    const encoded = new URL(href ?? "", "http://localhost").searchParams.get("spec");
+    expect(decodeSpecFromQuery(encoded)?.card).toEqual({
+      size: { span: "third", height: "compact" },
+      window_days: 30,
+      refresh: { every_minutes: 60, reach_days: 0 },
+    });
     expect(edit).toHaveAttribute("target", "_blank");
   });
 
@@ -248,6 +256,38 @@ describe("DashboardDraftRow", () => {
     renderRow({ acceptResult: placementFailed });
     expect(screen.getByText(/All 2 reports were saved, but the dashboard did not update/)).toBeInTheDocument();
     expect(screen.getByText(/Retrying placement writes only your dashboard arrangement/)).toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry placement");
+  });
+
+  it("states an unconfirmed placement may already have applied", () => {
+    const placementFailed: DashboardAcceptResult = {
+      outcome: "placement_failed",
+      attempt: {
+        keys: { 0: "k0", 1: "k1" },
+        created: {
+          0: { id: "def-open", name: "Open tickets" },
+          1: { id: "def-total", name: "Total tickets" },
+        },
+        conflictedCard: null,
+      },
+      created: [
+        { cardIndex: 0, id: "def-open", name: "Open tickets" },
+        { cardIndex: 1, id: "def-total", name: "Total tickets" },
+      ],
+      failed: null,
+      notAttempted: [],
+      placementSaved: false,
+      placementUnconfirmed: true,
+      placements: null,
+      unplacedReason: null,
+      message:
+        "All 2 reports were saved, but the dashboard update did not return an answer, so it may already have applied.",
+    };
+    renderRow({ acceptResult: placementFailed });
+    expect(screen.getAllByText(/may already have applied/i).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Retrying placement reads your dashboard first/i),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry placement");
   });
 

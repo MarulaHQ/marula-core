@@ -13296,8 +13296,9 @@ export interface paths {
          * POST /api/reports/author — author a report or dashboard draft from a
          *     transcript. `target` defaults to `report`; a `dashboard` request is
          *     transcript-only (a spec or card with it is a typed 422). Issues and
-         *     verification findings from a dashboard carry `card_index`. A draft is
-         *     `valid` only after the data check ran and left nothing failing.
+         *     verification findings from a dashboard carry `card_index` when they belong
+         *     to one card; dashboard-wide issues (for example `no_cards`) may omit it. A
+         *     draft is `valid` only after the data check ran and left nothing failing.
          * @description Reporting-create gated: the permission the save route needs is the
          *     permission a draft needs, so a viewer can never be handed a proposal they
          *     cannot accept. NOT a write: it returns a draft, its issues, a read-back and
@@ -26272,7 +26273,7 @@ export interface components {
         DraftFinding: {
             /**
              * @description The dashboard card this finding belongs to, zero-based. `None` for a
-             *     report, which draws one card.
+             *     report or a dashboard-wide finding.
              */
             card_index?: number | null;
             /** @description A stable machine class. */
@@ -36681,7 +36682,7 @@ export interface components {
         ReportAuthoringIssue: {
             /**
              * @description The dashboard card this issue belongs to, zero-based. `None` for a
-             *     single-report issue.
+             *     single-report issue or a dashboard-wide issue.
              */
             card_index?: number | null;
             /** @description A stable machine code (`unknown_column`, `invalid_card`, …). */

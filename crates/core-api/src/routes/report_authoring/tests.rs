@@ -1320,12 +1320,52 @@ async fn the_dashboard_loop_verifies_every_card_and_repairs_with_card_index() {
         json!({
             "cards": [
                 dashboard_card("open", "Open", ticket_spec_json(), card_json()),
-                dashboard_card("hours", "Hours", ticket_spec_json(), card_json()),
+                dashboard_card(
+                    "total",
+                    "Total",
+                    json!({
+                        "view": "tickets",
+                        "filters": [],
+                        "group_by": [],
+                        "measures": [{ "agg": "count" }],
+                        "viz": "stat"
+                    }),
+                    card_json()
+                ),
             ]
         })
         .to_string()
     };
-    let verifier = FakeVerifier::scripted(vec![vec![no_rows(Some(1))], Vec::new()]);
+    struct RecordingCardVerifier {
+        calls: Mutex<Vec<(String, Option<usize>)>>,
+    }
+    impl DraftVerifier for RecordingCardVerifier {
+        fn verify<'a>(
+            &'a self,
+            spec: &'a ReportSpec,
+            _card: &'a CardSpec,
+            _scope: core_reports::Scope,
+            _window: RunWindow,
+            card_index: Option<usize>,
+        ) -> Pin<Box<dyn Future<Output = Vec<DraftFinding>> + Send + 'a>> {
+            let viz = spec.viz.slug().to_string();
+            let is_second = spec.viz == VizHint::Stat;
+            Box::pin(async move {
+                let mut calls = self.calls.lock().expect("calls lock poisoned");
+                calls.push((viz, card_index));
+                let call_number = calls.len();
+                drop(calls);
+                if is_second && call_number == 2 {
+                    vec![no_rows(card_index)]
+                } else {
+                    Vec::new()
+                }
+            })
+        }
+    }
+    let verifier = RecordingCardVerifier {
+        calls: Mutex::new(Vec::new()),
+    };
     let transport = RecordingTransport::new(vec![
         ModelTurn {
             content: cards(),
@@ -1359,7 +1399,16 @@ async fn the_dashboard_loop_verifies_every_card_and_repairs_with_card_index() {
     assert!(outcome.dashboard.is_some());
     assert_eq!(outcome.verification.attempts.len(), 2);
     assert_eq!(outcome.verification.repaired, vec![no_rows(Some(1))]);
-    assert_eq!(verifier.calls(), 4, "two cards checked twice");
+    assert_eq!(
+        *verifier.calls.lock().expect("calls lock poisoned"),
+        vec![
+            ("bar".to_string(), Some(0)),
+            ("stat".to_string(), Some(1)),
+            ("bar".to_string(), Some(0)),
+            ("stat".to_string(), Some(1)),
+        ],
+        "both cards are checked again after the repair"
+    );
     let prompts = transport.prompts();
     assert!(
         prompts[0].contains("Describe the dashboard you want"),

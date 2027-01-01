@@ -349,6 +349,27 @@ describe("DescribeDashboardPanel", () => {
     );
   });
 
+  it("warns on discard that an unconfirmed placement may already have applied", async () => {
+    const mock = setupApi();
+    mock.on("PUT", SETTINGS_PATH, () => ({
+      status: 503,
+      json: { error: { message: "upstream unavailable" } },
+    }));
+    renderPanel();
+    await describeDashboard();
+    await screen.findByTestId("dashboard-accept");
+    fireEvent.click(screen.getByTestId("dashboard-accept"));
+    await screen.findByText(
+      /All 2 reports were saved, but the dashboard update did not return an answer/,
+    );
+    expect(screen.getByTestId("dashboard-accept")).toHaveTextContent("Retry placement");
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    const note = await screen.findByTestId("dashboard-rejected-note");
+    expect(note).toHaveTextContent(/may already include these cards/i);
+    expect(mock.callsTo("PUT", SETTINGS_PATH)).toHaveLength(1);
+  });
+
   it("rejects an unsaved draft and writes nothing", async () => {
     const mock = setupApi();
     renderPanel();

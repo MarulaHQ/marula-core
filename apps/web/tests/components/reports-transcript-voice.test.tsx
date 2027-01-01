@@ -447,6 +447,22 @@ describe("TranscriptPanel on-device voice", () => {
     expect(textarea().value).toHaveLength(8001);
   });
 
+  it("counts Unicode scalar values at the 8000-character boundary like the API", () => {
+    const accepted = "a".repeat(7990) + "😀".repeat(10);
+    expect(accepted.length).toBe(8010);
+    render(<Harness initial={accepted} />);
+    expect(screen.getByRole("button", { name: "Generate a draft" })).toBeEnabled();
+    expect(screen.queryByTestId("transcript-length-warning")).not.toBeInTheDocument();
+    cleanup();
+
+    const over = "a".repeat(7991) + "😀".repeat(10);
+    render(<Harness initial={over} />);
+    expect(screen.getByTestId("transcript-length-warning")).toHaveTextContent(
+      /8001 characters/,
+    );
+    expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
+  });
+
   it("keeps keyboard-operable labelled controls", async () => {
     const instances = installSpeech();
     render(<Harness initial="Typed" />);

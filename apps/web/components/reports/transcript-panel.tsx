@@ -450,7 +450,7 @@ export function TranscriptPanel({
     }
   };
 
-  const trimmedLength = value.trim().length;
+  const trimmedLength = Array.from(value.trim()).length;
   const tooLong = trimmedLength > MAX_TRANSCRIPT_CHARS;
   const label =
     subject === "dashboard"

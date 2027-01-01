@@ -305,7 +305,7 @@ export function DashboardDraftRow({
                     </div>
                     <a
                       className="text-[12px] font-semibold underline underline-offset-2"
-                      href={`/reports?spec=${encodeSpecToQuery(card.spec)}`}
+                      href={`/reports?spec=${encodeSpecToQuery(card.spec, undefined, card.card)}`}
                       target="_blank"
                       rel="noreferrer"
                       data-testid={`dashboard-card-edit-${card.index}`}
@@ -462,8 +462,9 @@ export function DashboardDraftRow({
 
           {acceptResult.outcome === "placement_failed" ? (
             <p className="text-[12px] text-muted-foreground">
-              Retrying placement writes only your dashboard arrangement. The saved
-              reports above are not created again.
+              {acceptResult.placementUnconfirmed === true
+                ? "Your dashboard update did not return an answer, so it may already have applied. Retrying placement reads your dashboard first and does not create reports again."
+                : "Retrying placement writes only your dashboard arrangement. The saved reports above are not created again."}
             </p>
           ) : null}
         </CardContent>

@@ -91,7 +91,13 @@ import {
 } from "../../lib/directory-cache";
 
 type DeepLinkSeed =
-  | { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number }
+  | {
+      spec: components["schemas"]["ReportSpec"];
+      card?: components["schemas"]["CardSpec"];
+      from?: string;
+      to?: string;
+      nonce: number;
+    }
   | null;
 
 type ReportDefinitionView = components["schemas"]["ReportDefinitionView"];
@@ -624,7 +630,9 @@ function ReportsInner() {
             surface="reports"
             testId="reports-describe-entry"
             onEdit={(draft) =>
-              router.push(`/reports?spec=${encodeSpecToQuery(draft.spec)}`)
+              router.push(
+                `/reports?spec=${encodeSpecToQuery(draft.spec, undefined, draft.card)}`,
+              )
             }
             onAccepted={handleAuthored}
             onOpenReports={() => setTab("saved")}
