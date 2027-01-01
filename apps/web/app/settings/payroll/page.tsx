@@ -547,6 +547,7 @@ export default function PayrollSettingsPage() {
   }
 
   function startEditSettings(conn: PayrollConnectionView) {
+    if (savingSettings) return;
     const provider = (providers ?? []).find((p) => p.key === conn.provider_key) ?? null;
     setEditingSettingsConnectionId(conn.id);
     setEditSettings(settingsForConnection(conn, provider));
@@ -1040,6 +1041,7 @@ export default function PayrollSettingsPage() {
                         <Button
                           variant="secondary"
                           data-testid={`payroll-connection-settings-edit-${conn.id}`}
+                          disabled={savingSettings}
                           onClick={() => startEditSettings(conn)}
                         >
                           Edit settings
@@ -1112,12 +1114,14 @@ export default function PayrollSettingsPage() {
                                     ? "text"
                                     : undefined
                               }
-                              onChange={(event) =>
+                              disabled={savingSettings}
+                              onChange={(event) => {
+                                setEditSettingsError(null);
                                 setEditSettings((prev) => ({
                                   ...prev,
                                   [field.key]: event.target.value,
-                                }))
-                              }
+                                }));
+                              }}
                             />
                             {field.hint && <FieldHint>{field.hint}</FieldHint>}
                           </div>
@@ -1231,6 +1235,7 @@ export default function PayrollSettingsPage() {
                   id="payroll-new-provider"
                   data-testid="payroll-new-provider"
                   value={newProviderKey}
+                  disabled={creating}
                   onChange={(event) => {
                     const nextKey = event.target.value;
                     const nextProvider =
@@ -1253,6 +1258,7 @@ export default function PayrollSettingsPage() {
                   id="payroll-new-label"
                   data-testid="payroll-new-label"
                   value={newLabel}
+                  disabled={creating}
                   onChange={(event) => setNewLabel(event.target.value)}
                   placeholder="Payroll — Acme"
                 />
@@ -1263,6 +1269,7 @@ export default function PayrollSettingsPage() {
                   id="payroll-new-base-url"
                   data-testid="payroll-new-base-url"
                   value={newBaseUrl}
+                  disabled={creating}
                   onChange={(event) => setNewBaseUrl(event.target.value)}
                   placeholder="https://sandbox.provider.example"
                 />
@@ -1306,6 +1313,7 @@ export default function PayrollSettingsPage() {
                     id={`payroll-new-setting-${field.key}`}
                     data-testid={`payroll-new-setting-${field.key}`}
                     aria-required={field.required || undefined}
+                    disabled={creating}
                     value={newSettings[field.key] ?? field.default ?? ""}
                     inputMode={
                       field.format === "digits"
@@ -1334,6 +1342,7 @@ export default function PayrollSettingsPage() {
                     data-testid={`payroll-new-secret-${field}`}
                     type="password"
                     autoComplete="off"
+                    disabled={creating}
                     value={newSecrets[field] ?? ""}
                     onChange={(event) =>
                       setNewSecrets((prev) => ({ ...prev, [field]: event.target.value }))

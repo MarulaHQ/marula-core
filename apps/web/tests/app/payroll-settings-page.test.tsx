@@ -1089,6 +1089,11 @@ describe("/settings/payroll", () => {
       "company_code must be 3 characters",
     );
     expect(input.value).toBe("ZZ9");
+    // Editing a field clears the previous save error while keeping the draft.
+    fireEvent.change(input, { target: { value: "Z9" } });
+    expect(screen.queryByTestId(`payroll-edit-settings-error-${STUB_CONN_ID}`)).toBeNull();
+    fireEvent.change(input, { target: { value: "ZZ9" } });
+    expect(input.value).toBe("ZZ9");
     failPatch = false;
     fireEvent.click(screen.getByTestId(`payroll-edit-settings-save-${STUB_CONN_ID}`));
     await waitFor(() =>
