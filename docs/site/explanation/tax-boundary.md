@@ -5,9 +5,9 @@ description: "What Marula Core computes and stores for tax, which markets have b
 # Tax boundary and offline market scope
 
 Marula Core ships a deterministic table engine for a defined set of offline
-markets and is designed to record tax snapshots on its own documents once
-document integration consumes the engine. It is not a general ledger, a filing
-service or a tax adviser.
+markets. Tax is a stored, immutable document fact on Core's own quotes,
+invoices and credit notes once document integration consumes the engine; it is
+not a general ledger, a filing service or a tax adviser.
 
 ## What Core owns
 
@@ -27,7 +27,7 @@ service or a tax adviser.
 Starter releases cover EU VAT (including B2B reverse charge), UK VAT,
 Australia GST, New Zealand GST, Canada GST/HST with provincial components and
 South Africa VAT at 15% in ZAR. Every starter row carries a source note and an
-operator-must-verify posture. No US state or local rate data is bundled.
+operator-must-verify posture. No US state or local rate data is bundled;
 manual rates or a later provider adapter are the route there.
 
 ## What stays outside Core
@@ -38,7 +38,7 @@ manual rates or a later provider adapter are the route there.
 - Legal classification or tax advice about an org's supplies.
 - AI-generated calculations or a live network lookup inside the calculation.
 
-Quotes, invoices and credit notes carry document tax snapshots once the
+Quotes, invoices and credit notes carry immutable tax snapshots once the
 document integration consumes the engine. Until then the foundation's admin
 settings and preview calculation are available without changing document
 totals. See [the tax schema reference](../reference/tax-schemas.md) and
