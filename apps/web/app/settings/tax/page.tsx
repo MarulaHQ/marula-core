@@ -868,7 +868,6 @@ export default function TaxSettingsPage(): ReactNode {
                 currency: calcCurrency,
                 tax_point: calcTaxPoint,
                 lines: [{ id: "preview-1", description: "Preview line", quantity_milli: 1000, unit_amount_minor: amount, tax_code_id: calcCodeId, discount_minor: 0 }],
-                rounding_policy: "per_line",
               });
               if (!res.ok) return { ok: false, message: res.message };
               setCalcResult(res.data);

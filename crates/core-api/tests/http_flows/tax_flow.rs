@@ -197,7 +197,6 @@ async fn tax_foundation_configures_publishes_and_calculates() {
                 "tax_code_id": standard_id,
                 "discount_minor": 0,
             }],
-            "rounding_policy": "per_line",
         })),
     )
     .await;

@@ -129,7 +129,7 @@ impl TableTaxProvider {
     }
 
     fn assess_request(&self, request: &TaxRequest) -> Result<TaxAssessment, TaxError> {
-        if request.rounding_policy == TaxRoundingPolicy::PerDocument {
+        if request.rounding_policy == Some(TaxRoundingPolicy::PerDocument) {
             return Err(TaxError::InvalidRequest(
                 "per_document rounding is not supported; use per_line or per_group".into(),
             ));
@@ -244,6 +244,7 @@ impl TableTaxProvider {
         };
 
         let mut working: Vec<WorkingLine<'_>> = Vec::with_capacity(request.lines.len());
+        let mut implied_rounding_policy: Option<TaxRoundingPolicy> = None;
         for line in &request.lines {
             let mut pricing = line.pricing_behavior;
             if pricing == TaxPricingBehavior::Inherit {
@@ -402,6 +403,27 @@ impl TableTaxProvider {
                             rule_missing = true;
                         }
                         if !rule_missing {
+                            for rate in &active_rates {
+                                if rate.rounding_policy == TaxRoundingPolicy::PerDocument {
+                                    return Err(TaxError::InvalidRequest(
+                                        "component per_document rounding is not supported".into(),
+                                    ));
+                                }
+                                if request.rounding_policy.is_none() {
+                                    match implied_rounding_policy {
+                                        None => {
+                                            implied_rounding_policy = Some(rate.rounding_policy)
+                                        }
+                                        Some(existing) if existing != rate.rounding_policy => {
+                                            return Err(TaxError::InvalidRequest(
+                                                "active tax components use conflicting rounding policies; specify rounding_policy explicitly"
+                                                    .into(),
+                                            ));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
                             let calc = calculate_line(gross, inclusive, &active_rates)?;
                             base = calc.base;
                             tax = calc.tax;
@@ -447,8 +469,12 @@ impl TableTaxProvider {
             });
         }
 
-        if request.rounding_policy != TaxRoundingPolicy::PerLine {
-            apply_group_rounding(&mut working, request.rounding_policy)?;
+        let rounding_policy = match request.rounding_policy {
+            Some(policy) => policy,
+            None => implied_rounding_policy.unwrap_or(TaxRoundingPolicy::PerLine),
+        };
+        if rounding_policy != TaxRoundingPolicy::PerLine {
+            apply_group_rounding(&mut working, rounding_policy)?;
         }
 
         let mut lines = Vec::with_capacity(working.len());
@@ -568,7 +594,7 @@ impl TableTaxProvider {
             tax_total,
             gross_total,
             rounding_adjustment: rounding_total,
-            rounding_policy: request.rounding_policy,
+            rounding_policy,
             provider: "table".into(),
             release_id: self.snapshot.release_id,
             release_hash: Some(self.snapshot.content_hash.clone()),

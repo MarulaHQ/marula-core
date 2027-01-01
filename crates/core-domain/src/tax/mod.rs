@@ -164,7 +164,7 @@ mod tests {
             ship_to: None,
             lines,
             source_assessment: None,
-            rounding_policy: TaxRoundingPolicy::PerLine,
+            rounding_policy: None,
         }
     }
 
@@ -329,7 +329,7 @@ mod tests {
             discount_minor: 0,
         };
         let mut req = request(seller("DE"), customer, vec![mk("a"), mk("b"), mk("c")]);
-        req.rounding_policy = TaxRoundingPolicy::PerGroup;
+        req.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
         let assessment = provider.calculate(&req).unwrap();
         assert_eq!(assessment.subtotal_net.minor, 3);
         assert_eq!(
@@ -676,7 +676,7 @@ mod tests {
                 mk("c", TaxPricingBehavior::Exclusive, 1),
             ],
         );
-        req.rounding_policy = TaxRoundingPolicy::PerGroup;
+        req.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
         let grouped = provider.calculate(&req).unwrap();
         assert_eq!(grouped.tax_total.minor, 1);
         assert_eq!(grouped.rounding_adjustment.minor, 1);
@@ -697,13 +697,13 @@ mod tests {
                 mk("incl", TaxPricingBehavior::Inclusive, 12_000),
             ],
         );
-        mixed.rounding_policy = TaxRoundingPolicy::PerGroup;
+        mixed.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
         let mixed_assessment = provider.calculate(&mixed).unwrap();
         assert_eq!(mixed_assessment.subtotal_net.minor, 20_000);
         assert_eq!(mixed_assessment.tax_total.minor, 4_000);
 
         let mut per_doc = req.clone();
-        per_doc.rounding_policy = TaxRoundingPolicy::PerDocument;
+        per_doc.rounding_policy = Some(TaxRoundingPolicy::PerDocument);
         assert!(provider.calculate(&per_doc).is_err());
     }
 
@@ -1022,7 +1022,7 @@ mod tests {
                 TaxPricingBehavior::Exclusive,
             )],
         );
-        grouped.rounding_policy = TaxRoundingPolicy::PerGroup;
+        grouped.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
         assert!(provider.calculate(&grouped).is_err());
 
         let mut empty = request(seller("CA"), None, vec![]);
@@ -1111,7 +1111,7 @@ mod tests {
                 TaxPricingBehavior::Exclusive,
             )],
         );
-        future_req.rounding_policy = TaxRoundingPolicy::PerGroup;
+        future_req.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
         let future_assessment = mixed_provider.calculate(&future_req).unwrap();
         assert_eq!(future_assessment.tax_total.minor, 2_000);
     }
@@ -1169,6 +1169,118 @@ mod tests {
                 prior += c.tax.minor;
             }
         }
+    }
+
+    fn one_cent_lines(ids: &[&str]) -> Vec<TaxRequestLine> {
+        ids.iter()
+            .map(|id| TaxRequestLine {
+                id: (*id).into(),
+                description: (*id).into(),
+                quantity_milli: 1000,
+                unit_amount_minor: 1,
+                tax_code: TaxCodeRef {
+                    id: None,
+                    code: "standard".into(),
+                    category: "services".into(),
+                    default_treatment: TaxTreatment::Standard,
+                    default_pricing_behavior: TaxPricingBehavior::Exclusive,
+                },
+                pricing_behavior: TaxPricingBehavior::Exclusive,
+                discount_minor: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn component_rounding_policy_is_default_and_request_policy_overrides() {
+        let mut grouped = comp(1, TaxBaseKind::Net, 20_000_000);
+        grouped.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let rules = vec![rule(
+            76,
+            "DE",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![grouped],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("DE".into()),
+            ..Default::default()
+        });
+        let req = request(seller("DE"), customer, one_cent_lines(&["a", "b", "c"]));
+        assert_eq!(req.rounding_policy, None);
+        let derived = provider.calculate(&req).unwrap();
+        assert_eq!(derived.rounding_policy, TaxRoundingPolicy::PerGroup);
+        assert_eq!(derived.tax_total.minor, 1);
+        assert_eq!(derived.rounding_adjustment.minor, 1);
+        assert_eq!(derived.lines.iter().map(|l| l.tax.minor).sum::<i64>(), 1);
+
+        let mut explicit = req;
+        explicit.rounding_policy = Some(TaxRoundingPolicy::PerLine);
+        let per_line = provider.calculate(&explicit).unwrap();
+        assert_eq!(per_line.rounding_policy, TaxRoundingPolicy::PerLine);
+        assert_eq!(per_line.tax_total.minor, 0);
+        assert_eq!(per_line.rounding_adjustment.minor, 0);
+    }
+
+    #[test]
+    fn conflicting_component_rounding_policies_require_explicit_request_policy() {
+        let mut grouped = comp(2, TaxBaseKind::Net, 20_000_000);
+        grouped.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let rules = vec![rule(
+            77,
+            "DE",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![comp(1, TaxBaseKind::Net, 20_000_000), grouped],
+        )];
+        let provider = TableTaxProvider::new(snapshot(rules));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("DE".into()),
+            ..Default::default()
+        });
+        let req = request(
+            seller("DE"),
+            customer.clone(),
+            one_cent_lines(&["a", "b", "c"]),
+        );
+        let err = provider.calculate(&req).unwrap_err();
+        assert!(
+            err.to_string().contains("conflicting rounding policies"),
+            "{err}"
+        );
+
+        let mut explicit = req;
+        explicit.rounding_policy = Some(TaxRoundingPolicy::PerGroup);
+        let grouped_assessment = provider.calculate(&explicit).unwrap();
+        assert_eq!(
+            grouped_assessment.rounding_policy,
+            TaxRoundingPolicy::PerGroup
+        );
+        assert_eq!(grouped_assessment.tax_total.minor, 2);
+
+        let mut invalid = comp(1, TaxBaseKind::Net, 20_000_000);
+        invalid.rounding_policy = TaxRoundingPolicy::PerDocument;
+        let invalid_rules = vec![rule(
+            78,
+            "DE",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![invalid],
+        )];
+        let invalid_provider = TableTaxProvider::new(snapshot(invalid_rules));
+        let mut invalid_req = request(seller("DE"), customer, one_cent_lines(&["a"]));
+        invalid_req.rounding_policy = Some(TaxRoundingPolicy::PerLine);
+        assert!(invalid_provider.calculate(&invalid_req).is_err());
     }
 
     #[test]

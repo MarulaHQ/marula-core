@@ -2415,14 +2415,19 @@ pub async fn publish_release(
     Ok(Json(response))
 }
 
-fn effective_intervals_overlap(a: &TaxRule, b: &TaxRule) -> bool {
-    let from = match (a.effective_from, b.effective_from) {
+fn intervals_overlap(
+    a_from: Option<chrono::NaiveDate>,
+    a_to: Option<chrono::NaiveDate>,
+    b_from: Option<chrono::NaiveDate>,
+    b_to: Option<chrono::NaiveDate>,
+) -> bool {
+    let from = match (a_from, b_from) {
         (Some(x), Some(y)) => Some(x.max(y)),
         (Some(x), None) => Some(x),
         (None, Some(y)) => Some(y),
         (None, None) => None,
     };
-    let to = match (a.effective_to, b.effective_to) {
+    let to = match (a_to, b_to) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) => Some(x),
         (None, Some(y)) => Some(y),
@@ -2432,6 +2437,15 @@ fn effective_intervals_overlap(a: &TaxRule, b: &TaxRule) -> bool {
         (Some(f), Some(t)) => f <= t,
         _ => true,
     }
+}
+
+fn effective_intervals_overlap(a: &TaxRule, b: &TaxRule) -> bool {
+    intervals_overlap(
+        a.effective_from,
+        a.effective_to,
+        b.effective_from,
+        b.effective_to,
+    )
 }
 
 fn optional_selector_overlap(a: Option<&str>, b: Option<&str>) -> bool {
@@ -2492,6 +2506,32 @@ fn validate_release_rules(snapshot: &TaxTableSnapshot) -> ApiResult<()> {
                     "rule {} uses unsupported per_document rounding",
                     a.id
                 )));
+            }
+            if r.rounding_policy == TaxRoundingPolicy::PerGroup
+                && r.base_kind == core_domain::tax::TaxBaseKind::NetPlusPrior
+            {
+                return Err(ApiError::Validation(format!(
+                    "rule {} cannot store per_group rounding on a net_plus_prior component",
+                    a.id
+                )));
+            }
+        }
+        for (ri, r) in a.rates.iter().enumerate() {
+            for prev in &a.rates[..ri] {
+                if !intervals_overlap(
+                    r.effective_from,
+                    r.effective_to,
+                    prev.effective_from,
+                    prev.effective_to,
+                ) {
+                    continue;
+                }
+                if r.rounding_policy != prev.rounding_policy {
+                    return Err(ApiError::Validation(format!(
+                        "rule {} mixes component rounding policies on overlapping rates",
+                        a.id
+                    )));
+                }
             }
         }
         for b in snapshot.rules.iter().skip(i + 1) {
@@ -2797,15 +2837,14 @@ pub struct CalculateRequest {
     pub ship_to: Option<TaxLocation>,
     pub lines: Vec<CalculateLineRequest>,
     pub source_assessment: Option<TaxAssessment>,
-    #[serde(default = "default_per_line")]
-    pub rounding_policy: String,
+    /// Explicit request rounding policy. Omit it to use the matched active
+    /// rate components' saved policy (all active components must agree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounding_policy: Option<String>,
     pub release_id: Option<Uuid>,
 }
 fn default_invoice_doc() -> String {
     "invoice".into()
-}
-fn default_per_line() -> String {
-    "per_line".into()
 }
 
 #[utoipa::path(operation_id = "tax_calculate", post, path = "/api/v1/tax/calculate", tag = "tax", security(("bearer" = [])), request_body = CalculateRequest, responses((status = 200, body = TaxAssessment), (status = 422, description = "validation failure")))]
@@ -2822,8 +2861,11 @@ pub async fn calculate(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let doc_kind: TaxDocumentKind = req.document_kind.parse().map_err(ApiError::from)?;
-    let rounding: TaxRoundingPolicy = req.rounding_policy.parse().map_err(ApiError::from)?;
-    if rounding == TaxRoundingPolicy::PerDocument {
+    let rounding: Option<TaxRoundingPolicy> = match req.rounding_policy.as_deref() {
+        Some(raw) => Some(raw.parse().map_err(ApiError::from)?),
+        None => None,
+    };
+    if rounding == Some(TaxRoundingPolicy::PerDocument) {
         return Err(bad_request(
             "per_document rounding is not supported; use per_line or per_group",
         ));
@@ -3027,4 +3069,110 @@ pub async fn validate_profile(
     }
     let valid = reasons.is_empty();
     Ok(Json(json!({ "valid": valid, "reasons": reasons })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_domain::tax::{CustomerType, TaxBaseKind, TaxJurisdiction, TaxRule};
+
+    fn rate(
+        authority: &str,
+        order: i32,
+        base_kind: TaxBaseKind,
+        rounding_policy: TaxRoundingPolicy,
+    ) -> core_domain::tax::TaxRateComponent {
+        core_domain::tax::TaxRateComponent {
+            authority: authority.into(),
+            level: core_domain::tax::TaxJurisdictionLevel::Country,
+            component_order: order,
+            base_kind,
+            rate_e8: 20_000_000,
+            effective_from: None,
+            effective_to: None,
+            rounding_policy,
+        }
+    }
+
+    fn rule(rates: Vec<core_domain::tax::TaxRateComponent>) -> TaxRule {
+        TaxRule {
+            id: Uuid::from_u128(1),
+            jurisdiction: TaxJurisdiction::country("DE"),
+            customer_type: CustomerType::Any,
+            requested_treatment: Some(TaxTreatment::Standard),
+            treatment: TaxTreatment::Standard,
+            priority: 10,
+            effective_from: None,
+            effective_to: None,
+            requires_cross_border: false,
+            code_category: None,
+            legal_mention: None,
+            rates,
+        }
+    }
+
+    fn snapshot(rules: Vec<TaxRule>) -> TaxTableSnapshot {
+        TaxTableSnapshot {
+            release_id: None,
+            label: "test".into(),
+            content_hash: String::new(),
+            rules,
+            operator_verify_required: false,
+            source_notes: None,
+        }
+    }
+
+    #[test]
+    fn release_validation_rejects_stored_policies_engine_cannot_honor() {
+        let compound_per_group = snapshot(vec![rule(vec![rate(
+            "auth",
+            1,
+            TaxBaseKind::NetPlusPrior,
+            TaxRoundingPolicy::PerGroup,
+        )])]);
+        let err = validate_release_rules(&compound_per_group).unwrap_err();
+        assert!(
+            err.to_string().contains("net_plus_prior"),
+            "unexpected error: {err}"
+        );
+
+        let mixed = snapshot(vec![rule(vec![
+            rate("a", 1, TaxBaseKind::Net, TaxRoundingPolicy::PerLine),
+            rate("b", 2, TaxBaseKind::Net, TaxRoundingPolicy::PerGroup),
+        ])]);
+        let err = validate_release_rules(&mixed).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("mixes component rounding policies"),
+            "unexpected error: {err}"
+        );
+
+        let per_group = snapshot(vec![rule(vec![rate(
+            "a",
+            1,
+            TaxBaseKind::Net,
+            TaxRoundingPolicy::PerGroup,
+        )])]);
+        assert!(validate_release_rules(&per_group).is_ok());
+    }
+
+    #[test]
+    fn calculate_request_distinguishes_omitted_and_explicit_rounding_policy() {
+        let omitted: CalculateRequest = serde_json::from_value(json!({
+            "currency": "USD",
+            "tax_point": "2026-12-31",
+            "lines": [],
+        }))
+        .unwrap();
+        assert!(omitted.rounding_policy.is_none());
+
+        let explicit: CalculateRequest = serde_json::from_value(json!({
+            "currency": "USD",
+            "tax_point": "2026-12-31",
+            "lines": [],
+            "rounding_policy": "per_group",
+        }))
+        .unwrap();
+        assert_eq!(explicit.rounding_policy.as_deref(), Some("per_group"));
+    }
 }

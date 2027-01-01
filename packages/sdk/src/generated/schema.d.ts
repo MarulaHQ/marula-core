@@ -20700,7 +20700,11 @@ export interface components {
             document_kind?: string;
             lines: components["schemas"]["CalculateLineRequest"][];
             release_id?: string | null;
-            rounding_policy?: string;
+            /**
+             * @description Explicit request rounding policy. Omit it to use the matched active
+             *     rate components' saved policy (all active components must agree).
+             */
+            rounding_policy?: string | null;
             ship_to?: components["schemas"]["TaxLocation"] | null;
             source_assessment?: components["schemas"]["TaxAssessment"] | null;
             /** Format: date */
@@ -40761,6 +40765,10 @@ export interface components {
              * @description Integer parts per 1e8 (20% = 20_000_000).
              */
             rate_e8: number;
+            /**
+             * @description Default rounding policy for this component when the assessment request
+             *     does not set one. An explicit request policy overrides it.
+             */
             rounding_policy: components["schemas"]["TaxRoundingPolicy"];
         };
         /** @enum {string} */

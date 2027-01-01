@@ -226,7 +226,11 @@ pub struct TaxRequest {
     pub ship_to: Option<TaxLocation>,
     pub lines: Vec<TaxRequestLine>,
     pub source_assessment: Option<Box<TaxAssessment>>,
-    pub rounding_policy: TaxRoundingPolicy,
+    /// Explicit request rounding policy. When `None`, the engine derives the
+    /// policy from the matched active rate components: every component must
+    /// agree (or the request is rejected), and no applicable component falls
+    /// back to `per_line`.
+    pub rounding_policy: Option<TaxRoundingPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +244,8 @@ pub struct TaxRateComponent {
     pub rate_e8: i64,
     pub effective_from: Option<NaiveDate>,
     pub effective_to: Option<NaiveDate>,
+    /// Default rounding policy for this component when the assessment request
+    /// does not set one. An explicit request policy overrides it.
     pub rounding_policy: TaxRoundingPolicy,
 }
 
