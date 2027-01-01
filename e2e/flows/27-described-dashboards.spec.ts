@@ -161,10 +161,10 @@ test("dashboards: spoken input becomes an editable request and a reviewed multi-
   await authedPage.getByRole("button", { name: "Generate a draft" }).click();
   const panel = authedPage.getByTestId("dashboard-draft-panel");
   await expect(panel).toHaveAttribute("data-status", "ready", { timeout: 15_000 });
-  await expect(authedPage.getByTestId("dashboard-draft-card-0")).toContainText(
+  await expect(authedPage.getByTestId("dashboard-draft-name-0")).toHaveValue(
     "Tickets by priority",
   );
-  await expect(authedPage.getByTestId("dashboard-draft-card-1")).toContainText(
+  await expect(authedPage.getByTestId("dashboard-draft-name-1")).toHaveValue(
     "Open ticket count",
   );
   await expect(panel).toContainText("nothing failed");

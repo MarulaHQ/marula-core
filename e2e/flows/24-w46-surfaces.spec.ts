@@ -64,6 +64,16 @@ test("dashboards: a card's size is a control and it survives a reload @surface:r
 test("report authoring: truthful voice state, and a refusal is stated rather than faked @surface:reports", async ({
   authedPage,
 }) => {
+  await authedPage.addInitScript(() => {
+    Object.defineProperty(window, "SpeechRecognition", {
+      value: undefined,
+      configurable: true,
+    });
+    Object.defineProperty(window, "webkitSpeechRecognition", {
+      value: undefined,
+      configurable: true,
+    });
+  });
   await authedPage.goto("/reports/author");
 
   const box = authedPage.getByRole("textbox").first();
