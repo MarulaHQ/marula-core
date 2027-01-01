@@ -380,6 +380,12 @@
           "title": "Analytics metric definitions"
         },
         {
+          "path": "how-to/describe-reports-and-dashboards",
+          "audience": "both",
+          "updated": "2026-12-31",
+          "title": "Describe reports and dashboards"
+        },
+        {
           "path": "how-to/admin-dashboards-reports",
           "audience": "admin",
           "updated": "2026-09-22",
@@ -394,6 +400,12 @@
           "audience": "both",
           "updated": "2026-12-30",
           "title": "Analytics metric definitions"
+        },
+        {
+          "path": "how-to/describe-reports-and-dashboards",
+          "audience": "both",
+          "updated": "2026-12-31",
+          "title": "Describe reports and dashboards"
         },
         {
           "path": "how-to/admin-dashboards-reports",
@@ -872,6 +884,12 @@
           "audience": "all",
           "updated": "2026-12-30",
           "title": "Payroll export reference"
+        },
+        {
+          "path": "how-to/admin-gusto-payroll-export",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "Export approved time to Gusto"
         }
       ]
     }

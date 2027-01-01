@@ -1260,6 +1260,11 @@ pub async fn approve_staged(
                     })
                     .collect();
                 let slug = slug.trim_matches('-').to_string();
+                if super::payroll_plugin::is_reserved_catalog_slug(&slug) {
+                    return Err(ApiError::Conflict(
+                        "that catalog slug is reserved for a bundled Core plugin".into(),
+                    ));
+                }
                 let entry = match core_db::plugins::get_catalog_entry(&mut tx.tx, &slug)
                     .await
                     .map_err(core_db::DbError::normalized)

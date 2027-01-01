@@ -56,6 +56,7 @@
         "how-to/admin-labels",
         "how-to/admin-imports",
         "how-to/admin-dashboards-reports",
+        "how-to/describe-reports-and-dashboards",
         "how-to/analytics-reports",
         "how-to/admin-bi-export",
         "how-to/admin-csat-surveys",
@@ -66,7 +67,8 @@
         "how-to/admin-connectors",
         "how-to/operator-dead-work",
         "how-to/operator-object-integrity",
-        "how-to/admin-payroll-exports"
+        "how-to/admin-payroll-exports",
+        "how-to/admin-gusto-payroll-export"
       ]
     },
     {

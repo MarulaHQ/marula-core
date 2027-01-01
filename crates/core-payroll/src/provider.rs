@@ -186,9 +186,11 @@ pub struct ProviderStatus {
 #[async_trait]
 pub trait PayrollProvider: Send + Sync {
     /// Stable key stored on the connection (`generic_csv`, `stub_api`, `adp`,
-    /// `gusto`, `deel`).
-    fn key(&self) -> &'static str;
-    fn display_name(&self) -> &'static str;
+    /// `gusto`, `deel`). Provider plugins read the key from their declared
+    /// manifest surface, so this borrows from the provider rather than
+    /// requiring a `'static` literal.
+    fn key(&self) -> &str;
+    fn display_name(&self) -> &str;
     fn capabilities(&self) -> ProviderCapabilities;
 
     /// Verify credentials/configuration without exporting anything.

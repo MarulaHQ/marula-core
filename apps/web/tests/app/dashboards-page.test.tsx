@@ -4,7 +4,7 @@
 // fallback when the catalogue cannot be read, and clean empty states. Reports
 // run against SDK-typed mock routes mirroring the R1 API shapes.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AuthProvider } from "../../lib/api";
 import DashboardsPage from "../../app/dashboards/page";
 import { decodeSpecFromQuery } from "../../lib/report-spec-codec";
@@ -49,6 +49,33 @@ const CATALOG = {
     { shape: "table", viz: ["table"], default_span: "full", default_height: "tall" },
   ],
   card_rules: ["A card must draw something."],
+};
+
+const EDIT_CATALOG = {
+  ...CATALOG,
+  views: [
+    {
+      view: "tickets",
+      columns: [
+        { name: "org_id", value_type: "uuid", additive: true },
+        { name: "priority", value_type: "text", additive: true },
+        { name: "number", value_type: "text", additive: true },
+        { name: "created_at", value_type: "timestamp", additive: true },
+      ],
+      filterable: [
+        { name: "priority", value_type: "text", additive: true },
+      ],
+    },
+  ],
+};
+
+const AUTHORED_RUN = {
+  kind: "tickets",
+  view: "ops.v1_tickets",
+  columns: ["priority", "count"],
+  rows: [{ priority: "P1", count: 4 }],
+  summary: { count: 4 },
+  next_cursor: null,
 };
 
 function page(rows: unknown[], summary: Record<string, unknown>, kind: string) {
@@ -98,21 +125,57 @@ const AUTHORED_CARD = {
   refresh: { every_minutes: 15, reach_days: 0 },
 };
 
+const AUTHORED_SPEC = {
+  view: "tickets",
+  filters: [],
+  group_by: ["priority"],
+  measures: [{ agg: "count" }],
+  viz: "bar",
+};
+
+const AUTHORED_STAT = {
+  view: "tickets",
+  filters: [],
+  group_by: [],
+  measures: [{ agg: "count" }],
+  viz: "stat",
+};
+
 const AUTHORED = {
   valid: true,
   saved: false,
-  draft: {
-    name: "Aging P1 tickets",
-    spec: {
-      view: "tickets",
-      filters: [],
-      group_by: ["priority"],
-      measures: [{ agg: "count" }],
-      viz: "bar",
-    },
-    card: AUTHORED_CARD,
-    shape: "chart",
-    reads: "A chart of tickets by priority over the last 14 days.",
+  dashboard: {
+    name: "Service desk overview",
+    cards: [
+      {
+        card_index: 0,
+        name: "Aging P1 tickets",
+        spec: AUTHORED_SPEC,
+        card: AUTHORED_CARD,
+        shape: "chart",
+        reads: "A chart of tickets by priority over the last 14 days.",
+        valid: true,
+        issues: [],
+        diff: [],
+      },
+      {
+        card_index: 1,
+        name: "Open ticket count",
+        spec: AUTHORED_STAT,
+        card: AUTHORED_CARD,
+        shape: "stat",
+        reads: "A stat of tickets over the last 14 days.",
+        valid: true,
+        issues: [],
+        diff: [],
+      },
+    ],
+    arrangement: [
+      { card_index: 0, span: "third", height: "compact" },
+      { card_index: 1, span: "third", height: "compact" },
+    ],
+    arrangement_adjustments: [],
+    valid: true,
   },
   issues: [],
   diff: [],
@@ -120,6 +183,13 @@ const AUTHORED = {
   usage: { prompt_tokens: 1, completion_tokens: 1, steps: 1 },
   model_info: { provider: "openai", model: "marula-test-chat", resolution: "requested" },
   catalogue: { views: 1, shapes: 3, rules: 3, prompt_chars: 100 },
+  verification: {
+    ran: true,
+    checked: ["the spec and card pass the same boundary"],
+    attempts: [{ round: 0, findings: [] }],
+    repaired: [],
+    findings: [],
+  },
 };
 
 const TIME_SELF = page(
@@ -179,6 +249,8 @@ function setupApi(
 ): MockApi & { setStored: (v: string | null) => void } {
   const mock = new MockApi() as MockApi & { setStored: (v: string | null) => void };
   let stored: string | null = null;
+  let created: typeof DEFINITIONS.definitions = [];
+  let createCount = 0;
   mock.setStored = (v) => {
     stored = v;
   };
@@ -186,18 +258,53 @@ function setupApi(
   mock.on("GET", "/api/v1/settings/user", () => ({
     json: stored === null ? [] : [{ key: "dashboards.widgets", value: stored }],
   }));
-  mock.on("PUT", "/api/v1/settings/user", (ctx) => ({
-    json: { key: (ctx.body as { key: string }).key, value: (ctx.body as { value: string }).value },
-  }));
+  mock.on("PUT", "/api/v1/settings/user", (ctx) => {
+    stored = (ctx.body as { value: string }).value;
+    return {
+      json: { key: (ctx.body as { key: string }).key, value: stored },
+    };
+  });
   mock.on("GET", "/api/v1/report-catalog", () => ({ json: catalog }));
-  mock.on("GET", "/api/v1/report-definitions", () => ({ json: DEFINITIONS }));
+  mock.on("GET", "/api/v1/report-definitions", () => ({
+    json: { definitions: [...DEFINITIONS.definitions, ...created] },
+  }));
   mock.on("GET", `/api/v1/report-definitions/${DEFINITION_ID}/run`, () => ({
     json: DEFINITION_RUN,
   }));
   mock.on("POST", "/api/v1/reports/author", author);
-  mock.on("POST", "/api/v1/report-definitions", () => ({
-    json: { ...DEFINITIONS.definitions[0], id: DEFINITION_ID, name: AUTHORED.draft.name },
-  }));
+  mock.on("POST", "/api/v1/reports/run-spec", () => ({ json: AUTHORED_RUN }));
+  mock.on("POST", "/api/v1/report-definitions", (ctx) => {
+    createCount += 1;
+    const body = ctx.body as { name: string; spec: unknown; card: unknown };
+    const id = `00000000-0000-4000-8000-00000000b00${createCount}`;
+    const row = {
+      ...DEFINITIONS.definitions[0],
+      id,
+      name: body.name,
+      spec: body.spec,
+      card: body.card,
+    } as (typeof DEFINITIONS.definitions)[number];
+    created = [...created, row];
+    return { json: row };
+  });
+  mock.on(
+    "DELETE",
+    "/api/v1/report-definitions/00000000-0000-4000-8000-00000000b001",
+    () => {
+      const id = "00000000-0000-4000-8000-00000000b001";
+      created = created.filter((row) => row.id !== id);
+      return { json: { ...DEFINITIONS.definitions[0], id } };
+    },
+  );
+  mock.on(
+    "DELETE",
+    "/api/v1/report-definitions/00000000-0000-4000-8000-00000000b002",
+    () => {
+      const id = "00000000-0000-4000-8000-00000000b002";
+      created = created.filter((row) => row.id !== id);
+      return { json: { ...DEFINITIONS.definitions[0], id } };
+    },
+  );
   mock.on("GET", "/api/v1/plugins/surface/widgets", () => ({ json: { entries: [] } }));
   mock.on("GET", "/api/v1/reports/time_by_user", (ctx) => ({
     json: ctx.query.user_id === ME_ID ? TIME_SELF : TIME_ORG,
@@ -896,6 +1003,69 @@ describe("/dashboards integration", () => {
     expect(notice.style.color).toBe("var(--m-status-danger-fg)");
     // The arrangement the user just built is still on screen.
     expect(await screen.findByText("Acme Corp", PAGE_TEXT_QUERY, { timeout: 5000 })).toBeInTheDocument();
+    // A draft acceptance must not clobber the still-unsaved local edit.
+    expect(screen.getByTestId("dashboard-describe-entry")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry save" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("keeps draft acceptance blocked until overlapping layout writes both settle", async () => {
+    const mock = setupApi(MANAGER_ME);
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    let putCount = 0;
+    mock.on("PUT", "/api/v1/settings/user", async (ctx) => {
+      putCount += 1;
+      if (putCount === 1) await firstGate;
+      if (putCount === 2) await secondGate;
+      const value = (ctx.body as { value: string }).value;
+      return { json: { key: "dashboards.widgets", value } };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add widget" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Time by client" }));
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(1),
+    );
+    expect(screen.getByTestId("dashboard-describe-entry")).toBeDisabled();
+
+    // A second change arrives before the first write finishes. It is queued
+    // behind the first write, and acceptance stays blocked for the whole drain.
+    fireEvent.click(screen.getByRole("button", { name: "Add Ticket throughput" }));
+    expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(1);
+    expect(screen.getByTestId("dashboard-describe-entry")).toBeDisabled();
+
+    await act(async () => {
+      releaseFirst?.();
+    });
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(2),
+    );
+    // The first write finishing must not re-enable acceptance while the
+    // second is still pending.
+    expect(screen.getByTestId("dashboard-describe-entry")).toBeDisabled();
+
+    await act(async () => {
+      releaseSecond?.();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-describe-entry")).not.toBeDisabled(),
+    );
+    const finalBody = JSON.parse(
+      mock.lastBody<{ value: string }>("PUT", "/api/v1/settings/user").value,
+    ) as { widgets: Array<{ id: string }> };
+    expect(finalBody.widgets.map((widget) => widget.id)).toEqual(
+      expect.arrayContaining(["time_by_client:org", "ticket_throughput:org"]),
+    );
     cleanup();
   });
 
@@ -1076,7 +1246,7 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     cleanup();
   });
 
-  it("describes a card, saves through the definition route, and places the accepted card", async () => {
+  it("describes a dashboard, saves both cards through the definition routes, and places the arrangement", async () => {
     const mock = setupApi(MANAGER_ME);
     render(
       <AuthProvider>
@@ -1086,40 +1256,397 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     await screen.findByText("My time", {}, { timeout: 5000 });
 
     fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
-    const box = await screen.findByLabelText("What should this report answer?");
-    fireEvent.change(box, { target: { value: "Aging P1 tickets over two weeks." } });
+    const box = await screen.findByLabelText("What should this dashboard show?");
+    fireEvent.change(box, { target: { value: "A service desk overview with two cards." } });
     fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
 
-    const row = await screen.findByTestId("report-draft-row", {}, { timeout: 5000 });
-    await waitFor(() => expect(row).toHaveAttribute("data-status", "ready"));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+    expect(await screen.findByTestId("dashboard-draft-card-0")).toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-draft-card-1")).toBeInTheDocument();
     expect(mock.callsTo("POST", "/api/v1/reports/author")).toHaveLength(1);
+    const body = mock.lastBody<{ target: string }>("POST", "/api/v1/reports/author");
+    expect(body.target).toBe("dashboard");
 
-    fireEvent.click(screen.getByRole("button", { name: /Accept and save/ }));
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
     await waitFor(() =>
-      expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(1),
+      expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2),
     );
-    const saved = mock.lastBody<{ card: { window_days: number } }>(
-      "POST",
-      "/api/v1/report-definitions",
-    );
-    expect(saved.card.window_days).toBe(14);
+    const first = mock.callsTo("POST", "/api/v1/report-definitions")[0]?.body as {
+      name: string;
+    };
+    const second = mock.callsTo("POST", "/api/v1/report-definitions")[1]?.body as {
+      name: string;
+    };
+    expect(first.name).toBe("Aging P1 tickets");
+    expect(second.name).toBe("Open ticket count");
 
-    // The accepted card is placed at the size it was accepted with.
     await waitFor(() =>
       expect(mock.callsTo("PUT", "/api/v1/settings/user").length).toBe(1),
     );
-    expect(storedWidgets(mock).at(-1)).toEqual({
-      id: `definition:${DEFINITION_ID}`,
-      size: { span: "third", height: "compact" },
-    });
+    expect(storedWidgets(mock).slice(-2)).toEqual([
+      {
+        id: "definition:00000000-0000-4000-8000-00000000b001",
+        size: { span: "third", height: "compact" },
+      },
+      {
+        id: "definition:00000000-0000-4000-8000-00000000b002",
+        size: { span: "third", height: "compact" },
+      },
+    ]);
     expect(await screen.findByTestId("dashboard-authored-note")).toHaveTextContent(
-      /on your dashboard with the card you accepted/i,
+      /Saved 2 reports and added them to your dashboard/i,
     );
     cleanup();
   });
 
+  it("keeps accept off and shows a per-card finding when the check did not run clean", async () => {
+    const failed = JSON.parse(JSON.stringify(AUTHORED)) as typeof AUTHORED;
+    failed.valid = false;
+    failed.dashboard.valid = false;
+    failed.dashboard.cards[1]!.valid = false;
+    failed.verification = {
+      ran: true,
+      checked: ["the spec and card pass the same boundary"],
+      attempts: [
+        {
+          round: 0,
+          findings: [
+            { kind: "no_rows", card_index: 1, message: "Card 2's stat has no value in this window." },
+          ],
+        },
+      ],
+      repaired: [],
+      findings: [
+        { kind: "no_rows", card_index: 1, message: "Card 2's stat has no value in this window." },
+      ],
+    } as unknown as typeof AUTHORED.verification;
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({ json: failed }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A dashboard with a failing card." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const second = await screen.findByTestId("dashboard-draft-card-1", {}, { timeout: 5000 });
+    expect(within(second).getByText(/has no value in this window/i)).toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-accept-draft")).toBeDisabled();
+    expect(screen.getByText(/still failing/i)).toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(0);
+    expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("shows typed issues when an answer cannot become a dashboard draft", async () => {
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({
+      json: {
+        ...AUTHORED,
+        valid: false,
+        dashboard: undefined,
+        issues: [
+          {
+            code: "too_many_cards",
+            message: "A dashboard draft can carry at most 8 cards; the answer had 9.",
+          },
+        ],
+        verification: {
+          ...AUTHORED.verification,
+          ran: false,
+          attempts: [],
+          findings: [],
+        },
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A dashboard with too many cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    expect(panel).toHaveAttribute("data-status", "needs_fixes");
+    expect(within(panel).getByText("too_many_cards")).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/at most 8 cards; the answer had 9/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("dashboard-accept-draft")).not.toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Dismiss" }));
+    expect(await screen.findByText(/dashboard draft is gone/i)).toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("keeps saved reports after a placement failure and blocks duplicate accept or reject", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("PUT", "/api/v1/settings/user", () => ({
+      status: 500,
+      json: { error: { message: "the settings store is unavailable" } },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+
+    await screen.findByTestId("dashboard-retry-placement", {}, { timeout: 5000 });
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    expect(panel).toHaveTextContent(/2 reports saved/i);
+    expect(screen.queryByTestId("dashboard-accept-draft")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-draft-name-0")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Generate a draft/i })).toBeDisabled();
+    cleanup();
+  });
+
+  it("keeps placement recovery when the describe dialog is closed and reopened", async () => {
+    const mock = setupApi(MANAGER_ME);
+    let putCalls = 0;
+    mock.on("PUT", "/api/v1/settings/user", (ctx) => {
+      putCalls += 1;
+      if (putCalls === 1) {
+        return { status: 500, json: { error: { message: "settings unavailable" } } };
+      }
+      const value = (ctx.body as { value: string }).value;
+      return { json: { key: "dashboards.widgets", value } };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+    await screen.findByTestId("dashboard-retry-placement", {}, { timeout: 5000 });
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("dashboard-draft-panel")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    const reopened = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    expect(within(reopened).getByTestId("dashboard-retry-placement")).toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    fireEvent.click(within(reopened).getByTestId("dashboard-retry-placement"));
+    await waitFor(() => expect(putCalls).toBe(2));
+    expect(await screen.findByTestId("dashboard-authored-note")).toHaveTextContent(
+      /Saved 2 reports and added them to your dashboard/i,
+    );
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    cleanup();
+  });
+
+  it("edits a dashboard card in the builder, re-verifies it, and accepts the edited spec", async () => {
+    const mock = setupApi(MANAGER_ME, EDIT_CATALOG);
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+
+    fireEvent.click(screen.getByTestId("dashboard-card-edit-0"));
+    const addGrouping = await screen.findByRole(
+      "button",
+      { name: "Add grouping" },
+      { timeout: 5000 },
+    );
+    await waitFor(() => expect(addGrouping).not.toBeDisabled());
+    fireEvent.click(addGrouping);
+    const returnButton = screen.getByTestId("report-builder-return");
+    expect(returnButton).toHaveTextContent("Use this card in the draft");
+    const beforeVerify = mock.callsTo("POST", "/api/v1/reports/run-spec").length;
+    fireEvent.click(returnButton);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("report-builder-return")).not.toBeInTheDocument(),
+    );
+    const runCalls = mock.callsTo("POST", "/api/v1/reports/run-spec");
+    expect(runCalls.length).toBeGreaterThan(beforeVerify);
+    const verifyBody = mock.lastBody<{
+      spec: { group_by: string[] };
+      card: unknown;
+      from?: string;
+      to?: string;
+    }>("POST", "/api/v1/reports/run-spec");
+    expect(verifyBody.spec.group_by).toEqual(["priority", "number"]);
+    expect(verifyBody.card).toEqual(AUTHORED_CARD);
+    expect(verifyBody.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(screen.getByTestId("dashboard-draft-card-0")).toHaveTextContent(
+      /grouped by priority and number/i,
+    );
+
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2),
+    );
+    const savedFirst = mock.callsTo("POST", "/api/v1/report-definitions")[0]?.body as {
+      spec: { group_by: string[] };
+      card: unknown;
+    };
+    expect(savedFirst.spec.group_by).toEqual(["priority", "number"]);
+    expect(savedFirst.card).toEqual(AUTHORED_CARD);
+    await waitFor(() =>
+      expect(mock.callsTo("PUT", "/api/v1/settings/user").length).toBe(1),
+    );
+    cleanup();
+  });
+
+  it("clears a card finding only after the edited card passes server verification", async () => {
+    const failed = JSON.parse(JSON.stringify(AUTHORED)) as typeof AUTHORED;
+    failed.valid = false;
+    failed.dashboard.valid = false;
+    failed.dashboard.cards[0]!.valid = false;
+    const finding = {
+      kind: "no_rows",
+      card_index: 0,
+      message: "Card 1's chart has no rows at this window.",
+    };
+    failed.verification = {
+      ran: true,
+      checked: ["a chart has rows"],
+      attempts: [{ round: 0, findings: [finding] }],
+      repaired: [],
+      findings: [finding],
+    } as unknown as typeof AUTHORED.verification;
+    const mock = setupApi(MANAGER_ME, EDIT_CATALOG, () => ({ json: failed }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    await screen.findByText(/Card 1's chart has no rows/i, {}, { timeout: 5000 });
+    expect(screen.getByTestId("dashboard-accept-draft")).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("dashboard-card-edit-0"));
+    const addGrouping = await screen.findByRole(
+      "button",
+      { name: "Add grouping" },
+      { timeout: 5000 },
+    );
+    await waitFor(() => expect(addGrouping).not.toBeDisabled());
+    fireEvent.click(addGrouping);
+    fireEvent.click(screen.getByTestId("report-builder-return"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-accept-draft")).not.toBeDisabled(),
+    );
+    expect(screen.queryByText(/Card 1's chart has no rows/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+    await waitFor(() =>
+      expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2),
+    );
+    const savedFirst = mock.callsTo("POST", "/api/v1/report-definitions")[0]?.body as {
+      spec: { group_by: string[] };
+    };
+    expect(savedFirst.spec.group_by).toEqual(["priority", "number"]);
+    cleanup();
+  });
+
+  it("keeps a re-verified card blocked when the server check refuses the edit", async () => {
+    const mock = setupApi(MANAGER_ME, EDIT_CATALOG);
+    mock.on("POST", "/api/v1/reports/run-spec", (ctx) => {
+      const body = ctx.body as { spec?: unknown };
+      const verifyCall = Array.isArray(body) === false && body.spec !== undefined;
+      // The builder's seeded preview and the return check both send a spec;
+      // answer the return check with a typed card refusal.
+      const calls = mock.callsTo("POST", "/api/v1/reports/run-spec").length;
+      if (verifyCall && calls >= 2) {
+        return {
+          status: 422,
+          json: {
+            error: {
+              reason: "card_contract",
+              failure: "no_rows",
+              shape: "chart",
+              message: "card contract refused: the chart has no rows at this window",
+            },
+          },
+        };
+      }
+      return { json: AUTHORED_RUN };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+
+    fireEvent.click(screen.getByTestId("dashboard-card-edit-0"));
+    const addGrouping = await screen.findByRole(
+      "button",
+      { name: "Add grouping" },
+      { timeout: 5000 },
+    );
+    await waitFor(() => expect(addGrouping).not.toBeDisabled());
+    fireEvent.click(addGrouping);
+    fireEvent.click(screen.getByTestId("report-builder-return"));
+
+    const error = await screen.findByTestId("report-builder-return-error", {}, { timeout: 5000 });
+    expect(error).toHaveTextContent(/no rows/i);
+    expect(screen.getByTestId("report-builder-return")).toBeInTheDocument();
+    // Close the builder; the draft card still carries the refusal so accept
+    // remains blocked until another edit passes.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("report-builder-return")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("dashboard-draft-card-0")).toHaveTextContent(/no_rows/i);
+    expect(screen.getByTestId("dashboard-accept-draft")).toBeDisabled();
+    cleanup();
+  });
+
   it("states why AI cannot draft, with the remedy, on the dashboard entry", async () => {
-    setupApi(MANAGER_ME, CATALOG, () => ({
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({
       status: 403,
       json: {
         error: {
@@ -1136,7 +1663,7 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     await screen.findByText("My time", {}, { timeout: 5000 });
 
     fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
-    const box = await screen.findByLabelText("What should this report answer?");
+    const box = await screen.findByLabelText("What should this dashboard show?");
     fireEvent.change(box, { target: { value: "anything" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
 
@@ -1146,7 +1673,9 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     expect(notice).toHaveTextContent("No model credential is available");
     expect(notice).toHaveTextContent(/provider key under Settings, AI, credentials/i);
     // Nothing was saved and nothing was placed.
-    expect(screen.queryByRole("button", { name: /Accept and save/ })).toBeDisabled();
+    expect(screen.queryByTestId("dashboard-accept-draft")).not.toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(0);
+    expect(mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(0);
     cleanup();
   });
 });

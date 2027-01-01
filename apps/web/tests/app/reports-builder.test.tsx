@@ -495,7 +495,7 @@ describe("/reports describe-it entry (Wave 46 lane 6)", () => {
     cleanup();
   });
 
-  it("states the mic as not available instead of shipping a dead control", async () => {
+  it("states on-device speech is unavailable instead of shipping a dead control", async () => {
     setupAuthoring();
     render(
       <AuthProvider>
@@ -504,18 +504,11 @@ describe("/reports describe-it entry (Wave 46 lane 6)", () => {
     );
 
     fireEvent.click(await screen.findByTestId("reports-describe-entry", {}, { timeout: 5000 }));
-    const mic = await screen.findByTestId("transcript-voice-unavailable");
+    const unavailable = await screen.findByTestId("report-voice-unsupported");
 
-    // It is an affordance with a stated reason, not a live recorder and not a
-    // silent omission.
-    expect(mic).toHaveAttribute("aria-disabled", "true");
-    expect(mic).toHaveAttribute("data-state", "unavailable");
-    expect(mic).toHaveTextContent(/voice note/i);
-    const describedBy = mic.getAttribute("aria-describedby") ?? "";
-    expect(describedBy).not.toBe("");
-    expect(document.getElementById(describedBy)).toHaveTextContent(
-      /Voice capture is not available yet/i,
-    );
+    expect(unavailable).toHaveAttribute("data-state", "unsupported");
+    expect(unavailable).toHaveTextContent(/on-device speech recognition/i);
+    expect(unavailable).toHaveTextContent(/no audio leaves this device/i);
     // No audio control exists anywhere on the surface.
     expect(document.querySelector("audio")).toBeNull();
     cleanup();

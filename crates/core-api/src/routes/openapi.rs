@@ -1297,6 +1297,7 @@ use utoipa::OpenApi;
         // payroll export foundation (issue #526)
         crate::routes::payroll::ProviderCatalogResponse,
         crate::routes::payroll::PayrollProviderView,
+        crate::routes::payroll::PayrollPayTypeView,
         crate::routes::payroll::PayrollConnectionView,
         crate::routes::payroll::PayrollCreateConnectionRequest,
         crate::routes::payroll::PayrollUpdateConnectionRequest,
@@ -2171,7 +2172,12 @@ use utoipa::OpenApi;
         crate::routes::report_authoring::AuthorReportRequest,
         crate::routes::report_authoring::AuthorReportResponse,
         crate::routes::report_authoring::AuthorReportCatalogue,
+        crate::routes::report_authoring::ReportAuthoringTarget,
         crate::routes::report_authoring::ReportDraft,
+        crate::routes::report_authoring::DashboardDraft,
+        crate::routes::report_authoring::DashboardCardDraft,
+        crate::routes::report_authoring::DashboardPlacement,
+        crate::routes::report_authoring::ArrangementAdjustment,
         crate::routes::report_authoring::ReportAuthoringIssue,
         crate::routes::report_authoring::ReportDiffEntry,
         // money authoring

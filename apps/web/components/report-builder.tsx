@@ -111,6 +111,15 @@ function PluginRenderKindsNote() {
 
 const FILTER_OPS: FilterOp[] = ["eq", "not_eq", "lt", "lt_eq", "gt", "gt_eq", "is_null", "is_not_null"];
 
+export interface ReportBuilderReturn {
+  /** Button label, e.g. "Use this card in the draft". */
+  label: string;
+  busy?: boolean;
+  error?: string | null;
+  onReturn: (spec: components["schemas"]["ReportSpec"]) => void;
+  onCancel?: () => void;
+}
+
 export function ReportBuilder({
   catalog,
   editingDef,
@@ -119,6 +128,7 @@ export function ReportBuilder({
   onCancelEdit,
   runToken,
   seedSpec,
+  returnToDraft,
 }: {
   catalog: CatalogView[] | null;
   editingDef: ReportDefinitionView | null;
@@ -129,6 +139,8 @@ export function ReportBuilder({
   runToken: { def: ReportDefinitionView; nonce: number } | null;
   /** Ad-hoc spec deep link (Wave 23 lane 1 items 2+3): /reports?spec=… */
   seedSpec: { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number } | null;
+  /** Embedded edit handoff: return the built spec instead of saving a definition. */
+  returnToDraft?: ReportBuilderReturn;
 }) {
   const [draft, setDraft] = useState<BuilderDraft>(() => emptyDraft());
   const [page, setPage] = useState<ReportPage | null>(null);
@@ -516,6 +528,34 @@ export function ReportBuilder({
           <Button onClick={() => void runPreview()} disabled={running || problem !== null || noCatalog}>
             {running ? <Spinner /> : null} Run preview
           </Button>
+          {returnToDraft !== undefined ? (
+            <>
+              <Button
+                variant="primary"
+                onClick={() => returnToDraft.onReturn(buildSpec())}
+                disabled={
+                  problem !== null ||
+                  noCatalog ||
+                  returnToDraft.busy === true ||
+                  saving
+                }
+                data-testid="report-builder-return"
+              >
+                {returnToDraft.busy === true ? <Spinner /> : null}{" "}
+                {returnToDraft.label}
+              </Button>
+              {returnToDraft.onCancel !== undefined ? (
+                <Button
+                  variant="ghost"
+                  onClick={returnToDraft.onCancel}
+                  disabled={returnToDraft.busy === true}
+                >
+                  Cancel
+                </Button>
+              ) : null}
+            </>
+          ) : (
+          <>
           <Dialog
             open={saveOpen}
             onOpenChange={(open) => {
@@ -583,7 +623,21 @@ export function ReportBuilder({
               Discard changes
             </Button>
           ) : null}
+          </>
+          )}
         </div>
+        {returnToDraft?.error !== undefined &&
+        returnToDraft.error !== null &&
+        returnToDraft.error !== "" ? (
+          <p
+            role="alert"
+            className="text-[12px]"
+            style={{ color: "var(--m-status-danger-fg)" }}
+            data-testid="report-builder-return-error"
+          >
+            {returnToDraft.error}
+          </p>
+        ) : null}
       </Card>
 
       {/* --- preview column --- */}
@@ -594,7 +648,9 @@ export function ReportBuilder({
             <p className="text-[12px] truncate" style={{ color: "var(--m-text-secondary)" }}>
               {editingDef !== null
                 ? `Running saved report: ${editingDef.name}`
-                : "Compile-on-demand — nothing is saved until you save the report."}
+                : returnToDraft !== undefined
+                  ? "Editing this card — return it to the dashboard draft when it reads right."
+                  : "Compile-on-demand — nothing is saved until you save the report."}
             </p>
           </div>
           {editingDef !== null && page !== null ? (

@@ -425,6 +425,7 @@ async fn the_loop_answers_the_column_tool_and_validates_the_answer() {
         "marula-test",
         AuthoringRun {
             transcript: "Tickets by priority, as a bar chart, last thirty days.",
+            target: ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: now(),
@@ -433,7 +434,10 @@ async fn the_loop_answers_the_column_tool_and_validates_the_answer() {
         },
     )
     .await;
-    assert!(outcome.valid(), "issues: {:?}", outcome.issues);
+    // The draft still parses, but no data check ran: it is not clean.
+    assert!(!outcome.valid(), "an unchecked draft is not clean");
+    assert!(outcome.draft.is_some());
+    assert!(!outcome.verification.ran);
     assert_eq!(outcome.steps, 2);
     assert_eq!(outcome.tool_calls.len(), 1);
     assert_eq!(outcome.tool_calls[0].name, VIEW_COLUMNS_TOOL);
@@ -462,6 +466,7 @@ async fn an_unknown_tool_is_refused_and_the_loop_still_bounds_itself() {
         "marula-test",
         AuthoringRun {
             transcript: "anything",
+            target: ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: now(),
@@ -727,6 +732,7 @@ async fn the_verification_tool_runs_the_candidate_and_answers_typed() {
         "marula-test",
         AuthoringRun {
             transcript: "Tickets by priority, as a bar chart.",
+            target: ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: now(),
@@ -765,6 +771,7 @@ async fn a_zero_row_card_becomes_a_typed_reason_in_the_next_prompt() {
         "marula-test",
         AuthoringRun {
             transcript: "Tickets by priority, as a bar chart.",
+            target: ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: now(),
@@ -809,6 +816,7 @@ async fn on_exhaustion_the_finding_survives_and_the_draft_is_not_clean() {
         "marula-test",
         AuthoringRun {
             transcript: "Tickets by priority, as a bar chart.",
+            target: ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: now(),
@@ -955,6 +963,7 @@ fn the_verification_measurement_counts_what_the_loop_recorded() {
     let failure = no_rows(None);
     let repaired = ReportAuthoringOutcome {
         draft: None,
+        dashboard: None,
         issues: Vec::new(),
         tool_calls: Vec::new(),
         steps: 2,
@@ -980,6 +989,7 @@ fn the_verification_measurement_counts_what_the_loop_recorded() {
     };
     let unfixed = ReportAuthoringOutcome {
         draft: None,
+        dashboard: None,
         issues: Vec::new(),
         tool_calls: Vec::new(),
         steps: 1,
@@ -1004,4 +1014,386 @@ fn the_verification_measurement_counts_what_the_loop_recorded() {
     assert_eq!(measured.unrepairable, 1);
     assert_eq!(measured.by_class.get("no_rows"), Some(&2));
     assert_eq!(measured.rounds_to_repair, vec![2]);
+}
+
+// --- dashboard authoring -----------------------------------------------------
+
+fn dashboard_answer_two_cards() -> String {
+    json!({
+        "name": "Service desk overview",
+        "cards": [
+            {
+                "name": "Tickets by priority",
+                "spec": ticket_spec_json(),
+                "card": card_json()
+            },
+            {
+                "name": "Open tickets",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": [],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "stat"
+                },
+                "card": {
+                    "window_days": 30,
+                    "size": { "span": "third", "height": "compact" }
+                }
+            }
+        ],
+        "arrangement": [0, 1]
+    })
+    .to_string()
+}
+
+#[test]
+fn dashboard_parse_keeps_cards_and_normalizes_the_order() {
+    let raw = json!({
+        "name": "Service desk overview",
+        "cards": [
+            {
+                "name": "Tickets by priority",
+                "spec": ticket_spec_json(),
+                "card": card_json()
+            },
+            {
+                "name": "Open tickets",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": [],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "stat"
+                },
+                "card": {
+                    "window_days": 30,
+                    "size": { "span": "third", "height": "compact" }
+                }
+            }
+        ],
+        "arrangement": [1, 1, 9]
+    })
+    .to_string();
+    let parsed = dashboard::parse_dashboard_output(&raw, core_reports::Scope::OrgWide, now());
+    let draft = parsed.draft.expect("valid dashboard draft");
+    assert!(draft.valid);
+    assert_eq!(draft.cards.len(), 2);
+    assert_eq!(
+        draft
+            .arrangement
+            .iter()
+            .map(|p| p.card_index)
+            .collect::<Vec<_>>(),
+        vec![1, 0]
+    );
+    assert_eq!(draft.arrangement[0].span, "third");
+    assert_eq!(draft.arrangement[0].height, "compact");
+    let kinds: Vec<&str> = draft
+        .arrangement_adjustments
+        .iter()
+        .map(|a| a.kind.as_str())
+        .collect();
+    assert!(kinds.contains(&"duplicate"));
+    assert!(kinds.contains(&"out_of_range"));
+    assert!(kinds.contains(&"missing"));
+    assert!(draft.cards.iter().all(|card| !card.reads.is_empty()));
+}
+
+#[test]
+fn dashboard_parse_reports_a_bad_card_by_index_and_keeps_the_others() {
+    let raw = json!({
+        "cards": [
+            {
+                "name": "Good card",
+                "spec": ticket_spec_json(),
+                "card": card_json()
+            },
+            {
+                "name": "Bad card",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": ["does_not_exist"],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "bar"
+                },
+                "card": card_json()
+            }
+        ],
+        "arrangement": [0, 1]
+    })
+    .to_string();
+    let parsed = dashboard::parse_dashboard_output(&raw, core_reports::Scope::OrgWide, now());
+    let draft = parsed.draft.expect("shape is readable");
+    assert!(!draft.valid);
+    assert!(draft.cards[0].valid);
+    assert!(!draft.cards[1].valid);
+    assert!(draft.cards[1]
+        .issues
+        .iter()
+        .all(|issue| issue.card_index == Some(1)));
+}
+
+struct CardOneFailsOnce {
+    failed: Mutex<bool>,
+    calls: Mutex<usize>,
+}
+
+impl CardOneFailsOnce {
+    fn new() -> Self {
+        Self {
+            failed: Mutex::new(false),
+            calls: Mutex::new(0),
+        }
+    }
+}
+
+impl DraftVerifier for CardOneFailsOnce {
+    fn verify<'a>(
+        &'a self,
+        _spec: &'a ReportSpec,
+        _card: &'a CardSpec,
+        _scope: core_reports::Scope,
+        _window: RunWindow,
+        card_index: Option<usize>,
+    ) -> Pin<Box<dyn Future<Output = Vec<DraftFinding>> + Send + 'a>> {
+        Box::pin(async move {
+            *self.calls.lock().expect("calls lock poisoned") += 1;
+            if card_index == Some(1) {
+                let mut failed = self.failed.lock().expect("failed lock poisoned");
+                if !*failed {
+                    *failed = true;
+                    return vec![no_rows(Some(1))];
+                }
+            }
+            Vec::new()
+        })
+    }
+}
+
+#[tokio::test]
+async fn dashboard_loop_checks_every_card_and_repairs_with_the_card_index() {
+    let verifier = CardOneFailsOnce::new();
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            transcript: "A service desk overview with two cards.",
+            target: ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_AUTHORING_STEPS,
+            verification: Verification::new(&verifier),
+        },
+    )
+    .await;
+    assert!(outcome.valid(), "issues: {:?}", outcome.issues);
+    assert!(outcome.draft.is_none());
+    let draft = outcome.dashboard.expect("dashboard draft");
+    assert!(draft.valid);
+    assert_eq!(draft.cards.len(), 2);
+    assert_eq!(outcome.verification.attempts.len(), 2);
+    assert_eq!(outcome.verification.attempts[0].findings.len(), 1);
+    assert_eq!(
+        outcome.verification.attempts[0].findings[0].card_index,
+        Some(1)
+    );
+    assert_eq!(*verifier.calls.lock().expect("calls lock poisoned"), 4);
+    let prompts = transport.prompts();
+    assert!(prompts[1].contains("Card 2"), "{}", prompts[1]);
+    assert!(prompts[1].contains("Keep every card that passed"));
+}
+
+#[tokio::test]
+async fn a_failed_repair_answer_does_not_mark_previous_findings_repaired() {
+    let verifier = CardOneFailsOnce::new();
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+        ModelTurn {
+            content: "I could not produce a repair.".to_string(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            transcript: "A service desk overview with two cards.",
+            target: ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_AUTHORING_STEPS,
+            verification: Verification::new(&verifier),
+        },
+    )
+    .await;
+    assert!(!outcome.valid());
+    assert_eq!(outcome.verification.attempts.len(), 1);
+    assert_eq!(outcome.verification.findings, vec![no_rows(Some(1))]);
+    assert!(
+        outcome.verification.repaired.is_empty(),
+        "a parse-failed repair must not classify the prior finding as repaired"
+    );
+    assert!(outcome.dashboard.is_none());
+}
+
+#[tokio::test]
+async fn dashboard_loop_never_marks_an_unchecked_draft_clean() {
+    let transport = RecordingTransport::new(vec![ModelTurn {
+        content: dashboard_answer_two_cards(),
+        tool_calls: Vec::new(),
+        prompt_tokens: 10,
+        completion_tokens: 5,
+    }]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            transcript: "A service desk overview.",
+            target: ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_AUTHORING_STEPS,
+            verification: Verification::none(),
+        },
+    )
+    .await;
+    assert!(outcome.dashboard.is_some());
+    assert!(!outcome.verification.ran);
+    assert!(!outcome.valid(), "unchecked dashboard must not be clean");
+}
+
+#[tokio::test]
+async fn dashboard_loop_stops_at_the_repair_cap_and_keeps_surviving_findings() {
+    let verifier = FakeVerifier::always(vec![no_rows(Some(1))]);
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 10,
+            completion_tokens: 5,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            transcript: "A service desk overview.",
+            target: ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_AUTHORING_STEPS,
+            verification: Verification::with_rounds(&verifier, 2),
+        },
+    )
+    .await;
+    assert!(!outcome.valid());
+    assert_eq!(outcome.verification.attempts.len(), 3);
+    assert!(!outcome.verification.findings.is_empty());
+    assert_eq!(*verifier.calls.lock().expect("calls lock poisoned"), 6);
+    let draft = outcome.dashboard.expect("draft handed back with findings");
+    assert!(!draft.valid);
+}
+
+#[test]
+fn dashboard_measurement_counts_valid_and_bad_candidates_by_class() {
+    let samples = vec![
+        AuthoringSample {
+            name: "valid dashboard".to_string(),
+            candidate: dashboard_answer_two_cards(),
+        },
+        AuthoringSample {
+            name: "too many cards".to_string(),
+            candidate:
+                json!({ "cards": (0..=MAX_DASHBOARD_CARDS).map(|_| json!({})).collect::<Vec<_>>() })
+                    .to_string(),
+        },
+    ];
+    let measured = measure_dashboard_corpus(&samples, core_reports::Scope::OrgWide, now());
+    assert_eq!(measured.total, 2);
+    assert_eq!(measured.json_extracted, 2);
+    assert_eq!(measured.boundary_valid, 1);
+    assert_eq!(measured.boundary_rejected, 1);
+    assert!(measured.issue_classes.contains_key("too_many_cards"));
+}
+
+#[test]
+fn dashboard_verification_measurement_counts_cards_repaired_and_unrepairable() {
+    let clean_attempt = VerificationAttempt {
+        round: 0,
+        findings: Vec::new(),
+    };
+    let repaired = ReportAuthoringOutcome {
+        draft: None,
+        dashboard: Some(DashboardDraft {
+            name: None,
+            cards: Vec::new(),
+            arrangement: Vec::new(),
+            arrangement_adjustments: Vec::new(),
+            valid: true,
+        }),
+        issues: Vec::new(),
+        tool_calls: Vec::new(),
+        steps: 2,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        transport_error: None,
+        verification: DraftVerification {
+            ran: true,
+            checked: verification_checks(),
+            attempts: vec![
+                VerificationAttempt {
+                    round: 0,
+                    findings: vec![no_rows(Some(1))],
+                },
+                clean_attempt,
+            ],
+            repaired: vec![no_rows(Some(1))],
+            findings: Vec::new(),
+        },
+    };
+    let measured = measure_dashboard_verification(&[repaired]);
+    assert_eq!(measured.drafts, 1);
+    assert_eq!(measured.failed_cards, 1);
+    assert_eq!(measured.repaired_cards, 1);
+    assert_eq!(measured.unrepairable_cards, 0);
+    assert_eq!(measured.by_class.get("no_rows"), Some(&1));
 }

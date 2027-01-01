@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT detail::text AS \"detail!\" FROM audit_events\n           WHERE org_id = $1 AND action = 'plugin.invoke'\n           ORDER BY occurred_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "detail!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cd8cd65459515092557062f1d35c8d0612e06224846f0fb3296b4376637fdaf6"
+}

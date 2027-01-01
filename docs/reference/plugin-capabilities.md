@@ -1,7 +1,7 @@
 # Plugin capability catalogue
 
-**Source:** `crates/core-domain/src/entities/plugins.rs:184` (the closed vocabulary) and
-`:275` (the permission mapping)
+**Source:** `crates/core-domain/src/entities/plugins.rs:28` (the closed vocabulary) and
+`:197` (the permission mapping)
 **Related:** [plugin-host-functions.md](plugin-host-functions.md), [plugin-pdk.md](plugin-pdk.md)
 
 A plugin declares the capabilities it may be granted, and an admin grants a subset at install time. The
@@ -29,7 +29,7 @@ runtime declare a service-account surface, while minting the key stays a human a
 
 ## The catalogue
 
-Thirty-five keys, in declaration order.
+Thirty-six keys, in declaration order.
 
 | Key | Resolves to | What it licenses |
 | --- | --- | --- |
@@ -68,6 +68,7 @@ Thirty-five keys, in declaration order.
 | `observability.read` | `ViewObservability` | read the audit trail and observability data, and nothing else |
 | `directory_groups.read` | `ViewDirectoryGroups` | read groups and their members |
 | `directory_groups.write` | `ManageDirectoryGroups` | write groups and their members |
+| `payroll.providers` | `ManagePayrollExports` | declare a payroll provider surface and run mapping validation/artifact generation through the payroll export foundation (no payroll execution, taxes or payments) |
 
 The `vault:ingress` key keeps the ADR's literal spelling with a colon rather than a dot, because
 ADR 0006 names the scope that way and the vocabulary is a wire contract.
@@ -75,7 +76,7 @@ ADR 0006 names the scope that way and the vocabulary is a wire contract.
 ## Which capability a surface needs
 
 A surface registers under exactly one capability, and the mapping is closed in code
-(`crates/plugin-host/src/surface.rs:313`). A caller cannot ask for a different one, and the
+(`crates/plugin-host/src/surface.rs:341`). A caller cannot ask for a different one, and the
 invocation path checks the install holds that exact key.
 
 | Surface (`plugin_surface_entries.surface`) | Capability |
@@ -86,6 +87,7 @@ invocation path checks the install holds that exact key.
 | `field_validator` | `fields.validate` |
 | `automation_trigger` | `automation.triggers` |
 | `read` | `automation.reads` |
+| `payroll_provider` | `payroll.providers` |
 
 A plugin whose manifest declares `ui.widgets` but whose install was granted nothing registers no
 surface: entries exist only while the install is enabled and the grant stands.

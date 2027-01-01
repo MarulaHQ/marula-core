@@ -18870,6 +18870,16 @@ export interface components {
              */
             archived: boolean;
         };
+        /** @description A deterministic correction the server made to the model's proposed order. */
+        ArrangementAdjustment: {
+            card_index?: number | null;
+            /**
+             * @description Stable class: `empty`, `invalid_reference`, `out_of_range`, `duplicate`,
+             *     or `missing`.
+             */
+            kind: string;
+            message: string;
+        };
         /**
          * @description The single-article read surface (GET): article fields at the top
          *     level plus the sanitized read-only HTML projection the web client
@@ -19152,6 +19162,11 @@ export interface components {
              */
             surface_key: string;
             /**
+             * @description What to draft. Omitted means `report`, preserving the original single-card
+             *     contract; `dashboard` returns a multi-card draft with an arrangement.
+             */
+            target?: components["schemas"]["ReportAuthoringTarget"];
+            /**
              * @description The transcript to author from. TEXT ONLY: voice-note capture is its own
              *     lane, and this endpoint has no audio member to send one through.
              */
@@ -19160,6 +19175,7 @@ export interface components {
         AuthorReportResponse: {
             /** @description The catalogue the draft was validated against. */
             catalogue: components["schemas"]["AuthorReportCatalogue"];
+            dashboard?: components["schemas"]["DashboardDraft"] | null;
             /**
              * @description The changes the draft makes against the caller's current draft (or an
              *     empty base when generating fresh).
@@ -19168,14 +19184,22 @@ export interface components {
             draft?: components["schemas"]["ReportDraft"] | null;
             /** @description Set when the model transport failed; the caller reports this honestly. */
             error?: string | null;
-            /** @description Typed validation issues; empty means `draft` is present and saveable. */
+            /**
+             * @description Typed top-level issues (envelope, transport, or report-level validation).
+             *     For a report, empty plus `valid` means the draft is saveable. For a
+             *     dashboard, inspect `valid`, each `dashboard.cards[*].issues`, and
+             *     `verification.findings`; card-level issues are not repeated here.
+             */
             issues: components["schemas"]["ReportAuthoringIssue"][];
             model_info: components["schemas"]["AuthorModelInfo"];
             /** @description Always false — this endpoint never writes. */
             saved: boolean;
             tool_calls: components["schemas"]["AuthoringToolCall"][];
             usage: components["schemas"]["AuthorUsage"];
-            /** @description True when `draft` is present and passed the save/run boundary. */
+            /**
+             * @description True when the report or dashboard draft passed the save/run boundary
+             *     and the data check ran clean.
+             */
             valid: boolean;
             /**
              * @description What the data check did: the classes it checked, every round, what a
@@ -24711,6 +24735,50 @@ export interface components {
             org_id: string;
             /** @description The customization sections. Always fully serialized. */
             sections: components["schemas"]["ManifestSections"];
+        };
+        /** @description One card of a dashboard draft, with its own validation and review state. */
+        DashboardCardDraft: {
+            card: components["schemas"]["CardSpec"];
+            /** @description Zero-based position in the draft. Findings use the same index. */
+            card_index: number;
+            /** @description Structural diff against an empty card, so a reviewer sees every member. */
+            diff: components["schemas"]["ReportDiffEntry"][];
+            /** @description Typed registry or compile issues that belong to this card. */
+            issues: components["schemas"]["ReportAuthoringIssue"][];
+            /** @description Advisory card name, normalized to a non-empty unique value in the draft. */
+            name: string;
+            /** @description One plain-English sentence derived from the spec and card. */
+            reads: string;
+            /** @description `chart` | `stat` | `table`, derived from the spec. */
+            shape: string;
+            spec: components["schemas"]["ReportSpec"];
+            /** @description True only when this card passed validation. */
+            valid: boolean;
+        };
+        /**
+         * @description A validated multi-card dashboard proposal. `valid` covers the cards and the
+         *     arrangement; the response's top-level `valid` also requires a clean data
+         *     check.
+         */
+        DashboardDraft: {
+            /** @description Canonical order, containing every card exactly once. */
+            arrangement: components["schemas"]["DashboardPlacement"][];
+            /** @description Visible notes when the model's order needed normalization. */
+            arrangement_adjustments: components["schemas"]["ArrangementAdjustment"][];
+            cards: components["schemas"]["DashboardCardDraft"][];
+            /** @description Advisory proposal name from the model. */
+            name?: string | null;
+            /** @description True only when every card is individually valid. */
+            valid: boolean;
+        };
+        /**
+         * @description One placement in a canonical dashboard arrangement. Sizes are copied from
+         *     the card's validated `CardSpec`; order is the array order.
+         */
+        DashboardPlacement: {
+            card_index: number;
+            height: string;
+            span: string;
         };
         /** @description One dashboard as a JSON object keyed by widget id. */
         DashboardSnapshot: {
@@ -30502,9 +30570,17 @@ export interface components {
         MappingHealthResponse: {
             /** Format: int32 */
             mapping_version: number;
+            pay_code_hint: string;
             pay_code_options: components["schemas"]["PayCodeOptionView"][];
+            pay_types: components["schemas"]["PayrollPayTypeView"][];
+            /** @description Provider-specific mapping guidance and allowed pay types. */
+            provider_key: string;
+            provider_name: string;
             unmapped_pay_codes: components["schemas"]["PayCodeOptionView"][];
             unmapped_workers: components["schemas"]["StaffLiteView"][];
+            worker_identifier_format: string;
+            worker_identifier_hint: string;
+            worker_identifier_label: string;
         };
         MappingRefusalView: {
             unmapped_pay_codes: components["schemas"]["UnmappedPayCodeView"][];
@@ -32233,6 +32309,11 @@ export interface components {
             secrets?: Record<string, never> | null;
             settings?: unknown;
         };
+        PayrollPayTypeView: {
+            code: string;
+            column: string;
+            label: string;
+        };
         PayrollPreviewQuery: {
             /** Format: uuid */
             connection_id: string;
@@ -32247,19 +32328,33 @@ export interface components {
             timezone?: string | null;
         };
         PayrollProviderView: {
+            /** @description True when the provider is shipped inside the Core binary. */
+            bundled: boolean;
+            description: string;
             display_name: string;
             /** @description `file_artifact` | `api_submission`. */
             handoff_mode: string;
             key: string;
+            pay_code_hint: string;
+            /**
+             * @description Allowed provider pay types/columns (empty for providers that accept
+             *     arbitrary pay codes).
+             */
+            pay_types: components["schemas"]["PayrollPayTypeView"][];
             /**
              * @description Names of credential fields this provider reads. Values are never
              *     returned anywhere.
              */
             secret_fields: string[];
+            setup_guidance: string;
             supports_connection_test: boolean;
             supports_mapping_validation: boolean;
             supports_status_reconciliation: boolean;
             supports_worker_refresh: boolean;
+            /** @description `text` | `digits` | `alphanumeric`. */
+            worker_identifier_format: string;
+            worker_identifier_hint: string;
+            worker_identifier_label: string;
         };
         PayrollRunDetailView: components["schemas"]["RunSummaryView"] & {
             artifact_filename?: string | null;
@@ -32558,7 +32653,7 @@ export interface components {
          *     no key for them).
          * @enum {string}
          */
-        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite";
+        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite" | "PayrollProviders";
         /**
          * @description Install lifecycle. Deny-by-default: `Disabled` until an explicit
          *     admin enable; `Revoked` is terminal (registry revocation or explicit
@@ -32873,6 +32968,13 @@ export interface components {
             actions?: components["schemas"]["SurfaceAction"][];
             /** @description JSON-Schema validators for board custom fields. */
             field_validators?: components["schemas"]["SurfaceFieldValidator"][];
+            /**
+             * @description Payroll provider surfaces: each declaration contributes one payroll
+             *     provider under the `payroll.providers` grant. The plugin is invoked
+             *     through the plugin host to validate mappings and generate or submit the
+             *     export on the payroll export foundation seam.
+             */
+            payroll_providers?: components["schemas"]["SurfacePayrollProvider"][];
             /**
              * @description (ADR 0017 §3, §5): READ nodes, the only kind that
              *     lets a workflow FETCH from an external system. Every entry carries
@@ -36655,12 +36757,20 @@ export interface components {
          *     report fails in report-shaped ways (`unknown_column`, `window_wider_…`).
          */
         ReportAuthoringIssue: {
+            /** @description The zero-based dashboard card this issue belongs to, when it has one. */
+            card_index?: number | null;
             /** @description A stable machine code (`unknown_column`, `invalid_card`, …). */
             code: string;
             message: string;
             /** @description The offending spec or card member, when known. */
             path?: string | null;
         };
+        /**
+         * @description What an authoring request is drafting. Reports are the original single-card
+         *     flow; dashboards add a multi-card draft over the same registry and data path.
+         * @enum {string}
+         */
+        ReportAuthoringTarget: "report" | "dashboard";
         /** @description GET /api/report-catalog envelope. */
         ReportCatalog: {
             /**
@@ -39688,6 +39798,54 @@ export interface components {
             /** @description The JSON-Schema subset applied to the field's value on write. */
             schema: unknown;
         };
+        /**
+         * @description How a declared payroll provider hands off generated export artifacts.
+         * @enum {string}
+         */
+        SurfacePayrollHandoff: "file_artifact" | "api_submission";
+        /** @description One allowed provider pay type (a Gusto earning/hours column, for example). */
+        SurfacePayrollPayType: {
+            /** @description Stable mapping code stored in `payroll_pay_code_mappings.provider_pay_code`. */
+            code: string;
+            /** @description Exact provider file column header for this pay type. */
+            column: string;
+            /** @description Human label shown in the mapping UI. */
+            label: string;
+        };
+        /**
+         * @description One declared payroll provider a plugin contributes under
+         *     `payroll.providers`. The declaration is DATA: it renders on consent, the
+         *     payroll provider catalogue surfaces its setup guidance and allowed pay
+         *     types, and every operation runs through the plugin host executor.
+         */
+        SurfacePayrollProvider: {
+            description: string;
+            display_name: string;
+            handoff_mode: components["schemas"]["SurfacePayrollHandoff"];
+            /** @description Provider key stored on the payroll connection (`gusto`, ...). */
+            id: string;
+            pay_code_hint?: string;
+            /** @description Allowed pay types mapped to provider file columns/earning codes. */
+            pay_types?: components["schemas"]["SurfacePayrollPayType"][];
+            /**
+             * @description Credential field names the provider reads. Empty for a file-only
+             *     provider (for example Gusto Smart Import).
+             */
+            secret_fields?: string[];
+            setup_guidance?: string;
+            supports_connection_test?: boolean;
+            supports_mapping_validation?: boolean;
+            supports_status_reconciliation?: boolean;
+            supports_worker_refresh?: boolean;
+            worker_identifier_format?: components["schemas"]["SurfacePayrollWorkerIdFormat"];
+            worker_identifier_hint?: string;
+            worker_identifier_label?: string;
+        };
+        /**
+         * @description The shape a mapped provider worker id must have when saved.
+         * @enum {string}
+         */
+        SurfacePayrollWorkerIdFormat: "text" | "digits" | "alphanumeric";
         /**
          * @description One declared READ node (ADR 0017 §5).
          *

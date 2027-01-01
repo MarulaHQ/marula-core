@@ -28,6 +28,7 @@ import { api, apiBaseUrl, loadTokens } from "./api";
 
 export type ReportSpec = components["schemas"]["ReportSpec"];
 export type CardSpec = components["schemas"]["CardSpec"];
+export type ReportAuthoringTarget = "report" | "dashboard";
 
 /** One typed author-time refusal, as `report_authoring` reports it. */
 export interface ReportAuthoringIssue {
@@ -35,6 +36,8 @@ export interface ReportAuthoringIssue {
   code: string;
   /** The offending spec or card member, when the server knows it. */
   path?: string;
+  /** Zero-based dashboard card this issue belongs to, when it has one. */
+  card_index?: number;
   message: string;
 }
 
@@ -92,11 +95,44 @@ export interface DraftVerification {
   findings: DraftFinding[];
 }
 
+export interface DashboardCardDraft {
+  card_index: number;
+  name: string;
+  spec: ReportSpec;
+  card: CardSpec;
+  shape: string;
+  reads: string;
+  valid: boolean;
+  issues: ReportAuthoringIssue[];
+  diff: ReportDiffEntry[];
+}
+
+export interface DashboardPlacement {
+  card_index: number;
+  span: string;
+  height: string;
+}
+
+export interface ArrangementAdjustment {
+  kind: string;
+  card_index?: number;
+  message: string;
+}
+
+export interface DashboardDraft {
+  name?: string;
+  cards: DashboardCardDraft[];
+  arrangement: DashboardPlacement[];
+  arrangement_adjustments: ArrangementAdjustment[];
+  valid: boolean;
+}
+
 export interface AuthorReportResponse {
   valid: boolean;
   /** Always false, always present: the endpoint persists nothing. */
   saved: boolean;
   draft?: ReportDraft;
+  dashboard?: DashboardDraft;
   issues: ReportAuthoringIssue[];
   diff: ReportDiffEntry[];
   tool_calls: { name: string; argument: string; outcome: string }[];
@@ -175,6 +211,17 @@ export function draftStatusOf(answer: AuthorReportResponse | null, refused: bool
   if (refused) return "refused";
   if (answer === null) return "idle";
   if (answer.valid && answer.draft !== undefined) return "ready";
+  return "needs_fixes";
+}
+
+/** The dashboard proposal's status; unchecked or unverified is never ready. */
+export function dashboardDraftStatusOf(
+  answer: AuthorReportResponse | null,
+  refused: boolean,
+): DraftStatus {
+  if (refused) return "refused";
+  if (answer === null) return "idle";
+  if (answer.valid && answer.dashboard !== undefined) return "ready";
   return "needs_fixes";
 }
 
@@ -277,6 +324,53 @@ export async function authorReportDraft(args: {
         spec: args.current?.spec ?? null,
         card: args.current?.card ?? null,
         name: args.current?.name ?? null,
+      }),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      refusal: "transport",
+      message: error instanceof Error ? error.message : "The request did not complete.",
+    };
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as RefusalShape;
+    return refusalOf(response.status, body);
+  }
+  const body = (await response.json().catch(() => null)) as AuthorReportResponse | null;
+  if (body === null) {
+    return { ok: false, refusal: "transport", message: "The answer was not JSON." };
+  }
+  return { ok: true, result: body, latencyMs: Math.round(performance.now() - started) };
+}
+
+/**
+ * Asks the server for a multi-card dashboard draft from one transcript. Uses
+ * the same endpoint and admission path as a report; never saves.
+ */
+export async function authorDashboardDraft(args: {
+  transcript: string;
+  signal?: AbortSignal;
+}): Promise<AuthorOutcome> {
+  const tokens = loadTokens();
+  if (tokens === null) {
+    return { ok: false, refusal: "auth", message: "Not signed in." };
+  }
+  const started = performance.now();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}/api/v1/reports/author`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: `Bearer ${tokens.access_token}`,
+      },
+      signal: args.signal,
+      body: JSON.stringify({
+        target: "dashboard",
+        surface_key: "general_chat",
+        transcript: args.transcript,
       }),
     });
   } catch (error) {
