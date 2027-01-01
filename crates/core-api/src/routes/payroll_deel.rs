@@ -251,6 +251,39 @@ fn redact_secret_bytes(body: Vec<u8>, secret: &str) -> Vec<u8> {
     out
 }
 
+fn redact_secret_text(text: &str, secret: &str) -> String {
+    let bytes = redact_secret_bytes(text.as_bytes().to_vec(), secret);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn redact_json_value(value: &mut Value, secret: &str) {
+    match value {
+        Value::String(text) => *text = redact_secret_text(text, secret),
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value(item, secret);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                redact_json_value(item, secret);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Redacts decoded JSON string values as well as raw bytes, so a vendor error
+/// that JSON-escapes part of the credential cannot re-materialize it when the
+/// envelope is parsed into an error detail or account name.
+fn redact_json_body(body: Vec<u8>, secret: &str) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+        return body;
+    };
+    redact_json_value(&mut value, secret);
+    serde_json::to_vec(&value).unwrap_or(body)
+}
+
 /// Validates and normalizes the connection base URL against the exact Deel
 /// production and sandbox hosts. `None` selects production. Anything else is
 /// a configuration error: no arbitrary host, scheme, port, userinfo, query,
@@ -657,8 +690,9 @@ impl DeelProvider {
                 "Deel response exceeded the {MAX_RESPONSE_BYTES}-byte limit"
             )));
         }
+        let body = redact_secret_bytes(response.body, &target.token);
         Ok(DeelResponse {
-            body: redact_secret_bytes(response.body, &target.token),
+            body: redact_json_body(body, &target.token),
             ..response
         })
     }
@@ -1566,9 +1600,13 @@ impl PayrollProvider for DeelProvider {
                 }
             };
             if !(200..300).contains(&response.status) {
+                let idempotency_conflict = response.status == 409
+                    && response_error_codes(&response).iter().any(|code| {
+                        code == "IDEMPOTENCY_CONFLICT" || code == "IDEMPOTENCY_KEY_REUSED"
+                    });
                 let error = map_deel_error(&response);
                 return Err(self
-                    .fail_after(&target, &created, &context, error, false)
+                    .fail_after(&target, &created, &context, error, idempotency_conflict)
                     .await);
             }
             let value = match decode_json_object(&response, "created shift") {
@@ -1665,13 +1703,50 @@ impl PayrollProvider for DeelProvider {
                     .map(str::trim)
                     .unwrap_or("");
                 if !patch_status.eq_ignore_ascii_case("APPROVED") {
+                    // A cached POST or PATCH response can repeat PENDING even
+                    // after the shift was approved in Deel. Read the current
+                    // shift and accept it only when the read says APPROVED.
+                    let verify_response = match self
+                        .send_target(&target, DeelMethod::Get, &path, None, None)
+                        .await
+                    {
+                        Ok(response) => response,
+                        Err(error) => {
+                            return Err(self
+                                .fail_after(&target, &created, &patch_context, error, true)
+                                .await);
+                        }
+                    };
+                    let verified_status = if (200..300).contains(&verify_response.status) {
+                        decode_json_object(&verify_response, "confirmed shift")
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .get("data")
+                                    .and_then(Value::as_object)
+                                    .and_then(|data| data.get("status"))
+                                    .and_then(Value::as_str)
+                                    .map(|status| status.trim().to_string())
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    if verified_status.eq_ignore_ascii_case("APPROVED") {
+                        continue;
+                    }
+                    let observed = if !verified_status.is_empty() {
+                        format!("current status {:?}", bound_detail(&verified_status, 80))
+                    } else {
+                        format!("status check HTTP {}", verify_response.status)
+                    };
                     let error = if patch_status.is_empty() {
-                        unavailable(
-                            "Deel did not confirm an APPROVED status after the shift approval request",
-                        )
+                        unavailable(format!(
+                            "Deel did not confirm an APPROVED status after the shift approval request ({observed})"
+                        ))
                     } else {
                         unavailable(format!(
-                            "Deel reported status {:?} after the shift approval request",
+                            "Deel reported status {:?} after the shift approval request ({observed})",
                             bound_detail(patch_status, 80)
                         ))
                     };
@@ -2361,7 +2436,15 @@ mod tests {
             422,
             format!("rejected token {TOKEN} by policy").into_bytes(),
         );
-        for (case, expected) in [(json_case, "UNAUTHORIZED"), (plain_case, "rejected token")] {
+        let escaped_case = response(
+            401,
+            br#"{"errors":[{"code":"UNAUTHORIZED","message":"Invalid token \u0064eel-test-token-7f3a9c"}]}"#.to_vec(),
+        );
+        for (case, expected) in [
+            (json_case, "UNAUTHORIZED"),
+            (plain_case, "rejected token"),
+            (escaped_case, "UNAUTHORIZED"),
+        ] {
             let stub = StubTransport::new(vec![Ok(case)]);
             let provider = DeelProvider::with_transport(stub);
             let err = provider
@@ -3453,6 +3536,10 @@ mod tests {
                 200,
                 json!({"data":{"id":"shift-2","status":"PENDING"}}),
             )),
+            Ok(json_response(
+                200,
+                json!({"data":{"id":"shift-2","status":"PENDING"}}),
+            )),
         ];
         let stub = StubTransport::new(responses);
         let provider = DeelProvider::with_transport(stub.clone());
@@ -3470,14 +3557,16 @@ mod tests {
         assert!(detail.contains("contract-1"));
         assert!(detail.contains("2026-03-03"));
         assert!(detail.contains("OVERTIME"));
+        assert!(detail.contains("current status"));
         assert!(!detail.contains(TOKEN));
         assert!(!detail.contains("worked_hours"));
         let requests = stub.recorded();
         assert_eq!(
             requests.len(),
-            3,
+            4,
             "uncertain outcome retains accepted shifts"
         );
+        assert_eq!(requests[3].method, DeelMethod::Get);
         assert!(requests
             .iter()
             .all(|request| request.method != DeelMethod::Delete));
@@ -3508,6 +3597,76 @@ mod tests {
         assert_eq!(stub.request_count(), 2);
         assert!(stub
             .recorded()
+            .iter()
+            .all(|request| request.method != DeelMethod::Delete));
+    }
+
+    #[tokio::test]
+    async fn submit_unconfirmed_patch_reads_current_shift_and_accepts_approved() {
+        let (dataset, workers, codes) = two_shift_data();
+        let responses = vec![
+            approved_shift("shift-1"),
+            Ok(json_response(
+                201,
+                json!({"data":{"id":"shift-2","status":"PENDING"}}),
+            )),
+            Ok(json_response(
+                200,
+                json!({"data":{"id":"shift-2","status":"PENDING"}}),
+            )),
+            Ok(json_response(
+                200,
+                json!({"data":{"id":"shift-2","status":"APPROVED"}}),
+            )),
+        ];
+        let stub = StubTransport::new(responses);
+        let provider = DeelProvider::with_transport(stub.clone());
+        let receipt = provider
+            .submit(
+                &test_ctx(None),
+                &submission(&dataset, &workers, &codes, "run-replay-pending"),
+            )
+            .await
+            .expect("current approved status settles the shift");
+        assert_eq!(receipt.status, "succeeded");
+        assert_eq!(receipt.provider_reference, "shift-1,shift-2");
+        let requests = stub.recorded();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[2].method, DeelMethod::Patch);
+        assert_eq!(requests[3].method, DeelMethod::Get);
+        assert_eq!(
+            requests[3].url,
+            "https://api.letsdeel.com/rest/time-tracking/shifts/shift-2"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_idempotency_conflict_is_uncertain_and_keeps_shifts() {
+        let (dataset, workers, codes) = two_shift_data();
+        let conflict = with_retry_after(
+            json_response(
+                409,
+                json!({"errors":[{"code":"IDEMPOTENCY_CONFLICT","message":"Request still in progress"}]}),
+            ),
+            5,
+        );
+        let stub = StubTransport::new(vec![approved_shift("shift-1"), Ok(conflict)]);
+        let provider = DeelProvider::with_transport(stub.clone());
+        let err = provider
+            .submit(
+                &test_ctx(None),
+                &submission(&dataset, &workers, &codes, "run-conflict"),
+            )
+            .await
+            .expect_err("in-progress idempotency conflict is uncertain");
+        assert!(matches!(err, ProviderError::Unavailable { .. }));
+        assert!(err.acceptance_unknown());
+        let detail = err.detail().unwrap_or_default();
+        assert!(detail.contains("IDEMPOTENCY_CONFLICT"), "detail: {detail}");
+        assert!(detail.contains("shift 2/2"), "detail: {detail}");
+        let requests = stub.recorded();
+        assert_eq!(requests.len(), 2);
+        assert!(requests
             .iter()
             .all(|request| request.method != DeelMethod::Delete));
     }
