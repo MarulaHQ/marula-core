@@ -249,13 +249,45 @@ pub async fn find_project_by_name<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let sql = format!("SELECT {PROJECT_COLS} FROM projects WHERE org_id = $1 AND name = $2");
-    let row = sqlx::query(&sql)
-        .bind(org_id)
-        .bind(name)
-        .fetch_optional(executor)
-        .await?;
-    Ok(row.map(row_to_project).transpose()?)
+    let row = sqlx::query!(
+        r#"SELECT id, org_id, client_id, name, description, status, billing_method,
+                  budget_minor, currency, start_date, due_date, billing_contract_id,
+                  client_hold_reason, pre_hold_status, created_at, updated_at
+           FROM projects
+           WHERE org_id = $1 AND name = $2"#,
+        org_id,
+        name,
+    )
+    .fetch_optional(executor)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Project {
+        id: row.id,
+        org_id: row.org_id,
+        client_id: row.client_id,
+        name: row.name,
+        description: row.description,
+        status: row.status.parse().map_err(|e| decode_err("status", e))?,
+        billing_method: row
+            .billing_method
+            .parse()
+            .map_err(|e| decode_err("billing_method", e))?,
+        budget_minor: row.budget_minor,
+        currency: row.currency,
+        start_date: row.start_date,
+        due_date: row.due_date,
+        billing_contract_id: row.billing_contract_id,
+        client_hold_reason: row.client_hold_reason,
+        pre_hold_status: row
+            .pre_hold_status
+            .map(|raw| raw.parse())
+            .transpose()
+            .map_err(|e| decode_err("pre_hold_status", e))?,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
 }
 
 /// Pre-insert name-uniqueness check for a typed 409 (the UNIQUE(org_id,
