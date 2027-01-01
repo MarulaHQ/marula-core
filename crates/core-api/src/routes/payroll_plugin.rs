@@ -33,6 +33,7 @@ use core_payroll::{
     ProviderContext, ProviderError, ProviderStatus, ProviderStatusState, SubmissionReceipt,
     SubmissionRequest,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
@@ -107,6 +108,56 @@ const BUNDLED_GUSTO_MANIFEST_JSON: &str =
 const BUNDLED_GUSTO_MODULE: &[u8] =
     include_bytes!("../../../../plugins/wasm/gusto-payroll/plugin.wasm");
 
+/// Format of one non-secret provider setting value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSettingFormat {
+    Text,
+    Alphanumeric,
+    Digits,
+}
+
+impl ProviderSettingFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Alphanumeric => "alphanumeric",
+            Self::Digits => "digits",
+        }
+    }
+}
+
+/// One non-secret provider setting rendered by the shared payroll settings UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSettingField {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default = "default_setting_format")]
+    pub format: ProviderSettingFormat,
+    #[serde(default = "default_setting_min_len")]
+    pub min_len: usize,
+    #[serde(default = "default_setting_max_len")]
+    pub max_len: usize,
+    #[serde(default)]
+    pub uppercase: bool,
+}
+
+fn default_setting_format() -> ProviderSettingFormat {
+    ProviderSettingFormat::Text
+}
+fn default_setting_min_len() -> usize {
+    1
+}
+fn default_setting_max_len() -> usize {
+    120
+}
+
 /// A payroll provider's catalogue metadata. Built-ins and plugin-declared
 /// providers share this shape so the catalogue, connection views, mapping
 /// validation and UI never special-case a provider key.
@@ -125,6 +176,9 @@ pub struct ProviderDescriptor {
     pub supports_status_reconciliation: bool,
     pub supports_worker_refresh: bool,
     pub secret_fields: Vec<String>,
+    /// Declared non-secret settings fields. An empty list keeps the legacy
+    /// permissive settings object for existing providers.
+    pub settings_fields: Vec<ProviderSettingField>,
     pub pay_types: Vec<SurfacePayrollPayType>,
     pub worker_identifier_format: SurfacePayrollWorkerIdFormat,
     /// True for a provider shipped inside the Core binary.
@@ -153,6 +207,7 @@ impl ProviderDescriptor {
             supports_status_reconciliation: declaration.supports_status_reconciliation,
             supports_worker_refresh: declaration.supports_worker_refresh,
             secret_fields: declaration.secret_fields.clone(),
+            settings_fields: Vec::new(),
             pay_types: declaration.pay_types.clone(),
             worker_identifier_format: declaration.worker_identifier_format,
             bundled,
@@ -176,6 +231,7 @@ pub fn generic_csv_descriptor() -> ProviderDescriptor {
         supports_status_reconciliation: false,
         supports_worker_refresh: false,
         secret_fields: Vec::new(),
+        settings_fields: Vec::new(),
         pay_types: Vec::new(),
         worker_identifier_format: SurfacePayrollWorkerIdFormat::Text,
         bundled: false,
@@ -198,11 +254,107 @@ pub fn stub_api_descriptor() -> ProviderDescriptor {
         supports_status_reconciliation: true,
         supports_worker_refresh: false,
         secret_fields: vec!["api_key".into()],
+        settings_fields: Vec::new(),
         pay_types: Vec::new(),
         worker_identifier_format: SurfacePayrollWorkerIdFormat::Text,
         bundled: false,
         plugin_entry_key: None,
     }
+}
+
+/// Validates a provider's non-secret settings object and returns the
+/// normalized object to store. Providers that declare no fields keep the
+/// existing permissive settings map (for example the stub's `fixture_mode`).
+pub fn validate_provider_settings(
+    descriptor: &ProviderDescriptor,
+    settings: &Value,
+) -> ApiResult<Value> {
+    let Some(object) = settings.as_object() else {
+        return Err(ApiError::Validation(
+            "settings must be a JSON object of non-secret configuration".into(),
+        ));
+    };
+    if descriptor.settings_fields.is_empty() {
+        return Ok(settings.clone());
+    }
+    let allowed: HashSet<&str> = descriptor
+        .settings_fields
+        .iter()
+        .map(|f| f.key.as_str())
+        .collect();
+    for key in object.keys() {
+        if !allowed.contains(key.as_str()) {
+            return Err(ApiError::Validation(format!(
+                "unknown setting {key:?} for {}; allowed settings: {}",
+                descriptor.display_name,
+                allowed.iter().copied().collect::<Vec<_>>().join(", ")
+            )));
+        }
+    }
+    let mut out = Map::new();
+    for field in &descriptor.settings_fields {
+        let raw = match object.get(&field.key) {
+            Some(Value::String(value)) => Some(value.trim().to_string()),
+            Some(_) => {
+                return Err(ApiError::Validation(format!(
+                    "setting {:?} for {} must be a string",
+                    field.key, descriptor.display_name
+                )))
+            }
+            None => None,
+        };
+        let mut value = match raw {
+            Some(value) if !value.is_empty() => value,
+            _ => {
+                if let Some(default) = &field.default {
+                    default.clone()
+                } else if field.required {
+                    return Err(ApiError::Validation(format!(
+                        "setting {:?} ({}) is required for {}",
+                        field.key, field.label, descriptor.display_name
+                    )));
+                } else {
+                    continue;
+                }
+            }
+        };
+        if value.chars().any(|c| c.is_control() || c == ',') {
+            return Err(ApiError::Validation(format!(
+                "setting {:?} must not contain control characters or commas",
+                field.key
+            )));
+        }
+        let len = value.chars().count();
+        if len < field.min_len || len > field.max_len {
+            return Err(ApiError::Validation(format!(
+                "setting {:?} must be {}-{} characters",
+                field.key, field.min_len, field.max_len
+            )));
+        }
+        if field.uppercase {
+            value = value.to_ascii_uppercase();
+        }
+        let shape_ok = match field.format {
+            ProviderSettingFormat::Text => true,
+            ProviderSettingFormat::Alphanumeric => {
+                value.chars().all(|c| c.is_ascii_alphanumeric())
+            }
+            ProviderSettingFormat::Digits => value.chars().all(|c| c.is_ascii_digit()),
+        };
+        if !shape_ok {
+            let expected = match field.format {
+                ProviderSettingFormat::Text => "text",
+                ProviderSettingFormat::Alphanumeric => "ASCII letters or digits",
+                ProviderSettingFormat::Digits => "ASCII digits",
+            };
+            return Err(ApiError::Validation(format!(
+                "setting {:?} must contain {expected} only",
+                field.key
+            )));
+        }
+        out.insert(field.key.clone(), Value::String(value));
+    }
+    Ok(Value::Object(out))
 }
 
 /// Parses and validates the bundled Gusto manifest.
@@ -1552,6 +1704,86 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(err, ApiError::Conflict(_)), "{err:?}");
+    }
+
+    #[test]
+    fn provider_settings_validate_declared_fields_and_keep_legacy_providers() {
+        let descriptor = ProviderDescriptor {
+            key: "adp".into(),
+            display_name: "ADP".into(),
+            description: "file".into(),
+            setup_guidance: String::new(),
+            worker_identifier_label: "File #".into(),
+            worker_identifier_hint: String::new(),
+            pay_code_hint: String::new(),
+            handoff_mode: SurfacePayrollHandoff::FileArtifact,
+            supports_connection_test: true,
+            supports_mapping_validation: true,
+            supports_status_reconciliation: false,
+            supports_worker_refresh: false,
+            secret_fields: Vec::new(),
+            settings_fields: vec![
+                ProviderSettingField {
+                    key: "company_code".into(),
+                    label: "Company code".into(),
+                    hint: "3 characters".into(),
+                    required: true,
+                    default: None,
+                    format: ProviderSettingFormat::Alphanumeric,
+                    min_len: 3,
+                    max_len: 3,
+                    uppercase: true,
+                },
+                ProviderSettingField {
+                    key: "pay_number".into(),
+                    label: "Pay number".into(),
+                    hint: String::new(),
+                    required: false,
+                    default: Some("1".into()),
+                    format: ProviderSettingFormat::Digits,
+                    min_len: 1,
+                    max_len: 2,
+                    uppercase: false,
+                },
+            ],
+            pay_types: Vec::new(),
+            worker_identifier_format: SurfacePayrollWorkerIdFormat::Text,
+            bundled: false,
+            plugin_entry_key: None,
+        };
+        let normalized = validate_provider_settings(
+            &descriptor,
+            &json!({ "company_code": " ab1 ", "pay_number": "" }),
+        )
+        .expect("valid settings");
+        assert_eq!(
+            normalized,
+            json!({ "company_code": "AB1", "pay_number": "1" })
+        );
+        let missing = validate_provider_settings(&descriptor, &json!({}))
+            .expect_err("missing required setting");
+        assert!(missing.to_string().contains("company_code"), "{missing}");
+        let unknown = validate_provider_settings(
+            &descriptor,
+            &json!({ "company_code": "AB1", "secret": "x" }),
+        )
+        .expect_err("unknown key refused");
+        assert!(unknown.to_string().contains("unknown setting"), "{unknown}");
+        let comma = validate_provider_settings(&descriptor, &json!({ "company_code": "A,B" }))
+            .expect_err("comma refused");
+        assert!(comma.to_string().contains("commas"), "{comma}");
+        let shape = validate_provider_settings(&descriptor, &json!({ "company_code": "AB!" }))
+            .expect_err("shape refused");
+        assert!(shape.to_string().contains("ASCII letters or digits"), "{shape}");
+
+        // Providers without declared fields keep the permissive legacy map.
+        assert!(generic_csv_descriptor().settings_fields.is_empty());
+        assert!(stub_api_descriptor().settings_fields.is_empty());
+        assert_eq!(
+            validate_provider_settings(&generic_csv_descriptor(), &json!({ "include_notes": true }))
+                .expect("legacy setting"),
+            json!({ "include_notes": true })
+        );
     }
 
     #[test]

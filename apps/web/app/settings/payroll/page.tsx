@@ -47,6 +47,7 @@ import {
   type PayCodeMappingView,
   type PayrollConnectionView,
   type PayrollProviderView,
+  type PayrollSettingFieldView,
   type PreviewResponse,
   type RunDetailView,
   type RunSummaryView,
@@ -119,6 +120,36 @@ function minutesLabel(minutes: number): string {
   return rem === 0 ? `${hours}h` : `${hours}h ${rem}m`;
 }
 
+function providerSettingsFields(
+  provider: PayrollProviderView | null | undefined,
+): PayrollSettingFieldView[] {
+  return provider?.settings_fields ?? [];
+}
+
+function defaultSettingsFor(provider: PayrollProviderView | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of providerSettingsFields(provider)) {
+    if (field.default !== null && field.default !== undefined) {
+      out[field.key] = field.default;
+    }
+  }
+  return out;
+}
+
+function settingsForConnection(
+  conn: PayrollConnectionView,
+  provider: PayrollProviderView | null | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of providerSettingsFields(provider)) {
+    const raw = conn.settings?.[field.key];
+    if (typeof raw === "string") out[field.key] = raw;
+    else if (typeof raw === "number" || typeof raw === "boolean") out[field.key] = String(raw);
+    else if (field.default !== null && field.default !== undefined) out[field.key] = field.default;
+  }
+  return out;
+}
+
 export default function PayrollSettingsPage() {
   const auth = useRequireAuth();
   const permissions = auth.me?.permissions ?? [];
@@ -136,6 +167,7 @@ export default function PayrollSettingsPage() {
   const [newProviderKey, setNewProviderKey] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [newBaseUrl, setNewBaseUrl] = useState("");
+  const [newSettings, setNewSettings] = useState<Record<string, string>>({});
   const [newSecrets, setNewSecrets] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -143,6 +175,12 @@ export default function PayrollSettingsPage() {
   const [editSecrets, setEditSecrets] = useState<Record<string, string>>({});
   const [savingConnection, setSavingConnection] = useState(false);
   const [editConnectionError, setEditConnectionError] = useState<string | null>(null);
+  const [editingSettingsConnectionId, setEditingSettingsConnectionId] = useState<string | null>(
+    null,
+  );
+  const [editSettings, setEditSettings] = useState<Record<string, string>>({});
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [editSettingsError, setEditSettingsError] = useState<string | null>(null);
 
   // Mappings surface.
   const [mappingConnectionId, setMappingConnectionId] = useState("");
@@ -385,6 +423,11 @@ export default function PayrollSettingsPage() {
     setCreating(true);
     setActionError(null);
     setActionNotice(null);
+    const settings: Record<string, string> = {};
+    for (const field of providerSettingsFields(selectedProvider)) {
+      const value = (newSettings[field.key] ?? "").trim();
+      if (value !== "") settings[field.key] = value;
+    }
     const secrets: Record<string, string> = {};
     for (const [key, value] of Object.entries(newSecrets)) {
       if (value.trim() !== "") secrets[key] = value;
@@ -393,6 +436,7 @@ export default function PayrollSettingsPage() {
       provider_key: newProviderKey,
       label: newLabel.trim(),
       ...(newBaseUrl.trim() === "" ? {} : { base_url: newBaseUrl.trim() }),
+      ...(Object.keys(settings).length === 0 ? {} : { settings }),
       ...(Object.keys(secrets).length === 0 ? {} : { secrets }),
     });
     setCreating(false);
@@ -402,6 +446,7 @@ export default function PayrollSettingsPage() {
     }
     setNewLabel("");
     setNewBaseUrl("");
+    setNewSettings(defaultSettingsFor(selectedProvider));
     setNewSecrets({});
     setActionNotice(`Created connection “${result.data.label}”.`);
     await loadConnections();
@@ -498,6 +543,43 @@ export default function PayrollSettingsPage() {
     setEditingConnectionId(null);
     setEditSecrets({});
     setActionNotice(`Removed stored credentials for “${result.data.label}”.`);
+    await loadConnections();
+  }
+
+  function startEditSettings(conn: PayrollConnectionView) {
+    const provider = (providers ?? []).find((p) => p.key === conn.provider_key) ?? null;
+    setEditingSettingsConnectionId(conn.id);
+    setEditSettings(settingsForConnection(conn, provider));
+    setEditSettingsError(null);
+    setActionError(null);
+    setActionNotice(null);
+  }
+
+  function cancelEditSettings() {
+    setEditingSettingsConnectionId(null);
+    setEditSettings({});
+    setEditSettingsError(null);
+  }
+
+  async function saveConnectionSettings(
+    conn: PayrollConnectionView,
+    provider: PayrollProviderView | null,
+  ) {
+    const settings: Record<string, string> = {};
+    for (const field of providerSettingsFields(provider)) {
+      settings[field.key] = (editSettings[field.key] ?? "").trim();
+    }
+    setSavingSettings(true);
+    setEditSettingsError(null);
+    const result = await payrollApi.updateConnection(conn.id, { settings });
+    setSavingSettings(false);
+    if (!result.ok) {
+      setEditSettingsError(result.message);
+      return;
+    }
+    setEditingSettingsConnectionId(null);
+    setEditSettings({});
+    setActionNotice(`Updated settings for “${result.data.label}”.`);
     await loadConnections();
   }
 
@@ -893,9 +975,10 @@ export default function PayrollSettingsPage() {
         ) : (
           <ul className="grid gap-2" data-testid="payroll-connection-list">
             {connections.map((conn) => {
-              const secretFields =
-                (providers ?? []).find((provider) => provider.key === conn.provider_key)
-                  ?.secret_fields ?? [];
+              const connectionProvider =
+                (providers ?? []).find((provider) => provider.key === conn.provider_key) ?? null;
+              const secretFields = connectionProvider?.secret_fields ?? [];
+              const settingFields = providerSettingsFields(connectionProvider);
               return (
                 <li
                   key={conn.id}
@@ -916,6 +999,24 @@ export default function PayrollSettingsPage() {
                       {conn.pay_code_mapping_count} · Runs {conn.run_count} · Mapping
                       version {conn.mapping_version}
                     </span>
+                    {settingFields.length > 0 && (
+                      <span
+                        className="text-[12px]"
+                        data-testid={`payroll-connection-settings-summary-${conn.id}`}
+                        style={{ color: "var(--m-text-muted)" }}
+                      >
+                        {settingFields
+                          .map((field) => {
+                            const raw = conn.settings?.[field.key];
+                            const value =
+                              typeof raw === "string" || typeof raw === "number"
+                                ? String(raw)
+                                : "default";
+                            return `${field.label}: ${value}`;
+                          })
+                          .join(" · ")}
+                      </span>
+                    )}
                   </div>
                   <Badge tone={statusTone(conn.status)}>{conn.status}</Badge>
                   {conn.secrets_set.length > 0 ? (
@@ -935,6 +1036,15 @@ export default function PayrollSettingsPage() {
                   )}
                   {canManage && (
                     <span className="ml-auto flex items-center gap-2">
+                      {settingFields.length > 0 && (
+                        <Button
+                          variant="secondary"
+                          data-testid={`payroll-connection-settings-edit-${conn.id}`}
+                          onClick={() => startEditSettings(conn)}
+                        >
+                          Edit settings
+                        </Button>
+                      )}
                       {secretFields.length > 0 && (
                         <Button
                           variant="secondary"
@@ -966,6 +1076,74 @@ export default function PayrollSettingsPage() {
                         Delete
                       </Button>
                     </span>
+                  )}
+                  {editingSettingsConnectionId === conn.id && (
+                    <div
+                      className="grid w-full gap-2 border-t pt-3"
+                      style={{ borderColor: "var(--m-border)" }}
+                      data-testid={`payroll-connection-settings-${conn.id}`}
+                    >
+                      <p className="text-[12px] font-semibold">Edit settings</p>
+                      {editSettingsError !== null && (
+                        <p
+                          role="alert"
+                          data-testid={`payroll-edit-settings-error-${conn.id}`}
+                          className="text-[12px]"
+                          style={{ color: "var(--m-status-danger-fg)" }}
+                        >
+                          {editSettingsError}
+                        </p>
+                      )}
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {settingFields.map((field) => (
+                          <div key={field.key} className="grid gap-1">
+                            <Label htmlFor={`payroll-edit-setting-${conn.id}-${field.key}`}>
+                              {field.label}
+                              {field.required ? " *" : ""}
+                            </Label>
+                            <Input
+                              id={`payroll-edit-setting-${conn.id}-${field.key}`}
+                              data-testid={`payroll-edit-setting-${conn.id}-${field.key}`}
+                              value={editSettings[field.key] ?? ""}
+                              inputMode={
+                                field.format === "digits"
+                                  ? "numeric"
+                                  : field.format === "alphanumeric"
+                                    ? "text"
+                                    : undefined
+                              }
+                              onChange={(event) =>
+                                setEditSettings((prev) => ({
+                                  ...prev,
+                                  [field.key]: event.target.value,
+                                }))
+                              }
+                            />
+                            {field.hint && <FieldHint>{field.hint}</FieldHint>}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="primary"
+                          data-testid={`payroll-edit-settings-save-${conn.id}`}
+                          disabled={savingSettings}
+                          onClick={() =>
+                            void saveConnectionSettings(conn, connectionProvider)
+                          }
+                        >
+                          {savingSettings ? "Saving…" : "Save settings"}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          data-testid={`payroll-edit-settings-cancel-${conn.id}`}
+                          disabled={savingSettings}
+                          onClick={cancelEditSettings}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
                   )}
                   {editingConnectionId === conn.id && (
                     <div
@@ -1054,8 +1232,12 @@ export default function PayrollSettingsPage() {
                   data-testid="payroll-new-provider"
                   value={newProviderKey}
                   onChange={(event) => {
-                    setNewProviderKey(event.target.value);
+                    const nextKey = event.target.value;
+                    const nextProvider =
+                      (providers ?? []).find((p) => p.key === nextKey) ?? null;
+                    setNewProviderKey(nextKey);
                     setNewSecrets({});
+                    setNewSettings(defaultSettingsFor(nextProvider));
                   }}
                 >
                   {(providers ?? []).map((provider) => (
@@ -1114,6 +1296,34 @@ export default function PayrollSettingsPage() {
                   )}
                 </div>
               )}
+              {providerSettingsFields(selectedProvider).map((field) => (
+                <div key={field.key} className="grid gap-1 sm:col-span-2">
+                  <Label htmlFor={`payroll-new-setting-${field.key}`}>
+                    {field.label}
+                    {field.required ? " *" : ""}
+                  </Label>
+                  <Input
+                    id={`payroll-new-setting-${field.key}`}
+                    data-testid={`payroll-new-setting-${field.key}`}
+                    aria-required={field.required || undefined}
+                    value={newSettings[field.key] ?? field.default ?? ""}
+                    inputMode={
+                      field.format === "digits"
+                        ? "numeric"
+                        : field.format === "alphanumeric"
+                          ? "text"
+                          : undefined
+                    }
+                    onChange={(event) =>
+                      setNewSettings((prev) => ({
+                        ...prev,
+                        [field.key]: event.target.value,
+                      }))
+                    }
+                  />
+                  {field.hint && <FieldHint>{field.hint}</FieldHint>}
+                </div>
+              ))}
               {(selectedProvider?.secret_fields ?? []).map((field) => (
                 <div key={field} className="grid gap-1 sm:col-span-2">
                   <Label htmlFor={`payroll-secret-${field}`}>

@@ -1335,6 +1335,7 @@ use utoipa::OpenApi;
         // payroll export foundation (issue #526)
         crate::routes::payroll::ProviderCatalogResponse,
         crate::routes::payroll::PayrollProviderView,
+        crate::routes::payroll::PayrollSettingFieldView,
         crate::routes::payroll::PayrollPayTypeView,
         crate::routes::payroll::PayrollConnectionView,
         crate::routes::payroll::PayrollCreateConnectionRequest,

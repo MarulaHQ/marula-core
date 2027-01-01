@@ -239,7 +239,7 @@ for (const v of profile.field_validators ?? []) {
 // `plugin_surface_entries` under the `payroll.providers` grant.
 const HANDOFF_MODES = new Set(["file_artifact"]);
 const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric"]);
-const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api"]);
+const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api", "adp", "deel"]);
 const SECRET_FIELD_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PAYROLL_PROVIDERS_MAX = 8;
 const PAY_TYPES_MAX = 32;

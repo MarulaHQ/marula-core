@@ -1643,7 +1643,7 @@ pub struct SurfacePayrollProvider {
 const MAX_SURFACE_PROVIDERS_PER_SECTION: usize = 8;
 /// Provider keys owned by Core's built-in adapters; a plugin declaration may
 /// not shadow them.
-const RESERVED_PAYROLL_PROVIDER_KEYS: [&str; 2] = ["generic_csv", "stub_api"];
+const RESERVED_PAYROLL_PROVIDER_KEYS: [&str; 4] = ["generic_csv", "stub_api", "adp", "deel"];
 const MAX_SURFACE_PAY_TYPES_PER_PROVIDER: usize = 32;
 const MAX_SURFACE_SETUP_GUIDANCE_BYTES: usize = 2000;
 const MAX_SURFACE_HINT_BYTES: usize = 400;
@@ -5005,6 +5005,24 @@ mod tests {
     }
 
     #[test]
+    fn reserved_payroll_provider_keys_match_the_plugin_kit() {
+        use std::collections::BTreeSet;
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/plugin-kit/bin/build.mjs");
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let open = src
+            .find("const RESERVED_PROVIDER_KEYS = new Set([")
+            .expect("the plugin-kit still declares RESERVED_PROVIDER_KEYS as a Set literal");
+        let literal = &src[open..];
+        let literal = &literal[..literal.find("]);").expect("the Set literal is terminated")];
+        let mirror: BTreeSet<&str> = literal.split('"').skip(1).step_by(2).collect();
+        let host: BTreeSet<&str> = RESERVED_PAYROLL_PROVIDER_KEYS.into_iter().collect();
+        assert_eq!(mirror, host, "the plugin-kit reserved payroll provider keys drifted");
+    }
+
+    #[test]
     fn payroll_provider_declaration_rejects_api_submission_and_reserved_keys() {
         let manifest = |id: &str, handoff: &str, format: &str, column: &str| {
             serde_json::json!({
@@ -5053,15 +5071,17 @@ mod tests {
         .expect_err("api_submission is rejected for plugins");
         assert!(api_err.to_string().contains("api_submission"));
 
-        let reserved_err = parse(manifest(
-            "generic_csv",
-            "file_artifact",
-            "text",
-            "Regular Hours",
-        ))
-        .validate()
-        .expect_err("built-in key is reserved");
-        assert!(reserved_err.to_string().contains("reserved"));
+        for reserved in ["generic_csv", "stub_api", "adp", "deel"] {
+            let reserved_err = parse(manifest(
+                reserved,
+                "file_artifact",
+                "text",
+                "Regular Hours",
+            ))
+            .validate()
+            .expect_err("built-in key is reserved");
+            assert!(reserved_err.to_string().contains("reserved"), "{reserved}");
+        }
 
         let column_err = parse(manifest(
             "example",

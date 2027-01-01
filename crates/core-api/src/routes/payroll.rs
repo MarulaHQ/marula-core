@@ -113,7 +113,6 @@ fn builtin_provider(state: &AppState, key: &str) -> Option<Arc<dyn PayrollProvid
 
 struct ResolvedProvider {
     provider: Arc<dyn PayrollProvider>,
-    plugin: Option<Arc<payroll_plugin::PluginPayrollProvider>>,
 }
 
 /// Resolves a provider for one org: a built-in when the key matches, else the
@@ -130,10 +129,7 @@ async fn resolve_provider(
 ) -> ApiResult<Option<ResolvedProvider>> {
     let Some(entry_key) = provider_entry_key else {
         return Ok(
-            builtin_provider(state, key).map(|provider| ResolvedProvider {
-                provider,
-                plugin: None,
-            }),
+            builtin_provider(state, key).map(|provider| ResolvedProvider { provider }),
         );
     };
     let descriptor = payroll_plugin::resolve_plugin_descriptor(tx, org_id, key, entry_key).await?;
@@ -141,10 +137,7 @@ async fn resolve_provider(
         let plugin =
             payroll_plugin::PluginPayrollProvider::from_descriptor(state.clone(), org_id, d)?;
         let provider: Arc<dyn PayrollProvider> = plugin.clone();
-        Some(ResolvedProvider {
-            provider,
-            plugin: Some(plugin),
-        })
+        Some(ResolvedProvider { provider })
     }))
 }
 
@@ -163,6 +156,21 @@ fn provider_view(descriptor: payroll_plugin::ProviderDescriptor) -> PayrollProvi
         supports_status_reconciliation: descriptor.supports_status_reconciliation,
         supports_worker_refresh: descriptor.supports_worker_refresh,
         secret_fields: descriptor.secret_fields,
+        settings_fields: descriptor
+            .settings_fields
+            .into_iter()
+            .map(|f| PayrollSettingFieldView {
+                key: f.key,
+                label: f.label,
+                hint: f.hint,
+                required: f.required,
+                default: f.default,
+                format: f.format.as_str().to_string(),
+                min_len: f.min_len,
+                max_len: f.max_len,
+                uppercase: f.uppercase,
+            })
+            .collect(),
         pay_types: descriptor
             .pay_types
             .into_iter()
@@ -215,6 +223,20 @@ pub struct PayrollPayTypeView {
     pub column: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PayrollSettingFieldView {
+    pub key: String,
+    pub label: String,
+    pub hint: String,
+    pub required: bool,
+    pub default: Option<String>,
+    /// `text` | `alphanumeric` | `digits`
+    pub format: String,
+    pub min_len: usize,
+    pub max_len: usize,
+    pub uppercase: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PayrollProviderView {
     pub key: String,
@@ -233,6 +255,8 @@ pub struct PayrollProviderView {
     /// Names of credential fields this provider reads. Values are never
     /// returned anywhere.
     pub secret_fields: Vec<String>,
+    /// Non-secret provider setup fields rendered by the generic settings form.
+    pub settings_fields: Vec<PayrollSettingFieldView>,
     /// Allowed provider pay types/columns (empty for providers that accept
     /// arbitrary pay codes).
     pub pay_types: Vec<PayrollPayTypeView>,
@@ -399,6 +423,7 @@ pub struct MappingHealthResponse {
     pub pay_code_hint: String,
     pub worker_identifier_format: String,
     pub pay_types: Vec<PayrollPayTypeView>,
+    pub settings_fields: Vec<PayrollSettingFieldView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1218,6 +1243,8 @@ pub async fn create_connection(
                     )));
                 }
             };
+        let settings =
+            payroll_plugin::validate_provider_settings(&descriptor, &settings)?;
         validate_secret_fields_for_descriptor(&descriptor, &secrets)?;
         if descriptor.bundled {
             payroll_plugin::ensure_bundled_provider_install(
@@ -1332,17 +1359,29 @@ pub async fn update_connection(
         let existing = core_db::payroll::get_connection(&mut ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let descriptor = payroll_plugin::find_descriptor_for_connection(
+            state_ref,
+            &mut ctx.tx,
+            org_id,
+            &existing.provider_key,
+            existing.provider_entry_key.as_deref(),
+        )
+        .await?;
+        let validated_settings = match req.settings.as_ref() {
+            Some(settings) => {
+                let Some(descriptor) = descriptor.as_ref() else {
+                    return Err(ApiError::Conflict(format!(
+                        "payroll provider {:?} is not available; check its plugin install is enabled and granted",
+                        existing.provider_key
+                    )));
+                };
+                Some(payroll_plugin::validate_provider_settings(descriptor, settings)?)
+            }
+            None => None,
+        };
         let sealed = if let Some(map) = req.secrets.as_ref() {
-            if let Some(descriptor) = payroll_plugin::find_descriptor_for_connection(
-                state_ref,
-                &mut ctx.tx,
-                org_id,
-                &existing.provider_key,
-                existing.provider_entry_key.as_deref(),
-            )
-            .await?
-            {
-                validate_secret_fields_for_descriptor(&descriptor, map)?;
+            if let Some(descriptor) = descriptor.as_ref() {
+                validate_secret_fields_for_descriptor(descriptor, map)?;
             }
             let aad = connection_aad(org_id, id, &existing.provider_key);
             seal_secrets_map(&state_ref.config.secret_key, &aad, map)?
@@ -1360,7 +1399,7 @@ pub async fn update_connection(
                 } else {
                     None
                 },
-                settings: req.settings.as_ref(),
+                settings: validated_settings.as_ref(),
                 sealed_secrets: sealed.as_deref(),
                 clear_secrets,
             },
@@ -2097,6 +2136,7 @@ pub async fn mapping_health(
         pay_code_hint,
         worker_identifier_format,
         pay_types,
+        settings_fields,
     ) = match provider_descriptor {
         Some(descriptor) => (
             descriptor.display_name,
@@ -2113,6 +2153,21 @@ pub async fn mapping_health(
                     column: t.column,
                 })
                 .collect(),
+            descriptor
+                .settings_fields
+                .into_iter()
+                .map(|f| PayrollSettingFieldView {
+                    key: f.key,
+                    label: f.label,
+                    hint: f.hint,
+                    required: f.required,
+                    default: f.default,
+                    format: f.format.as_str().to_string(),
+                    min_len: f.min_len,
+                    max_len: f.max_len,
+                    uppercase: f.uppercase,
+                })
+                .collect(),
         ),
         None => (
             provider_key.clone(),
@@ -2120,6 +2175,7 @@ pub async fn mapping_health(
             String::new(),
             String::new(),
             "text".to_string(),
+            Vec::new(),
             Vec::new(),
         ),
     };
@@ -2135,6 +2191,7 @@ pub async fn mapping_health(
         pay_code_hint,
         worker_identifier_format,
         pay_types,
+        settings_fields,
     }))
 }
 
@@ -2273,157 +2330,312 @@ fn payroll_validation(e: PayrollError) -> ApiError {
 
 // --- run creation (shared by create and retry) --------------------------------
 
-struct BuiltRun {
-    row: PayrollRunRow,
-    artifact: Option<GeneratedArtifact>,
-}
-
 struct RunBuildInput<'a> {
     connection_id: Uuid,
     period_from: NaiveDate,
     period_to: NaiveDate,
     timezone: Option<&'a str>,
-    retry_of_run_id: Option<Uuid>,
 }
 
-async fn build_run(
-    state: &AppState,
-    ctx: &mut OrgTx<'_>,
-    staff_id: Option<Uuid>,
-    actor: &Actor,
-    input: RunBuildInput<'_>,
-) -> ApiResult<BuiltRun> {
-    let org_id = ctx.org_id;
-    let conn = core_db::payroll::lock_connection_for_mapping_snapshot(
-        &mut ctx.tx,
-        org_id,
-        input.connection_id,
+struct RetrySource {
+    run_id: Uuid,
+    version: Option<i64>,
+}
+
+struct RunSnapshot {
+    conn: PayrollConnectionRow,
+    provider: Arc<dyn PayrollProvider>,
+    dataset: PayrollDataset,
+    mapping: MappingSnapshot,
+    refusal: MappingRefusal,
+}
+
+struct ComputedRun {
+    status: String,
+    error_code: Option<String>,
+    error_detail: Option<String>,
+    refusal_json: Option<Value>,
+    artifact: Option<GeneratedArtifact>,
+}
+
+struct RunWriteInput<'a> {
+    key: Option<&'a str>,
+    fingerprint: &'a Value,
+    version: Option<i64>,
+    op: &'static str,
+    provenance: instant::ProvenanceContext,
+    retry_source: Option<RetrySource>,
+}
+
+impl RunWriteInput<'_> {
+    fn retry_of_run_id(&self) -> Option<Uuid> {
+        self.retry_source.as_ref().map(|source| source.run_id)
+    }
+}
+
+const MAX_PROVIDER_ISSUE_DETAIL_CHARS: usize = 32_000;
+
+fn provider_issue_detail(issues: &[String]) -> String {
+    let joined = issues.join("; ");
+    if joined.chars().count() <= MAX_PROVIDER_ISSUE_DETAIL_CHARS {
+        return joined;
+    }
+    let truncated: String = joined.chars().take(MAX_PROVIDER_ISSUE_DETAIL_CHARS).collect();
+    format!(
+        "{truncated}; ... provider issue detail truncated after {MAX_PROVIDER_ISSUE_DETAIL_CHARS} characters"
     )
-    .await
-    .map_err(|e| instant::mutation_scope_err(e.into()))?;
-    let resolved = resolve_provider(
-        state,
-        &mut ctx.tx,
-        org_id,
-        &conn.provider_key,
-        conn.provider_entry_key.as_deref(),
+}
+
+fn connection_snapshot_unchanged(
+    snapshot: &PayrollConnectionRow,
+    fresh: &PayrollConnectionRow,
+) -> bool {
+    snapshot.mapping_version == fresh.mapping_version
+        && snapshot.provider_key == fresh.provider_key
+        && snapshot.provider_entry_key == fresh.provider_entry_key
+        && snapshot.base_url == fresh.base_url
+        && snapshot.settings == fresh.settings
+        && snapshot.sealed_secrets == fresh.sealed_secrets
+        && snapshot.secret_version == fresh.secret_version
+}
+
+async fn check_retry_source(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    id: Uuid,
+    version: Option<i64>,
+) -> ApiResult<()> {
+    let source = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+        .await
+        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+    if source.status != "held" && source.status != "failed" {
+        return Err(ApiError::Conflict(format!(
+            "only a held or failed payroll export can be retried; this run is {}",
+            source.status
+        )));
+    }
+    if source.submission_uncertain
+        || core_db::payroll::run_has_unresolved_submission_attempt(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(e.into()))?
+    {
+        return Err(ApiError::Conflict(
+            "this payroll export has an unresolved submission attempt; resubmit the same run instead of retrying"
+                .into(),
+        ));
+    }
+    instant::check_version(ctx, ENTITY_RUN, source.id, version).await
+}
+
+async fn precheck_run_replay(
+    state: &AppState,
+    org_id: Uuid,
+    user_id: Uuid,
+    key: Option<&str>,
+    fingerprint: &Value,
+) -> ApiResult<Option<MutationOutcome<RunMutationResponse>>> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let mut ctx = org_tx::begin(state, org_id, user_id).await?;
+    if let InstantClaim::Replay(stored) = instant::claim(
+        &mut ctx,
+        instant::ClaimSpec {
+            entity: ENTITY_RUN,
+            entity_id: None,
+            key: Some(key),
+            fingerprint,
+        },
     )
     .await?
-    .ok_or_else(|| {
-        ApiError::Conflict(format!(
-            "payroll provider {:?} is not available; check its plugin install is enabled and granted",
-            conn.provider_key
+    {
+        return Ok(Some(MutationOutcome::Replayed(stored)));
+    }
+    // Drop without commit: a fresh probe claim rolls back.
+    Ok(None)
+}
+
+async fn snapshot_run(
+    state: &AppState,
+    org_id: Uuid,
+    user_id: Uuid,
+    input: RunBuildInput<'_>,
+    retry_source: Option<RetrySource>,
+) -> ApiResult<RunSnapshot> {
+    org_tx::with_org_tx(state, org_id, user_id, |mut ctx| async move {
+        if let Some(source) = retry_source {
+            check_retry_source(&mut ctx, org_id, source.run_id, source.version).await?;
+        }
+        let conn = core_db::payroll::lock_connection_for_mapping_snapshot(
+            &mut ctx.tx,
+            org_id,
+            input.connection_id,
+        )
+        .await
+        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        let resolved = resolve_provider(
+            state,
+            &mut ctx.tx,
+            org_id,
+            &conn.provider_key,
+            conn.provider_entry_key.as_deref(),
+        )
+        .await?
+        .ok_or_else(|| {
+            ApiError::Conflict(format!(
+                "payroll provider {:?} is not available; check its plugin install is enabled and granted",
+                conn.provider_key
+            ))
+        })?;
+        let timezone = resolve_timezone(&mut ctx, org_id, input.timezone).await?;
+        let period = core_payroll::PayPeriod {
+            from: input.period_from,
+            to: input.period_to,
+            timezone,
+        };
+        let (start, end) = period.bounds_utc().map_err(payroll_validation)?;
+        let inputs = core_db::payroll::load_entry_inputs(&mut ctx.tx, org_id, start, end).await?;
+        let dataset = assemble_dataset(&period, inputs).map_err(payroll_validation)?;
+        let worker_rows =
+            core_db::payroll::list_worker_mappings(&mut ctx.tx, org_id, conn.id, None).await?;
+        let code_rows =
+            core_db::payroll::list_pay_code_mappings(&mut ctx.tx, org_id, conn.id).await?;
+        let mapping = load_mapping_snapshot(worker_rows, code_rows);
+        let refusal = validate_mappings(&dataset, &mapping.workers, &mapping.pay_codes);
+        Ok((
+            ctx,
+            RunSnapshot {
+                conn,
+                provider: resolved.provider,
+                dataset,
+                mapping,
+                refusal,
+            },
         ))
-    })?;
-    let timezone = resolve_timezone(ctx, org_id, input.timezone).await?;
-    let period = core_payroll::PayPeriod {
-        from: input.period_from,
-        to: input.period_to,
-        timezone: timezone.clone(),
+    })
+    .await
+}
+
+async fn compute_run(state: &AppState, snapshot: &RunSnapshot) -> ApiResult<ComputedRun> {
+    let mut computed = ComputedRun {
+        status: "ready".into(),
+        error_code: None,
+        error_detail: None,
+        refusal_json: None,
+        artifact: None,
     };
-    let (start, end) = period.bounds_utc().map_err(payroll_validation)?;
-    let inputs = core_db::payroll::load_entry_inputs(&mut ctx.tx, org_id, start, end).await?;
-    let dataset = assemble_dataset(&period, inputs).map_err(payroll_validation)?;
-    let worker_rows =
-        core_db::payroll::list_worker_mappings(&mut ctx.tx, org_id, conn.id, None).await?;
-    let code_rows = core_db::payroll::list_pay_code_mappings(&mut ctx.tx, org_id, conn.id).await?;
-    let snapshot = load_mapping_snapshot(worker_rows, code_rows);
-    let refusal = validate_mappings(&dataset, &snapshot.workers, &snapshot.pay_codes);
-
-    let mut status = "ready".to_string();
-    let mut error_code: Option<String> = None;
-    let mut error_detail: Option<String> = None;
-    let mut refusal_json: Option<Value> = None;
-    let mut artifact: Option<GeneratedArtifact> = None;
-    let mut content_hash: Option<String> = None;
-    let mut artifact_filename: Option<String> = None;
-
-    if !refusal.is_clean() {
-        status = "held".into();
-        error_code = Some("mapping_incomplete".into());
-        error_detail = Some(refusal.summary());
-        refusal_json = Some(serde_json::to_value(&refusal).unwrap_or(Value::Null));
-    } else {
-        // Provider-side mapping validation, fail-closed when the sealed
-        // credential cannot be opened.
-        let pctx = provider_context(state, &conn)?;
-        let validation_request = core_payroll::MappingValidationRequest {
-            workers: snapshot.workers.clone(),
-            pay_codes: snapshot.pay_codes.clone(),
-        };
-        let validation = match &resolved.plugin {
-            Some(plugin) => {
-                plugin
-                    .validate_mappings_in_tx(&mut ctx.tx, &pctx, &validation_request)
-                    .await
-            }
-            None => {
-                resolved
-                    .provider
-                    .validate_mappings(&pctx, &validation_request)
-                    .await
-            }
-        };
-        match validation {
-            Ok(result) if !result.ok => {
-                status = "held".into();
-                error_code = Some("provider_mapping_rejected".into());
-                error_detail = Some(result.issues.join("; ").chars().take(2000).collect());
-            }
-            Err(e) => {
-                status = "failed".into();
-                error_code = Some(e.code().to_string());
-                error_detail = e.detail();
-            }
-            Ok(_) => {
-                let artifact_request = ArtifactRequest {
-                    dataset: &dataset,
-                    workers: &snapshot.workers,
-                    pay_codes: &snapshot.pay_codes,
-                };
-                let generated = match &resolved.plugin {
-                    Some(plugin) => {
-                        plugin
-                            .generate_artifact_in_tx(&mut ctx.tx, &pctx, &artifact_request)
-                            .await
-                    }
-                    None => {
-                        resolved
-                            .provider
-                            .generate_artifact(&pctx, &artifact_request)
-                            .await
-                    }
-                };
-                match generated {
-                    Ok(generated) => {
-                        content_hash = Some(generated.sha256.clone());
-                        artifact_filename = Some(generated.filename.clone());
-                        artifact = Some(generated);
-                    }
-                    Err(e) => {
-                        status = "failed".into();
-                        error_code = Some(e.code().to_string());
-                        error_detail = e.detail();
-                    }
+    if !snapshot.refusal.is_clean() {
+        computed.status = "held".into();
+        computed.error_code = Some("mapping_incomplete".into());
+        computed.error_detail = Some(snapshot.refusal.summary());
+        computed.refusal_json = Some(
+            serde_json::to_value(&snapshot.refusal).unwrap_or(Value::Null),
+        );
+        return Ok(computed);
+    }
+    // Provider validation and artifact generation run outside every database
+    // transaction. The final write rechecks the connection snapshot and
+    // mapping version before persisting a run.
+    let pctx = provider_context(state, &snapshot.conn)?;
+    let validation_request = core_payroll::MappingValidationRequest {
+        workers: snapshot.mapping.workers.clone(),
+        pay_codes: snapshot.mapping.pay_codes.clone(),
+    };
+    match snapshot
+        .provider
+        .validate_mappings(&pctx, &validation_request)
+        .await
+    {
+        Ok(result) if !result.ok => {
+            computed.status = "held".into();
+            computed.error_code = Some("provider_mapping_rejected".into());
+            computed.error_detail = Some(provider_issue_detail(&result.issues));
+        }
+        Err(e) => {
+            computed.status = "failed".into();
+            computed.error_code = Some(e.code().to_string());
+            computed.error_detail = e.detail();
+        }
+        Ok(_) => {
+            let artifact_request = ArtifactRequest {
+                dataset: &snapshot.dataset,
+                workers: &snapshot.mapping.workers,
+                pay_codes: &snapshot.mapping.pay_codes,
+            };
+            match snapshot
+                .provider
+                .generate_artifact(&pctx, &artifact_request)
+                .await
+            {
+                Ok(generated) => computed.artifact = Some(generated),
+                Err(e) => {
+                    computed.status = "failed".into();
+                    computed.error_code = Some(e.code().to_string());
+                    computed.error_detail = e.detail();
                 }
             }
         }
     }
+    Ok(computed)
+}
 
-    // Prior run for the same period: version + diff. Re-export is a new row.
-    let previous = core_db::payroll::latest_run_for_period(
-        &mut ctx.tx,
-        org_id,
-        conn.id,
-        input.period_from,
-        input.period_to,
-        &timezone,
-    )
-    .await?;
-    let previous_run_id = previous.as_ref().map(|r| r.id);
-    let run_version = previous.as_ref().map(|r| r.run_version + 1).unwrap_or(1);
-    let diff_json =
-        match previous.as_ref() {
+#[allow(clippy::too_many_arguments)]
+async fn write_run(
+    state: &AppState,
+    org_id: Uuid,
+    user_id: Uuid,
+    staff_id: Option<Uuid>,
+    actor: &Actor,
+    snapshot: &RunSnapshot,
+    computed: &ComputedRun,
+    write: RunWriteInput<'_>,
+) -> ApiResult<MutationOutcome<RunMutationResponse>> {
+    org_tx::with_org_tx(state, org_id, user_id, |mut ctx| async move {
+        if let InstantClaim::Replay(stored) = instant::claim(
+            &mut ctx,
+            instant::ClaimSpec {
+                entity: ENTITY_RUN,
+                entity_id: None,
+                key: write.key,
+                fingerprint: write.fingerprint,
+            },
+        )
+        .await?
+        {
+            return Ok((ctx, MutationOutcome::Replayed(stored)));
+        }
+        if let Some(source) = write.retry_source.as_ref() {
+            check_retry_source(&mut ctx, org_id, source.run_id, source.version).await?;
+        }
+        let fresh = core_db::payroll::lock_connection_for_mapping_snapshot(
+            &mut ctx.tx,
+            org_id,
+            snapshot.conn.id,
+        )
+        .await
+        .map_err(|e| instant::mutation_scope_err(e.into()))?;
+        if !connection_snapshot_unchanged(&snapshot.conn, &fresh) {
+            let key = write.key;
+            if let Some(key) = key {
+                instant::release_claim(&mut ctx, key).await?;
+            }
+            return Err(ApiError::Conflict(
+                "the connection or its mappings changed while the provider was validating; create the run again"
+                    .into(),
+            ));
+        }
+        let previous = core_db::payroll::latest_run_for_period(
+            &mut ctx.tx,
+            org_id,
+            fresh.id,
+            snapshot.dataset.period.from,
+            snapshot.dataset.period.to,
+            &snapshot.dataset.period.timezone,
+        )
+        .await?;
+        let previous_run_id = previous.as_ref().map(|r| r.id);
+        let run_version = previous.as_ref().map(|r| r.run_version + 1).unwrap_or(1);
+        let diff_json = match previous.as_ref() {
             Some(prev) => {
                 let prev_dataset: PayrollDataset =
                     serde_json::from_value(prev.dataset_snapshot.clone()).map_err(|e| {
@@ -2431,98 +2643,130 @@ async fn build_run(
                             "corrupt previous payroll run dataset snapshot: {e}"
                         ))
                     })?;
-                let diff = dataset_diff(&prev_dataset, &dataset);
+                let diff = dataset_diff(&prev_dataset, &snapshot.dataset);
                 Some(serde_json::to_value(diff).map_err(|e| {
                     ApiError::Internal(anyhow::anyhow!("payroll diff serialize: {e}"))
                 })?)
             }
             None => None,
         };
-
-    let dataset_json = serde_json::to_value(&dataset)
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("dataset serialize: {e}")))?;
-    let mapping_json = serde_json::to_value(&snapshot)
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("mapping serialize: {e}")))?;
-    let run_id = Uuid::now_v7();
-    let row = core_db::payroll::insert_run(
-        &mut ctx.tx,
-        &NewPayrollRun {
-            id: run_id,
-            org_id,
-            connection_id: conn.id,
-            provider_key: &conn.provider_key,
-            period_from: input.period_from,
-            period_to: input.period_to,
-            timezone: &timezone,
-            status: &status,
-            run_version,
-            retry_of_run_id: input.retry_of_run_id,
-            previous_run_id,
-            dataset_snapshot: &dataset_json,
-            mapping_snapshot: &mapping_json,
-            mapping_version: conn.mapping_version,
-            total_minutes: dataset.total_minutes,
-            total_entries: dataset.total_entries as i32,
-            total_workers: dataset.worker_totals.len() as i32,
-            content_hash: content_hash.as_deref(),
-            artifact_filename: artifact_filename.as_deref(),
-            refusal: refusal_json.as_ref(),
-            diff: diff_json.as_ref(),
-            error_code: error_code.as_deref(),
-            error_detail: error_detail.as_deref(),
-            created_by: staff_id,
-        },
-    )
-    .await?;
-
-    if let Some(generated) = artifact.as_ref() {
-        core_db::payroll::insert_artifact(
+        let dataset_json = serde_json::to_value(&snapshot.dataset)
+            .map_err(|e| ApiError::Internal(anyhow::anyhow!("dataset serialize: {e}")))?;
+        let mapping_json = serde_json::to_value(&snapshot.mapping)
+            .map_err(|e| ApiError::Internal(anyhow::anyhow!("mapping serialize: {e}")))?;
+        let run_id = Uuid::now_v7();
+        let artifact_filename = computed
+            .artifact
+            .as_ref()
+            .map(|artifact| artifact.filename.as_str());
+        let content_hash = computed
+            .artifact
+            .as_ref()
+            .map(|artifact| artifact.sha256.as_str());
+        let row = core_db::payroll::insert_run(
             &mut ctx.tx,
-            org_id,
-            row.id,
-            &generated.filename,
-            &generated.content_type,
-            &generated.bytes,
-            &generated.sha256,
+            &NewPayrollRun {
+                id: run_id,
+                org_id,
+                connection_id: fresh.id,
+                provider_key: &fresh.provider_key,
+                period_from: snapshot.dataset.period.from,
+                period_to: snapshot.dataset.period.to,
+                timezone: &snapshot.dataset.period.timezone,
+                status: &computed.status,
+                run_version,
+                retry_of_run_id: write.retry_of_run_id(),
+                previous_run_id,
+                dataset_snapshot: &dataset_json,
+                mapping_snapshot: &mapping_json,
+                mapping_version: fresh.mapping_version,
+                total_minutes: snapshot.dataset.total_minutes,
+                total_entries: snapshot.dataset.total_entries as i32,
+                total_workers: snapshot.dataset.worker_totals.len() as i32,
+                content_hash,
+                artifact_filename,
+                refusal: computed.refusal_json.as_ref(),
+                diff: diff_json.as_ref(),
+                error_code: computed.error_code.as_deref(),
+                error_detail: computed.error_detail.as_deref(),
+                created_by: staff_id,
+            },
         )
         .await?;
-    }
-
-    let has_artifact = artifact.is_some();
-    core_db::audit::insert(
-        &mut *ctx.tx,
-        &audit_event(
-            org_id,
-            actor.clone(),
-            "payroll.export_created",
+        if let Some(generated) = computed.artifact.as_ref() {
+            core_db::payroll::insert_artifact(
+                &mut ctx.tx,
+                org_id,
+                row.id,
+                &generated.filename,
+                &generated.content_type,
+                &generated.bytes,
+                &generated.sha256,
+            )
+            .await?;
+        }
+        core_db::audit::insert(
+            &mut *ctx.tx,
+            &audit_event(
+                org_id,
+                actor.clone(),
+                "payroll.export_created",
+                ENTITY_RUN,
+                &row.id.to_string(),
+                json!({
+                    "run_id": row.id,
+                    "connection_id": row.connection_id,
+                    "provider_key": row.provider_key,
+                    "status": row.status,
+                    "run_version": row.run_version,
+                    "total_minutes": row.total_minutes,
+                    "total_entries": row.total_entries,
+                    "content_hash": row.content_hash,
+                    "retry_of_run_id": row.retry_of_run_id,
+                    "previous_run_id": row.previous_run_id,
+                }),
+            ),
+        )
+        .await?;
+        ctx.emit(
+            types::PAYROLL_EXPORT_CREATED,
             ENTITY_RUN,
-            &row.id.to_string(),
-            json!({
-                "run_id": row.id,
-                "connection_id": row.connection_id,
-                "provider_key": row.provider_key,
-                "status": row.status,
-                "run_version": row.run_version,
-                "total_minutes": row.total_minutes,
-                "total_entries": row.total_entries,
-                "content_hash": row.content_hash,
-                "retry_of_run_id": row.retry_of_run_id,
-                "previous_run_id": row.previous_run_id,
-            }),
-        ),
-    )
-    .await?;
-    ctx.emit(
-        types::PAYROLL_EXPORT_CREATED,
-        ENTITY_RUN,
-        Some(row.id.to_string().as_str()),
-        &export_event_payload(&row),
-    )
-    .await?;
-    Ok(BuiltRun {
-        row,
-        artifact: if has_artifact { artifact } else { None },
+            Some(row.id.to_string().as_str()),
+            &export_event_payload(&row),
+        )
+        .await?;
+        let view = run_detail(&row, computed.artifact.is_some())?;
+        let seq = instant::entity_seq(
+            &mut ctx,
+            instant::SeqSpec {
+                entity: ENTITY_RUN,
+                entity_id: row.id,
+                version: write.version,
+            },
+        )
+        .await?;
+        let mutation = instant::record(
+            &mut ctx,
+            instant::RecordSpec {
+                entity: ENTITY_RUN,
+                entity_id: row.id,
+                op: write.op,
+                seq,
+                before: None,
+                after: run_payload_value(&view),
+                updated_at: row.updated_at,
+                key: write.key,
+                payload: &view,
+                provenance: write.provenance,
+            },
+        )
+        .await?;
+        Ok((
+            ctx,
+            MutationOutcome::Applied(RunMutationResponse { run: view, mutation }),
+        ))
     })
+    .await
 }
 
 fn run_payload_value(view: &PayrollRunDetailView) -> Value {
@@ -2559,74 +2803,43 @@ pub async fn create_run(
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
     let version = req.instant.version;
-    let connection_id = req.connection_id;
-    let period_from = req.period_from;
-    let period_to = req.period_to;
-    let timezone = req.timezone.clone();
 
-    let state_ref = &state;
-    let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-        if let InstantClaim::Replay(stored) = instant::claim(
-            &mut ctx,
-            instant::ClaimSpec {
-                entity: ENTITY_RUN,
-                entity_id: None,
-                key: key.as_deref(),
-                fingerprint: &fingerprint,
-            },
-        )
-        .await?
-        {
-            return Ok((ctx, MutationOutcome::Replayed(stored)));
-        }
-        let built = build_run(
-            state_ref,
-            &mut ctx,
-            staff_id,
-            &actor,
-            RunBuildInput {
-                connection_id,
-                period_from,
-                period_to,
-                timezone: timezone.as_deref(),
-                retry_of_run_id: None,
-            },
-        )
-        .await?;
-        let view = run_detail(&built.row, built.artifact.is_some())?;
-        let seq = instant::entity_seq(
-            &mut ctx,
-            instant::SeqSpec {
-                entity: ENTITY_RUN,
-                entity_id: built.row.id,
-                version,
-            },
-        )
-        .await?;
-        let mutation = instant::record(
-            &mut ctx,
-            instant::RecordSpec {
-                entity: ENTITY_RUN,
-                entity_id: built.row.id,
-                op: "create",
-                seq,
-                before: None,
-                after: run_payload_value(&view),
-                updated_at: built.row.updated_at,
-                key: key.as_deref(),
-                payload: &view,
-                provenance,
-            },
-        )
-        .await?;
-        Ok((
-            ctx,
-            MutationOutcome::Applied(RunMutationResponse {
-                run: view,
-                mutation,
-            }),
-        ))
-    })
+    if let Some(replay) =
+        precheck_run_replay(&state, org_id, user_id, key.as_deref(), &fingerprint).await?
+    {
+        return Ok(Json(replay.into_response()?));
+    }
+    let snapshot = snapshot_run(
+        &state,
+        org_id,
+        user_id,
+        RunBuildInput {
+            connection_id: req.connection_id,
+            period_from: req.period_from,
+            period_to: req.period_to,
+            timezone: req.timezone.as_deref(),
+        },
+        None,
+    )
+    .await?;
+    let computed = compute_run(&state, &snapshot).await?;
+    let outcome = write_run(
+        &state,
+        org_id,
+        user_id,
+        staff_id,
+        &actor,
+        &snapshot,
+        &computed,
+        RunWriteInput {
+            key: key.as_deref(),
+            fingerprint: &fingerprint,
+            version,
+            op: "create",
+            provenance,
+            retry_source: None,
+        },
+    )
     .await?;
     Ok(Json(outcome.into_response()?))
 }
@@ -2660,89 +2873,57 @@ pub async fn retry_run(
     let key = req.instant.idempotency_key.clone();
     let version = req.instant.version;
 
-    let state_ref = &state;
-    let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-        if let InstantClaim::Replay(stored) = instant::claim(
-            &mut ctx,
-            instant::ClaimSpec {
-                entity: ENTITY_RUN,
-                entity_id: None,
-                key: key.as_deref(),
-                fingerprint: &fingerprint,
-            },
-        )
-        .await?
-        {
-            return Ok((ctx, MutationOutcome::Replayed(stored)));
-        }
-        let source = core_db::payroll::get_run(&mut ctx.tx, org_id, id)
+    if let Some(replay) =
+        precheck_run_replay(&state, org_id, user_id, key.as_deref(), &fingerprint).await?
+    {
+        return Ok(Json(replay.into_response()?));
+    }
+    let source = {
+        let mut tx = org_tx::begin(&state, org_id, user_id).await?;
+        let row = core_db::payroll::get_run(&mut tx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(e.into()))?;
-        if source.status != "held" && source.status != "failed" {
-            return Err(ApiError::Conflict(format!(
-                "only a held or failed payroll export can be retried; this run is {}",
-                source.status
-            )));
-        }
-        if source.submission_uncertain
-            || core_db::payroll::run_has_unresolved_submission_attempt(&mut ctx.tx, org_id, id)
-                .await
-                .map_err(|e| instant::mutation_scope_err(e.into()))?
-        {
-            return Err(ApiError::Conflict(
-                "this payroll export has an unresolved submission attempt; resubmit the same run instead of retrying"
-                    .into(),
-            ));
-        }
-        instant::check_version(&mut ctx, ENTITY_RUN, source.id, version).await?;
-        let built = build_run(
-            state_ref,
-            &mut ctx,
-            staff_id,
-            &actor,
-            RunBuildInput {
-                connection_id: source.connection_id,
-                period_from: source.period_from,
-                period_to: source.period_to,
-                timezone: Some(source.timezone.as_str()),
-                retry_of_run_id: Some(source.id),
-            },
-        )
-        .await?;
-        let view = run_detail(&built.row, built.artifact.is_some())?;
-        let seq = instant::entity_seq(
-            &mut ctx,
-            instant::SeqSpec {
-                entity: ENTITY_RUN,
-                entity_id: built.row.id,
-                version: None,
-            },
-        )
-        .await?;
-        let mutation = instant::record(
-            &mut ctx,
-            instant::RecordSpec {
-                entity: ENTITY_RUN,
-                entity_id: built.row.id,
-                op: "retry",
-                seq,
-                before: None,
-                after: run_payload_value(&view),
-                updated_at: built.row.updated_at,
-                key: key.as_deref(),
-                payload: &view,
-                provenance,
-            },
-        )
-        .await?;
-        Ok((
-            ctx,
-            MutationOutcome::Applied(RunMutationResponse {
-                run: view,
-                mutation,
+        tx.commit().await?;
+        row
+    };
+    let retry_source = RetrySource {
+        run_id: id,
+        version,
+    };
+    let snapshot = snapshot_run(
+        &state,
+        org_id,
+        user_id,
+        RunBuildInput {
+            connection_id: source.connection_id,
+            period_from: source.period_from,
+            period_to: source.period_to,
+            timezone: Some(source.timezone.as_str()),
+        },
+        Some(retry_source),
+    )
+    .await?;
+    let computed = compute_run(&state, &snapshot).await?;
+    let outcome = write_run(
+        &state,
+        org_id,
+        user_id,
+        staff_id,
+        &actor,
+        &snapshot,
+        &computed,
+        RunWriteInput {
+            key: key.as_deref(),
+            fingerprint: &fingerprint,
+            version: None,
+            op: "retry",
+            provenance,
+            retry_source: Some(RetrySource {
+                run_id: id,
+                version,
             }),
-        ))
-    })
+        },
+    )
     .await?;
     Ok(Json(outcome.into_response()?))
 }
