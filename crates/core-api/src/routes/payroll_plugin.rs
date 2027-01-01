@@ -460,6 +460,7 @@ pub async fn provider_catalog(
         out.push(stub_api_descriptor());
     }
     out.push(crate::routes::payroll_adp::descriptor());
+    out.push(crate::routes::payroll_deel::descriptor());
     let mut seen: Vec<String> = out.iter().map(|d| d.key.clone()).collect();
     for descriptor in plugin_descriptors(tx, org_id).await? {
         if !seen.contains(&descriptor.key) {
@@ -609,6 +610,10 @@ pub fn validate_worker_id(descriptor: &ProviderDescriptor, value: &str) -> Resul
     }
     if descriptor.key == crate::routes::payroll_adp::PROVIDER_KEY {
         crate::routes::payroll_adp::validate_file_number(trimmed)
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    if descriptor.key == crate::routes::payroll_deel::PROVIDER_KEY {
+        crate::routes::payroll_deel::validate_contract_id(trimmed)
             .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())

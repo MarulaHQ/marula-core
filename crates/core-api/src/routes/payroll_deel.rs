@@ -134,7 +134,14 @@ pub fn descriptor() -> ProviderDescriptor {
 
 /// The production Deel provider registered in the built-in catalogue.
 pub fn provider() -> Arc<dyn PayrollProvider> {
-    Arc::new(DeelProvider::new())
+    provider_with_dev_tools(false)
+}
+
+/// Built-in provider constructor carrying whether the process runs with
+/// development tools. In dev builds a connection with `settings.fixture_mode`
+/// set to `succeed` uses a deterministic local transport instead of a socket.
+pub fn provider_with_dev_tools(dev_tools: bool) -> Arc<dyn PayrollProvider> {
+    Arc::new(DeelProvider::new_with_dev_tools(dev_tools))
 }
 
 /// Shared save validation for a Deel contract ID. Trims, requires a non-empty
@@ -303,12 +310,18 @@ fn resolve_token(ctx: &ProviderContext) -> Result<String, ProviderError> {
 struct DeelTarget {
     base_url: String,
     token: String,
+    fixture_mode: Option<String>,
 }
 
 fn resolve_target(ctx: &ProviderContext) -> Result<DeelTarget, ProviderError> {
     Ok(DeelTarget {
         base_url: resolve_base_url(ctx.base_url.as_deref())?,
         token: resolve_token(ctx)?,
+        fixture_mode: ctx
+            .settings
+            .get("fixture_mode")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -473,21 +486,116 @@ impl DeelTransport for HttpDeelTransport {
     }
 }
 
+/// Deterministic local transport for development stacks when a connection's
+/// `settings.fixture_mode` is `succeed` and `dev_tools` is enabled. It makes
+/// no network call; production builds never select it.
+#[derive(Debug, Default, Clone, Copy)]
+struct DevStubDeelTransport;
+
+#[async_trait]
+impl DeelTransport for DevStubDeelTransport {
+    async fn send(&self, request: DeelRequest) -> Result<DeelResponse, ProviderError> {
+        let parsed = url::Url::parse(&request.url)
+            .map_err(|_| configuration("Deel stub transport received an invalid URL"))?;
+        let path = parsed.path().to_string();
+        let json = |status: u16, value: Value| DeelResponse {
+            status,
+            retry_after_secs: None,
+            body: serde_json::to_vec(&value).unwrap_or_default(),
+        };
+        match (request.method, path.as_str()) {
+            (DeelMethod::Get, "/rest/contracts") => Ok(DeelResponse {
+                status: 200,
+                retry_after_secs: None,
+                body: br#"{"data":[],"organization":{"id":"org-deel-stub","name":"Deel stub organization"}}"#.to_vec(),
+            }),
+            (DeelMethod::Get, path) if path.starts_with("/rest/contracts/") => {
+                let contract_id = path.trim_start_matches("/rest/contracts/");
+                Ok(json(
+                    200,
+                    serde_json::json!({
+                        "data": {
+                            "id": contract_id,
+                            "type": "hris_direct_employee",
+                            "status": "active"
+                        }
+                    }),
+                ))
+            }
+            (DeelMethod::Post, "/rest/time-tracking/shifts") => {
+                let seed = request.idempotency_key.clone().unwrap_or_else(|| {
+                    request
+                        .body
+                        .as_ref()
+                        .map(|bytes| String::from_utf8_lossy(bytes).to_string())
+                        .unwrap_or_default()
+                });
+                let digest = hex::encode(Sha256::digest(seed.as_bytes()));
+                let shift_id = format!("stub-{}", &digest[..24]);
+                Ok(json(
+                    201,
+                    serde_json::json!({
+                        "data": { "id": shift_id, "status": "APPROVED" }
+                    }),
+                ))
+            }
+            (DeelMethod::Patch, path) if path.starts_with("/rest/time-tracking/shifts/") => {
+                let shift_id = path.trim_start_matches("/rest/time-tracking/shifts/");
+                Ok(json(
+                    200,
+                    serde_json::json!({
+                        "data": { "id": shift_id, "status": "APPROVED" }
+                    }),
+                ))
+            }
+            (DeelMethod::Get, path) if path.starts_with("/rest/time-tracking/shifts/") => {
+                let shift_id = path.trim_start_matches("/rest/time-tracking/shifts/");
+                Ok(json(
+                    200,
+                    serde_json::json!({
+                        "data": { "id": shift_id, "status": "APPROVED" }
+                    }),
+                ))
+            }
+            (DeelMethod::Delete, path) if path.starts_with("/rest/time-tracking/shifts/") => {
+                let shift_id = path.trim_start_matches("/rest/time-tracking/shifts/");
+                Ok(json(
+                    200,
+                    serde_json::json!({ "data": { "id": shift_id, "deleted": true } }),
+                ))
+            }
+            _ => Ok(json(
+                404,
+                serde_json::json!({"errors":[{"code":"NOT_FOUND","message":"Deel stub route not found"}]}),
+            )),
+        }
+    }
+}
+
 /// The built-in Deel payroll provider.
 pub struct DeelProvider {
     transport: Arc<dyn DeelTransport>,
+    dev_tools: bool,
 }
 
 impl DeelProvider {
     /// Production constructor with the guarded HTTP transport.
     pub fn new() -> Self {
+        Self::new_with_dev_tools(false)
+    }
+
+    fn new_with_dev_tools(dev_tools: bool) -> Self {
         Self {
             transport: Arc::new(HttpDeelTransport),
+            dev_tools,
         }
     }
 
     fn with_transport(transport: Arc<dyn DeelTransport>) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            dev_tools: false,
+        }
     }
 
     async fn send_target(
@@ -506,7 +614,11 @@ impl DeelProvider {
             idempotency_key: idempotency_key.map(str::to_string),
             body,
         };
-        let response = self.transport.send(request).await?;
+        let response = if self.dev_tools && target.fixture_mode.as_deref() == Some("succeed") {
+            DevStubDeelTransport.send(request).await?
+        } else {
+            self.transport.send(request).await?
+        };
         if outbound::is_redirect(response.status) {
             return Err(unavailable(format!(
                 "Deel returned HTTP {} redirect, which is not followed",
@@ -1644,9 +1756,8 @@ mod tests {
     use super::*;
     use crate::routes::payroll_plugin as plugin;
     use chrono::{TimeZone as _, Utc};
-    use core_payroll::{
-        assemble_dataset, EmployeeStatus, PayEntryInput, PayPeriod, ProviderContextCreds,
-    };
+    use core_payroll::dataset::PayEntryInput;
+    use core_payroll::{assemble_dataset, EmployeeStatus, PayPeriod, ProviderContextCreds};
     use serde_json::json;
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -2197,7 +2308,7 @@ mod tests {
             credentials: ProviderContextCreds::default(),
         };
         let stub = StubTransport::new(Vec::new());
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .test_connection(&no_token)
             .await
@@ -2236,7 +2347,7 @@ mod tests {
         assert!(!requests[0].url.contains(TOKEN));
 
         let stub = StubTransport::new(vec![Ok(json_response(200, json!({ "data": [] })))]);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let result = provider
             .test_connection(&test_ctx(Some(SANDBOX_BASE_URL)))
             .await
@@ -2261,7 +2372,7 @@ mod tests {
                     422,
                     json!({"errors":[{"code":"CONTRACT_CLOSED","message":"Contract is closed","field":"contract_id","details":{"status":"terminated"}}]}),
                 ),
-                "validation",
+                "validation-contract",
             ),
             (
                 json_response(
@@ -2312,7 +2423,7 @@ mod tests {
         ];
         for (resp, expected) in cases {
             let stub = StubTransport::new(vec![Ok(resp)]);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .test_connection(&test_ctx(None))
                 .await
@@ -2321,8 +2432,13 @@ mod tests {
             match expected {
                 "validation" => {
                     assert!(matches!(err, ProviderError::Validation { .. }));
-                    assert!(detail.contains("code=BAD_REQUEST"));
-                    assert!(detail.contains("message=Bad payload"));
+                    assert!(detail.contains("code=BAD_REQUEST"), "detail={detail}");
+                    assert!(detail.contains("message=Bad payload"), "detail={detail}");
+                }
+                "validation-contract" => {
+                    assert!(matches!(err, ProviderError::Validation { .. }));
+                    assert!(detail.contains("code=CONTRACT_CLOSED"), "detail={detail}");
+                    assert!(detail.contains("field=contract_id"), "detail={detail}");
                 }
                 "validation-bounded" => {
                     assert!(matches!(err, ProviderError::Validation { .. }));
@@ -2360,7 +2476,7 @@ mod tests {
         ];
         for (resp, needles) in detail_cases {
             let stub = StubTransport::new(vec![Ok(resp)]);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .test_connection(&test_ctx(None))
                 .await
@@ -2374,7 +2490,7 @@ mod tests {
         let stub = StubTransport::new(vec![Err(ProviderError::Network {
             detail: "connect timed out".into(),
         })]);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .test_connection(&test_ctx(None))
             .await
@@ -2446,7 +2562,7 @@ mod tests {
         ];
         for (resp, expected) in cases {
             let stub = StubTransport::new(vec![Ok(resp)]);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .test_connection(&test_ctx(None))
                 .await
@@ -2498,7 +2614,7 @@ mod tests {
         ];
         for (resp, needle) in cases {
             let stub = StubTransport::new(vec![Ok(resp)]);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .test_connection(&test_ctx(None))
                 .await
@@ -2679,7 +2795,7 @@ mod tests {
             })
             .collect();
         let stub = StubTransport::new(responses);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let workers: Vec<WorkerMapping> = (0..supported.len())
             .map(|index| worker(index as u128 + 1, &format!("c-{index}")))
             .collect();
@@ -2752,7 +2868,7 @@ mod tests {
             401,
             json!({"errors":[{"code":"UNAUTHORIZED","message":"Bad token"}]}),
         ))]);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let req = MappingValidationRequest {
             workers: vec![worker(1, "c-1")],
             pay_codes: vec![code("remote", "REGULAR")],
@@ -2768,7 +2884,7 @@ mod tests {
             .contains("message=Bad token"));
 
         let stub = StubTransport::new(vec![Ok(response(200, b"not json".to_vec()))]);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .validate_mappings(&test_ctx(None), &req)
             .await
@@ -3300,7 +3416,7 @@ mod tests {
             Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .submit(
                 &test_ctx(None),
@@ -3383,7 +3499,7 @@ mod tests {
                 delete_response,
             ];
             let stub = StubTransport::new(responses);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .submit(
                     &test_ctx(None),
@@ -3414,7 +3530,7 @@ mod tests {
             Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .submit(
                 &test_ctx(None),
@@ -3441,7 +3557,7 @@ mod tests {
             Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
-        let provider = DeelProvider::with_transport(stub);
+        let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
             .submit(
                 &test_ctx(None),
@@ -3477,7 +3593,7 @@ mod tests {
                 Ok(response(204, Vec::new())),
             ];
             let stub = StubTransport::new(responses);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .submit(
                     &test_ctx(None),
@@ -3686,7 +3802,7 @@ mod tests {
         ];
         for (resp, label) in cases {
             let stub = StubTransport::new(vec![Ok(resp)]);
-            let provider = DeelProvider::with_transport(stub);
+            let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
                 .fetch_status(&test_ctx(None), "s1")
                 .await
