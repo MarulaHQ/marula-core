@@ -591,6 +591,7 @@ impl DeelProvider {
         }
     }
 
+    #[cfg(test)]
     fn with_transport(transport: Arc<dyn DeelTransport>) -> Self {
         Self {
             transport,
