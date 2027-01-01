@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) FROM workflow_verification_results p\n          WHERE p.org_id = $1 AND p.workflow_id = $2 AND p.client_id = $3\n            AND p.restore_due AND p.restore_result IS NULL\n            AND NOT EXISTS (\n              SELECT 1 FROM workflow_verification_results r\n               WHERE r.org_id = p.org_id AND r.workflow_id = p.workflow_id\n                 AND r.client_id = p.client_id\n                 AND r.restore_result = 'pass' AND r.period_key > p.period_key\n            )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "acf8da48a06ffb44ae9c6d74b87bdf8db9d3914db79ef76693b6ab1722b17f99"
+}

@@ -43,6 +43,10 @@ exposing raw event strings or SQL.
 
 A document may declare typed `inputs` for manual and scheduled runs. Values are
 validated (including defaults and required fields) before anything is queued.
+A document can accept more than one subject kind through `subject_kinds`, opt
+into `duplicate_policy: "refuse_active"` for at most one active run per subject,
+and mark `allow_new_subject: true` so a manual start may create a client from
+validated new-client inputs under an idempotency key before binding the run.
 `POST /api/v1/workflows/documents/{id}/run` starts any workflow manually against a
 valid subject; the run records the starter and executes as the workflow owner under
 the owner's re-checked authority. `POST /api/v1/workflows/documents/{id}/simulate`
@@ -67,7 +71,8 @@ writes one idempotent `workflow_schedule_runs` ledger row per `(schedule, slot)`
 enqueues one `workflow.resume` job on the existing queue. Missed slots are recorded
 and skipped, never replayed as a burst. `trigger.schedule` starts are refused without
 a valid enabled schedule for the workflow. Schedule create/update/enable/disable/delete
-is audited.
+is audited. Schedules carry typed `inputs` matching the workflow document's
+inputs, so per-client configuration is passed to every run the schedule starts.
 
 ## Node authority: what an author must hold
 
@@ -353,16 +358,18 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 
 | Domain | Nodes |
 |---|---|
-| Tickets | `ticket.create`, `ticket.update`, `ticket.transition`, `ticket.assign`, `ticket.comment`, `ticket.internalNote`, `ticket.setPriority`, `ticket.setTags`, `ticket.addChecklistItem`, `ticket.completeChecklistItem`, `ticket.link`, `ticket.merge`, `ticket.moveToBoard`, `ticket.setField` |
+| Tickets | `ticket.create`, `ticket.update`, `ticket.transition`, `ticket.assign`, `ticket.comment`, `ticket.internalNote`, `ticket.setPriority`, `ticket.setTags`, `ticket.addChecklistItem`, `ticket.completeChecklistItem`, `ticket.link`, `ticket.merge`, `ticket.moveToBoard`, `ticket.setField`, `ticket.applySla`, `ticket.verifyFirstResponse` |
 | Time | `timeEntry.log`, `timeEntry.update`, `timeEntry.submitForApproval`, `timer.start`, `timer.stop` |
 | Clients | `client.create`, `client.update`, `client.addNote`, `contact.create`, `contact.update`, `site.create` |
 | Money | `quote.create`, `quote.send`, `quote.convert`, `invoice.create`, `invoice.recordPayment`, `invoice.void`, `creditNote.issue`, `contract.create` |
 | Scheduling | `appointment.create`, `appointment.update`, `appointment.cancel`, `dispatch.assign`, `dispatch.updateStatus`, `appointmentRequest.approve`, `appointmentRequest.decline` |
-| Communication | `email.send`, `notification.send`, `sms.send` (if the org has a provider), `csat.request`, `portal.notify` |
+| Communication | `email.send`, `notification.send`, `sms.send` (if the org has a provider), `csat.request`, `portal.notify`, `portalUser.disable` |
 | Field service | `alert.acknowledge`, `alert.resolve`, `travelDraft.create`, `signOff.capture` (lane 12) |
 | Assets | `stockItem.create`, `stockItem.move` (a real ledger movement, never an UPDATE), `toolCheckout`, `toolCheckin`, `loan.issue`, `loan.return`, `purchaseOrder.create`, `purchaseOrder.receive`, `purchaseOrder.postBill` |
 | Records | `document.create`, `document.attach`, `attachment.upload`, `kbArticle.create`, `kbArticle.update`, `secret.record` (write-only; never read a secret value into a workflow) |
-| Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete` |
+| Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
+| People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `secret.revokeOwnedShares` |
+| Backup verification | `backupVerification.open`, `backupVerification.record` |
 
 ### Tier B actions, all reached through one generic node
 

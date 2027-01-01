@@ -28,6 +28,7 @@
 
 pub mod automations;
 pub mod backup_health;
+pub mod backup_verification_sweep;
 pub mod capacity_watch;
 pub mod config;
 pub mod consumer;
@@ -783,6 +784,20 @@ pub async fn run(
             )
             .await;
             report_loop_exit(&seen, "workflow schedule sweep");
+        });
+
+        let verification_pool = pool.clone();
+        let verification_shutdown = shutdown.clone();
+        let verification_seen = verification_shutdown.clone();
+        let verification_interval = config.eval_interval_secs.max(5);
+        tokio::spawn(async move {
+            backup_verification_sweep::run_backup_verification_sweep(
+                verification_pool,
+                verification_interval,
+                verification_shutdown,
+            )
+            .await;
+            report_loop_exit(&verification_seen, "backup verification sweep");
         });
     }
 

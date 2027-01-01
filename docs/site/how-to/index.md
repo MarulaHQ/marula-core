@@ -68,6 +68,10 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Use people, channels and data templates](admin-workflow-people-data.md) — Choose people and channels, compose data-templated messages and preview output without sending.
 - [Build a workflow with AI](admin-workflow-ai-authoring.md) — Describe a workflow in plain language, review the draft and understand AI-assisted authoring.
 - [Complete workflow tasks and read runs](admin-workflow-tasks-runs.md) — Complete tasks with evidence, inspect the run ledger and start manual workflows from records.
+- [Use the new-client onboarding workflow](admin-workflow-new-client-onboarding.md) — Start onboarding for an existing client or a new one, track checklist steps and handover, and see honest email delivery state.
+- [Use the offboarding workflow](admin-workflow-offboarding.md) — Run staff and client-contact offboarding with access revocation, custody and open-work handover.
+- [Use the ticket triage and routing workflow](admin-workflow-ticket-triage.md) — Classify, prioritise, route and record a real first response for a new or existing ticket.
+- [Use the backup verification workflow](admin-workflow-backup-verification.md) — Schedule per-client verification, capture typed results and follow up failures and missed checks.
 - [Configure email](admin-email.md) — Route inbound support emails to boards, set up SPF/DKIM/DMARC records, configure Postmark or SMTP sending, and manage organization-wide signature policies.
 - [Edit the emails Marula sends](admin-email-templates.md) — Change the outbound invitation and confirmation messages, and the reset mail, insert the right placeholders, and preview with sample values without sending.
 - [Write knowledge and keep client records current](admin-knowledge-base.md) — Publish an article through the three-condition portal gate, manage categories and secret grants, and keep the client's infrastructure records feeding the expiry rollup.

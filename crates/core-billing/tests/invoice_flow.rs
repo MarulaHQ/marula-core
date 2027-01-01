@@ -1033,7 +1033,7 @@ async fn candidates_bill_once_and_each_line_names_its_source() {
     let body = json!({
         "contract_id": contract_id,
         "cost_line_ids": [line_id],
-        "due_on": "2026-12-31",
+        "due_on": "2099-12-31",
         "idempotency_key": key,
     });
     let response = send(
@@ -1088,7 +1088,7 @@ async fn candidates_bill_once_and_each_line_names_its_source() {
         Some(json!({
             "contract_id": contract_id,
             "cost_line_ids": [line_id],
-            "due_on": "2026-12-31",
+            "due_on": "2099-12-31",
             "idempotency_key": Uuid::now_v7().to_string(),
         })),
     )
@@ -1153,7 +1153,7 @@ async fn expenses_with_one_description_bill_as_two_lines() {
         Some(json!({
             "contract_id": contract_id,
             "expense_ids": expense_ids,
-            "due_on": "2026-12-31",
+            "due_on": "2099-12-31",
             "idempotency_key": Uuid::now_v7().to_string(),
         })),
     )

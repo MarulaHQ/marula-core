@@ -625,6 +625,9 @@ fn body_document_for_sim(
         loop_max_depth: doc.loop_max_depth,
         inputs: doc.inputs.clone(),
         execution_mode: doc.execution_mode,
+        subject_kinds: doc.subject_kinds.clone(),
+        duplicate_policy: doc.duplicate_policy,
+        allow_new_subject: doc.allow_new_subject,
     }
 }
 

@@ -55,6 +55,7 @@ pub mod attachments;
 pub mod audit;
 pub mod automation_authoring;
 pub mod availability;
+pub mod backup_verification;
 pub mod bi_connections;
 pub mod billing;
 pub mod billing_provider;
@@ -1187,6 +1188,14 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // (typed 409, naming the nodes) when re-running would repeat a step
         // that declares `idempotent = false`. The reads are admin-scoped
         // because the ledger is operator tooling, and the write is Edit.
+        .route(
+            &rp("/workflows/backup-verification/queue"),
+            get(backup_verification::queue),
+        )
+        .route(
+            &rp("/workflows/backup-verification/clients/{client_id}"),
+            get(backup_verification::client_history),
+        )
         .route(&rp("/workflows/runs"), get(workflow_runs::list))
         .route(&rp("/workflows/runs/{id}"), get(workflow_runs::get))
         .route(

@@ -453,7 +453,7 @@ async fn skills_replace_catalog_and_expiry_aware_match() {
         None,
         Some(json!({
             "skills": [
-                { "skill": "nvidia-certified", "expires_at": "2027-01-01T00:00:00Z" },
+                { "skill": "nvidia-certified", "expires_at": "2099-01-01T00:00:00Z" },
                 { "skill": "networking" }
             ],
             "idempotency_key": Uuid::now_v7().to_string(),
@@ -546,7 +546,7 @@ async fn skills_replace_catalog_and_expiry_aware_match() {
         None,
         Some(json!({
             "skills": [
-                { "skill": "nvidia-certified", "expires_at": "2027-01-01T00:00:00Z" },
+                { "skill": "nvidia-certified", "expires_at": "2099-01-01T00:00:00Z" },
                 { "skill": "networking" }
             ],
             "idempotency_key": Uuid::now_v7().to_string(),
