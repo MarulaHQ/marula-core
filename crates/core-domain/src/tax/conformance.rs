@@ -176,7 +176,7 @@ fn vat_tax_br_co_17_rounds_half_even() {
     assert_eq!(assessment.gross_total.minor, 4_552);
 }
 
-/// Mixed rates with a discount: VAT is derived per (category, rate) group.
+/// Mixed rates with a discount: VAT is derived per rule group.
 /// 400.00 at 19% and 100.00 at 7%, 10% off each: 360.00 x 19% + 90.00 x 7%
 /// = 74.70 (crate README and `tests/credits.rs` two-rate document).
 #[test]
