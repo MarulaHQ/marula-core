@@ -1221,6 +1221,47 @@ async fn dashboard_loop_checks_every_card_and_repairs_with_the_card_index() {
 }
 
 #[tokio::test]
+async fn a_failed_repair_answer_does_not_mark_previous_findings_repaired() {
+    let verifier = CardOneFailsOnce::new();
+    let transport = RecordingTransport::new(vec![
+        ModelTurn {
+            content: dashboard_answer_two_cards(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+        ModelTurn {
+            content: "I could not produce a repair.".to_string(),
+            tool_calls: Vec::new(),
+            prompt_tokens: 100,
+            completion_tokens: 50,
+        },
+    ]);
+    let outcome = run_authoring_loop(
+        &transport,
+        "marula-test",
+        AuthoringRun {
+            transcript: "A service desk overview with two cards.",
+            target: ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: now(),
+            max_steps: MAX_AUTHORING_STEPS,
+            verification: Verification::new(&verifier),
+        },
+    )
+    .await;
+    assert!(!outcome.valid());
+    assert_eq!(outcome.verification.attempts.len(), 1);
+    assert_eq!(outcome.verification.findings, vec![no_rows(Some(1))]);
+    assert!(
+        outcome.verification.repaired.is_empty(),
+        "a parse-failed repair must not classify the prior finding as repaired"
+    );
+    assert!(outcome.dashboard.is_none());
+}
+
+#[tokio::test]
 async fn dashboard_loop_never_marks_an_unchecked_draft_clean() {
     let transport = RecordingTransport::new(vec![ModelTurn {
         content: dashboard_answer_two_cards(),

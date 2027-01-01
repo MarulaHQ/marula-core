@@ -282,8 +282,10 @@ describe("acceptDashboardDraft", () => {
     expect(api.createCalls).toBe(2);
     expect(api.created).toHaveLength(2);
 
+    let persistedValue = "";
     api.mock.on("PUT", "/api/v1/settings/user", (ctx) => {
       const value = (ctx.body as { value: string }).value;
+      persistedValue = value;
       return { json: { key: "dashboards.widgets", value } };
     });
     const retried = await retryDashboardPlacement({
@@ -296,10 +298,62 @@ describe("acceptDashboardDraft", () => {
     expect(retried.ok).toBe(true);
     if (!retried.ok) return;
     expect(api.createCalls).toBe(2);
+    expect(api.mock.callsTo("PUT", "/api/v1/settings/user")).toHaveLength(2);
     expect(retried.cards).toHaveLength(2);
     expect(retried.placements.map((placement) => placement.id)).toEqual([
       "definition:00000000-0000-4000-8000-00000000e001",
       "definition:00000000-0000-4000-8000-00000000e002",
+    ]);
+    expect(storedPlacements(persistedValue)).toEqual(retried.placements);
+  });
+
+  it("completes a partial placement retry and keeps existing placements", async () => {
+    const api = setup({
+      stored: JSON.stringify({
+        version: 2,
+        widgets: [
+          {
+            id: "definition:00000000-0000-4000-8000-00000000e001",
+            size: { span: "full", height: "tall" },
+          },
+          {
+            id: "time_by_user:self",
+            size: { span: "half", height: "regular" },
+          },
+        ],
+      }),
+    });
+    const draft = draftFixture();
+    const cards: CreatedDashboardCard[] = draft.cards.map((card, index) => ({
+      id: `00000000-0000-4000-8000-00000000e00${index + 1}`,
+      name: card.name,
+      card_index: card.card_index,
+      spec: card.spec,
+      card: card.card,
+    }));
+    const outcome = await retryDashboardPlacement({
+      draft,
+      cards,
+      mode: "add",
+      vocabulary: VOCAB,
+      keys: ["k0", "k1"],
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(api.putCalls).toBe(1);
+    expect(storedPlacements(api.stored)).toEqual([
+      {
+        id: "definition:00000000-0000-4000-8000-00000000e001",
+        size: { span: "half", height: "regular" },
+      },
+      {
+        id: "time_by_user:self",
+        size: { span: "half", height: "regular" },
+      },
+      {
+        id: "definition:00000000-0000-4000-8000-00000000e002",
+        size: { span: "third", height: "compact" },
+      },
     ]);
   });
 
@@ -359,6 +413,88 @@ describe("acceptDashboardDraft", () => {
       expect(outcome.keys).toHaveLength(2);
       expect(new Set(outcome.keys).size).toBe(2);
       expect(api.putCalls).toBe(0);
+    } finally {
+      setFetchRouter(inner);
+    }
+  });
+
+  it("resolves an uncertain create with its preserved key before a name conflict", async () => {
+    const api = setup();
+    const inner = currentFetchRouter();
+    const seenKeys = new Map<string, unknown>();
+    let dropResponses = 2;
+    setFetchRouter(async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? new URL(input)
+          : input instanceof URL
+            ? input
+            : new URL(input.url);
+      const method =
+        typeof input !== "string" && !(input instanceof URL)
+          ? input.method
+          : (init?.method ?? "GET");
+      if (url.pathname.endsWith("/api/v1/report-definitions") && method.toUpperCase() === "POST") {
+        const rawBody =
+          init?.body ??
+          (input instanceof Request
+            ? await input.clone().text()
+            : "{}");
+        const body = JSON.parse(String(rawBody)) as {
+          idempotency_key?: string;
+        };
+        const key = body.idempotency_key ?? "";
+        if (seenKeys.has(key)) {
+          if (dropResponses > 0) {
+            dropResponses -= 1;
+            throw new TypeError("network down");
+          }
+          return new Response(JSON.stringify(seenKeys.get(key)), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (inner === null) throw new Error("no inner router");
+        const response = await inner(input, init);
+        const snapshot = await response.json();
+        seenKeys.set(key, snapshot);
+        if (dropResponses > 0) {
+          dropResponses -= 1;
+          throw new TypeError("network down");
+        }
+        return response;
+      }
+      if (inner === null) throw new Error("no inner router");
+      return inner(input, init);
+    });
+    try {
+      const draft = draftFixture();
+      const names = ["Tickets by priority", "Open tickets"];
+      const first = await acceptDashboardDraft({
+        draft,
+        names,
+        mode: "add",
+        vocabulary: VOCAB,
+        verifiedClean: true,
+      });
+      expect(first.ok).toBe(false);
+      if (first.ok) return;
+      expect(first.stage).toBe("unknown");
+      expect(api.created).toHaveLength(1);
+      const retried = await acceptDashboardDraft({
+        draft,
+        names,
+        mode: "add",
+        vocabulary: VOCAB,
+        verifiedClean: true,
+        idempotencyKeys: first.keys,
+      });
+      expect(retried.ok).toBe(true);
+      if (!retried.ok) return;
+      expect(retried.cards.map((card) => card.name)).toEqual(names);
+      expect(api.created).toHaveLength(2);
+      expect(api.created.filter((row) => row.name === "Tickets by priority")).toHaveLength(1);
+      expect(api.putCalls).toBe(1);
     } finally {
       setFetchRouter(inner);
     }

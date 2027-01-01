@@ -18,6 +18,8 @@ import {
   type DashboardAcceptOutcome,
 } from "../../lib/dashboard-authoring";
 import type { CardVocabulary, WidgetPlacement } from "../../lib/dashboards";
+import { friendlyMutationText } from "../../lib/error-copy";
+import { encodeSpecToQuery } from "../../lib/report-spec-codec";
 import {
   DRAFT_STATUS_LABEL,
   DRAFT_STATUS_TONE,
@@ -37,6 +39,16 @@ import { DiffList } from "./diff-list";
 import { TranscriptPanel } from "./transcript-panel";
 import { cardHeightClass, cardSpanClass } from "../dashboards/card-size-control";
 
+export interface DashboardDraftRecovery {
+  answer: AuthorReportResponse;
+  draft: DashboardDraft;
+  names: string[];
+  mode: DashboardAcceptMode;
+  failure: DashboardAcceptFailure;
+  keys?: string[];
+  status: DraftStatus;
+}
+
 export interface DashboardDraftPanelProps {
   vocabulary: CardVocabulary;
   currentPlacementCount: number;
@@ -47,6 +59,9 @@ export interface DashboardDraftPanelProps {
   }) => void;
   onOpenDashboard?: () => void;
   onOpenReports?: () => void;
+  /** Unresolved placement state kept by the dialog host across remounts. */
+  initialRecovery?: DashboardDraftRecovery | null;
+  onRecoveryChange?: (recovery: DashboardDraftRecovery | null) => void;
 }
 
 function findingList(
@@ -166,9 +181,20 @@ function CardReview({
             data-testid={`dashboard-draft-name-${card.card_index}`}
           />
         </label>
-        <Pill tone={card.valid && findings.length === 0 ? "success" : "attention"} dot>
-          {card.valid && findings.length === 0 ? "Checked" : "Needs fixes"}
-        </Pill>
+        <div className="flex items-center gap-3">
+          <a
+            className="text-[12px] font-semibold underline underline-offset-2"
+            href={`/reports?spec=${encodeSpecToQuery(card.spec)}`}
+            target="_blank"
+            rel="noreferrer"
+            data-testid={`dashboard-card-edit-${card.card_index}`}
+          >
+            Edit in builder
+          </a>
+          <Pill tone={card.valid && findings.length === 0 ? "success" : "attention"} dot>
+            {card.valid && findings.length === 0 ? "Checked" : "Needs fixes"}
+          </Pill>
+        </div>
       </div>
       <p className="text-[13px] leading-[1.5] text-muted-foreground">{card.reads}</p>
       <dl className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
@@ -233,18 +259,27 @@ export function DashboardDraftPanel({
   onAccepted,
   onOpenDashboard,
   onOpenReports,
+  initialRecovery = null,
+  onRecoveryChange,
 }: DashboardDraftPanelProps): React.JSX.Element {
   const [transcript, setTranscript] = useState("");
-  const [status, setStatus] = useState<DraftStatus>("idle");
-  const [answer, setAnswer] = useState<AuthorReportResponse | null>(null);
+  const [status, setStatus] = useState<DraftStatus>(initialRecovery?.status ?? "idle");
+  const [answer, setAnswer] = useState<AuthorReportResponse | null>(
+    initialRecovery?.answer ?? null,
+  );
   const [refusal, setRefusal] = useState<{ code: string; message: string } | null>(null);
-  const [names, setNames] = useState<string[]>([]);
-  const [mode, setMode] = useState<DashboardAcceptMode>("add");
+  const [names, setNames] = useState<string[]>(initialRecovery?.names ?? []);
+  const [mode, setMode] = useState<DashboardAcceptMode>(initialRecovery?.mode ?? "add");
   const [accepting, setAccepting] = useState(false);
-  const [acceptError, setAcceptError] = useState<string | null>(null);
-  const [failure, setFailure] = useState<DashboardAcceptFailure | null>(null);
+  const [acceptError, setAcceptError] = useState<string | null>(
+    initialRecovery?.failure.message ?? null,
+  );
+  const [failure, setFailure] = useState<DashboardAcceptFailure | null>(
+    initialRecovery?.failure ?? null,
+  );
   const [progress, setProgress] = useState<string | null>(null);
-  const [keys, setKeys] = useState<string[] | undefined>(undefined);
+  const [keys, setKeys] = useState<string[] | undefined>(initialRecovery?.keys);
+  const [recovery, setRecovery] = useState<DashboardDraftRecovery | null>(initialRecovery);
   const [accepted, setAccepted] = useState<{
     cards: CreatedDashboardCard[];
     mode: DashboardAcceptMode;
@@ -267,8 +302,16 @@ export function DashboardDraftPanel({
     names.every((name) => name.trim() !== "") &&
     new Set(names.map((name) => name.trim())).size === names.length;
 
+  const rememberRecovery = useCallback(
+    (next: DashboardDraftRecovery | null) => {
+      setRecovery(next);
+      onRecoveryChange?.(next);
+    },
+    [onRecoveryChange],
+  );
+
   const generate = useCallback(async () => {
-    if (hasSavedReports) return;
+    if (hasSavedReports || accepting || status === "drafting") return;
     setStatus("drafting");
     setRefusal(null);
     setAcceptError(null);
@@ -276,6 +319,7 @@ export function DashboardDraftPanel({
     setAccepted(null);
     setAnswer(null);
     setKeys(undefined);
+    rememberRecovery(null);
     const outcome = await authorDashboardDraft({ transcript });
     if (!outcome.ok) {
       setRefusal({ code: outcome.refusal, message: outcome.message });
@@ -285,7 +329,7 @@ export function DashboardDraftPanel({
     setAnswer(outcome.result);
     setNames(outcome.result.dashboard?.cards.map((card) => card.name) ?? []);
     setStatus(dashboardDraftStatusOf(outcome.result, false));
-  }, [hasSavedReports, transcript]);
+  }, [accepting, hasSavedReports, rememberRecovery, status, transcript]);
 
   const reject = useCallback(() => {
     if (hasSavedReports) return;
@@ -295,18 +339,20 @@ export function DashboardDraftPanel({
     setFailure(null);
     setKeys(undefined);
     setAccepted(null);
+    rememberRecovery(null);
     setStatus("rejected");
-  }, [hasSavedReports]);
+  }, [hasSavedReports, rememberRecovery]);
 
   const applyAccepted = useCallback(
-    (outcome: Extract<DashboardAcceptOutcome, { ok: true }>) => {
-      setAccepted({ cards: outcome.cards, mode });
+    (outcome: Extract<DashboardAcceptOutcome, { ok: true }>, acceptedMode: DashboardAcceptMode) => {
+      setAccepted({ cards: outcome.cards, mode: acceptedMode });
       setFailure(null);
       setAcceptError(null);
       setStatus("accepted");
-      onAccepted({ cards: outcome.cards, placements: outcome.placements, mode });
+      rememberRecovery(null);
+      onAccepted({ cards: outcome.cards, placements: outcome.placements, mode: acceptedMode });
     },
-    [mode, onAccepted],
+    [onAccepted, rememberRecovery],
   );
 
   const verifiedClean =
@@ -316,30 +362,54 @@ export function DashboardDraftPanel({
     verification.findings.length === 0;
 
   const accept = useCallback(async () => {
-    if (draft === null || answer?.valid !== true || !canAccept) return;
+    if (draft === null || answer?.valid !== true || status === "drafting" || !canAccept) return;
     setAccepting(true);
     setAcceptError(null);
     setProgress("Preparing the dashboard accept");
-    const outcome = await acceptDashboardDraft({
-      draft,
-      names,
-      mode,
-      vocabulary,
-      verifiedClean,
-      idempotencyKeys: keys,
-      onProgress: setProgress,
-    });
-    setAccepting(false);
-    setProgress(null);
-    if (outcome.ok) {
-      applyAccepted(outcome);
-      return;
+    try {
+      const outcome = await acceptDashboardDraft({
+        draft,
+        names,
+        mode,
+        vocabulary,
+        verifiedClean,
+        idempotencyKeys: keys,
+        onProgress: setProgress,
+      });
+      if (outcome.ok) {
+        applyAccepted(outcome, mode);
+        return;
+      }
+      // Unknown creates and placement retries keep their retry keys. Once a
+      // key is being preserved, a later preflight failure must keep it too.
+      const nextKeys =
+        outcome.stage === "unknown" || outcome.stage === "placement" || keys !== undefined
+          ? outcome.keys
+          : undefined;
+      setKeys(nextKeys);
+      setFailure(outcome);
+      setAcceptError(outcome.message);
+      if (outcome.stage === "placement" || outcome.cards.length > 0 || keys !== undefined) {
+        const nextRecovery: DashboardDraftRecovery = {
+          answer,
+          draft,
+          names,
+          mode,
+          failure: outcome,
+          keys: nextKeys,
+          status,
+        };
+        setRecovery(nextRecovery);
+        onRecoveryChange?.(nextRecovery);
+      }
+    } catch (error) {
+      setAcceptError(
+        friendlyMutationText(error, "The dashboard accept did not finish. Try again."),
+      );
+    } finally {
+      setAccepting(false);
+      setProgress(null);
     }
-    // Unknown creates and placement retries keep their retry keys. A known
-    // refusal or a preflight stops before any stable key needs preserving.
-    setKeys(outcome.stage === "unknown" || outcome.stage === "placement" ? outcome.keys : undefined);
-    setFailure(outcome);
-    setAcceptError(outcome.message);
   }, [
     answer,
     applyAccepted,
@@ -348,32 +418,48 @@ export function DashboardDraftPanel({
     keys,
     mode,
     names,
+    onRecoveryChange,
+    status,
     verifiedClean,
     vocabulary,
   ]);
 
   const retryPlacement = useCallback(async () => {
-    if (draft === null || failure === null || failure.cards.length === 0) return;
+    if (recovery === null || recovery.failure.cards.length === 0) return;
     setAccepting(true);
     setAcceptError(null);
     setProgress("Retrying the dashboard placement");
-    const outcome = await retryDashboardPlacement({
-      draft,
-      cards: failure.cards,
-      mode,
-      vocabulary,
-      keys: failure.keys,
-      onProgress: setProgress,
-    });
-    setAccepting(false);
-    setProgress(null);
-    if (outcome.ok) {
-      applyAccepted(outcome);
-      return;
+    try {
+      const outcome = await retryDashboardPlacement({
+        draft: recovery.draft,
+        cards: recovery.failure.cards,
+        mode: recovery.mode,
+        vocabulary,
+        keys: recovery.failure.keys,
+        onProgress: setProgress,
+      });
+      if (outcome.ok) {
+        applyAccepted(outcome, recovery.mode);
+        return;
+      }
+      setFailure(outcome);
+      setAcceptError(outcome.message);
+      const nextRecovery: DashboardDraftRecovery = {
+        ...recovery,
+        failure: outcome,
+        keys: outcome.keys,
+      };
+      setRecovery(nextRecovery);
+      onRecoveryChange?.(nextRecovery);
+    } catch (error) {
+      setAcceptError(
+        friendlyMutationText(error, "The placement retry did not finish. Try again."),
+      );
+    } finally {
+      setAccepting(false);
+      setProgress(null);
     }
-    setFailure(outcome);
-    setAcceptError(outcome.message);
-  }, [applyAccepted, draft, failure, mode, vocabulary]);
+  }, [applyAccepted, onRecoveryChange, recovery, vocabulary]);
 
   const showRow = status !== "idle" && status !== "rejected";
   const orderedCards =
@@ -390,7 +476,7 @@ export function DashboardDraftPanel({
         value={transcript}
         onChange={setTranscript}
         onGenerate={() => void generate()}
-        busy={status === "drafting"}
+        busy={status === "drafting" || accepting}
         disabled={transcript.trim() === "" || hasSavedReports}
       />
 

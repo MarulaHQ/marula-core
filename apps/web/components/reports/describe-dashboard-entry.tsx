@@ -8,7 +8,10 @@ import { Button, Dialog, DialogContent, DialogTrigger } from "@marula-core/ui";
 import { useState } from "react";
 import type { CreatedDashboardCard, DashboardAcceptMode } from "../../lib/dashboard-authoring";
 import type { CardVocabulary, WidgetPlacement } from "../../lib/dashboards";
-import { DashboardDraftPanel } from "./dashboard-draft-panel";
+import {
+  DashboardDraftPanel,
+  type DashboardDraftRecovery,
+} from "./dashboard-draft-panel";
 
 export interface DescribeDashboardEntryProps {
   vocabulary: CardVocabulary;
@@ -35,6 +38,7 @@ export function DescribeDashboardEntry({
 }: DescribeDashboardEntryProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [run, setRun] = useState(0);
+  const [recovery, setRecovery] = useState<DashboardDraftRecovery | null>(null);
 
   return (
     <Dialog
@@ -66,6 +70,8 @@ export function DescribeDashboardEntry({
             vocabulary={vocabulary}
             currentPlacementCount={currentPlacementCount}
             onAccepted={onAccepted}
+            initialRecovery={recovery}
+            onRecoveryChange={setRecovery}
             onOpenDashboard={() => setOpen(false)}
             onOpenReports={
               onOpenReports === undefined

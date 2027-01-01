@@ -1508,6 +1508,7 @@ pub async fn run_authoring_loop(
     let mut report_draft: Option<ReportDraft> = None;
     let mut dashboard_draft: Option<DashboardDraft> = None;
     let mut issues: Vec<ReportAuthoringIssue> = Vec::new();
+    let mut surviving_findings: Vec<DraftFinding> = Vec::new();
 
     'repair: loop {
         let mut final_content = String::new();
@@ -1566,6 +1567,9 @@ pub async fn run_authoring_loop(
 
         if target == ReportAuthoringTarget::Dashboard {
             if final_content.is_empty() {
+                // A failed repair attempt (including a transport failure) must
+                // not turn earlier findings into "repaired".
+                log.findings = surviving_findings.clone();
                 issues = vec![ReportAuthoringIssue::new(
                     "no_answer",
                     None,
@@ -1575,6 +1579,7 @@ pub async fn run_authoring_loop(
             }
             let parsed = dashboard::parse_dashboard_output(&final_content, scope, now);
             let Some(mut candidate) = parsed.draft else {
+                log.findings = surviving_findings.clone();
                 issues = parsed.issues;
                 break;
             };
@@ -1595,6 +1600,7 @@ pub async fn run_authoring_loop(
                 round: log.attempts.len(),
                 findings: findings.clone(),
             });
+            surviving_findings = findings.clone();
             if findings.is_empty() {
                 dashboard_draft = Some(candidate);
                 break;
@@ -1632,6 +1638,7 @@ pub async fn run_authoring_loop(
         let Some(candidate) = parsed.draft else {
             // The registry refused the answer: a repair prompt cannot help a
             // draft that never parsed, and the issues already say why.
+            log.findings = surviving_findings.clone();
             issues = parsed.issues;
             break;
         };
@@ -1646,6 +1653,7 @@ pub async fn run_authoring_loop(
             round: log.attempts.len(),
             findings: findings.clone(),
         });
+        surviving_findings = findings.clone();
         if findings.is_empty() {
             report_draft = Some(candidate);
             break;

@@ -113,6 +113,7 @@ export default function DashboardsPage() {
   const [loaded, setLoaded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [arrangementSaving, setArrangementSaving] = useState(false);
   // Saved reports, read from the definition list. Their cards are stored with
   // them, so this surface never derives a window or a size for one.
   const [definitions, setDefinitions] = useState<DefinitionView[] | null>(null);
@@ -301,6 +302,7 @@ export default function DashboardsPage() {
       arrangementRevision.current += 1;
       setPlacements(next);
       setSaveError(null);
+      setArrangementSaving(true);
       void (async () => {
         try {
           const res = await api.api.PUT("/api/v1/settings/user", {
@@ -317,6 +319,8 @@ export default function DashboardsPage() {
           setSaveError(
             friendlyMutationText(e, "Your dashboard did not save — the network dropped. Your arrangement is still on screen; try again."),
           );
+        } finally {
+          setArrangementSaving(false);
         }
       })();
     },
@@ -389,12 +393,15 @@ export default function DashboardsPage() {
       placements: WidgetPlacement[];
       mode: DashboardAcceptMode;
     }) => {
+      // An unsaved local edit or an in-flight write could be clobbered by the
+      // stored-based add arrangement; the entry is disabled in that state and
+      // this guard keeps the page from silently discarding it.
+      if (saveError !== null || arrangementSaving) return;
       setAuthored(result);
       setPlacements(result.placements);
-      setSaveError(null);
       void refreshDefinitions();
     },
-    [refreshDefinitions],
+    [arrangementSaving, refreshDefinitions, saveError],
   );
 
   const grid = placements ?? [];
@@ -440,11 +447,11 @@ export default function DashboardsPage() {
                   currentPlacementCount={grid.length}
                   onAccepted={handleDashboardAccepted}
                   onOpenReports={() => router.push("/reports")}
-                  disabled={readOnly}
+                  disabled={readOnly || saveError !== null || arrangementSaving}
                   disabledReason={
                     readOnly
                       ? "The dashboard catalogue or saved arrangement could not be read, so a draft cannot be placed right now."
-                      : undefined
+                      : "Save or discard your dashboard change before describing a dashboard."
                   }
                 />
               ) : null}
@@ -627,7 +634,31 @@ export default function DashboardsPage() {
               <path d="M4 17l6-6 4 4 6-8" />
               <path d="M4 21h16" opacity="0.4" />
             </svg>
-            {saveError}
+            <span className="min-w-0 flex-1">{saveError}</span>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={arrangementSaving}
+              onClick={() => persist(placements ?? [])}
+            >
+              Retry save
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={arrangementSaving}
+              onClick={() => {
+                setSaveError(null);
+                void (async () => {
+                  const { vocab, next, reason } = await resolveDashboard();
+                  setVocabulary(vocab);
+                  setPlacements(next);
+                  setReadOnlyReason(reason);
+                })();
+              }}
+            >
+              Discard changes
+            </Button>
           </div>
         )}
 

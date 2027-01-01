@@ -975,6 +975,10 @@ describe("/dashboards integration", () => {
     expect(notice.style.color).toBe("var(--m-status-danger-fg)");
     // The arrangement the user just built is still on screen.
     expect(await screen.findByText("Acme Corp", PAGE_TEXT_QUERY, { timeout: 5000 })).toBeInTheDocument();
+    // A draft acceptance must not clobber the still-unsaved local edit.
+    expect(screen.getByTestId("dashboard-describe-entry")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry save" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeInTheDocument();
     cleanup();
   });
 
@@ -1325,6 +1329,71 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
     expect(screen.getByTestId("dashboard-draft-name-0")).toBeDisabled();
     expect(screen.getByRole("button", { name: /Generate a draft/i })).toBeDisabled();
+    cleanup();
+  });
+
+  it("keeps placement recovery when the describe dialog is closed and reopened", async () => {
+    const mock = setupApi(MANAGER_ME);
+    let putCalls = 0;
+    mock.on("PUT", "/api/v1/settings/user", (ctx) => {
+      putCalls += 1;
+      if (putCalls === 1) {
+        return { status: 500, json: { error: { message: "settings unavailable" } } };
+      }
+      const value = (ctx.body as { value: string }).value;
+      return { json: { key: "dashboards.widgets", value } };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+    await screen.findByTestId("dashboard-retry-placement", {}, { timeout: 5000 });
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("dashboard-draft-panel")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    const reopened = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    expect(within(reopened).getByTestId("dashboard-retry-placement")).toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    fireEvent.click(within(reopened).getByTestId("dashboard-retry-placement"));
+    await waitFor(() => expect(putCalls).toBe(2));
+    expect(await screen.findByTestId("dashboard-authored-note")).toHaveTextContent(
+      /Saved 2 reports and added them to your dashboard/i,
+    );
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    cleanup();
+  });
+
+  it("offers an Edit in builder link for each dashboard card", async () => {
+    setupApi(MANAGER_ME);
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const edit = await screen.findByTestId("dashboard-card-edit-0", {}, { timeout: 5000 });
+    expect(edit).toHaveTextContent("Edit in builder");
+    expect(edit).toHaveAttribute("href", expect.stringMatching(/^\/reports\?spec=/));
+    expect(screen.getByTestId("dashboard-card-edit-1")).toBeInTheDocument();
     cleanup();
   });
 

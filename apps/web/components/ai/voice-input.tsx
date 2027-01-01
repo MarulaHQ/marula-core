@@ -135,6 +135,26 @@ export function VoiceInput({
   onChangeRef.current = onChange;
   onActiveChangeRef.current = onActiveChange;
 
+  // An external edit can land while dictation is open (an upload appends text
+  // to the prompt, or the user types). Rebase the voice pass onto that latest
+  // value instead of rebuilding from the activation snapshot. If the external
+  // value already contains emitted speech, strip that speech from the base so
+  // the next emit appends it once more, after the external text.
+  if (active && value !== lastEmittedRef.current) {
+    const spoken = finalRef.current.trim();
+    let nextBase = value;
+    if (spoken !== "") {
+      const at = nextBase.indexOf(spoken);
+      if (at >= 0) {
+        const before = nextBase.slice(0, at).trimEnd();
+        const after = nextBase.slice(at + spoken.length).trim();
+        nextBase = [before, after].filter((part) => part !== "").join("\n\n");
+      }
+    }
+    baseRef.current = nextBase;
+    lastEmittedRef.current = value;
+  }
+
   const emitCurrent = useCallback(() => {
     const next = mergeSpeech(baseRef.current, finalRef.current);
     if (next !== lastEmittedRef.current) {
@@ -146,6 +166,7 @@ export function VoiceInput({
   const complete = useCallback(() => {
     finishedRef.current = true;
     finishRef.current = false;
+    pausingRef.current = false;
     setInterim("");
     setPhase("stopped");
     emitCurrent();
@@ -222,11 +243,13 @@ export function VoiceInput({
       recognition.onend = () => {
         endedRef.current = true;
         setInterim("");
-        if (pausingRef.current) {
-          pausingRef.current = false;
+        if (finishRef.current) {
+          complete();
           return;
         }
-        if (finishRef.current) complete();
+        if (pausingRef.current) {
+          pausingRef.current = false;
+        }
       };
       recognitionRef.current = recognition;
       try {
@@ -405,7 +428,7 @@ export function VoiceInput({
               key={index}
               className={
                 surface === "report"
-                  ? "w-1 rounded-full bg-[var(--m-primary)] motion-safe:animate-pulse motion-reduce:animate-none"
+                  ? "w-1 rounded-full bg-[var(--m-primary)] opacity-70"
                   : undefined
               }
               style={

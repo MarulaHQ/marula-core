@@ -98,9 +98,13 @@ function expectedPlacements(
 }
 
 async function readDefinitions(): Promise<DefinitionRow[] | null> {
-  const { data, error } = await api.api.GET("/api/v1/report-definitions");
-  if (error !== undefined || data === undefined) return null;
-  return data.definitions as DefinitionRow[];
+  try {
+    const { data, error } = await api.api.GET("/api/v1/report-definitions");
+    if (error !== undefined || data === undefined) return null;
+    return data.definitions as DefinitionRow[];
+  } catch {
+    return null;
+  }
 }
 
 async function fetchUserSettings() {
@@ -181,6 +185,18 @@ function nextPlacements(
   if (mode === "replace") return expected;
   let next = [...current];
   for (const placement of expected) {
+    const existingIndex = next.findIndex((existing) => existing.id === placement.id);
+    if (existingIndex >= 0) {
+      const existing = next[existingIndex];
+      if (existing !== undefined && !samePlacement(existing, placement)) {
+        // The report is already on the grid at another size: apply the
+        // accepted size explicitly instead of trying to add it as missing.
+        next = next.map((item, index) =>
+          index === existingIndex ? { ...item, size: placement.size } : item,
+        );
+      }
+      continue;
+    }
     const added = addPlacement(next, placement.id, placement.size, vocabulary);
     if (added === null) return null;
     next = added;
@@ -258,17 +274,71 @@ export async function acceptDashboardDraft(args: {
     return failure("preflight", "Saved reports could not be checked for name conflicts. Nothing was saved.");
   }
   const existingNames = new Set(definitions.map((row) => row.name));
-  const conflict = names.find((name) => existingNames.has(name));
-  if (conflict !== undefined) {
-    return failure("preflight", `A saved report is already named “${conflict}”. Rename that card first.`);
+  const conflicting = names
+    .map((name, index) => ({ name, index }))
+    .filter(({ name }) => existingNames.has(name));
+  const resolved = new Map<number, CreatedDashboardCard>();
+  if (conflicting.length > 0) {
+    if (args.idempotencyKeys === undefined) {
+      return failure(
+        "preflight",
+        `A saved report is already named “${conflicting[0]?.name}”. Rename that card first.`,
+      );
+    }
+    // A retry with preserved keys may be looking at a report created by its
+    // own lost create response. Replay the original request first so the
+    // server's idempotency gate resolves it before calling it a conflict.
+    for (const { name, index } of conflicting) {
+      const card = draft.cards[index];
+      if (card === undefined) continue;
+      let res = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        res = await postDefinition({
+          name,
+          spec: card.spec,
+          card: card.card,
+          scope: "self",
+          idempotency_key: keys[index] ?? makeKey(`dashboard-${index}`),
+        });
+        if (res !== null) break;
+      }
+      if (res === null) {
+        return failure(
+          "unknown",
+          `Could not confirm whether card ${index + 1} (${name}) was created. The dashboard was not changed; check Reports before trying again.`,
+          [...resolved.values()],
+          [],
+          keys,
+        );
+      }
+      if (res.error !== undefined || res.data === undefined) {
+        return failure(
+          "preflight",
+          `A saved report is already named “${name}”. Rename that card first.`,
+          [...resolved.values()],
+          [],
+          keys,
+        );
+      }
+      resolved.set(index, {
+        id: res.data.id,
+        name,
+        card_index: card.card_index,
+        spec: card.spec,
+        card: card.card,
+      });
+    }
   }
   const before = await readCurrentPlacements(vocabulary);
   if (!before.ok) return failure("preflight", before.message);
 
-  const created: CreatedDashboardCard[] = [];
+  const createdByIndex = new Map<number, CreatedDashboardCard>();
+  for (const card of resolved.values()) createdByIndex.set(card.card_index, card);
+  const createdList = (): CreatedDashboardCard[] =>
+    [...createdByIndex.values()].sort((a, b) => a.card_index - b.card_index);
   const rollback = async (): Promise<{ id: string; name: string }[]> => {
     const remaining: { id: string; name: string }[] = [];
-    for (const card of [...created].reverse()) {
+    for (const card of createdList().reverse()) {
       try {
         const res = await api.api.DELETE("/api/v1/report-definitions/{id}", {
           params: { path: { id: card.id } },
@@ -285,6 +355,7 @@ export async function acceptDashboardDraft(args: {
     const card = draft.cards[index];
     const name = names[index];
     if (card === undefined || name === undefined) continue;
+    if (resolved.has(index)) continue;
     args.onProgress?.(
       `Saving report ${index + 1} of ${draft.cards.length}: ${name}`,
     );
@@ -299,6 +370,7 @@ export async function acceptDashboardDraft(args: {
       });
       if (res !== null) break;
     }
+    const createdNow = createdList();
     if (res === null) {
       const remaining = await rollback();
       const suffix =
@@ -315,7 +387,7 @@ export async function acceptDashboardDraft(args: {
         "unknown",
         `Could not confirm whether card ${index + 1} (${name}) was created. The dashboard was not changed; check Reports before trying again.${suffix}`,
         remaining.map((row) => {
-          const found = created.find((card) => card.id === row.id);
+          const found = createdNow.find((saved) => saved.id === row.id);
           return found ?? { id: row.id, name: row.name, card_index: -1, spec: card.spec, card: card.card };
         }),
         remaining,
@@ -339,14 +411,14 @@ export async function acceptDashboardDraft(args: {
         "create",
         `Card ${index + 1} (${name}) could not be saved: ${reason}.${suffix}`,
         remaining.map((row) => {
-          const found = created.find((card) => card.id === row.id);
+          const found = createdNow.find((saved) => saved.id === row.id);
           return found ?? { id: row.id, name: row.name, card_index: -1, spec: card.spec, card: card.card };
         }),
         remaining,
         retryKeys,
       );
     }
-    created.push({
+    createdByIndex.set(card.card_index, {
       id: res.data.id,
       name,
       card_index: card.card_index,
@@ -355,6 +427,7 @@ export async function acceptDashboardDraft(args: {
     });
   }
 
+  const created = createdList();
   args.onProgress?.(
     `Placing ${created.length} report${created.length === 1 ? "" : "s"} on your dashboard`,
   );

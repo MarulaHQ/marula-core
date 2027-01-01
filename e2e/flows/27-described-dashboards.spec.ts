@@ -91,6 +91,9 @@ test("dashboards: spoken input becomes an editable request and a reviewed multi-
       onresult: ((event: unknown) => void) | null = null;
       onerror: ((event: { error?: string }) => void) | null = null;
       onend: (() => void) | null = null;
+      constructor() {
+        (window as unknown as { __recognition?: FakeSpeechRecognition }).__recognition = this;
+      }
       start() {}
       stop() {
         this.onend?.();
@@ -109,7 +112,6 @@ test("dashboards: spoken input becomes an editable request and a reviewed multi-
       recognition?.onresult?.({ resultIndex: 0, results });
     };
   });
-  // Capture the instance after start() so the test can emit a final result.
   await authedPage.route("**/api/v1/reports/author", async (route) => {
     authoredBody = route.request().postDataJSON() as Record<string, unknown>;
     await route.fulfill({
@@ -117,20 +119,6 @@ test("dashboards: spoken input becomes an editable request and a reviewed multi-
       contentType: "application/json",
       body: JSON.stringify(AUTHORED),
     });
-  });
-  await authedPage.addInitScript(() => {
-    const original = (window as unknown as Record<string, unknown>).SpeechRecognition as {
-      new (): unknown;
-    };
-    const records = window as unknown as { __recognition?: unknown };
-    const wrapped = function (this: unknown) {
-      const instance = new original();
-      records.__recognition = instance;
-      return instance;
-    };
-    wrapped.prototype = original.prototype;
-    Object.defineProperty(wrapped, "processLocally", { value: true });
-    (window as unknown as Record<string, unknown>).SpeechRecognition = wrapped;
   });
 
   await authedPage.goto("/dashboards");

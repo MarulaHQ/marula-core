@@ -48,8 +48,10 @@ only these cards; saved reports are not deleted. Accept creates each report
 through the normal definition route, then writes the arrangement once through
 your dashboard settings.
 
-If a report cannot be created, earlier reports from that attempt are removed
-and the dashboard is not changed. If the reports are created and the
+If a report cannot be created, the panel attempts to remove earlier reports
+from that attempt and does not change the dashboard. Cleanup can fail: an
+earlier report may remain saved. Use **Review reports** to handle any reports
+listed there before trying again. If the reports are created and the
 arrangement write fails, the reports stay in **Reports** and the panel offers
 **Retry placing reports**. That retry uses the existing reports and does not
 create duplicates. Once reports from the draft exist, accepting again and
