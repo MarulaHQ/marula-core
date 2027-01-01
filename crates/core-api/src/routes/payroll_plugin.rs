@@ -606,8 +606,11 @@ pub async fn plugin_provider_revision(
         return Ok(None);
     }
     Ok(Some(format!(
-        "{}:{}:{}",
-        install.catalog_id, install.version, install.module_digest
+        "{}:{}:{}:{}",
+        install.catalog_id,
+        install.version,
+        install.module_digest,
+        install.updated_at.timestamp_micros()
     )))
 }
 
@@ -1782,6 +1785,17 @@ mod tests {
                     max_len: 2,
                     uppercase: false,
                 },
+                ProviderSettingField {
+                    key: "batch_id".into(),
+                    label: "Batch ID".into(),
+                    hint: String::new(),
+                    required: false,
+                    default: None,
+                    format: ProviderSettingFormat::Alphanumeric,
+                    min_len: 1,
+                    max_len: 6,
+                    uppercase: false,
+                },
             ],
             pay_types: Vec::new(),
             worker_identifier_format: SurfacePayrollWorkerIdFormat::Text,
@@ -1790,7 +1804,7 @@ mod tests {
         };
         let normalized = validate_provider_settings(
             &descriptor,
-            &json!({ "company_code": " ab1 ", "pay_number": "" }),
+            &json!({ "company_code": " ab1 ", "pay_number": "", "batch_id": "" }),
         )
         .expect("valid settings");
         assert_eq!(
