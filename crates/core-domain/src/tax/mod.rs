@@ -1117,6 +1117,61 @@ mod tests {
     }
 
     #[test]
+    fn inclusive_compound_reconciliation_keeps_component_taxes_nonnegative() {
+        let five_components = vec![rule(
+            75,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 19_000_001),
+                comp(2, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(3, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(4, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(5, TaxBaseKind::NetPlusPrior, 19_000_001),
+            ],
+        )];
+        let provider = TableTaxProvider::new(snapshot(five_components));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        for (gross, expected_tax) in [(6_i64, 3_i64), (7, 4)] {
+            let mut incl = line(
+                "standard",
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Inclusive,
+            );
+            incl.unit_amount_minor = gross;
+            let assessment = provider
+                .calculate(&request(seller("CA"), customer.clone(), vec![incl]))
+                .unwrap();
+            assert_eq!(assessment.subtotal_net.minor, 3, "gross {gross}");
+            assert_eq!(assessment.tax_total.minor, expected_tax, "gross {gross}");
+            let comps = &assessment.lines[0].components;
+            assert_eq!(comps.len(), 5);
+            let sum: i64 = comps.iter().map(|c| c.tax.minor).sum();
+            assert_eq!(sum, expected_tax, "gross {gross}");
+            assert!(
+                comps.iter().all(|c| c.tax.minor >= 0),
+                "gross {gross}: {comps:?}"
+            );
+            let mut prior = 0_i64;
+            for c in comps {
+                let expected_base = match c.base_kind {
+                    TaxBaseKind::Net => assessment.subtotal_net.minor,
+                    TaxBaseKind::NetPlusPrior => assessment.subtotal_net.minor + prior,
+                };
+                assert_eq!(c.base.minor, expected_base, "gross {gross}");
+                prior += c.tax.minor;
+            }
+        }
+    }
+
+    #[test]
     fn starter_reverse_charge_does_not_override_zero_or_exempt() {
         let release = starter_releases()
             .into_iter()

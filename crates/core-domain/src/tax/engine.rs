@@ -853,16 +853,18 @@ fn calculate_line(
         let numer = d_den.mul_u64(gross_u64);
         let net = i64::try_from(div_half_even_big(&numer, &d_num, gross_u64)?)
             .map_err(|_| TaxError::Calculation("amount out of range".into()))?;
-        let mut tax = 0_i64;
         let mut prior_tax = 0_i64;
         for r in &sorted {
             let base = match r.base_kind {
                 TaxBaseKind::Net => net,
-                TaxBaseKind::NetPlusPrior => net.saturating_add(prior_tax),
+                TaxBaseKind::NetPlusPrior => net
+                    .checked_add(prior_tax)
+                    .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?,
             };
             let t = mul_div_half_even(base, r.rate_e8, RATE_SCALE as i64)?;
-            prior_tax = prior_tax.saturating_add(t);
-            tax = tax.saturating_add(t);
+            prior_tax = prior_tax
+                .checked_add(t)
+                .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
             components.push(ComponentWorking {
                 authority: r.authority.clone(),
                 level: r.level,
@@ -872,15 +874,13 @@ fn calculate_line(
                 tax: t,
             });
         }
-        if let Some(last) = components.last_mut() {
-            let target_tax = gross - net;
-            let diff = target_tax - tax;
-            last.tax = last.tax.saturating_add(diff);
-            tax = target_tax;
-        }
+        let target_tax = gross
+            .checked_sub(net)
+            .ok_or_else(|| TaxError::Calculation("inclusive tax amount out of range".into()))?;
+        reconcile_component_taxes(net, &mut components, target_tax)?;
         return Ok(LineCalc {
             base: net,
-            tax,
+            tax: target_tax,
             components,
         });
     }
@@ -908,6 +908,77 @@ fn calculate_line(
         tax,
         components,
     })
+}
+
+/// Reconcile independently rounded compound component taxes with the exact
+/// inclusive tax total. Positive residuals go to the last component; negative
+/// residuals spill backward only as far as each component's nonnegative tax
+/// allows, then bases are recomputed from the final component taxes.
+fn reconcile_component_taxes(
+    net: i64,
+    components: &mut [ComponentWorking],
+    target_tax: i64,
+) -> Result<(), TaxError> {
+    if target_tax < 0 {
+        return Err(TaxError::Calculation(
+            "inclusive tax total cannot be negative".into(),
+        ));
+    }
+    let mut rounded_total = 0_i64;
+    for c in components.iter() {
+        if c.tax < 0 {
+            return Err(TaxError::Calculation(
+                "negative component tax cannot be reconciled".into(),
+            ));
+        }
+        rounded_total = rounded_total
+            .checked_add(c.tax)
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    }
+    let residual = target_tax
+        .checked_sub(rounded_total)
+        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    if residual > 0 {
+        let Some(last) = components.last_mut() else {
+            return Err(TaxError::Calculation(
+                "component taxes cannot be reconciled".into(),
+            ));
+        };
+        last.tax = last
+            .tax
+            .checked_add(residual)
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    } else if residual < 0 {
+        let mut remaining = residual
+            .checked_abs()
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+        for c in components.iter_mut().rev() {
+            if remaining == 0 {
+                break;
+            }
+            let take = c.tax.min(remaining);
+            c.tax -= take;
+            remaining -= take;
+        }
+        if remaining != 0 {
+            return Err(TaxError::Calculation(
+                "component taxes cannot be reconciled without a negative component".into(),
+            ));
+        }
+    }
+    let mut prior_tax = 0_i64;
+    for c in components.iter_mut() {
+        c.base = match c.base_kind {
+            TaxBaseKind::Net => net,
+            TaxBaseKind::NetPlusPrior => net
+                .checked_add(prior_tax)
+                .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?,
+        };
+        prior_tax = prior_tax
+            .checked_add(c.tax)
+            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+    }
+    Ok(())
 }
 
 fn effective_date(date: NaiveDate, from: Option<NaiveDate>, to: Option<NaiveDate>) -> bool {
