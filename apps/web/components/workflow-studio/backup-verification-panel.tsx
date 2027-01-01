@@ -113,6 +113,7 @@ interface ScheduleListView {
 
 interface WorkflowDocumentSummary {
   id: string;
+  name?: string;
   template_key?: string | null;
   archived_at?: string | null;
   lifecycle_state?: string;
@@ -283,6 +284,7 @@ export function BackupVerificationPanel({
   const [historyUnavailable, setHistoryUnavailable] = useState(false);
   const [queueUnavailable, setQueueUnavailable] = useState(false);
   const [schedules, setSchedules] = useState<WorkflowScheduleView[] | null>(null);
+  const [workflowDocuments, setWorkflowDocuments] = useState<WorkflowDocumentSummary[]>([]);
   const [workflowId, setWorkflowId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -292,6 +294,7 @@ export function BackupVerificationPanel({
   const [form, setForm] = useState<ScheduleForm>(defaultForm);
   const requestSeq = useRef(0);
   const hydratedKey = useRef<string | null>(null);
+  const selectedWorkflowRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -340,29 +343,37 @@ export function BackupVerificationPanel({
       const scheduleList = value<ScheduleListView>(2)?.schedules ?? null;
       setSchedules(scheduleList);
       const documents = value<WorkflowDocumentListView>(3)?.documents ?? [];
+      setWorkflowDocuments(documents);
       const candidates = documents.filter(
         (d) =>
           d.template_key === "backup-verification" &&
           d.archived_at == null &&
           d.lifecycle_state !== "archived",
       );
-      const scheduledWorkflow = scheduleList
+      const scheduledCandidates = scheduleList
         ?.filter(
           (schedule) =>
             schedule.subject_kind === "client" && schedule.subject_id === clientId,
         )
         .map((schedule) => candidates.find((d) => d.id === schedule.workflow_id))
-        .find((candidate): candidate is WorkflowDocumentSummary => Boolean(candidate));
+        .filter((candidate): candidate is WorkflowDocumentSummary => Boolean(candidate));
       const workflow =
-        scheduledWorkflow ??
+        scheduledCandidates?.find((candidate) => candidate.id === selectedWorkflowRef.current) ??
+        scheduledCandidates?.[0] ??
+        candidates.find(
+          (candidate) => candidate.id === selectedWorkflowRef.current,
+        ) ??
         candidates.find((d) => d.enabled || d.lifecycle_state === "active") ??
         candidates[0] ??
         null;
+      selectedWorkflowRef.current = workflow?.id ?? null;
       setWorkflowId(workflow?.id ?? null);
     } else {
       setHistory(null);
       setHistoryUnavailable(false);
       setSchedules(null);
+      setWorkflowDocuments([]);
+      selectedWorkflowRef.current = null;
       setWorkflowId(null);
     }
     setError(errors[0] ?? null);
@@ -376,6 +387,8 @@ export function BackupVerificationPanel({
     setHistoryUnavailable(false);
     setQueueUnavailable(false);
     setSchedules(null);
+    setWorkflowDocuments([]);
+    selectedWorkflowRef.current = null;
     setWorkflowId(null);
     setError(null);
     setSaved(null);
@@ -385,17 +398,32 @@ export function BackupVerificationPanel({
     void load();
   }, [load]);
 
+  const eligibleSchedules = useMemo(() => {
+    if (!clientId || !schedules) return [];
+    const eligibleWorkflowIds = new Set(
+      workflowDocuments
+        .filter(
+          (document) =>
+            document.template_key === "backup-verification" &&
+            document.archived_at == null &&
+            document.lifecycle_state !== "archived",
+        )
+        .map((document) => document.id),
+    );
+    return schedules.filter(
+      (schedule) =>
+        schedule.subject_kind === "client" &&
+        schedule.subject_id === clientId &&
+        eligibleWorkflowIds.has(schedule.workflow_id),
+    );
+  }, [clientId, schedules, workflowDocuments]);
+
   const existingSchedule = useMemo(() => {
     if (!clientId || !schedules) return null;
     return (
-      schedules.find(
-        (schedule) =>
-          schedule.subject_kind === "client" &&
-          schedule.subject_id === clientId &&
-          (!workflowId || schedule.workflow_id === workflowId),
-      ) ?? null
+      eligibleSchedules.find((schedule) => schedule.workflow_id === workflowId) ?? null
     );
-  }, [clientId, schedules, workflowId]);
+  }, [clientId, schedules, eligibleSchedules, workflowId]);
 
   useEffect(() => {
     if (!clientId) return;
@@ -642,6 +670,32 @@ export function BackupVerificationPanel({
                 </span>
               ) : null}
             </div>
+            {eligibleSchedules.length > 1 ? (
+              <label htmlFor={`${uid}-schedule-choice`} style={{ display: "grid", gap: 2 }}>
+                Schedule to edit
+                <select
+                  id={`${uid}-schedule-choice`}
+                  aria-label="Schedule to edit"
+                  value={workflowId ?? ""}
+                  onChange={(event) => {
+                    selectedWorkflowRef.current = event.target.value || null;
+                    setWorkflowId(event.target.value || null);
+                    setSaved(null);
+                    setFormError(null);
+                  }}
+                  style={inputStyle}
+                >
+                  {eligibleSchedules.map((schedule) => {
+                    const document = workflowDocuments.find((item) => item.id === schedule.workflow_id);
+                    return (
+                      <option key={schedule.id} value={schedule.workflow_id}>
+                        {(document?.name ? `${document.name} — ` : "") + schedule.name}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            ) : null}
             {!workflowId && !loading ? (
               <span role="alert" style={{ color: "var(--m-danger)" }}>
                 No backup verification workflow is installed in this workspace.

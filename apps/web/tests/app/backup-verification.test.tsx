@@ -138,6 +138,7 @@ function setupApi(options: {
   historyStatus?: number;
   queue?: unknown;
   schedules?: unknown[];
+  documents?: unknown;
   onCreate?: (body: unknown) => unknown;
   onPatch?: (body: unknown) => unknown;
 } = {}): MockApi {
@@ -159,7 +160,7 @@ function setupApi(options: {
   mock.on("GET", "/api/v1/workflows/schedules", () => ({
     json: { schedules: options.schedules ?? [schedule()] },
   }));
-  mock.on("GET", "/api/v1/workflows/documents", () => ({ json: DOCUMENTS }));
+  mock.on("GET", "/api/v1/workflows/documents", () => ({ json: options.documents ?? DOCUMENTS }));
   mock.on("POST", "/api/v1/workflows/schedules", ({ body }) => ({
     json: {
       schedule: options.onCreate ? options.onCreate(body) : schedule({ id: "new-schedule", updated_at: "new" }),
@@ -367,6 +368,69 @@ describe("backup verification panel", () => {
       },
     });
     expect(await screen.findByText("Schedule saved.")).toBeInTheDocument();
+  });
+
+  it("lets the operator choose which existing schedule to edit when several exist", async () => {
+    const secondWorkflowId = "00000000-0000-4000-8000-0000000000a2";
+    const secondScheduleId = "00000000-0000-4000-8000-0000000000b2";
+    let patchedTo: string | null = null;
+    const mock = setupApi({
+      documents: {
+        documents: [
+          ...DOCUMENTS.documents,
+          {
+            id: secondWorkflowId,
+            name: "Backup verification second copy",
+            template_key: "backup-verification",
+            lifecycle_state: "active",
+            enabled: true,
+            archived_at: null,
+          },
+        ],
+      },
+      schedules: [
+        schedule(),
+        schedule({
+          id: secondScheduleId,
+          workflow_id: secondWorkflowId,
+          name: "Second backup schedule",
+          timezone: "Europe/Paris",
+        }),
+      ],
+      onPatch: (body) => {
+        patchedTo = (body as Record<string, unknown>).name as string;
+        return schedule({ id: secondScheduleId, workflow_id: secondWorkflowId, ...(body as Record<string, unknown>) });
+      },
+    });
+    mock.on("PATCH", `/api/v1/workflows/schedules/${secondScheduleId}`, ({ body }) => {
+      patchedTo = (body as Record<string, unknown>).name as string;
+      return {
+        json: {
+          schedule: schedule({
+            id: secondScheduleId,
+            workflow_id: secondWorkflowId,
+            ...(body as Record<string, unknown>),
+          }),
+          mutation: { seq: 2, version: 2, updated_at: "2026-12-31T10:00:00Z", before: null, after: null },
+        },
+      };
+    });
+    render(
+      <AuthProvider>
+        <BackupVerificationPanel clientId={CLIENT_ID} />
+      </AuthProvider>,
+    );
+    const selector = await screen.findByLabelText("Schedule to edit");
+    expect(selector).toBeInTheDocument();
+    fireEvent.change(selector, { target: { value: secondWorkflowId } });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Timezone")).toHaveValue("Europe/Paris"),
+    );
+    fireEvent.click(screen.getByTestId("backup-schedule-save"));
+    await waitFor(() => {
+      expect(mock.callsTo("PATCH", `/api/v1/workflows/schedules/${secondScheduleId}`)).toHaveLength(1);
+    });
+    expect(patchedTo).toBe("Second backup schedule");
   });
 
   it("renders the team queue alone when no client is selected", async () => {
