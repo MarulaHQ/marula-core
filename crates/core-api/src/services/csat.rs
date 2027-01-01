@@ -37,7 +37,7 @@ pub async fn request_survey(
         }));
     }
     let Some((client_id, contact_email)) =
-        core_db::csat::survey_recipient_for_ticket(&mut *ctx.tx, org_id, ticket_id)
+        core_db::csat::survey_recipient_for_ticket(&mut ctx.tx, org_id, ticket_id)
             .await
             .map_err(ApiError::from)?
     else {
@@ -75,7 +75,7 @@ pub async fn request_survey(
     if min_interval_hours > 0 {
         if let Some(client_id) = client_id {
             if let Some(last) =
-                core_db::csat::last_sent_for_client_on(&mut *ctx.tx, org_id, client_id)
+                core_db::csat::last_sent_for_client_on(&mut ctx.tx, org_id, client_id)
                     .await
                     .map_err(ApiError::from)?
             {
@@ -83,7 +83,7 @@ pub async fn request_survey(
                 if last > cutoff {
                     let (_, hash) = new_token()?;
                     let (survey_id, inserted) = core_db::csat::queue_on_returning(
-                        &mut *ctx.tx,
+                        &mut ctx.tx,
                         org_id,
                         ticket_id,
                         Some(client_id),
@@ -97,7 +97,7 @@ pub async fn request_survey(
                     if !inserted {
                         return Ok(existing_survey(ticket_id, survey_id));
                     }
-                    core_db::csat::mark_skipped_on(&mut *ctx.tx, org_id, survey_id, "min_interval")
+                    core_db::csat::mark_skipped_on(&mut ctx.tx, org_id, survey_id, "min_interval")
                         .await
                         .map_err(ApiError::from)?;
                     return Ok(json!({
@@ -130,7 +130,7 @@ pub async fn request_survey(
     // otherwise expire every delayed survey before it is sent.
     let token_expires_at = scheduled_for + Duration::days(ttl_days);
     let (survey_id, inserted) = core_db::csat::queue_on_returning(
-        &mut *ctx.tx,
+        &mut ctx.tx,
         org_id,
         ticket_id,
         client_id,
@@ -155,15 +155,10 @@ pub async fn request_survey(
             &contact_email,
         )
         .await?;
-        let status = match response.outcome.as_str() {
-            "queued" => "queued",
-            "skipped_already_sent" => "skipped_already_sent",
-            other => other,
-        };
         return Ok(json!({
             "ticketId": ticket_id,
             "surveyId": survey_id,
-            "status": status,
+            "status": response.outcome,
             "scheduledFor": scheduled_for,
         }));
     }

@@ -564,8 +564,7 @@ async fn ticket_send_confirmation(
     // oldest inbound row linked to this ticket.
     let inbound = messages
         .into_iter()
-        .filter(|m| m.direction == EmailDirection::Inbound)
-        .last();
+        .rfind(|m| m.direction == EmailDirection::Inbound);
     let (to, in_reply_to, references, threaded) = match inbound {
         Some(msg) => (
             msg.from_address.clone(),
@@ -575,7 +574,7 @@ async fn ticket_send_confirmation(
         ),
         None => {
             let Some((_, email)) =
-                core_db::csat::survey_recipient_for_ticket(&mut *ctx.tx, org_id, ticket.id)
+                core_db::csat::survey_recipient_for_ticket(&mut ctx.tx, org_id, ticket.id)
                     .await
                     .map_err(ApiError::from)?
             else {
@@ -1025,7 +1024,7 @@ async fn ticket_add_checklist_item(
     )
     .await
     .map_err(ApiError::from)?;
-    let (items, _) = core_db::checklists::view(&mut *ctx.tx, org_id, ticket.id)
+    let (items, _) = core_db::checklists::view(&mut ctx.tx, org_id, ticket.id)
         .await
         .map_err(ApiError::from)?;
     let mut payload = serde_json::to_value(core_domain::events::TicketChecklistUpdated {
