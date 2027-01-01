@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**867 paths · 1139 operations · 1856 schemas.**
+**867 paths · 1139 operations · 1861 schemas.**
 
 ## accounting
 
@@ -2824,6 +2824,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-paymentmutationresponse"></a>`PaymentMutationResponse` | object | Payment receipt response. The invoice is nested (not flattened) so the stored replay payload — `{payment, invoice}` plus the merged mutation metadata — deserializes into this shape byte-identically. |
 | <a id="schema-payrollconnectionview"></a>`PayrollConnectionView` | object |  |
 | <a id="schema-payrollcreateconnectionrequest"></a>`PayrollCreateConnectionRequest` | object |  |
+| <a id="schema-payrollpaytypeview"></a>`PayrollPayTypeView` | object |  |
 | <a id="schema-payrollpreviewquery"></a>`PayrollPreviewQuery` | object |  |
 | <a id="schema-payrollproviderview"></a>`PayrollProviderView` | object |  |
 | <a id="schema-payrollrundetailview"></a>`PayrollRunDetailView` | composite |  |
@@ -3357,6 +3358,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-surfaceentrylist"></a>`SurfaceEntryList` | object |  |
 | <a id="schema-surfaceentryview"></a>`SurfaceEntryView` | object | One registered entry as the web consumes it. |
 | <a id="schema-surfacefieldvalidator"></a>`SurfaceFieldValidator` | object | One declared custom-field validator. |
+| <a id="schema-surfacepayrollhandoff"></a>`SurfacePayrollHandoff` | string | How a declared payroll provider hands off generated export artifacts. |
+| <a id="schema-surfacepayrollpaytype"></a>`SurfacePayrollPayType` | object | One allowed provider pay type (a Gusto earning/hours column, for example). |
+| <a id="schema-surfacepayrollprovider"></a>`SurfacePayrollProvider` | object | One declared payroll provider a plugin contributes under `payroll.providers`. The declaration is DATA: it renders on consent, the payroll provider catalogue surfaces its setup guidance and allowed pay types, and every operation runs through the plugin host executor. |
+| <a id="schema-surfacepayrollworkeridformat"></a>`SurfacePayrollWorkerIdFormat` | string | The shape a mapped provider worker id must have when saved. |
 | <a id="schema-surfaceread"></a>`SurfaceRead` | object | One declared READ node (ADR 0017 §5). `automation_action` is write-shaped, so before this kind a workflow could not FETCH from an external system at all — which is exactly the gap that stopped a workflow assembling Decision Engine context from an RMM. A read is therefore the one kind whose guardrails are STRICTER than a write's, and they are declared per entry rather than defaulted: a loop over devices is a denial of service aimed at the customer's own external system, and a device list of ten thousand must not grow the run ledger by megabytes. |
 | <a id="schema-surfacerenderkind"></a>`SurfaceRenderKind` | object | One declared report render kind. |
 | <a id="schema-surfaceslot"></a>`SurfaceSlot` | string | Where a declared widget may render. Closed vocabulary. |
@@ -3674,4 +3679,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1856 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1861 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
