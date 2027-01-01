@@ -2350,3 +2350,925 @@ async fn payroll_uncertain_submission_blocks_later_rejection_from_failing_run() 
         .as_str()
         .is_some_and(|r| r.starts_with("stub-")));
 }
+
+// --- Gusto payroll provider plugin (issue #486) --------------------------------
+
+const GUSTO_GOLDEN_CSV: &str =
+    include_str!("../../../../plugins/wasm/gusto-payroll/tests/golden/gusto-smart-import.csv");
+const GUSTO_GOLDEN_SHA256: &str =
+    "27eb621d7b6ba3419abb8476a44a09ae4b3fe32ff0ba2ad8d3724f746b811b22";
+
+async fn init_in_process_plugin_pool(state: &AppState) {
+    state
+        .plugin_pool
+        .get_with(|| async {
+            plugin_host::runtime::PluginPool::start(plugin_host::runtime::PoolConfig {
+                mode: plugin_host::runtime::IsolationMode::InProcess,
+                ..Default::default()
+            })
+            .await
+        })
+        .await
+        .expect("in-process plugin pool");
+}
+
+async fn create_gusto_connection(app: &Router, owner: &str) -> String {
+    let response = send(
+        app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(owner),
+        Some(json!({
+            "provider_key": "gusto",
+            "label": "Gusto payroll",
+            "settings": { "threshold": 0.5 },
+        })),
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, 200, "create gusto connection: {body}");
+    assert_eq!(body["provider_name"], json!("Gusto"));
+    assert_eq!(body["secrets_set"], json!([]));
+    assert_eq!(body["settings"]["threshold"], json!(0.5));
+    body["id"]
+        .as_str()
+        .expect("gusto connection id")
+        .to_string()
+}
+
+async fn put_worker_and_pay_code(
+    app: &Router,
+    owner: &str,
+    conn_id: &str,
+    user_id: Uuid,
+    worker_id: &str,
+    source_key: &str,
+    pay_code: &str,
+) {
+    let worker = send(
+        app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{user_id}"),
+        Some(owner),
+        Some(json!({ "provider_worker_id": worker_id })),
+    )
+    .await;
+    assert_eq!(worker.status(), 200, "gusto worker mapping {worker_id}");
+    let code = send(
+        app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/{source_key}"),
+        Some(owner),
+        Some(json!({ "provider_pay_code": pay_code })),
+    )
+    .await;
+    assert_eq!(
+        code.status(),
+        200,
+        "gusto pay code {source_key} -> {pay_code}"
+    );
+}
+
+#[tokio::test]
+async fn payroll_gusto_smart_import_plugin_end_to_end() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
+    let slug = format!("gusto-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Gusto MSP", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let reserved = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/plugins/catalog",
+        Some(&owner),
+        Some(json!({
+            "slug": "gusto-payroll",
+            "name": "Impostor Gusto",
+            "description": "attempts to claim the bundled slug",
+            "publisher": "workspace",
+            "version": "1.0.0",
+            "manifest": {
+                "description": "not the bundled plugin",
+                "capabilities": ["tickets.read"],
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        reserved.status(),
+        409,
+        "workspace cannot publish the reserved bundled Gusto slug"
+    );
+    let (_sam_token, sam_user_id) = invite_with_role_and_id(&app, &owner, "technician").await;
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1 AND org_id = $2",
+        owner_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename owner");
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Sam O''Connor' WHERE id = $1 AND org_id = $2",
+        sam_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename technician");
+
+    // Catalogue: bundled Gusto is listed before any marketplace install, with
+    // its declared Smart Import metadata and no credential fields.
+    let providers = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/org/payroll/providers",
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let gusto = providers["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["key"] == "gusto")
+        .expect("gusto provider ships in Core")
+        .clone();
+    assert_eq!(gusto["handoff_mode"], json!("file_artifact"));
+    assert_eq!(gusto["bundled"], json!(true));
+    assert_eq!(gusto["secret_fields"], json!([]));
+    assert_eq!(gusto["worker_identifier_format"], json!("alphanumeric"));
+    assert_eq!(gusto["pay_types"][0]["code"], json!("regular"));
+    assert_eq!(gusto["pay_types"][0]["column"], json!("Regular Hours"));
+    assert!(gusto["setup_guidance"]
+        .as_str()
+        .expect("setup guidance")
+        .contains("Smart Import"));
+
+    // A member without payroll permissions is refused before any provisioning.
+    let technician_token = invite_with_role(&app, &owner, "technician").await;
+    let denied = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/v1/org/payroll/providers",
+        Some(&technician_token),
+        None,
+    )
+    .await;
+    assert_eq!(denied.status(), 403, "payroll read permission is required");
+
+    // File-only Gusto refuses invented credentials.
+    let bad_secrets = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "gusto",
+            "label": "Gusto payroll",
+            "secrets": { "api_key": "not-a-secret" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        bad_secrets.status(),
+        422,
+        "file-only provider accepts no secrets"
+    );
+
+    // Creating the connection provisions the bundled plugin through the real
+    // lifecycle: catalog entry, pinned version, admitted module bytes, disabled
+    // then enabled install with the payroll.providers grant, synced surface.
+    let conn_id = create_gusto_connection(&app, &owner).await;
+    let install_row = sqlx::query!(
+        r#"SELECT i.status::text AS "status!", i.granted_capabilities, i.module_digest
+           FROM plugin_installs i
+           JOIN plugin_catalog c ON c.id = i.catalog_id
+           WHERE i.org_id = $1 AND c.slug = 'gusto-payroll'"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("bundled install row");
+    assert_eq!(install_row.status, "enabled");
+    let granted = install_row.granted_capabilities;
+    assert!(granted
+        .as_array()
+        .expect("grants")
+        .iter()
+        .any(|g| g == "payroll.providers"));
+    assert_eq!(
+        install_row.module_digest,
+        "fc9ae36411feabc21c7405040734759fd964cb14b8745d9dd147205b2208c37d"
+    );
+    let surface_row = sqlx::query!(
+        r#"SELECT surface, entry_key FROM plugin_surface_entries
+           WHERE org_id = $1 AND surface = 'payroll_provider' AND entry_key = $2"#,
+        org_id,
+        "plugin.gusto-payroll.gusto",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("derived payroll_provider surface row");
+    assert_eq!(surface_row.surface, "payroll_provider");
+    assert!(count_audit(&state, org_id, "plugin.installed").await >= 1);
+    assert!(count_audit(&state, org_id, "plugin.install_updated").await >= 1);
+
+    // Real in-process WASM round trip: test connection.
+    let test = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/test"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(test.status(), 200, "gusto connection test");
+    let test_body = body_json(test).await;
+    assert_eq!(test_body["ok"], json!(true), "test body: {test_body}");
+    assert!(test_body["detail"]
+        .as_str()
+        .expect("detail")
+        .contains("Smart Import"));
+
+    // Mapping-save validation comes from the declaration, not hardcoded lists.
+    let bad_worker = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "Maria Lopez" })),
+    )
+    .await;
+    assert_eq!(bad_worker.status(), 422, "Gusto employee ID refuses spaces");
+    let alnum_worker = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "5G9934" })),
+    )
+    .await;
+    assert_eq!(
+        alnum_worker.status(),
+        200,
+        "Gusto alphanumeric worker code accepted"
+    );
+    let bad_code = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/support"),
+        Some(&owner),
+        Some(json!({ "provider_pay_code": "tips" })),
+    )
+    .await;
+    assert_eq!(
+        bad_code.status(),
+        422,
+        "unknown Gusto pay type refused on save"
+    );
+
+    put_worker_and_pay_code(
+        &app,
+        &owner,
+        &conn_id,
+        owner_user_id,
+        "7757869431",
+        "support",
+        "regular",
+    )
+    .await;
+    put_worker_and_pay_code(
+        &app,
+        &owner,
+        &conn_id,
+        owner_user_id,
+        "7757869431",
+        "after_hours",
+        "overtime",
+    )
+    .await;
+    put_worker_and_pay_code(
+        &app,
+        &owner,
+        &conn_id,
+        sam_user_id,
+        "100200300",
+        "support",
+        "regular",
+    )
+    .await;
+
+    let health = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/connections/{conn_id}/mappings/health"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(health["provider_key"], json!("gusto"));
+    assert_eq!(health["pay_types"][1]["code"], json!("overtime"));
+    assert!(health["worker_identifier_hint"]
+        .as_str()
+        .expect("hint")
+        .contains("Gusto employee ID"));
+
+    // Approved entries only: Maria 30m + 390m, Sam 300m; a draft is excluded.
+    let ticket_id = create_ticket(&app, &owner).await;
+    let started = Utc::now() - Duration::hours(1);
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started,
+        30,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        started + Duration::minutes(30),
+        390,
+        true,
+        Some("after_hours"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        sam_user_id,
+        started + Duration::minutes(10),
+        300,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        sam_user_id,
+        started + Duration::minutes(20),
+        120,
+        true,
+        Some("support"),
+        "draft",
+    )
+    .await;
+
+    let today = Utc::now().date_naive();
+    let period_from = (today - Duration::days(1)).to_string();
+    let period_to = (today + Duration::days(1)).to_string();
+    let preview = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!(
+                "/api/v1/org/payroll/preview?connection_id={conn_id}&period_from={period_from}&period_to={period_to}&timezone=UTC"
+            ),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(preview["dataset"]["total_minutes"], json!(720));
+    assert_eq!(preview["dataset"]["total_entries"], json!(3));
+    assert_eq!(
+        preview["dataset"]["excluded_counts"]["draft"]["entries"],
+        json!(1)
+    );
+    assert_eq!(preview["unmapped"]["unmapped_workers"], json!([]));
+    assert_eq!(preview["unmapped"]["unmapped_pay_codes"], json!([]));
+    assert_eq!(
+        preview["dataset"]["worker_totals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(preview["dataset"]["pay_code_totals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["pay_code_key"] == "after_hours" && t["minutes"] == 390));
+
+    // Deterministic Gusto Smart Import artifact through the real WASM plugin.
+    let key1 = Uuid::now_v7().to_string();
+    let create_body = json!({
+        "connection_id": conn_id,
+        "period_from": period_from,
+        "period_to": period_to,
+        "timezone": "UTC",
+        "idempotency_key": key1,
+    });
+    let created = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/runs",
+        Some(&owner),
+        Some(create_body.clone()),
+    )
+    .await;
+    assert_eq!(created.status(), 200, "create gusto export");
+    let run = body_json(created).await;
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    assert_eq!(run["status"], json!("ready"), "run: {run}");
+    assert_eq!(run["has_artifact"], json!(true));
+    assert_eq!(run["content_hash"], json!(GUSTO_GOLDEN_SHA256));
+    assert_eq!(
+        run["artifact_filename"],
+        json!(format!("gusto-payroll-{period_from}-to-{period_to}.csv"))
+    );
+
+    let artifact = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/org/payroll/runs/{run_id}/artifact"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(artifact.status(), 200, "download gusto artifact");
+    assert_eq!(
+        artifact
+            .headers()
+            .get("x-content-sha256")
+            .and_then(|v| v.to_str().ok()),
+        Some(GUSTO_GOLDEN_SHA256)
+    );
+    let bytes = axum::body::to_bytes(artifact.into_body(), 2 * 1024 * 1024)
+        .await
+        .expect("artifact bytes");
+    assert_eq!(std::str::from_utf8(&bytes).expect("utf8"), GUSTO_GOLDEN_CSV);
+    assert!(count_audit(&state, org_id, "payroll.export_downloaded").await >= 1);
+
+    // Plugin invocations are audited without the worker payload/PII.
+    let invoke_row = sqlx::query!(
+        r#"SELECT detail::text AS "detail!" FROM audit_events
+           WHERE org_id = $1 AND action = 'plugin.invoke'
+           ORDER BY occurred_at DESC LIMIT 1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("plugin.invoke audit row");
+    let detail = invoke_row.detail;
+    assert!(detail.contains("payroll.providers"), "detail: {detail}");
+    assert!(!detail.contains("Maria"), "no worker name in plugin audit");
+    assert!(
+        !detail.contains("7757869431"),
+        "no worker id in plugin audit"
+    );
+
+    // Idempotent replay returns the same run, and does not create a second one.
+    let created_count = count_audit(&state, org_id, "payroll.export_created").await;
+    let replay = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(create_body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(replay["id"], json!(run_id));
+    assert_eq!(
+        count_audit(&state, org_id, "payroll.export_created").await,
+        created_count,
+        "idempotent replay creates no second run"
+    );
+
+    // File-only provider refuses API submission; re-export creates a new version.
+    let submit = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{run_id}/submit"),
+        Some(&owner),
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(submit.status(), 409, "Gusto is file-only");
+    let reexport = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_ne!(reexport["id"], json!(run_id));
+    assert_eq!(reexport["run_version"], json!(2));
+    assert_eq!(reexport["previous_run_id"], json!(run_id));
+    assert_eq!(reexport["content_hash"], json!(GUSTO_GOLDEN_SHA256));
+
+    // Two workers sharing one Gusto employee ID would write two CSV rows for
+    // one employee; the run stays held with an itemised refusal until fixed.
+    let duplicate = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{sam_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "7757869431" })),
+    )
+    .await;
+    assert_eq!(duplicate.status(), 200, "duplicate mapping save is allowed");
+    let duplicate_run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(duplicate_run["status"], json!("held"));
+    assert_eq!(
+        duplicate_run["error_code"],
+        json!("provider_mapping_rejected")
+    );
+    assert_eq!(duplicate_run["has_artifact"], json!(false));
+    let detail = duplicate_run["error_detail"]
+        .as_str()
+        .expect("duplicate refusal detail");
+    assert!(
+        detail.contains("duplicate Gusto employee ID `7757869431`"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(&owner_user_id.to_string()) && detail.contains(&sam_user_id.to_string()),
+        "the refusal names both workers: {detail}"
+    );
+    let restored = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{sam_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "100200300" })),
+    )
+    .await;
+    assert_eq!(restored.status(), 200, "restore Sam's Gusto employee ID");
+    let fixed_run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(fixed_run["status"], json!("ready"), "run: {fixed_run}");
+    assert_eq!(fixed_run["has_artifact"], json!(true));
+
+    // Removing a pay-code mapping holds the next run with an itemised refusal.
+    let remove = send(
+        &app,
+        axum::http::Method::DELETE,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/after_hours"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(remove.status(), 204);
+    let held = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(held["status"], json!("held"));
+    assert_eq!(held["has_artifact"], json!(false));
+    assert_eq!(held["error_code"], json!("mapping_incomplete"));
+    assert!(held["refusal"]["unmapped_pay_codes"]
+        .as_array()
+        .expect("refusal")
+        .iter()
+        .any(|c| c["source_key"] == "after_hours" && c["minutes"] == 390));
+}
+
+async fn gusto_preview_minutes(
+    app: &Router,
+    owner: &str,
+    conn_id: &str,
+    period_from: &str,
+    period_to: &str,
+    timezone: &str,
+) -> (i64, i64) {
+    let response = send(
+        app,
+        axum::http::Method::GET,
+        &format!(
+            "/api/v1/org/payroll/preview?connection_id={conn_id}&period_from={period_from}&period_to={period_to}&timezone={timezone}"
+        ),
+        Some(owner),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "preview {period_from} {timezone}");
+    let body = body_json(response).await;
+    (
+        body["dataset"]["total_minutes"].as_i64().unwrap(),
+        body["dataset"]["total_entries"].as_i64().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn payroll_gusto_export_obeys_period_and_dst_boundaries() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
+    let slug = format!("gusto-dst-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Gusto DST MSP", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    sqlx::query!(
+        "UPDATE users SET display_name = 'Maria Lopez' WHERE id = $1 AND org_id = $2",
+        owner_user_id,
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rename owner");
+    let conn_id = create_gusto_connection(&app, &owner).await;
+    put_worker_and_pay_code(
+        &app,
+        &owner,
+        &conn_id,
+        owner_user_id,
+        "5G9934",
+        "support",
+        "regular",
+    )
+    .await;
+    let ticket_id = create_ticket(&app, &owner).await;
+
+    let utc = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    // Spring forward (America/New_York, 2026-03-08): local midnight is EST
+    // (05:00Z); the day ends at 04:00Z on March 9 once EDT is active.
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-03-07T23:30:00-05:00"),
+        11,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-03-08T00:00:00-05:00"),
+        45,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-03-08T23:30:00-04:00"),
+        30,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-03-09T00:00:00-04:00"),
+        22,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    // Fall back (America/New_York, 2026-11-01): local midnight is EDT (04:00Z);
+    // the day ends at 05:00Z on November 2 once EST is active.
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-10-31T23:30:00-04:00"),
+        13,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-11-01T00:00:00-04:00"),
+        25,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-11-01T23:30:00-05:00"),
+        15,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-11-02T00:00:00-05:00"),
+        17,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    // Midnight gap (America/Santiago, 2026-09-06): midnight jumps to 01:00,
+    // so the first valid instant of the day is 01:00 -03 = 04:00Z.
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-09-05T23:59:00-04:00"),
+        19,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+    insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        utc("2026-09-06T01:00:00-03:00"),
+        40,
+        true,
+        Some("support"),
+        "approved",
+    )
+    .await;
+
+    assert_eq!(
+        gusto_preview_minutes(
+            &app,
+            &owner,
+            &conn_id,
+            "2026-03-08",
+            "2026-03-08",
+            "America/New_York"
+        )
+        .await,
+        (75, 2),
+        "spring-forward day includes exactly the two local March 8 entries"
+    );
+    assert_eq!(
+        gusto_preview_minutes(
+            &app,
+            &owner,
+            &conn_id,
+            "2026-11-01",
+            "2026-11-01",
+            "America/New_York"
+        )
+        .await,
+        (40, 2),
+        "fall-back day includes exactly the two local November 1 entries"
+    );
+    assert_eq!(
+        gusto_preview_minutes(
+            &app,
+            &owner,
+            &conn_id,
+            "2026-09-06",
+            "2026-09-06",
+            "America/Santiago"
+        )
+        .await,
+        (40, 1),
+        "midnight-gap day starts at the first valid local instant"
+    );
+
+    // The generated Gusto CSV uses the same DST-ruled dataset: 75 minutes =
+    // 1.25 hours on the spring-forward day.
+    let run = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": "2026-03-08",
+                "period_to": "2026-03-08",
+                "timezone": "America/New_York",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(run["status"], json!("ready"), "run: {run}");
+    assert_eq!(run["total_minutes"], json!(75));
+    let artifact = send(
+        &app,
+        axum::http::Method::GET,
+        &format!(
+            "/api/v1/org/payroll/runs/{}/artifact",
+            run["id"].as_str().unwrap()
+        ),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(artifact.status(), 200);
+    let bytes = axum::body::to_bytes(artifact.into_body(), 1024 * 1024)
+        .await
+        .expect("artifact bytes");
+    let text = std::str::from_utf8(&bytes).expect("utf8");
+    assert!(text.contains("Lopez,Maria,5G9934,1.25,,,,"), "csv: {text}");
+}

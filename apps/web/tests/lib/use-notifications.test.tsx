@@ -117,6 +117,11 @@ async function mount(mock: MockApi) {
   expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(0);
   expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(0);
   expect(screen.getByTestId("unread").textContent).toBe("0");
+  // The hook attaches its bus listener in an effect after auth settles; wait
+  // for that subscription so a published frame is not sent into an empty bus.
+  await waitFor(() => {
+    expect(instantRuntime().bus.size).toBeGreaterThan(2);
+  });
 }
 
 beforeEach(() => {

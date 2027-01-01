@@ -9,7 +9,7 @@ the [changelog](CHANGELOG.md) records what changed. The capability breakdown
 behind this page is in the [feature matrix](docs/feature-matrix.md). The live
 board is the [public roadmap](https://github.com/orgs/MarulaHQ/projects/3).
 
-Last updated 2026-12-31.
+Last updated 2026-12-30.
 
 ## Shipped
 
@@ -30,18 +30,12 @@ Last updated 2026-12-31.
   speech or an uploaded document and the agent drafts it from your catalogue,
   past quotes, budget and terms, shows what it understood, and hands the draft
   to the ordinary builder. Nothing is saved until a person saves it.
-- **Reports and dashboards, described.** Say what you want to see, typed or
-  spoken on your device, and the agent drafts it from the views, measures,
-  filters, charts and cards the product already serves: the right lens, the
-  right chart, the cards sized and placed where they read best. Before it hands
-  the draft over it runs every card against your own data and checks what it
-  built: a chart with nothing to plot, a card that resolves to no rows, a
-  filter nobody thought to widen. It repairs what it can within a bounded
-  budget and says plainly what it could not. Every draft lands in the existing
-  report builder and dashboard grid as a proposal you edit and approve, saves
-  through the existing routes, and reports partial failure honestly when a
-  multi-card save cannot finish. Under the same per-surface gate as every other
-  AI help.
+- **Described reports and dashboards.** Say what you want to see, typed or
+  spoken, and the agent drafts it from the views, measures, filters, charts and
+  cards the product already serves. It checks the draft against your own data,
+  repairs what it can and names what it could not. Every dashboard draft shows
+  its cards, arrangement, checks and findings before you accept it into the
+  ordinary builders and dashboard layout.
 - **Business analytics.** Four reports over one shared mart layer: utilisation
   trends by user or team (and logged/billable minutes by client); forecast-vs-actual MRR with expected,
   invoiced and collected amounts plus movement classes; profitability by

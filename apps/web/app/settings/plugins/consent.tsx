@@ -320,6 +320,15 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
             may_return_secrets?: boolean;
           };
         }[];
+        payroll_providers?: {
+          id: string;
+          display_name: string;
+          description: string;
+          setup_guidance?: string;
+          handoff_mode: string;
+          secret_fields?: string[];
+          pay_types?: { code: string; label: string; column: string }[];
+        }[];
       }
     | null
     | undefined;
@@ -357,6 +366,22 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
       }),
     ]);
   }
+  const payrollProviders = profile.payroll_providers ?? [];
+  if (payrollProviders.length > 0) {
+    sections.push([
+      "Payroll providers",
+      payrollProviders.map((p) => {
+        const payTypes = (p.pay_types ?? [])
+          .map((t) => `${t.label} → ${t.column}`)
+          .join(", ");
+        const secrets =
+          (p.secret_fields ?? []).length === 0
+            ? "no credentials"
+            : `credentials: ${(p.secret_fields ?? []).join(", ")}`;
+        return `${p.display_name} (${p.handoff_mode}, ${secrets})${payTypes ? ` — ${payTypes}` : ""}`;
+      }),
+    ]);
+  }
   const total = sections.reduce((n, [, rows]) => n + rows.length, 0);
   if (total === 0) return null;
   return (
@@ -386,7 +411,10 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
         own components, automation actions run consented built-in effects,
         triggers name the event types the plugin publishes for rules to fire
         on, and validators are JSON-Schema checks. The plugin contributes no
-        executable code to these surfaces.
+        executable code to those surfaces.
+        {payrollProviders.length > 0
+          ? " Payroll providers run the plugin's WebAssembly module through the plugin host to validate mappings and generate export artifacts."
+          : null}
       </p>
     </div>
   );

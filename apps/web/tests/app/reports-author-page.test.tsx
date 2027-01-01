@@ -76,13 +76,6 @@ const READY = {
   usage: { prompt_tokens: 180, completion_tokens: 96, steps: 2 },
   model_info: { provider: "openai", model: "marula-test-chat", resolution: "org_allowlist" },
   catalogue: { views: 5, shapes: 3, rules: 3, prompt_chars: 5393 },
-  verification: {
-    ran: true,
-    checked: ["a chart has rows"],
-    attempts: [{ round: 0, findings: [] }],
-    repaired: [],
-    findings: [],
-  },
 };
 
 /** The registry refused the answer: two typed issues, no draft. */
@@ -336,113 +329,35 @@ describe("/reports/author integration", () => {
     expect(mock.callsTo("POST", AUTHOR_PATH)).toHaveLength(1);
   });
 
-  it("offers no audio capture path: the voice control is typed when unsupported and sends nothing on its own", async () => {
-    const original = window as unknown as Record<string, unknown>;
-    const speech = original.SpeechRecognition;
-    const webkit = original.webkitSpeechRecognition;
-    delete original.SpeechRecognition;
-    delete original.webkitSpeechRecognition;
-    try {
-      const mock = setupApi();
-      const { container } = render(
-        <AuthProvider>
-          <ReportAuthorPage />
-        </AuthProvider>,
-      );
-      const box = await screen.findByLabelText("What should this report answer?");
+  it("takes a transcript and nothing else: no audio control, no implicit request", async () => {
+    const mock = setupApi();
+    const { container } = render(
+      <AuthProvider>
+        <ReportAuthorPage />
+      </AuthProvider>,
+    );
+    const box = await screen.findByLabelText("What should this report answer?");
 
-      // No audio/file capture path exists; only the on-device text control.
-      expect(container.querySelectorAll("textarea")).toHaveLength(1);
-      expect(container.querySelectorAll("audio")).toHaveLength(0);
-      expect(container.querySelectorAll("input[type='file']")).toHaveLength(0);
-      expect(container.querySelectorAll("input[type='audio']")).toHaveLength(0);
-      expect(typeof (globalThis as { MediaRecorder?: unknown }).MediaRecorder).toBe(
-        "undefined",
-      );
-      const voice = screen.getByTestId("transcript-voice");
-      expect(voice).toHaveAttribute("data-state", "unsupported");
-      expect(voice).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByText(/no on-device speech recognition/i)).toBeInTheDocument();
+    // The only entry point is the transcript box plus its one button.
+    expect(container.querySelectorAll("textarea")).toHaveLength(1);
+    expect(container.querySelectorAll("audio")).toHaveLength(0);
+    expect(container.querySelectorAll("input[type='file']")).toHaveLength(0);
+    expect(container.querySelectorAll("input[type='audio']")).toHaveLength(0);
+    expect(screen.queryByLabelText(/microphone|record|voice note/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /microphone|record|dictate/i })).not.toBeInTheDocument();
 
-      // An empty transcript cannot start a draft, and nothing has been asked for.
-      expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
-      expect(mock.callsTo("POST", AUTHOR_PATH)).toHaveLength(0);
+    // An empty transcript cannot start a draft, and nothing has been asked for.
+    expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
+    expect(mock.callsTo("POST", AUTHOR_PATH)).toHaveLength(0);
 
-      expect(box).toHaveAttribute("aria-describedby");
-      // No draft row before the first answer.
-      expect(screen.queryByTestId("report-draft-row")).not.toBeInTheDocument();
-    } finally {
-      if (speech !== undefined) original.SpeechRecognition = speech;
-      if (webkit !== undefined) original.webkitSpeechRecognition = webkit;
-    }
-  });
-
-  it("turns on-device speech into the transcript and generates a draft from it", async () => {
-    const original = window as unknown as Record<string, unknown>;
-    const speech = original.SpeechRecognition;
-    const webkit = original.webkitSpeechRecognition;
-    let instance: MockRecognition | null = null;
-    class MockRecognition {
-      lang = "";
-      continuous = false;
-      interimResults = false;
-      processLocally = true;
-      onresult: ((event: ResultEvent) => void) | null = null;
-      onerror: ((event: { error?: string }) => void) | null = null;
-      onend: (() => void) | null = null;
-      start = vi.fn();
-      stop = vi.fn(() => {
-        this.onend?.();
-      });
-      abort = vi.fn();
-      constructor() {
-        instance = this;
-      }
-    }
-    type ResultEvent = {
-      resultIndex: number;
-      results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
-    };
-    Object.defineProperty(MockRecognition.prototype, "processLocally", {
-      value: true,
-      writable: true,
-    });
-    original.SpeechRecognition = MockRecognition;
-    try {
-      const mock = setupApi();
-      renderPage();
-      fireEvent.click(await screen.findByTestId("transcript-voice"));
-      await waitFor(() => expect(instance).not.toBeNull());
-      const final = Object.assign(
-        [{ transcript: "Tickets by priority as a bar chart." }],
-        { isFinal: true },
-      );
-      (instance as unknown as MockRecognition).onresult?.({
-        resultIndex: 0,
-        results: [final],
-      });
-      const box = screen.getByLabelText("What should this report answer?");
-      await waitFor(() =>
-        expect(box).toHaveValue("Tickets by priority as a bar chart."),
-      );
-      // The spoken words stay editable before Generate; finish listening first.
-      fireEvent.change(box, {
-        target: { value: "Tickets by priority as a bar chart. " },
-      });
-      expect(screen.getByRole("button", { name: "Generate a draft" })).toBeDisabled();
-      fireEvent.click(screen.getByTestId("transcript-voice-stop"));
-      expect(screen.getByTestId("transcript-voice-status")).toHaveTextContent("Stopped");
-      fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
-      const row = await screen.findByTestId("report-draft-row");
-      await waitFor(() => expect(row).toHaveAttribute("data-status", "ready"));
-      expect(mock.lastBody<{ transcript: string }>("POST", AUTHOR_PATH).transcript).toBe(
-        "Tickets by priority as a bar chart. ",
-      );
-    } finally {
-      if (speech === undefined) delete original.SpeechRecognition;
-      else original.SpeechRecognition = speech;
-      if (webkit === undefined) delete original.webkitSpeechRecognition;
-      else original.webkitSpeechRecognition = webkit;
-    }
+    // The page states the constraint rather than leaving it to the absence of a
+    // control. In jsdom there is no on-device recognizer, so the truthful
+    // unsupported notice is shown instead of a dead microphone.
+    expect(box).toHaveAttribute("aria-describedby");
+    expect(screen.getByTestId("report-voice-unsupported")).toHaveTextContent(
+      /on-device speech recognition/i,
+    );
+    // No draft row before the first answer.
+    expect(screen.queryByTestId("report-draft-row")).not.toBeInTheDocument();
   });
 });

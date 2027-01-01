@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT surface, entry_key FROM plugin_surface_entries\n           WHERE org_id = $1 AND surface = 'payroll_provider' AND entry_key = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "surface",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "entry_key",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f0bc76567aaf4e47a8dd3ba1ba8d9fd6344f0dcfdf8f5e1574d5115f89669af7"
+}

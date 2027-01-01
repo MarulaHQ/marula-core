@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.status::text AS \"status!\", i.granted_capabilities, i.module_digest\n           FROM plugin_installs i\n           JOIN plugin_catalog c ON c.id = i.catalog_id\n           WHERE i.org_id = $1 AND c.slug = 'gusto-payroll'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "granted_capabilities",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "module_digest",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "45fc6ac0ada057fe15f1285464ace1e5bdb55cf12fd790a924ae78439b35acdf"
+}

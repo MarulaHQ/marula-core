@@ -2,7 +2,10 @@
 #
 # Purpose: one parameterized image for all Rust binaries (core-api,
 # worker, marula-core-cli). Build with --build-arg BIN=<name>; every BIN value
-# shares one builder stage that compiles all three binaries together.
+# shares one builder stage that compiles the shipped binaries and the plugin
+# worker together. The plugin worker is copied beside whichever BIN the runtime
+# stage selects, so the default `pool` isolation resolves it as a sibling of
+# `/usr/local/bin/marula`.
 # Non-purpose: no frontend build here; apps/web gets its own image when
 # it lands.
 #
@@ -26,10 +29,12 @@
 # request that moves any Cargo.toml or Cargo.lock, so the next bump fails
 # there instead of on a tag.
 FROM dhi.io/rust:1.98-dev@sha256:06db04e70b0c51305075803eff4a0d59c810773997692a2c1cd83c90385fadd7 AS build
-# No `ARG BIN` in this stage on purpose: the three shipped binaries are built
-# together below, so core-api, worker and marula-core-cli all resolve to the
-# SAME builder layer and `docker compose build` compiles the workspace once
-# instead of three times. BIN only picks which binary the runtime stage keeps.
+# No `ARG BIN` in this stage on purpose: the shipped binaries and the plugin
+# worker are built together below, so core-api, worker and marula-core-cli all
+# resolve to the SAME builder layer and `docker compose build` compiles the
+# workspace once instead of three times. BIN only picks which binary the runtime
+# stage keeps; the plugin worker is packaged beside it in every image because
+# core-api's default plugin pool spawns it as a sibling process.
 WORKDIR /src
 # Two -sys crates need host tooling that the hardened DHI rust image does not
 # ship. openssl-sys (reachable through the native-TLS stack on Linux) needs
@@ -89,16 +94,18 @@ COPY packages/sdk/mcp-catalog.json /src/packages/sdk/mcp-catalog.json
 #
 # --locked: the shipped binary must match the committed Cargo.lock; without it
 # cargo may rewrite the lock inside the build and ship something nobody
-# reviewed. All three packages go in ONE invocation so the shared dependency
+# reviewed. All four packages go in ONE invocation so the shared dependency
 # graph compiles once. The CLI's executable is `marula`; it is stored as
-# /out/marula-core-cli so BIN names the package, as it always has.
+# /out/marula-core-cli so BIN names the package, as it always has. plugin-host
+# carries the worker binary that core-api's default `pool` isolation spawns.
 RUN --mount=type=cache,id=marula-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=marula-cargo-target,target=/src/target,sharing=locked \
-    cargo build --release --locked --package core-api --package worker --package marula-core-cli \
+    cargo build --release --locked --package core-api --package worker --package marula-core-cli --package plugin-host \
     && mkdir -p /out \
     && cp target/release/core-api /out/core-api \
     && cp target/release/worker /out/worker \
-    && cp target/release/marula /out/marula-core-cli
+    && cp target/release/marula /out/marula-core-cli \
+    && cp target/release/marula-plugin-worker /out/marula-plugin-worker
 
 # Minimal hardened runtime: dhi.io/debian-base (Debian 13 trixie, ~80 MB)
 # ships ca-certificates for outbound TLS and its own `nonroot` user
@@ -112,6 +119,9 @@ ARG BIN=core-api
 # at build time but are NOT available as runtime env — exec-form with the
 # literal path is the reliable contract (compose passes BIN via build args).
 COPY --from=build /out/${BIN} /usr/local/bin/marula
+# Sibling of /usr/local/bin/marula: plugin-host resolves the pool worker by
+# this name before falling back to PATH.
+COPY --from=build /out/marula-plugin-worker /usr/local/bin/marula-plugin-worker
 # The image's own nonroot user (numeric, runAsNonRoot-verifiable).
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/marula"]

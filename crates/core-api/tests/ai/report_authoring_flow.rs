@@ -444,6 +444,22 @@ async fn a_current_draft_that_is_not_saveable_is_refused_before_the_model_call()
     let body = body_json(response).await;
     assert_eq!(body["error"]["reason"], json!("validation_failed"));
 
+    // Dashboard authoring starts fresh; a report edit base is refused typed.
+    let response = author(
+        &app,
+        &owner,
+        json!({
+            "target": "dashboard",
+            "surface_key": "general_chat",
+            "transcript": "anything",
+            "name": "Existing report"
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 422);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["reason"], json!("validation_failed"));
+
     // Half a draft is a caller bug, not a fresh generation.
     let response = author(
         &app,
@@ -492,6 +508,139 @@ async fn ai_admission_is_the_existing_path() {
     );
     let body = body_json(response).await;
     assert_eq!(body["error"]["reason"], json!("ai_features_disabled"));
+
+    // A dashboard request rides the same admission path and refusal envelope.
+    let response = author(
+        &app,
+        &owner,
+        json!({
+            "target": "dashboard",
+            "surface_key": "general_chat",
+            "transcript": "A service desk overview."
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 403);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["reason"], json!("ai_features_disabled"));
+}
+
+/// A whole-dashboard draft checks every card through the real reporting path,
+/// returns a canonical arrangement, and writes nothing.
+#[tokio::test]
+async fn a_dashboard_draft_checks_every_card_and_returns_an_arrangement() {
+    let (_pool, app) = test_state().await;
+    let owner = register_fresh_org(&app, "report-author-dashboard").await;
+    let (user_id, org_id) = me_ids(&app, &owner).await;
+    seed_admit_kit(&app, &owner, user_id, "dash").await;
+    seed_one_ticket(&app, &owner).await;
+
+    let dashboard = json!({
+        "name": "Service desk overview",
+        "cards": [
+            {
+                "name": "Tickets by priority",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": ["priority"],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "bar"
+                },
+                "card": {
+                    "size": { "span": "half", "height": "regular" },
+                    "window_days": 30
+                }
+            },
+            {
+                "name": "Open tickets",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": [],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "stat"
+                },
+                "card": {
+                    "size": { "span": "third", "height": "compact" },
+                    "window_days": 30
+                }
+            }
+        ],
+        "arrangement": [1, 1, 9]
+    });
+    ChatRunner::seed_transport_for_org(
+        org_id,
+        Arc::new(ChatRunner::ScriptedTransport::new(vec![final_turn(
+            140,
+            70,
+            &dashboard.to_string(),
+        )])),
+    );
+
+    let response = author(
+        &app,
+        &owner,
+        json!({
+            "target": "dashboard",
+            "surface_key": "general_chat",
+            "transcript": "A service desk overview with two cards."
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    assert_eq!(body["valid"], json!(true), "{body}");
+    assert_eq!(body["saved"], json!(false));
+    assert!(
+        body.get("draft").is_none(),
+        "dashboard target returns no single draft"
+    );
+    assert_eq!(body["dashboard"]["cards"].as_array().map(Vec::len), Some(2));
+    assert_eq!(body["dashboard"]["valid"], json!(true));
+    assert_eq!(
+        body["dashboard"]["arrangement"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["card_index"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![1, 0],
+        "duplicate and out-of-range references are normalized; the missing card is appended"
+    );
+    assert_eq!(body["dashboard"]["arrangement"][0]["span"], json!("third"));
+    assert_eq!(body["dashboard"]["arrangement"][1]["span"], json!("half"));
+    let kinds: Vec<&str> = body["dashboard"]["arrangement_adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"duplicate"));
+    assert!(kinds.contains(&"out_of_range"));
+    assert!(kinds.contains(&"missing"));
+    assert_eq!(body["verification"]["ran"], json!(true));
+    assert_eq!(body["verification"]["findings"], json!([]));
+    assert_eq!(
+        body["verification"]["attempts"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let list = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/report-definitions",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(list.status(), 200);
+    let list = body_json(list).await;
+    assert_eq!(
+        list["definitions"].as_array().map(Vec::len),
+        Some(0),
+        "an authoring draft is never stored"
+    );
 }
 
 /// A zero-row card is caught by the verifier — through the real reporting
@@ -706,6 +855,119 @@ impl DraftVerifier for ScriptedVerifier {
     }
 }
 
+/// A dashboard answer with two valid cards in a controlled order.
+fn dashboard_two_cards(arrangement: Value) -> Value {
+    json!({
+        "name": "Service desk overview",
+        "cards": [
+            {
+                "name": "Tickets by priority",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": ["priority"],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "bar"
+                },
+                "card": { "window_days": 30 }
+            },
+            {
+                "name": "Open tickets",
+                "spec": {
+                    "view": "tickets",
+                    "filters": [],
+                    "group_by": [],
+                    "measures": [{ "agg": "count" }],
+                    "viz": "stat"
+                },
+                "card": {
+                    "window_days": 30,
+                    "size": { "span": "third", "height": "compact" }
+                }
+            }
+        ],
+        "arrangement": arrangement
+    })
+}
+
+/// A verifier that fails one named card every round, or only once.
+struct DashboardCardVerifier {
+    card: usize,
+    always: bool,
+    failed: std::sync::Mutex<bool>,
+}
+
+impl DashboardCardVerifier {
+    fn once(card: usize) -> Self {
+        Self {
+            card,
+            always: false,
+            failed: std::sync::Mutex::new(false),
+        }
+    }
+
+    fn always(card: usize) -> Self {
+        Self {
+            card,
+            always: true,
+            failed: std::sync::Mutex::new(false),
+        }
+    }
+}
+
+impl DraftVerifier for DashboardCardVerifier {
+    fn verify<'a>(
+        &'a self,
+        _spec: &'a core_reports::ReportSpec,
+        _card: &'a core_reports::CardSpec,
+        _scope: core_reports::Scope,
+        _window: core_reports::RunWindow,
+        card_index: Option<usize>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<DraftFinding>> + Send + 'a>> {
+        let failure = {
+            let mut failed = self.failed.lock().expect("failed lock poisoned");
+            let should_fail = card_index == Some(self.card) && (self.always || !*failed);
+            if should_fail {
+                *failed = true;
+            }
+            should_fail
+        };
+        let card = self.card;
+        Box::pin(async move {
+            if failure {
+                vec![DraftFinding::new(
+                    "no_rows",
+                    Some(card),
+                    "Card 2's chart has no rows at this window.".to_string(),
+                )]
+            } else {
+                Vec::new()
+            }
+        })
+    }
+}
+
+async fn run_dashboard_loop_with(
+    turns: Vec<ChatRunner::ModelTurn>,
+    verification: Verification<'_>,
+) -> report_authoring::ReportAuthoringOutcome {
+    let transport = ChatRunner::ScriptedTransport::new(turns);
+    report_authoring::run_authoring_loop(
+        &transport,
+        "marula-test",
+        report_authoring::AuthoringRun {
+            transcript: "A service desk overview with two cards.",
+            target: report_authoring::ReportAuthoringTarget::Dashboard,
+            base: None,
+            scope: core_reports::Scope::OrgWide,
+            now: chrono::Utc::now(),
+            max_steps: core_api::routes::workflow_authoring::MAX_AUTHORING_STEPS,
+            verification,
+        },
+    )
+    .await
+}
+
 async fn run_loop_with(
     turns: Vec<ChatRunner::ModelTurn>,
     verifier: ScriptedVerifier,
@@ -716,8 +978,8 @@ async fn run_loop_with(
         &transport,
         "marula-test",
         report_authoring::AuthoringRun {
-            target: report_authoring::AuthoringTarget::Report,
             transcript: "Tickets by priority as a bar chart.",
+            target: report_authoring::ReportAuthoringTarget::Report,
             base: None,
             scope: core_reports::Scope::OrgWide,
             now: chrono::Utc::now(),
@@ -726,453 +988,6 @@ async fn run_loop_with(
         },
     )
     .await
-}
-
-async fn run_dashboard_loop_with(
-    turns: Vec<ChatRunner::ModelTurn>,
-    verifier: ScriptedVerifier,
-    rounds: usize,
-) -> report_authoring::ReportAuthoringOutcome {
-    let transport = ChatRunner::ScriptedTransport::new(turns);
-    report_authoring::run_authoring_loop(
-        &transport,
-        "marula-test",
-        report_authoring::AuthoringRun {
-            target: report_authoring::AuthoringTarget::Dashboard,
-            transcript: "A dashboard of ticket cards.",
-            base: None,
-            scope: core_reports::Scope::OrgWide,
-            now: chrono::Utc::now(),
-            max_steps: report_authoring::MAX_DASHBOARD_AUTHORING_STEPS,
-            verification: Verification::with_rounds(&verifier, rounds),
-        },
-    )
-    .await
-}
-
-fn dashboard_answer_json(cards: Vec<Value>, arrangement: Option<Value>) -> String {
-    dashboard_answer(cards, arrangement).to_string()
-}
-
-fn dashboard_card(key: &str, name: &str, spec: Value, card: Value) -> Value {
-    json!({ "key": key, "name": name, "spec": spec, "card": card })
-}
-
-fn dashboard_answer(cards: Vec<Value>, arrangement: Option<Value>) -> Value {
-    let mut body = json!({ "name": "Ops overview", "cards": cards });
-    if let Some(arrangement) = arrangement {
-        body["arrangement"] = arrangement;
-    }
-    body
-}
-
-#[tokio::test]
-async fn describe_it_returns_a_dashboard_draft_and_writes_nothing() {
-    let (pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-happy").await;
-    let (user_id, org_id) = me_ids(&app, &owner).await;
-    seed_admit_kit(&app, &owner, user_id, "dhappy").await;
-    seed_one_ticket(&app, &owner).await;
-    let chart = tickets_by_priority();
-    let stat = json!({
-        "view": "tickets",
-        "filters": [],
-        "group_by": [],
-        "measures": [{ "agg": "count" }],
-        "viz": "stat"
-    });
-    let dashboard = dashboard_answer(
-        vec![
-            dashboard_card(
-                "open",
-                "Open tickets",
-                chart["spec"].clone(),
-                json!({ "window_days": 30 }),
-            ),
-            dashboard_card("total", "Total tickets", stat, json!({ "window_days": 30 })),
-        ],
-        Some(json!([
-            { "card": "total", "span": "full", "height": "tall", "row": 2 },
-            { "card": "open" }
-        ])),
-    );
-    ChatRunner::seed_transport_for_org(
-        org_id,
-        Arc::new(ChatRunner::ScriptedTransport::new(vec![
-            columns_turn("c1", "tickets"),
-            final_turn(180, 110, &dashboard.to_string()),
-        ])),
-    );
-
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "A dashboard with open tickets and a total count.",
-            "max_steps": 2
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 200, "dashboard authoring succeeds");
-    let body = body_json(response).await;
-    assert_eq!(body["valid"], json!(true), "{body}");
-    assert_eq!(body["saved"], json!(false));
-    assert!(body.get("draft").is_none(), "dashboard has no single draft");
-    assert_eq!(body["issues"], json!([]));
-    assert_eq!(body["dashboard"]["name"], json!("Ops overview"));
-    assert!(body["dashboard"]["reads"]
-        .as_str()
-        .unwrap()
-        .contains("dashboard of 2 cards"));
-    assert_eq!(body["dashboard"]["cards"].as_array().map(Vec::len), Some(2));
-    assert_eq!(body["dashboard"]["cards"][0]["shape"], json!("chart"));
-    assert_eq!(body["dashboard"]["cards"][1]["shape"], json!("stat"));
-    assert!(body["dashboard"]["cards"][0]["diff"]
-        .as_array()
-        .is_some_and(|diff| !diff.is_empty()));
-    // Arrangement order and the size override written back into the card.
-    assert_eq!(body["dashboard"]["arrangement"][0]["card_index"], json!(1));
-    assert_eq!(body["dashboard"]["arrangement"][0]["span"], json!("full"));
-    assert_eq!(body["dashboard"]["arrangement"][0]["height"], json!("tall"));
-    assert_eq!(
-        body["dashboard"]["cards"][1]["card"]["size"]["span"],
-        json!("full")
-    );
-    assert_eq!(
-        body["dashboard"]["cards"][1]["card"]["size"]["height"],
-        json!("tall")
-    );
-    assert_eq!(body["dashboard"]["arrangement"][1]["card_index"], json!(0));
-    assert_eq!(body["verification"]["ran"], json!(true));
-    assert_eq!(body["verification"]["findings"], json!([]));
-    assert_eq!(
-        body["verification"]["attempts"].as_array().map(Vec::len),
-        Some(1)
-    );
-    assert_eq!(
-        body["catalogue"]["max_cards"],
-        json!(report_authoring::MAX_DASHBOARD_CARDS)
-    );
-    assert_eq!(body["catalogue"]["max_steps"], json!(2));
-    assert_eq!(
-        body["catalogue"]["prompt_chars"],
-        json!(report_authoring::measure_dashboard_prompt_footprint().0)
-    );
-    assert_eq!(
-        body["tool_calls"][0]["name"],
-        json!(report_authoring::VIEW_COLUMNS_TOOL)
-    );
-    let ledger = ledger_rows(&pool, org_id, user_id).await;
-    assert_eq!(ledger.len(), 1);
-    assert_eq!(ledger[0]["surface"], json!("general_chat"));
-    let definitions = send(
-        &app,
-        axum::http::Method::GET,
-        "/api/report-definitions",
-        Some(&owner),
-        None,
-    )
-    .await;
-    assert_eq!(
-        body_json(definitions).await["definitions"]
-            .as_array()
-            .map(Vec::len),
-        Some(0),
-        "dashboard authoring persists nothing"
-    );
-}
-
-#[tokio::test]
-async fn a_zero_row_dashboard_card_is_repaired_through_the_real_run() {
-    let (_pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-repair").await;
-    let (user_id, org_id) = me_ids(&app, &owner).await;
-    seed_admit_kit(&app, &owner, user_id, "drepair").await;
-    let chart = tickets_by_priority();
-    let first = dashboard_answer(
-        vec![dashboard_card(
-            "open",
-            "Open tickets",
-            chart["spec"].clone(),
-            chart["card"].clone(),
-        )],
-        None,
-    );
-    let repaired = dashboard_answer(
-        vec![dashboard_card(
-            "total",
-            "Total tickets",
-            json!({
-                "view": "tickets",
-                "filters": [],
-                "group_by": [],
-                "measures": [{ "agg": "count" }],
-                "viz": "stat"
-            }),
-            json!({ "window_days": 30 }),
-        )],
-        None,
-    );
-    ChatRunner::seed_transport_for_org(
-        org_id,
-        Arc::new(ChatRunner::ScriptedTransport::new(vec![
-            final_turn(120, 60, &first.to_string()),
-            final_turn(120, 60, &repaired.to_string()),
-        ])),
-    );
-
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "A chart of tickets by priority."
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 200);
-    let body = body_json(response).await;
-    assert_eq!(body["valid"], json!(true), "{body}");
-    assert_eq!(body["dashboard"]["cards"][0]["shape"], json!("stat"));
-    assert_eq!(
-        body["verification"]["attempts"].as_array().map(Vec::len),
-        Some(2)
-    );
-    assert_eq!(
-        body["verification"]["attempts"][0]["findings"][0]["kind"],
-        json!("no_rows")
-    );
-    assert_eq!(
-        body["verification"]["attempts"][0]["findings"][0]["card_index"],
-        json!(0)
-    );
-    assert_eq!(body["verification"]["repaired"][0]["card_index"], json!(0));
-    assert_eq!(body["verification"]["findings"], json!([]));
-}
-
-#[tokio::test]
-async fn a_dashboard_that_stays_undrawable_names_its_card_and_is_not_valid() {
-    let (_pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-exhaust").await;
-    let (user_id, org_id) = me_ids(&app, &owner).await;
-    seed_admit_kit(&app, &owner, user_id, "dexhaust").await;
-    let chart = tickets_by_priority();
-    let answer = dashboard_answer(
-        vec![
-            dashboard_card(
-                "open",
-                "Open tickets",
-                chart["spec"].clone(),
-                chart["card"].clone(),
-            ),
-            dashboard_card(
-                "more",
-                "More tickets",
-                chart["spec"].clone(),
-                chart["card"].clone(),
-            ),
-        ],
-        None,
-    )
-    .to_string();
-    ChatRunner::seed_transport_for_org(
-        org_id,
-        Arc::new(ChatRunner::ScriptedTransport::new(vec![
-            final_turn(120, 60, &answer),
-            final_turn(120, 60, &answer),
-            final_turn(120, 60, &answer),
-        ])),
-    );
-
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "Two ticket charts."
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 200);
-    let body = body_json(response).await;
-    assert_eq!(body["valid"], json!(false));
-    assert_eq!(body["saved"], json!(false));
-    assert_eq!(
-        body["dashboard"]["cards"].as_array().map(Vec::len),
-        Some(2),
-        "the draft is still handed back"
-    );
-    assert_eq!(
-        body["verification"]["attempts"].as_array().map(Vec::len),
-        Some(3),
-        "the cap is spent, not exceeded"
-    );
-    assert_eq!(
-        body["verification"]["findings"][0]["kind"],
-        json!("no_rows")
-    );
-    assert_eq!(body["verification"]["findings"][0]["card_index"], json!(0));
-    let issue = &body["issues"][0];
-    assert_eq!(issue["code"], json!("no_rows"));
-    assert_eq!(issue["card_index"], json!(0));
-    assert_eq!(
-        body["catalogue"]["max_steps"],
-        json!(report_authoring::MAX_DASHBOARD_AUTHORING_STEPS)
-    );
-    assert_eq!(body["usage"]["steps"], json!(3));
-}
-
-#[tokio::test]
-async fn a_dashboard_request_with_an_edit_base_is_refused_typed() {
-    let (_pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-base").await;
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "A dashboard.",
-            "spec": tickets_by_priority()["spec"],
-            "card": tickets_by_priority()["card"]
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 422);
-    let body = body_json(response).await;
-    assert_eq!(body["error"]["reason"], json!("validation_failed"));
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("transcript only"),
-        "{body}"
-    );
-}
-
-#[tokio::test]
-async fn ai_admission_is_the_existing_path_for_dashboards_too() {
-    let (_pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-refused").await;
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "A dashboard."
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 403);
-    let body = body_json(response).await;
-    assert_eq!(body["error"]["reason"], json!("ai_features_disabled"));
-}
-
-#[tokio::test]
-async fn described_dashboard_cards_save_and_render_through_existing_routes() {
-    let (_pool, app) = test_state().await;
-    let owner = register_fresh_org(&app, "dashboard-author-render").await;
-    let (user_id, org_id) = me_ids(&app, &owner).await;
-    seed_admit_kit(&app, &owner, user_id, "drender").await;
-    seed_one_ticket(&app, &owner).await;
-    let chart = tickets_by_priority();
-    let answer = dashboard_answer(
-        vec![dashboard_card(
-            "open",
-            "Open tickets",
-            chart["spec"].clone(),
-            json!({ "window_days": 30 }),
-        )],
-        Some(json!([{ "card": "open", "span": "half", "height": "regular" }])),
-    );
-    ChatRunner::seed_transport_for_org(
-        org_id,
-        Arc::new(ChatRunner::ScriptedTransport::new(vec![final_turn(
-            120,
-            80,
-            &answer.to_string(),
-        )])),
-    );
-
-    let response = author(
-        &app,
-        &owner,
-        json!({
-            "surface_key": "general_chat",
-            "target": "dashboard",
-            "transcript": "Open tickets by priority."
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 200);
-    let body = body_json(response).await;
-    assert_eq!(body["valid"], json!(true), "{body}");
-    let card = &body["dashboard"]["cards"][0];
-    let created = send(
-        &app,
-        axum::http::Method::POST,
-        "/api/report-definitions",
-        Some(&owner),
-        Some(json!({
-            "name": "Open tickets",
-            "spec": card["spec"],
-            "card": card["card"],
-            "scope": "self",
-            "idempotency_key": "described-dashboard-card-1"
-        })),
-    )
-    .await;
-    assert_eq!(
-        created.status(),
-        200,
-        "existing definition route creates the card"
-    );
-    let created = body_json(created).await;
-    let definition_id = created["id"].as_str().expect("definition id").to_string();
-    let widget_id = format!("definition:{definition_id}");
-    let arrangement = json!({
-        "version": 2,
-        "widgets": [{ "id": widget_id.clone(), "size": card["card"]["size"] }]
-    });
-    let saved = send(
-        &app,
-        axum::http::Method::PUT,
-        "/api/settings/user",
-        Some(&owner),
-        Some(json!({ "key": "dashboards.widgets", "value": arrangement.to_string() })),
-    )
-    .await;
-    assert_eq!(
-        saved.status(),
-        200,
-        "existing settings route writes the arrangement"
-    );
-
-    let snapshot = send(
-        &app,
-        axum::http::Method::GET,
-        "/api/dashboards/me/snapshot",
-        Some(&owner),
-        None,
-    )
-    .await;
-    assert_eq!(snapshot.status(), 200);
-    let snapshot = body_json(snapshot).await;
-    assert_eq!(snapshot["order"], json!([widget_id.clone()]));
-    let page = &snapshot["widgets"][widget_id.as_str()];
-    assert!(
-        page["rows"].is_array(),
-        "the saved described card renders through the dashboard snapshot: {snapshot}"
-    );
-    assert!(!page["columns"]
-        .as_array()
-        .map(Vec::is_empty)
-        .unwrap_or(true));
 }
 
 /// The deterministic measurement evidence. Runs two corpora through the REAL
@@ -1276,10 +1091,121 @@ async fn measurement_report_is_recorded() {
         },
     ];
 
+    let dashboard_realistic = vec![
+        AuthoringSample {
+            name: "dashboard-valid".into(),
+            candidate: dashboard_two_cards(json!([0, 1])).to_string(),
+        },
+        AuthoringSample {
+            name: "dashboard-duplicate-missing-order".into(),
+            candidate: dashboard_two_cards(json!([1, 1, 9])).to_string(),
+        },
+        AuthoringSample {
+            name: "dashboard-duplicate-names".into(),
+            candidate: json!({
+                "cards": [
+                    {
+                        "name": "Tickets",
+                        "spec": {
+                            "view": "tickets",
+                            "group_by": ["priority"],
+                            "measures": [{ "agg": "count" }],
+                            "viz": "bar"
+                        },
+                        "card": { "window_days": 30 }
+                    },
+                    {
+                        "name": "Tickets",
+                        "spec": {
+                            "view": "tickets",
+                            "group_by": [],
+                            "measures": [{ "agg": "count" }],
+                            "viz": "stat"
+                        },
+                        "card": { "window_days": 30 }
+                    }
+                ],
+                "arrangement": [0, 1]
+            })
+            .to_string(),
+        },
+    ];
+    let dashboard_boundary = vec![
+        AuthoringSample {
+            name: "dashboard-non-json".into(),
+            candidate: "I cannot build that dashboard.".into(),
+        },
+        AuthoringSample {
+            name: "dashboard-bad-card-shape".into(),
+            candidate: json!({
+                "cards": [
+                    {
+                        "name": "Broken",
+                        "spec": {
+                            "view": "tickets",
+                            "group_by": ["priority"],
+                            "measures": [{ "agg": "count" }],
+                            "viz": "bar"
+                        },
+                        "card": { "window_days": "thirty" }
+                    }
+                ],
+                "arrangement": [0]
+            })
+            .to_string(),
+        },
+        AuthoringSample {
+            name: "dashboard-unknown-view".into(),
+            candidate: json!({
+                "cards": [
+                    {
+                        "name": "Unknown view",
+                        "spec": {
+                            "view": "invoices",
+                            "group_by": [],
+                            "measures": [{ "agg": "count" }],
+                            "viz": "stat"
+                        },
+                        "card": { "window_days": 30 }
+                    }
+                ],
+                "arrangement": [0]
+            })
+            .to_string(),
+        },
+        AuthoringSample {
+            name: "dashboard-unknown-column".into(),
+            candidate: json!({
+                "cards": [
+                    {
+                        "name": "Unknown",
+                        "spec": {
+                            "view": "tickets",
+                            "group_by": ["nonsense"],
+                            "measures": [{ "agg": "count" }],
+                            "viz": "bar"
+                        },
+                        "card": { "window_days": 30 }
+                    }
+                ],
+                "arrangement": [0]
+            })
+            .to_string(),
+        },
+        AuthoringSample {
+            name: "dashboard-too-many-cards".into(),
+            candidate: json!({ "cards": (0..=report_authoring::MAX_DASHBOARD_CARDS).map(|_| json!({})).collect::<Vec<_>>() }).to_string(),
+        },
+    ];
+
     let now = chrono::Utc::now();
     let scope = core_reports::Scope::OrgWide;
     let realistic_measure = report_authoring::measure_corpus(&realistic, scope, now);
     let boundary_measure = report_authoring::measure_corpus(&boundary, scope, now);
+    let dashboard_realistic_measure =
+        report_authoring::measure_dashboard_corpus(&dashboard_realistic, scope, now);
+    let dashboard_boundary_measure =
+        report_authoring::measure_dashboard_corpus(&dashboard_boundary, scope, now);
 
     // The loop's own rates: three deterministic scenarios through the REAL
     // loop (the transport is scripted, the verifier answers from a script), so
@@ -1311,146 +1237,47 @@ async fn measurement_report_is_recorded() {
     )
     .await;
     let loop_measure = report_authoring::measure_verification(&[clean, repaired, exhausted]);
-    let (prompt_chars, column_chars, views) = report_authoring::measure_prompt_footprint();
 
-    // Dashboard samples: the same deterministic boundary exercise with the
-    // multi-card envelope, plus the dashboard prompt footprint and loop rates.
-    let chart = tickets_by_priority();
-    let chart_spec = chart["spec"].clone();
-    let chart_card = chart["card"].clone();
-    let stat_spec = json!({
-        "view": "tickets",
-        "filters": [],
-        "group_by": [],
-        "measures": [{ "agg": "count" }],
-        "viz": "stat"
-    });
-    let two_cards = || {
-        vec![
-            dashboard_card(
-                "open",
-                "Open tickets",
-                chart_spec.clone(),
-                chart_card.clone(),
-            ),
-            dashboard_card(
-                "total",
-                "Total tickets",
-                stat_spec.clone(),
-                chart_card.clone(),
-            ),
-        ]
-    };
-    let realistic_dashboard = vec![
-        AuthoringSample {
-            name: "two-cards".into(),
-            candidate: dashboard_answer_json(two_cards(), None),
-        },
-        AuthoringSample {
-            name: "arranged".into(),
-            candidate: dashboard_answer_json(
-                two_cards(),
-                Some(json!([{ "card": "total", "span": "full", "height": "tall" }])),
-            ),
-        },
-    ];
-    let mut nine_cards = Vec::new();
-    for index in 0..=report_authoring::MAX_DASHBOARD_CARDS {
-        nine_cards.push(dashboard_card(
-            &format!("card-{index}"),
-            "Card",
-            chart_spec.clone(),
-            chart_card.clone(),
-        ));
-    }
-    let boundary_dashboard = vec![
-        AuthoringSample {
-            name: "no-cards".into(),
-            candidate: json!({ "cards": [] }).to_string(),
-        },
-        AuthoringSample {
-            name: "too-many".into(),
-            candidate: dashboard_answer_json(nine_cards, None),
-        },
-        AuthoringSample {
-            name: "duplicate-key".into(),
-            candidate: dashboard_answer_json(
-                vec![
-                    dashboard_card("same", "One", chart_spec.clone(), chart_card.clone()),
-                    dashboard_card("same", "Two", chart_spec.clone(), chart_card.clone()),
-                ],
-                None,
-            ),
-        },
-        AuthoringSample {
-            name: "duplicate-arrangement".into(),
-            candidate: dashboard_answer_json(
-                two_cards(),
-                Some(json!([{ "card": "open" }, { "card": "open" }])),
-            ),
-        },
-        AuthoringSample {
-            name: "unknown-arrangement".into(),
-            candidate: dashboard_answer_json(two_cards(), Some(json!([{ "card": "missing" }]))),
-        },
-        AuthoringSample {
-            name: "invalid-span".into(),
-            candidate: dashboard_answer_json(
-                two_cards(),
-                Some(json!([{ "card": "open", "span": "giant" }])),
-            ),
-        },
-        AuthoringSample {
-            name: "prose-only".into(),
-            candidate: "Here is a dashboard for you.".into(),
-        },
-    ];
-    let realistic_dashboard_measure =
-        report_authoring::measure_dashboard_corpus(&realistic_dashboard, scope, now);
-    let boundary_dashboard_measure =
-        report_authoring::measure_dashboard_corpus(&boundary_dashboard, scope, now);
-    let dashboard_one = dashboard_answer_json(
-        vec![dashboard_card(
-            "open",
-            "Open tickets",
-            chart_spec.clone(),
-            chart_card.clone(),
-        )],
-        None,
-    );
+    // Dashboard loop cases: clean, one failing card repaired, the same failure
+    // surviving the cap, and a no-verifier outcome that must never be clean.
+    let dashboard_answer = dashboard_two_cards(json!([0, 1])).to_string();
+    let clean_card_verifier = ScriptedVerifier::failing(0);
     let dashboard_clean = run_dashboard_loop_with(
-        vec![answer_turn_at(&dashboard_one)],
-        ScriptedVerifier::failing(0),
-        2,
+        vec![answer_turn_at(&dashboard_answer)],
+        Verification::with_rounds(&clean_card_verifier, 2),
     )
     .await;
+    let repaired_card_verifier = DashboardCardVerifier::once(1);
     let dashboard_repaired = run_dashboard_loop_with(
         vec![
-            answer_turn_at(&dashboard_one),
-            answer_turn_at(&dashboard_one),
+            answer_turn_at(&dashboard_answer),
+            answer_turn_at(&dashboard_answer),
         ],
-        ScriptedVerifier::failing(1),
-        2,
+        Verification::with_rounds(&repaired_card_verifier, 2),
     )
     .await;
+    let exhausted_card_verifier = DashboardCardVerifier::always(1);
     let dashboard_exhausted = run_dashboard_loop_with(
         vec![
-            answer_turn_at(&dashboard_one),
-            answer_turn_at(&dashboard_one),
-            answer_turn_at(&dashboard_one),
-            answer_turn_at(&dashboard_one),
+            answer_turn_at(&dashboard_answer),
+            answer_turn_at(&dashboard_answer),
+            answer_turn_at(&dashboard_answer),
+            answer_turn_at(&dashboard_answer),
         ],
-        ScriptedVerifier::failing(usize::MAX),
-        2,
+        Verification::with_rounds(&exhausted_card_verifier, 2),
     )
     .await;
-    let dashboard_loop_measure = report_authoring::measure_verification(&[
-        dashboard_clean,
-        dashboard_repaired,
-        dashboard_exhausted,
+    let dashboard_unchecked = run_dashboard_loop_with(
+        vec![answer_turn_at(&dashboard_answer)],
+        Verification::none(),
+    )
+    .await;
+    let dashboard_loop_measure = report_authoring::measure_dashboard_verification(&[
+        dashboard_clean.clone(),
+        dashboard_repaired.clone(),
+        dashboard_exhausted.clone(),
     ]);
-    let (dashboard_prompt_chars, dashboard_column_chars, _) =
-        report_authoring::measure_dashboard_prompt_footprint();
+    let (prompt_chars, column_chars, views) = report_authoring::measure_prompt_footprint();
 
     // The boundary MUST accept every realistic draft and reject every
     // malformed one — this is the registry holding, not the model.
@@ -1479,53 +1306,44 @@ async fn measurement_report_is_recorded() {
     assert_eq!(loop_measure.repaired, 1);
     assert_eq!(loop_measure.unrepairable, 1);
     assert_eq!(loop_measure.rounds_to_repair, vec![2]);
-
     assert_eq!(
-        realistic_dashboard_measure.boundary_valid, realistic_dashboard_measure.total,
-        "every realistic dashboard validates: {realistic_dashboard_measure:?}"
+        dashboard_realistic_measure.boundary_valid, dashboard_realistic_measure.total,
+        "every realistic dashboard validates: {dashboard_realistic_measure:?}"
     );
     assert!(
-        boundary_dashboard_measure.boundary_rejected >= 6,
-        "the dashboard boundary rejects each malformation class: {boundary_dashboard_measure:?}"
+        dashboard_boundary_measure.boundary_rejected >= 4,
+        "the dashboard boundary rejects each malformation: {dashboard_boundary_measure:?}"
     );
-    for code in [
-        "no_cards",
-        "too_many_cards",
-        "duplicate_card_key",
-        "duplicate_arrangement_card",
-        "unknown_arrangement_card",
-        "invalid_arrangement",
+    for class in [
         "not_json",
+        "bad_card_shape",
+        "unknown_column",
+        "too_many_cards",
     ] {
         assert!(
-            boundary_dashboard_measure.issue_classes.contains_key(code),
-            "dashboard boundary class {code} missing: {:?}",
-            boundary_dashboard_measure.issue_classes
+            dashboard_boundary_measure.issue_classes.contains_key(class),
+            "missing dashboard issue class {class}: {dashboard_boundary_measure:?}"
         );
     }
     assert!(
-        realistic_dashboard_measure
-            .card_counts
-            .get(&2)
-            .copied()
-            .unwrap_or(0)
-            >= 2,
-        "card counts are recorded: {:?}",
-        realistic_dashboard_measure.card_counts
+        dashboard_clean.valid(),
+        "clean dashboard: {:?}",
+        dashboard_clean.issues
     );
-    assert_eq!(
-        dashboard_loop_measure.drafts, 3,
-        "{dashboard_loop_measure:?}"
-    );
-    assert_eq!(dashboard_loop_measure.failed, 2);
-    assert_eq!(dashboard_loop_measure.repaired, 1);
-    assert_eq!(dashboard_loop_measure.unrepairable, 1);
-    assert_eq!(dashboard_loop_measure.rounds_to_repair, vec![2]);
     assert!(
-        dashboard_prompt_chars > prompt_chars,
-        "the dashboard prompt carries the multi-card instructions on top"
+        dashboard_repaired.valid(),
+        "repaired dashboard: {:?}",
+        dashboard_repaired.issues
     );
-    assert!(dashboard_column_chars > 0);
+    assert!(!dashboard_exhausted.valid());
+    assert!(!dashboard_unchecked.valid());
+    assert!(!dashboard_unchecked.verification.ran);
+    assert_eq!(dashboard_loop_measure.drafts, 3);
+    assert_eq!(dashboard_loop_measure.cards, 6);
+    assert_eq!(dashboard_loop_measure.failed_cards, 2);
+    assert_eq!(dashboard_loop_measure.repaired_cards, 1);
+    assert_eq!(dashboard_loop_measure.unrepairable_cards, 1);
+    assert_eq!(dashboard_loop_measure.by_class.get("no_rows"), Some(&4));
 
     let report = json!({
         "lane": "p46-authoring-draft",
@@ -1547,19 +1365,11 @@ async fn measurement_report_is_recorded() {
         },
         "realistic_corpus": realistic_measure,
         "boundary_corpus": boundary_measure,
+        "dashboard_realistic_corpus": dashboard_realistic_measure,
+        "dashboard_boundary_corpus": dashboard_boundary_measure,
         "verification_loop": loop_measure,
-        "dashboard_realistic_corpus": realistic_dashboard_measure,
-        "dashboard_boundary_corpus": boundary_dashboard_measure,
         "dashboard_verification_loop": dashboard_loop_measure,
-        "dashboard_prompt_footprint": {
-            "prompt_chars": dashboard_prompt_chars,
-            "column_inventory_chars": dashboard_column_chars,
-            "prompt_with_columns_chars": dashboard_prompt_chars + dashboard_column_chars,
-            "column_share_pct": ((dashboard_column_chars as f64
-                / (dashboard_prompt_chars + dashboard_column_chars) as f64) * 100.0).round(),
-            "max_cards": report_authoring::MAX_DASHBOARD_CARDS,
-            "max_steps": report_authoring::MAX_DASHBOARD_AUTHORING_STEPS,
-        },
+        "dashboard_unchecked_valid": dashboard_unchecked.valid(),
         "note": "Deterministic (ScriptedTransport) corpus through the REAL \
                  registry validation and the real compile path. `realistic_corpus` \
                  = plausible model answers (all must validate). `boundary_corpus` = \
@@ -1579,7 +1389,8 @@ async fn measurement_report_is_recorded() {
         "verification_loop": loop_measure,
         "boundary_issue_classes": boundary_measure.issue_classes,
         "dashboard_verification_loop": dashboard_loop_measure,
-        "dashboard_boundary_issue_classes": boundary_dashboard_measure.issue_classes,
+        "dashboard_issue_classes": dashboard_boundary_measure.issue_classes,
+        "dashboard_unchecked_valid": dashboard_unchecked.valid(),
         "note": "Deterministic. `verification_loop` runs the real loop three \
                  times with a scripted verifier (clean, repaired in one round, \
                  exhausted at the cap) and counts what the loop recorded. \

@@ -51,6 +51,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Record FX rates & read reconciliation](admin-fx-rates.md) — Add exchange rates to the append-only rate book and review multi-currency totals by line type.
 - [Hand your accountant a period](admin-accounting-package.md) — One period of money rows, each mapped to an account and traceable to its Marula record.
 - [Export approved time to payroll](admin-payroll-exports.md) — Connect a payroll provider, map workers and pay codes, preview the approved-time period, and generate, submit or download an export run with held and failed states explained.
+- [Export approved time to Gusto](admin-gusto-payroll-export.md) — Connect the bundled Gusto provider, map workers and pay codes, and download a Smart Import hours CSV for approved time.
 
 ## Workspace setup and administration guides (admins and service desk leads)
 
@@ -83,7 +84,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Set up toolboxes and dispatch defaults](admin-toolboxes.md) — Group serialized tools into physical kits and auto-recommend parts on the day pack by ticket type or board.
 - [Turn on travel time & mileage reconciliation](admin-routing-travel.md) — Configure drive-time estimates or live routing providers, set technician morning start points, and reimburse logged mileage.
 - [Manage dashboards & report schedules](admin-dashboards-reports.md) — Build custom reports and dashboard widgets over the read model and schedule recurring email digests.
-- [Describe a report or dashboard](describe-reports-dashboards.md) — Dictate or type what you want to see, review the validated draft and its data check card by card, then save it through the existing report and dashboard routes.
+- [Describe reports and dashboards](describe-reports-and-dashboards.md) — Describe a report or a whole dashboard by typing or talking, review the card checks and findings, then accept the saved reports into the dashboard.
 - [Read the business analytics reports](analytics-reports.md) — Compare utilisation trends and MRR variance, review profitability and churn cohorts, read the warnings and drill down while keeping the financial and client gates.
 - [Connect a BI tool to analytics datasets](admin-bi-export.md) — Mint a read-only BI key, pull JSON, CSV or NDJSON dataset pages, rotate or revoke the key, and read the audit trail.
 - [Run a dry-run import](admin-imports.md) — Preview CSV or JSON imports before writing a single row and save column mappings for repeat runs.

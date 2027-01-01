@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**893 paths · 1176 operations · 1892 schemas.**
+**893 paths · 1176 operations · 1898 schemas.**
 
 ## accounting
 
@@ -1334,7 +1334,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `GET` | `/api/v1/reports/{kind}` <a id="report_get"></a> | GET /api/reports/{kind} — prebuilt operational report over the read-model views. Kinds: time_by_user \| time_by_client \| time_by_ticket \| sla_attainment \| sla_breaches \| ticket_throughput \| ticket_aging \| first_response \| client_margin. | `200`, `400`, `401`, `422` | — |
-| `POST` | `/api/v1/reports/author` <a id="report_author"></a> | POST /api/reports/author — author a report or dashboard draft from a transcript. `target` defaults to `report`; a `dashboard` request is transcript-only (a spec or card with it is a typed 422). Issues and verification findings from a dashboard carry `card_index` when they belong to one card; dashboard-wide issues (for example `no_cards`) may omit it. A draft is `valid` only after the data check ran and left nothing failing. | `200`, `400`, `401`, `403`, `415`, `422` | [AuthorReportRequest](#schema-authorreportrequest) |
+| `POST` | `/api/v1/reports/author` <a id="report_author"></a> | POST /api/reports/author — author a report draft from a transcript. | `200`, `400`, `401`, `403`, `415`, `422` | [AuthorReportRequest](#schema-authorreportrequest) |
 | `POST` | `/api/v1/reports/run-spec` <a id="report_run_spec"></a> | POST /api/reports/run-spec — execute an INLINE spec (R6 builder preview). Same compile/execute/RBAC seam as running a stored definition; the spec never touches storage and identifiers re-validate against the static catalog before compilation. | `200`, `400`, `401`, `415`, `422` | [RunSpecRequest](#schema-runspecrequest) |
 
 ## roles
@@ -1946,6 +1946,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-archivestockitemrequest"></a>`ArchiveStockItemRequest` | composite |  |
 | <a id="schema-archivetemplaterequest"></a>`ArchiveTemplateRequest` | object |  |
 | <a id="schema-archiveticketrequest"></a>`ArchiveTicketRequest` | object | The archive request body. |
+| <a id="schema-arrangementadjustment"></a>`ArrangementAdjustment` | object | A deterministic correction the server made to the model's proposed order. |
 | <a id="schema-articledetail"></a>`ArticleDetail` | composite | The single-article read surface (GET): article fields at the top level plus the sanitized read-only HTML projection the web client renders server-side — the editor package never ships in bundles that only read. |
 | <a id="schema-articlelistquery"></a>`ArticleListQuery` | object |  |
 | <a id="schema-articlemutationresponse"></a>`ArticleMutationResponse` | composite | Instant-first mutation response (IF2). |
@@ -1963,7 +1964,6 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-authorcatalogueinfo"></a>`AuthorCatalogueInfo` | object | The registry provenance the draft was validated against. |
 | <a id="schema-authorcontractresponse"></a>`AuthorContractResponse` | object |  |
 | <a id="schema-authoringissue"></a>`AuthoringIssue` | object | One author-time refusal, pointed and stable so a UI can render it. |
-| <a id="schema-authoringtarget"></a>`AuthoringTarget` | string | What one authoring request produces: the existing single report/card draft, or a multi-card dashboard draft. Additive: the default is `report`, so every caller that predates dashboards keeps its exact request shape. |
 | <a id="schema-authoringtoolcall"></a>`AuthoringToolCall` | object | One tool call the model made, as the response reports it. |
 | <a id="schema-authormodelinfo"></a>`AuthorModelInfo` | object | Model-provenance summary for the response. |
 | <a id="schema-authormoneyrequest"></a>`AuthorMoneyRequest` | object |  |
@@ -2353,9 +2353,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-customdomainview"></a>`CustomDomainView` | object | GET response: current state + verification status + whether a DNS-provider plugin is installed (A8 (F)). |
 | <a id="schema-customertype"></a>`CustomerType` | string |  |
 | <a id="schema-customizationmanifest"></a>`CustomizationManifest` | object | The customization manifest envelope, `manifest_version` 1. |
-| <a id="schema-dashboardcarddraft"></a>`DashboardCardDraft` | object | One card of a dashboard draft, validated and with its plain-English read-back and structural additions against a fresh base. |
-| <a id="schema-dashboarddraft"></a>`DashboardDraft` | object | One validated multi-card dashboard draft. The dashboard itself has no stored entity or name; `name` is the model's advisory label and only each card's `name` is persisted (as its report-definition name). |
-| <a id="schema-dashboardplacement"></a>`DashboardPlacement` | object | One normalized dashboard slot: a card reference plus its effective size. |
+| <a id="schema-dashboardcarddraft"></a>`DashboardCardDraft` | object | One card of a dashboard draft, with its own validation and review state. |
+| <a id="schema-dashboarddraft"></a>`DashboardDraft` | object | A validated multi-card dashboard proposal. `valid` covers the cards and the arrangement; the response's top-level `valid` also requires a clean data check. |
+| <a id="schema-dashboardplacement"></a>`DashboardPlacement` | object | One placement in a canonical dashboard arrangement. Sizes are copied from the card's validated `CardSpec`; order is the array order. |
 | <a id="schema-dashboardsnapshot"></a>`DashboardSnapshot` | object | One dashboard as a JSON object keyed by widget id. |
 | <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
 | <a id="schema-dataset"></a>`Dataset` | object |  |
@@ -2878,6 +2878,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-paymentmutationresponse"></a>`PaymentMutationResponse` | object | Payment receipt response. The invoice is nested (not flattened) so the stored replay payload — `{payment, invoice}` plus the merged mutation metadata — deserializes into this shape byte-identically. |
 | <a id="schema-payrollconnectionview"></a>`PayrollConnectionView` | object |  |
 | <a id="schema-payrollcreateconnectionrequest"></a>`PayrollCreateConnectionRequest` | object |  |
+| <a id="schema-payrollpaytypeview"></a>`PayrollPayTypeView` | object |  |
 | <a id="schema-payrollpreviewquery"></a>`PayrollPreviewQuery` | object |  |
 | <a id="schema-payrollproviderview"></a>`PayrollProviderView` | object |  |
 | <a id="schema-payrollrundetailview"></a>`PayrollRunDetailView` | composite |  |
@@ -3188,6 +3189,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-replysnippetslistresponse"></a>`ReplySnippetsListResponse` | object |  |
 | <a id="schema-replysnippetview"></a>`ReplySnippetView` | object | One canned reply in the org's snippet library. |
 | <a id="schema-reportauthoringissue"></a>`ReportAuthoringIssue` | object | One author-time refusal, pointed and stable so a UI can render it. The field names match `workflow_authoring::AuthoringIssue` so one review component can draw either surface's issues; the vocabulary is this module's because a report fails in report-shaped ways (`unknown_column`, `window_wider_…`). |
+| <a id="schema-reportauthoringtarget"></a>`ReportAuthoringTarget` | string | What an authoring request is drafting. Reports are the original single-card flow; dashboards add a multi-card draft over the same registry and data path. |
 | <a id="schema-reportcatalog"></a>`ReportCatalog` | object | GET /api/report-catalog envelope. |
 | <a id="schema-reportdefinitionlist"></a>`ReportDefinitionList` | object | GET /api/report-definitions envelope. |
 | <a id="schema-reportdefinitionmutationresponse"></a>`ReportDefinitionMutationResponse` | composite | Mutation envelope: applied definition (flattened) + read-your-write metadata (IF2). |
@@ -3413,6 +3415,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-surfaceentrylist"></a>`SurfaceEntryList` | object |  |
 | <a id="schema-surfaceentryview"></a>`SurfaceEntryView` | object | One registered entry as the web consumes it. |
 | <a id="schema-surfacefieldvalidator"></a>`SurfaceFieldValidator` | object | One declared custom-field validator. |
+| <a id="schema-surfacepayrollhandoff"></a>`SurfacePayrollHandoff` | string | How a declared payroll provider hands off generated export artifacts. |
+| <a id="schema-surfacepayrollpaytype"></a>`SurfacePayrollPayType` | object | One allowed provider pay type (a Gusto earning/hours column, for example). |
+| <a id="schema-surfacepayrollprovider"></a>`SurfacePayrollProvider` | object | One declared payroll provider a plugin contributes under `payroll.providers`. The declaration is DATA: it renders on consent, the payroll provider catalogue surfaces its setup guidance and allowed pay types, and every operation runs through the plugin host executor. |
+| <a id="schema-surfacepayrollworkeridformat"></a>`SurfacePayrollWorkerIdFormat` | string | The shape a mapped provider worker id must have when saved. |
 | <a id="schema-surfaceread"></a>`SurfaceRead` | object | One declared READ node (ADR 0017 §5). `automation_action` is write-shaped, so before this kind a workflow could not FETCH from an external system at all — which is exactly the gap that stopped a workflow assembling Decision Engine context from an RMM. A read is therefore the one kind whose guardrails are STRICTER than a write's, and they are declared per entry rather than defaulted: a loop over devices is a denial of service aimed at the customer's own external system, and a device list of ten thousand must not grow the run ledger by megabytes. |
 | <a id="schema-surfacerenderkind"></a>`SurfaceRenderKind` | object | One declared report render kind. |
 | <a id="schema-surfaceslot"></a>`SurfaceSlot` | string | Where a declared widget may render. Closed vocabulary. |
@@ -3752,4 +3758,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1892 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1898 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

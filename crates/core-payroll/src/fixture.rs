@@ -183,11 +183,11 @@ fn idempotency_record(
 
 #[async_trait]
 impl PayrollProvider for FixturePayrollProvider {
-    fn key(&self) -> &'static str {
+    fn key(&self) -> &str {
         PROVIDER_KEY
     }
 
-    fn display_name(&self) -> &'static str {
+    fn display_name(&self) -> &str {
         "Stub API (test provider)"
     }
 

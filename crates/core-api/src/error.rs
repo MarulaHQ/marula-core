@@ -830,6 +830,12 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "tax_rule_exists",
             "a tax rule with this id already exists in the workspace",
         )),
+        // Migration 0291: a payroll provider key is an organization-wide
+        // namespace across plugin installs; a racing install gets a typed 409.
+        "uq_plugin_surface_entries_payroll_provider_key" => Some((
+            "payroll_provider_key_taken",
+            "another plugin install in this workspace already declares that payroll provider key",
+        )),
         _ => None,
     }
 }
@@ -1646,6 +1652,7 @@ mod tests {
             "uq_vendor_tax_profiles_vendor",
             "uq_tax_exemptions_attachment",
             "uq_tax_rules_org_id",
+            "uq_plugin_surface_entries_payroll_provider_key",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1661,10 +1668,11 @@ mod tests {
         // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
         // a deployment-wide collision of the same name are the same answer to
         // the admin), the two credit-disposition indexes (same promise: one
-        // physical disposition per charge), and the two tax-code constraints
-        // (same promise: one code per workspace). So 49 constraints map to 44
-        // distinct codes.
-        assert_eq!(seen.len(), 44, "unexpected reason-code fan-out: {seen:?}");
+        // physical disposition per charge), the two workflow verification
+        // constraints and the payroll provider key each answer their own kind,
+        // and the two tax-code constraints share one promise (one code per
+        // workspace). So 50 constraints map to 45 distinct codes.
+        assert_eq!(seen.len(), 45, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

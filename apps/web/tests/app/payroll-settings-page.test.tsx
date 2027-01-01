@@ -301,6 +301,12 @@ describe("/settings/payroll", () => {
 
   it("mappings: search filters workers and save shows a clear saved state", async () => {
     baseRoutes(OWNER_ME);
+    mock.on("GET", `/api/v1/org/payroll/connections/${CONN_ID}/mappings/health`, () => ({
+      json: {
+        ...HEALTH,
+        pay_types: [{ code: "regular", label: "Regular hours", column: "Regular Hours" }],
+      },
+    }));
     mock.on(
       "PUT",
       `/api/v1/org/payroll/connections/${CONN_ID}/worker-mappings/93000000-0000-4000-8000-000000000002`,
@@ -347,8 +353,9 @@ describe("/settings/payroll", () => {
     });
     fireEvent.click(screen.getByTestId(`payroll-worker-save-${bobId}`));
     expect(await screen.findByTestId(`payroll-worker-saved-${bobId}`)).toHaveTextContent("Saved.");
+    expect(screen.getByLabelText("Provider pay code for Non-billable")).toBeDefined();
     fireEvent.change(screen.getByTestId("payroll-paycode-input-non_billable"), {
-      target: { value: "PAY-NB" },
+      target: { value: "regular" },
     });
     fireEvent.click(screen.getByTestId("payroll-paycode-save-non_billable"));
     expect(await screen.findByTestId("payroll-paycode-saved-non_billable")).toHaveTextContent("Saved.");
@@ -489,6 +496,51 @@ describe("/settings/payroll", () => {
       "No worker mappings in this snapshot.",
     );
     expect(mock.callsTo("POST", `/api/v1/org/payroll/runs/${RUN_ID}/submit`)).toHaveLength(1);
+  });
+
+  it("unknown provider handoff disables submit and keeps the generated file downloadable", async () => {
+    const gustoConn = connection({
+      id: STUB_CONN_ID,
+      provider_key: "gusto",
+      provider_name: "Gusto",
+      label: "Gusto",
+      secrets_set: [],
+      run_count: 0,
+    });
+    baseRoutes(OWNER_ME, [connection(), gustoConn]);
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/mappings/health`, () => ({
+      json: { mapping_version: 0, unmapped_workers: [], unmapped_pay_codes: [], pay_code_options: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/worker-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    mock.on("GET", `/api/v1/org/payroll/connections/${STUB_CONN_ID}/pay-code-mappings`, () => ({
+      json: { mapping_version: 0, mappings: [] },
+    }));
+    mock.on("POST", "/api/v1/org/payroll/runs", () => ({
+      json: runDetail({
+        connection_id: STUB_CONN_ID,
+        connection_label: "Gusto",
+        provider_key: "gusto",
+      }),
+    }));
+    renderPage();
+    await screen.findByTestId("payroll-connection-list");
+    await screen.findByTestId("payroll-export-connection");
+    fireEvent.change(screen.getByTestId("payroll-export-connection"), {
+      target: { value: STUB_CONN_ID },
+    });
+    fireEvent.change(screen.getByTestId("payroll-period-from"), { target: { value: "2026-03-01" } });
+    fireEvent.change(screen.getByTestId("payroll-period-to"), { target: { value: "2026-03-07" } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate export run" }));
+    expect(await screen.findByTestId("payroll-run-status")).toHaveTextContent("Ready");
+    expect(screen.queryByRole("button", { name: "Submit to provider" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Download payroll-2026-03-01-to-2026-03-07.csv" }),
+    ).toBeDefined();
+    expect(screen.getByTestId("payroll-run-result")).toHaveTextContent(
+      "Provider handoff details are unavailable, so submission is disabled.",
+    );
   });
 
   it("uncertain submit refreshes the run and history while keeping the error", async () => {

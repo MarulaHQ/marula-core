@@ -14,15 +14,12 @@ import type { components } from "@marula-core/sdk";
 import type { WidgetDef } from "./dashboards";
 
 type ReportSpec = components["schemas"]["ReportSpec"];
-type CardSpec = components["schemas"]["CardSpec"];
 type FilterValue = components["schemas"]["FilterValue"];
 
 const VERSION = 1;
 
 export interface DeepLinkSpec {
   spec: ReportSpec;
-  /** The draft's card settings, when the link came from a described draft. */
-  card?: CardSpec;
   /** Inclusive UTC day bounds (YYYY-MM-DD); absent = server default window. */
   from?: string;
   to?: string;
@@ -31,15 +28,8 @@ export interface DeepLinkSpec {
 export function encodeSpecToQuery(
   spec: ReportSpec,
   bounds?: { from?: string; to?: string },
-  card?: CardSpec,
 ): string {
-  const payload = {
-    v: VERSION,
-    spec,
-    card: card ?? undefined,
-    from: bounds?.from ?? "",
-    to: bounds?.to ?? "",
-  };
+  const payload = { v: VERSION, spec, from: bounds?.from ?? "", to: bounds?.to ?? "" };
   return base64UrlUrlSafe(JSON.stringify(payload));
 }
 
@@ -59,46 +49,14 @@ export function decodeSpecFromQuery(encoded: string | undefined | null): DeepLin
     return null;
   }
   if (parsed === null || typeof parsed !== "object") return null;
-  const p = parsed as {
-    v?: unknown;
-    spec?: unknown;
-    card?: unknown;
-    from?: unknown;
-    to?: unknown;
-  };
+  const p = parsed as { v?: unknown; spec?: unknown; from?: unknown; to?: unknown };
   if (p.v !== VERSION || !isReportSpec(p.spec)) return null;
   const spec = p.spec as unknown as ReportSpec;
   return {
     spec,
-    card: isCardSpec(p.card) ? p.card : undefined,
     from: typeof p.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.from) ? p.from : undefined,
     to: typeof p.to === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.to) ? p.to : undefined,
   };
-}
-
-function isCardSpec(x: unknown): x is CardSpec {
-  if (x === null || typeof x !== "object") return false;
-  const card = x as {
-    window_days?: unknown;
-    size?: unknown;
-    refresh?: unknown;
-  };
-  if (typeof card.window_days !== "number") return false;
-  if (card.size !== undefined) {
-    if (card.size === null || typeof card.size !== "object") return false;
-    const size = card.size as { span?: unknown; height?: unknown };
-    if (size.span !== undefined && typeof size.span !== "string") return false;
-    if (size.height !== undefined && typeof size.height !== "string") return false;
-  }
-  if (card.refresh !== undefined) {
-    if (card.refresh === null || typeof card.refresh !== "object") return false;
-    const refresh = card.refresh as { every_minutes?: unknown; reach_days?: unknown };
-    if (typeof refresh.every_minutes !== "number") return false;
-    if (refresh.reach_days !== undefined && typeof refresh.reach_days !== "number") {
-      return false;
-    }
-  }
-  return true;
 }
 
 function isReportSpec(x: unknown): boolean {

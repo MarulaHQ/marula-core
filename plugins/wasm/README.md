@@ -38,6 +38,7 @@ entries → the core renders / executes them through its own components:
 | `escalation-widget/` | a read-only list widget on the ticket pane | `ui.widgets` | `log`, `now` |
 | `triage-note-action/` | a typed automation action kind (internal-comment effect) | `automation.actions` | `log` |
 | `asset-tag-validator/` | a JSON-Schema validator for custom fields | `fields.validate` | `log` |
+| `gusto-payroll/` | the bundled Gusto Smart Import payroll-hours CSV provider | `payroll.providers` | none (pure JSON request/reply) |
 
 They stay on `log` and `now` on purpose: both ship today, and the data-plane
 calls (`read_model_query`, `emit_event`, `kv_*`, `http_request`) are typed
@@ -57,6 +58,10 @@ cp plugins/wasm/target/wasm32-unknown-unknown/release/escalation_widget.wasm \
 # 2. Validate the manifest and the module's ABI surface, then bundle.
 node packages/plugin-kit/bin/build.mjs plugins/wasm/escalation-widget
 ```
+
+The bundled Gusto payroll provider uses the same two steps with
+`plugins/wasm/gusto-payroll` (the built `plugin.wasm` is committed and pinned
+in core-api; see its README).
 
 The kit validates the manifest against the SAME closed vocabularies the plugin
 host enforces at ingest (capabilities, widget slots/kinds, action effects,

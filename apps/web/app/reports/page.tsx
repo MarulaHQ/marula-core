@@ -91,13 +91,7 @@ import {
 } from "../../lib/directory-cache";
 
 type DeepLinkSeed =
-  | {
-      spec: components["schemas"]["ReportSpec"];
-      card?: components["schemas"]["CardSpec"];
-      from?: string;
-      to?: string;
-      nonce: number;
-    }
+  | { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number }
   | null;
 
 type ReportDefinitionView = components["schemas"]["ReportDefinitionView"];
@@ -145,11 +139,6 @@ function ReportsInner() {
   const searchParams = useSearchParams();
   const [seedSpec, setSeedSpec] = useState<DeepLinkSeed>(null);
   const landedRef = useRef<string | null>(null);
-  const onSeedConsumed = useCallback((nonce: number) => {
-    setSeedSpec((current) =>
-      current !== null && current.nonce === nonce ? null : current,
-    );
-  }, []);
   useEffect(() => {
     const raw = searchParams.get("spec");
     if (raw === null || landedRef.current === raw) return;
@@ -277,7 +266,6 @@ function ReportsInner() {
               onClick={() => {
                 const def = definitions?.find((d) => d.id === r.id);
                 if (def === undefined) return;
-                setSeedSpec(null);
                 setEditingDef(def);
                 setRunToken({ def, nonce: Date.now() });
                 setTab("builder");
@@ -291,7 +279,6 @@ function ReportsInner() {
               onClick={() => {
                 const def = definitions?.find((d) => d.id === r.id);
                 if (def === undefined) return;
-                setSeedSpec(null);
                 setEditingDef(def);
                 setTab("builder");
               }}
@@ -637,9 +624,7 @@ function ReportsInner() {
             surface="reports"
             testId="reports-describe-entry"
             onEdit={(draft) =>
-              router.push(
-                `/reports?spec=${encodeSpecToQuery(draft.spec, undefined, draft.card)}`,
-              )
+              router.push(`/reports?spec=${encodeSpecToQuery(draft.spec)}`)
             }
             onAccepted={handleAuthored}
             onOpenReports={() => setTab("saved")}
@@ -692,7 +677,6 @@ function ReportsInner() {
             canPublish={canPublish}
             runToken={runToken}
             seedSpec={seedSpec}
-            onSeedConsumed={onSeedConsumed}
             onSaved={() => {
               setEditingDef(null);
               void refreshDefinitions();

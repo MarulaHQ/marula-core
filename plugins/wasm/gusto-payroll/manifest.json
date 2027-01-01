@@ -1,0 +1,62 @@
+{
+  "name": "Gusto Payroll",
+  "version": "1.0.0",
+  "interface_version": 1,
+  "description": "Gusto Smart Import payroll-hours CSV provider: maps Marula workers to Gusto employee ids and Marula pay codes to Gusto hours columns, then generates a deterministic approved-hours CSV for upload in Gusto.",
+  "artifact_kind": "wasm",
+  "capabilities": [
+    "payroll.providers"
+  ],
+  "surface_profile": {
+    "payroll_providers": [
+      {
+        "id": "gusto",
+        "display_name": "Gusto",
+        "description": "Export approved time as a Gusto Smart Import hours CSV. Marula does not run Gusto payroll, calculate taxes, make direct deposits or file returns.",
+        "setup_guidance": "No Gusto credentials are stored for this file-only surface. Create the connection, map every worker to their Gusto employee ID (the worker code, letters and digits), and map every offered Marula pay code to one Gusto hours column. Generate the export run, download the CSV, then in Gusto choose Pay, Run payroll, Import payroll data, upload the CSV, match the columns and team members, review the totals and import. Gusto Smart Import cannot import hours for employees with more than one work location in the pay period; enter those hours manually in Gusto. Blank cells leave existing Gusto hours alone, so zero hours are written as blank cells.",
+        "worker_identifier_label": "Gusto employee ID",
+        "worker_identifier_hint": "The Gusto employee ID or worker code shown in Gusto (letters and digits, for example 5G9934; numeric employee IDs also work). Names are written from the Marula display name, and Gusto matches by this ID. Each Gusto employee ID must belong to one worker; duplicates hold the export until corrected.",
+        "pay_code_hint": "Map each Marula pay code to a Gusto hours column: regular, overtime, double_overtime, vacation, sick or holiday.",
+        "handoff_mode": "file_artifact",
+        "supports_connection_test": true,
+        "supports_mapping_validation": true,
+        "supports_status_reconciliation": false,
+        "supports_worker_refresh": false,
+        "secret_fields": [],
+        "worker_identifier_format": "alphanumeric",
+        "pay_types": [
+          {
+            "code": "regular",
+            "label": "Regular hours",
+            "column": "Regular Hours"
+          },
+          {
+            "code": "overtime",
+            "label": "Overtime hours",
+            "column": "Overtime Hours"
+          },
+          {
+            "code": "double_overtime",
+            "label": "Double overtime hours",
+            "column": "Double Overtime Hours"
+          },
+          {
+            "code": "vacation",
+            "label": "Vacation hours",
+            "column": "Vacation Hours"
+          },
+          {
+            "code": "sick",
+            "label": "Sick hours",
+            "column": "Sick Hours"
+          },
+          {
+            "code": "holiday",
+            "label": "Holiday hours",
+            "column": "Holiday Hours"
+          }
+        ]
+      }
+    ]
+  }
+}
