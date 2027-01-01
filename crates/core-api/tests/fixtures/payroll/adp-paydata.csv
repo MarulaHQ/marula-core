@@ -1,0 +1,4 @@
+Co Code,Batch ID,File #,Pay#,Regular Hours,O/T Hours,Hours 3 Code,Hours 3 Amount,Hours 4 Code,Hours 4 Amount
+AB1,260307,000104,1,7.50,0.50,SHIFT,1.50,TRAINING,0.33
+AB1,260307,000104,1,,,TRAVEL,0.75,,
+AB1,260307,A-77,1,8.00,0.25,INCENT,0.02,PTO,0.13
