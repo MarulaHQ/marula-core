@@ -362,17 +362,8 @@ export async function moneyAuthoringAvailable(surfaceKey: string): Promise<boole
   return surface !== undefined && surface.granted && surface.models_available;
 }
 
-/**
- * Talk is the browser's own speech recognition: the words become text in the
- * composer and no audio is stored anywhere.
- *
- * The card says audio never leaves the browser, so the recogniser must run on
- * the device: a browser that would send the audio to a remote recogniser is not
- * offered Talk at all. `processLocally` is the switch the Web Speech API added
- * for exactly this, and its presence on the prototype is the support test —
- * having the constructor says nothing about where it processes.
- */
-export { localSpeechRecognitionCtor } from "./speech";
+/** Kept as a re-export for callers that still import the helper here. */
+export { localSpeechRecognitionCtor } from "./on-device-speech";
 
 /** Money is always in minor units; this only formats, it never computes a total. */
 export function moneyFromMinor(amountMinor: number, currency: string): string {

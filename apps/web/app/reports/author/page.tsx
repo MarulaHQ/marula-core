@@ -42,12 +42,11 @@ import { TranscriptPanel } from "../../../components/reports/transcript-panel";
 import { AiGateNotice } from "../../../components/reports/ai-gate-notice";
 import { aiGateCopy } from "../../../lib/error-copy";
 
-/** What a definition deep link carries: the spec, optional card, id, and name. */
+/** What a definition deep link carries: the spec, its id, and its name. */
 interface LandedDraft {
   id?: string;
   name?: string;
   spec: CurrentDraft["spec"];
-  card?: NonNullable<CurrentDraft["card"]>;
 }
 
 export default function ReportAuthorPage() {
@@ -82,7 +81,6 @@ function ReportAuthorInner() {
       id: searchParams.get("definition") ?? undefined,
       name: searchParams.get("name") ?? undefined,
       spec: decoded.spec,
-      card: decoded.card,
     };
   }, [searchParams]);
 
@@ -91,21 +89,17 @@ function ReportAuthorInner() {
   }, [landed?.name]);
 
   /**
-   * The base the request sends. A deep link from a described draft carries
-   * its card when one was stored; older links have no card and diff against a
-   * base without one. Saving still lands the accepted draft's card with the
-   * definition.
+   * The base the request sends. The deep link carries the builder's spec
+   * encoding and no card, so the draft diffs against a base with no card: the
+   * server reports the card members as additions rather than inventing a card
+   * nobody chose. Saving is unaffected — the accepted draft's card lands with
+   * the definition.
    */
   const current: CurrentDraft | null = useMemo(
     () =>
       landed === null
         ? null
-        : {
-            id: landed.id,
-            name: landed.name,
-            spec: landed.spec,
-            card: landed.card,
-          },
+        : { id: landed.id, name: landed.name, spec: landed.spec },
     [landed],
   );
 
@@ -157,13 +151,7 @@ function ReportAuthorInner() {
   /** Edit hands the draft to the builder that already exists, through its deep link. */
   const edit = useCallback(() => {
     if (answer?.draft === undefined) return;
-    router.push(
-      `/reports?spec=${encodeSpecToQuery(
-        answer.draft.spec,
-        undefined,
-        answer.draft.card,
-      )}`,
-    );
+    router.push(`/reports?spec=${encodeSpecToQuery(answer.draft.spec)}`);
   }, [answer, router]);
 
   if (auth.status !== "authed") return null;

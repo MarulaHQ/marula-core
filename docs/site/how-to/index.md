@@ -83,7 +83,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Set up toolboxes and dispatch defaults](admin-toolboxes.md) — Group serialized tools into physical kits and auto-recommend parts on the day pack by ticket type or board.
 - [Turn on travel time & mileage reconciliation](admin-routing-travel.md) — Configure drive-time estimates or live routing providers, set technician morning start points, and reimburse logged mileage.
 - [Manage dashboards & report schedules](admin-dashboards-reports.md) — Build custom reports and dashboard widgets over the read model and schedule recurring email digests.
-- [Describe a report or dashboard](describe-reports-dashboards.md) — Dictate or type what you want to see, review the validated draft and its data check card by card, then save it through the existing report and dashboard routes.
+- [Describe reports and dashboards](describe-reports-and-dashboards.md) — Describe a report or a whole dashboard by typing or talking, review the card checks and findings, then accept the saved reports into the dashboard.
 - [Read the business analytics reports](analytics-reports.md) — Compare utilisation trends and MRR variance, review profitability and churn cohorts, read the warnings and drill down while keeping the financial and client gates.
 - [Connect a BI tool to analytics datasets](admin-bi-export.md) — Mint a read-only BI key, pull JSON, CSV or NDJSON dataset pages, rotate or revoke the key, and read the audit trail.
 - [Run a dry-run import](admin-imports.md) — Preview CSV or JSON imports before writing a single row and save column mappings for repeat runs.

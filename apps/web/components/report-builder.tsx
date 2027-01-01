@@ -44,7 +44,6 @@ import {
   OP_LABELS,
   VIEW_LABELS,
   aggAccepts,
-  defaultWindowBounds,
   draftProblem,
   draftToSpec,
   emptyDraft,
@@ -112,6 +111,15 @@ function PluginRenderKindsNote() {
 
 const FILTER_OPS: FilterOp[] = ["eq", "not_eq", "lt", "lt_eq", "gt", "gt_eq", "is_null", "is_not_null"];
 
+export interface ReportBuilderReturn {
+  /** Button label, e.g. "Use this card in the draft". */
+  label: string;
+  busy?: boolean;
+  error?: string | null;
+  onReturn: (spec: components["schemas"]["ReportSpec"]) => void;
+  onCancel?: () => void;
+}
+
 export function ReportBuilder({
   catalog,
   editingDef,
@@ -120,7 +128,7 @@ export function ReportBuilder({
   onCancelEdit,
   runToken,
   seedSpec,
-  onSeedConsumed,
+  returnToDraft,
 }: {
   catalog: CatalogView[] | null;
   editingDef: ReportDefinitionView | null;
@@ -130,26 +138,16 @@ export function ReportBuilder({
   /** Bumped by the page when a saved definition should run now. */
   runToken: { def: ReportDefinitionView; nonce: number } | null;
   /** Ad-hoc spec deep link (Wave 23 lane 1 items 2+3): /reports?spec=… */
-  seedSpec: {
-    spec: components["schemas"]["ReportSpec"];
-    card?: components["schemas"]["CardSpec"];
-    from?: string;
-    to?: string;
-    nonce: number;
-  } | null;
-  /** Tells the page this deep link has landed, so a remount does not reapply it. */
-  onSeedConsumed?: (nonce: number) => void;
+  seedSpec: { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number } | null;
+  /** Embedded edit handoff: return the built spec instead of saving a definition. */
+  returnToDraft?: ReportBuilderReturn;
 }) {
   const [draft, setDraft] = useState<BuilderDraft>(() => emptyDraft());
-  // A described draft's card rides the deep link; saving the edited copy sends
-  // it back so the save route revalidates the spec and card together.
-  const [seedCard, setSeedCard] = useState<components["schemas"]["CardSpec"] | null>(null);
   const [page, setPage] = useState<ReportPage | null>(null);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [autoRun, setAutoRun] = useState<{ nonce: number } | null>(null);
   const ranNonceRef = useRef<number>(-1);
-  const consumedSeedRef = useRef<number | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saveDescription, setSaveDescription] = useState("");
@@ -182,17 +180,12 @@ export function ReportBuilder({
     setSaveName(editingDef.name);
     setSaveDescription(editingDef.description ?? "");
     setSaveScope(editingDef.scope === "org" ? "org" : "self");
-    setSeedCard(null);
   }, [editingDef]);
 
   // Deep-link seeding (items 2+3): a ?spec= payload loads as an ad-hoc draft
-  // and runs once — the builder stays fully editable after landing. A consumed
-  // seed is reported to the page so a remount for a saved definition never
-  // reapplies it.
+  // and runs once — the builder stays fully editable after landing.
   useEffect(() => {
-    if (seedSpec === null || editingDef !== null) return;
-    if (consumedSeedRef.current === seedSpec.nonce) return;
-    consumedSeedRef.current = seedSpec.nonce;
+    if (seedSpec === null) return;
     const d = seedSpec.spec;
     setDraft({
       view: d.view,
@@ -207,10 +200,8 @@ export function ReportBuilder({
       from: seedSpec.from ?? "",
       to: seedSpec.to ?? "",
     });
-    setSeedCard(seedSpec.card ?? null);
     setAutoRun({ nonce: seedSpec.nonce });
-    onSeedConsumed?.(seedSpec.nonce);
-  }, [seedSpec, editingDef, onSeedConsumed]);
+  }, [seedSpec]);
 
   const buildSpec = useCallback(
     () => draftToSpec(draft, viewCatalog),
@@ -226,8 +217,6 @@ export function ReportBuilder({
       limit: 200,
     };
     if (editingDef !== null) {
-      // The stored-definition route applies the saved card's window when no
-      // explicit bounds are sent, so the preview matches a later run.
       const { data, error } = await api.api.GET("/api/v1/report-definitions/{id}/run", {
         params: { path: { id: editingDef.id }, query },
       });
@@ -239,18 +228,8 @@ export function ReportBuilder({
       }
       setPage(data);
     } else {
-      // The inline route defaults to 30 days on its own. A linked draft's card
-      // promises its own window, so derive matching bounds unless the user
-      // supplied explicit dates.
-      let from = query.from;
-      let to = query.to;
-      if (from === undefined && to === undefined && seedCard !== null) {
-        const bounds = defaultWindowBounds(seedCard.window_days);
-        from = bounds.from;
-        to = bounds.to;
-      }
       const { data, error } = await api.api.POST("/api/v1/reports/run-spec", {
-        body: { spec: buildSpec(), from: from ?? null, to: to ?? null, limit: query.limit },
+        body: { spec: buildSpec(), from: query.from ?? null, to: query.to ?? null, limit: query.limit },
       });
       setRunning(false);
       if (error !== undefined || !data) {
@@ -260,7 +239,7 @@ export function ReportBuilder({
       }
       setPage(data);
     }
-  }, [buildSpec, draft.from, draft.to, editingDef, seedCard]);
+  }, [buildSpec, draft.from, draft.to, editingDef]);
 
   // runToken: the saved-reports table asked this definition to run now.
   useEffect(() => {
@@ -295,12 +274,10 @@ export function ReportBuilder({
       name: saveName.trim(),
       description: saveDescription.trim() === "" ? null : saveDescription.trim(),
       spec: buildSpec(),
-      // The builder does not edit a card, so it sends back the one the saved
-      // definition stores (including a deliberate null) or, for an ad-hoc
-      // draft, the one the deep link brought. A full-replace PUT that omitted
-      // it would clear the window, refresh and size the report was authored
-      // with (migration 0180).
-      card: editingDef !== null ? (editingDef.card ?? null) : (seedCard ?? null),
+      // The builder does not edit a card, so it sends back the one the
+      // definition stores. A full-replace PUT that omitted it would clear the
+      // window, refresh and size the report was authored with (migration 0180).
+      card: editingDef?.card ?? null,
       scope: canPublish ? saveScope : ("self" as const),
       idempotency_key: idempotencyKey,
     };
@@ -551,6 +528,34 @@ export function ReportBuilder({
           <Button onClick={() => void runPreview()} disabled={running || problem !== null || noCatalog}>
             {running ? <Spinner /> : null} Run preview
           </Button>
+          {returnToDraft !== undefined ? (
+            <>
+              <Button
+                variant="primary"
+                onClick={() => returnToDraft.onReturn(buildSpec())}
+                disabled={
+                  problem !== null ||
+                  noCatalog ||
+                  returnToDraft.busy === true ||
+                  saving
+                }
+                data-testid="report-builder-return"
+              >
+                {returnToDraft.busy === true ? <Spinner /> : null}{" "}
+                {returnToDraft.label}
+              </Button>
+              {returnToDraft.onCancel !== undefined ? (
+                <Button
+                  variant="ghost"
+                  onClick={returnToDraft.onCancel}
+                  disabled={returnToDraft.busy === true}
+                >
+                  Cancel
+                </Button>
+              ) : null}
+            </>
+          ) : (
+          <>
           <Dialog
             open={saveOpen}
             onOpenChange={(open) => {
@@ -618,7 +623,21 @@ export function ReportBuilder({
               Discard changes
             </Button>
           ) : null}
+          </>
+          )}
         </div>
+        {returnToDraft?.error !== undefined &&
+        returnToDraft.error !== null &&
+        returnToDraft.error !== "" ? (
+          <p
+            role="alert"
+            className="text-[12px]"
+            style={{ color: "var(--m-status-danger-fg)" }}
+            data-testid="report-builder-return-error"
+          >
+            {returnToDraft.error}
+          </p>
+        ) : null}
       </Card>
 
       {/* --- preview column --- */}
@@ -629,7 +648,9 @@ export function ReportBuilder({
             <p className="text-[12px] truncate" style={{ color: "var(--m-text-secondary)" }}>
               {editingDef !== null
                 ? `Running saved report: ${editingDef.name}`
-                : "Compile-on-demand — nothing is saved until you save the report."}
+                : returnToDraft !== undefined
+                  ? "Editing this card — return it to the dashboard draft when it reads right."
+                  : "Compile-on-demand — nothing is saved until you save the report."}
             </p>
           </div>
           {editingDef !== null && page !== null ? (

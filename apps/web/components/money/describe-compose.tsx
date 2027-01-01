@@ -16,8 +16,6 @@ import { Segmented, SegmentedItem } from "@marula-core/ui/kit";
 import { Icon } from "@marula-core/ui/kit";
 import {
   useCallback,
-  useEffect,
-  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -30,7 +28,8 @@ import type {
   MoneySource,
   SourceKind,
 } from "../../lib/money-authoring";
-import { localSpeechRecognitionCtor, uploadSource } from "../../lib/money-authoring";
+import { uploadSource } from "../../lib/money-authoring";
+import { VoiceInput } from "../ai/voice-input";
 
 const EXAMPLES: Record<MoneyKind, string[]> = {
   quote: [
@@ -108,8 +107,6 @@ export function DescribeCompose({
   const fileInput = useRef<HTMLInputElement | null>(null);
   const copy = KIND_SUB[kind];
 
-  const speakable = useMemo(() => localSpeechRecognitionCtor() !== null, []);
-
   const addFiles = useCallback(
     async (files: FileList | File[]) => {
       setUploadError(null);
@@ -129,18 +126,6 @@ export function DescribeCompose({
       setReading(false);
     },
     [onSources],
-  );
-
-  const stopAndReview = useCallback(
-    (transcript: string) => {
-      setTalking(false);
-      const spoken = transcript.trim();
-      if (spoken !== "") {
-        const joined = text.trim() === "" ? spoken : `${text.trim()}\n\n${spoken}`;
-        onText(joined);
-      }
-    },
-    [onText, text],
   );
 
   return (
@@ -179,7 +164,19 @@ export function DescribeCompose({
       </label>
 
       {talking ? (
-        <TalkCard onStop={stopAndReview} onCancel={() => setTalking(false)} />
+        <VoiceInput
+          surface="quote"
+          prefix="describe"
+          value={text}
+          onChange={onText}
+          active
+          onActiveChange={setTalking}
+          subject="quote"
+          transcriptTestId="describe-running-transcript"
+          placeholder="Say it the way you would tell a colleague."
+          hint="Say the client, what is included, quantities, prices, dates and terms. You can fix any word before I draft."
+          unsupportedMode="hide"
+        />
       ) : (
         <div className="m-dsc-composer">
           <label className="sr-only" htmlFor="describe-text">
@@ -194,16 +191,17 @@ export function DescribeCompose({
             data-testid="describe-transcript"
           />
           <div className="m-dsc-composer-bar">
-            {speakable ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setTalking(true)}
-                data-testid="describe-talk"
-              >
-                <Icon name="mic" size={15} /> Talk
-              </Button>
-            ) : null}
+            <VoiceInput
+              surface="quote"
+              prefix="describe"
+              value={text}
+              onChange={onText}
+              active={false}
+              onActiveChange={setTalking}
+              subject="quote"
+              transcriptTestId="describe-running-transcript"
+              unsupportedMode="hide"
+            />
             <Button
               size="sm"
               variant="secondary"
@@ -354,260 +352,4 @@ function label(kind: SourceKind): string {
   if (kind === "recording") return "Recording";
   if (kind === "typed") return "Typed notes";
   return "Document";
-}
-
-// --- talk -----------------------------------------------------------------
-
-/**
- * The live card. The recogniser lives here, not in the panel: it starts when
- * the card opens, stops while paused, and is aborted when the card goes away,
- * so no microphone stays open behind a closed panel.
- *
- * Audio never leaves the browser: the recogniser runs on the device
- * (`processLocally`) and returns text, so the browser discards the audio
- * itself — the promise the card states. A browser without on-device
- * recognition never gets here, because Talk is not offered there.
- */
-function TalkCard({
-  onStop,
-  onCancel,
-}: {
-  onStop: (transcript: string) => void;
-  onCancel: () => void;
-}): React.JSX.Element {
-  const [finalText, setFinalText] = useState("");
-  const [interim, setInterim] = useState("");
-  const [paused, setPaused] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [seconds, setSeconds] = useState(0);
-  /** Why the recogniser is not running: said out loud, never a silent card. */
-  const [failure, setFailure] = useState<string | null>(null);
-  const finalRef = useRef("");
-  /** Set when Stop was pressed: the next `onend` finishes instead of idling. */
-  const finishRef = useRef(false);
-  /** The words have been handed to the parent; a later path must not repeat them. */
-  const handedOverRef = useRef(false);
-  /** Cancel means discard, so the unmount that follows must not flush. */
-  const cancelledRef = useRef(false);
-  // `onend` is bound once, with the closure from the first render; the words it
-  // hands over must go to the current handler, not that one.
-  const onStopRef = useRef(onStop);
-  useEffect(() => {
-    onStopRef.current = onStop;
-  }, [onStop]);
-
-  const handOver = useCallback((transcript: string) => {
-    if (handedOverRef.current) return;
-    handedOverRef.current = true;
-    onStopRef.current(transcript);
-  }, []);
-  const recognitionRef = useRef<{
-    start: () => void;
-    stop: () => void;
-    abort: () => void;
-  } | null>(null);
-  const speakable = localSpeechRecognitionCtor();
-
-  // The constructor proves the API exists, not that an on-device pack for this
-  // language is installed. Where the browser can answer that question, ask it
-  // before the card pretends to listen; the answer is advisory, so a browser
-  // that cannot answer keeps the card and the error path below still reports a
-  // failed start.
-  useEffect(() => {
-    const probe = (
-      speakable as unknown as {
-        available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string>;
-      } | null
-    )?.available;
-    if (probe === undefined) return;
-    const lang = typeof navigator === "undefined" ? "en-US" : navigator.language;
-    let cancelled = false;
-    void probe
-      .call(speakable, { langs: [lang], processLocally: true })
-      .then((state) => {
-        if (!cancelled && state === "unavailable") {
-          setFailure(
-            "This browser has no on-device speech pack for your language yet. Type the quote instead.",
-          );
-        }
-      })
-      .catch(() => {
-        // No answer: the start path still reports its own failure.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [speakable]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    if (speakable === null) return;
-    const recognition = new speakable();
-    recognition.lang = typeof navigator === "undefined" ? "en-US" : navigator.language;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.processLocally = true;
-    recognition.onresult = (event) => {
-      let final = finalRef.current;
-      let pending = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index];
-        if (result === undefined) continue;
-        const words = result[0]?.transcript ?? "";
-        if (result.isFinal) final += `${words.trim()} `;
-        else pending += words;
-      }
-      finalRef.current = final;
-      setFinalText(final);
-      // The newest words are lighter until the recogniser settles them.
-      setInterim(pending);
-    };
-    // `stop()` asks the recogniser for a result from the audio it has already
-    // collected; `abort()` throws that audio away. Finishing therefore waits
-    // for `onend` after a stop, so the words on screen are not lost.
-    // A recogniser that never starts — a missing pack, a refused microphone —
-    // must say so and hand the person back to typing instead of leaving
-    // "Listening" on a card that will never produce a word.
-    recognition.onerror = (event) => {
-      setInterim("");
-      setFailure(
-        event?.error === "language-not-supported" || event?.error === "language-unavailable"
-          ? "This browser has no on-device speech pack for your language yet. Type the quote instead."
-          : "The microphone stopped. Type the quote instead — nothing you said left this browser.",
-      );
-    };
-    recognition.onend = () => {
-      setInterim("");
-      if (finishRef.current) {
-        finishRef.current = false;
-        handOver(finalRef.current);
-      }
-    };
-    recognitionRef.current = recognition;
-    if (!paused) {
-      try {
-        recognition.start();
-      } catch {
-        // A recogniser that refuses to start leaves the card usable: the words
-        // can still be typed into the box behind it.
-      }
-    }
-    return () => {
-      recognition.abort();
-      recognitionRef.current = null;
-      // Closing the panel unmounts this card mid-sentence. Aborting stops the
-      // microphone with the card, and the words it had already settled are
-      // handed to the parent so the box keeps them. Cancel is the one exit
-      // that discards on purpose, so it sets the flag below.
-      const settled = finalRef.current.trim();
-      if (!cancelledRef.current && settled !== "") handOver(finalRef.current);
-    };
-    // The recogniser is created once; pause is handled by the effect below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const recognition = recognitionRef.current;
-    if (recognition === null || failure !== null) return;
-    if (paused) {
-      recognition.stop();
-    } else {
-      try {
-        recognition.start();
-      } catch {
-        // Already running: Radix-free browsers throw on a double start.
-      }
-    }
-  }, [paused, failure]);
-
-  /** Stop and let the recogniser settle its last words before handing over. */
-  const finish = useCallback(() => {
-    const recognition = recognitionRef.current;
-    if (recognition === null) {
-      handOver(finalRef.current);
-      return;
-    }
-    finishRef.current = true;
-    setStopping(true);
-    try {
-      recognition.stop();
-    } catch {
-      // Already stopped: there is nothing left to collect.
-      finishRef.current = false;
-      setStopping(false);
-      handOver(finalRef.current);
-    }
-  }, [handOver]);
-
-  return (
-    <div className="m-dsc-talk" data-testid="describe-talk-card">
-      <div className="m-dsc-talk-head">
-        <span className="m-dsc-chip m-dsc-chip-gold">
-          <Icon name="mic" size={13} /> {failure !== null ? "Not listening" : paused ? "Paused" : "Listening"}
-        </span>
-        <span className="m-dsc-hint">Audio is turned into text, then discarded</span>
-        <span className="m-dsc-talk-clock">{clock(seconds)}</span>
-      </div>
-      <div className="m-dsc-wave" aria-hidden="true">
-        {Array.from({ length: 12 }, (_, index) => (
-          <i key={index} />
-        ))}
-      </div>
-      <p className="m-dsc-transcript" aria-live="polite" data-testid="describe-running-transcript">
-        {finalText}
-        <span className="m-dsc-dim">{interim}</span>
-        {finalText === "" && interim === "" ? (
-          <span className="m-dsc-dim">Say it the way you would tell a colleague.</span>
-        ) : null}
-      </p>
-      {failure !== null ? (
-        <p className="m-dsc-hint" role="alert" data-testid="describe-talk-failure">
-          {failure}
-        </p>
-      ) : (
-        <p className="m-dsc-hint">
-          Say the client, what is included, quantities, prices, dates and terms. You can fix any word
-          before I draft.
-        </p>
-      )}
-      <div className="flex items-center gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setPaused((value) => !value)}>
-          <Icon name={paused ? "play" : "pause"} size={15} />
-          {paused ? "Resume" : "Pause"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            cancelledRef.current = true;
-            onCancel();
-          }}
-        >
-          Cancel
-        </Button>
-        <span className="m-dsc-sp flex-1" />
-        <Button
-          size="sm"
-          variant="primary"
-          onClick={finish}
-          disabled={stopping}
-          data-testid="describe-stop"
-        >
-          <Icon name="stop" size={15} /> {stopping ? "Finishing the words…" : "Stop and review"}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function clock(seconds: number): string {
-  const minutes = Math.floor(seconds / 60)
-    .toString()
-    .padStart(2, "0");
-  const rest = (seconds % 60).toString().padStart(2, "0");
-  return `00:${minutes}:${rest}`;
 }

@@ -231,7 +231,7 @@
           "path": "how-to/project-billing",
           "audience": "admin",
           "updated": "2026-09-29",
-          "title": "How to bill project work — contracts, milestones, fees"
+          "title": "How to bill project work \u2014 contracts, milestones, fees"
         },
         {
           "path": "how-to/admin-billing-verification",
@@ -374,16 +374,16 @@
     "dashboards": {
       "docs": [
         {
-          "path": "how-to/describe-reports-dashboards",
-          "audience": "admin",
-          "updated": "2026-12-31",
-          "title": "How to describe a report or dashboard"
-        },
-        {
           "path": "reference/analytics-metrics",
           "audience": "both",
           "updated": "2026-12-30",
           "title": "Analytics metric definitions"
+        },
+        {
+          "path": "how-to/describe-reports-and-dashboards",
+          "audience": "both",
+          "updated": "2026-12-31",
+          "title": "Describe reports and dashboards"
         },
         {
           "path": "how-to/admin-dashboards-reports",
@@ -396,16 +396,16 @@
     "reports": {
       "docs": [
         {
-          "path": "how-to/describe-reports-dashboards",
-          "audience": "admin",
-          "updated": "2026-12-31",
-          "title": "How to describe a report or dashboard"
-        },
-        {
           "path": "reference/analytics-metrics",
           "audience": "both",
           "updated": "2026-12-30",
           "title": "Analytics metric definitions"
+        },
+        {
+          "path": "how-to/describe-reports-and-dashboards",
+          "audience": "both",
+          "updated": "2026-12-31",
+          "title": "Describe reports and dashboards"
         },
         {
           "path": "how-to/admin-dashboards-reports",
@@ -861,13 +861,13 @@
           "path": "how-to/staff-work-a-project",
           "audience": "both",
           "updated": "2026-11-16",
-          "title": "How to work a project — the plan and the timeline"
+          "title": "How to work a project \u2014 the plan and the timeline"
         },
         {
           "path": "how-to/project-billing",
           "audience": "admin",
           "updated": "2026-09-29",
-          "title": "How to bill project work — contracts, milestones, fees"
+          "title": "How to bill project work \u2014 contracts, milestones, fees"
         }
       ]
     },

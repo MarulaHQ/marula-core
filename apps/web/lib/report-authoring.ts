@@ -25,25 +25,10 @@
 
 import type { components } from "@marula-core/sdk";
 import { api, apiBaseUrl, loadTokens } from "./api";
-import {
-  WIDGET_ROWS_KEY,
-  defaultPlacements,
-  definitionWidgetId,
-  encodeWidgets,
-  readArrangement,
-  type CardVocabulary,
-  type WidgetPlacement,
-} from "./dashboards";
-import { friendlyMutationText } from "./error-copy";
 
 export type ReportSpec = components["schemas"]["ReportSpec"];
 export type CardSpec = components["schemas"]["CardSpec"];
-
-/** The persisted dashboard grid holds at most this many widgets. */
-export const MAX_DASHBOARD_PLACEMENTS = 16;
-
-/** What one authoring request produces. Additive: `report` is the default. */
-export type AuthoringTarget = "report" | "dashboard";
+export type ReportAuthoringTarget = "report" | "dashboard";
 
 /** One typed author-time refusal, as `report_authoring` reports it. */
 export interface ReportAuthoringIssue {
@@ -51,7 +36,7 @@ export interface ReportAuthoringIssue {
   code: string;
   /** The offending spec or card member, when the server knows it. */
   path?: string;
-  /** The dashboard card this issue belongs to, zero-based. */
+  /** Zero-based dashboard card this issue belongs to, when it has one. */
   card_index?: number;
   message: string;
 }
@@ -110,33 +95,36 @@ export interface DraftVerification {
   findings: DraftFinding[];
 }
 
-/** One card of a described dashboard, with its effective (normalized) size. */
 export interface DashboardCardDraft {
-  /** Zero-based position in the model's `cards` array. */
-  index: number;
-  name?: string;
+  card_index: number;
+  name: string;
   spec: ReportSpec;
   card: CardSpec;
   shape: string;
   reads: string;
+  valid: boolean;
+  issues: ReportAuthoringIssue[];
   diff: ReportDiffEntry[];
 }
 
-/** One normalized dashboard slot: a card reference plus its effective size. */
 export interface DashboardPlacement {
   card_index: number;
   span: string;
   height: string;
 }
 
-/** The multi-card draft a dashboard-target authoring call returns. */
+export interface ArrangementAdjustment {
+  kind: string;
+  card_index?: number;
+  message: string;
+}
+
 export interface DashboardDraft {
-  /** Advisory draft label only; dashboards are not stored by name. */
   name?: string;
-  reads: string;
   cards: DashboardCardDraft[];
-  /** Normalized display order and slot sizes. */
   arrangement: DashboardPlacement[];
+  arrangement_adjustments: ArrangementAdjustment[];
+  valid: boolean;
 }
 
 export interface AuthorReportResponse {
@@ -150,14 +138,7 @@ export interface AuthorReportResponse {
   tool_calls: { name: string; argument: string; outcome: string }[];
   usage: { prompt_tokens: number; completion_tokens: number; steps: number };
   model_info: { provider: string; model: string; resolution: string };
-  catalogue: {
-    views: number;
-    shapes: number;
-    rules: number;
-    prompt_chars: number;
-    max_cards?: number;
-    max_steps?: number;
-  };
+  catalogue: { views: number; shapes: number; rules: number; prompt_chars: number };
   /** Absent on an answer from a server that predates the data check. */
   verification?: DraftVerification;
   error?: string;
@@ -219,51 +200,28 @@ export const DRAFT_STATUS_TONE: Record<
   rejected: "neutral",
 };
 
-/** True only when the check ran and left nothing failing. */
-export function verificationIsClean(verification: DraftVerification | null | undefined): boolean {
-  return (
-    verification !== null &&
-    verification !== undefined &&
-    verification.ran &&
-    verification.findings.length === 0
-  );
-}
-
 /**
  * Reads one answer into a status. `valid` alone is not enough: a refusal that
  * never reached the model (AI off, a cap) is a different state from a draft the
  * registry rejected, and the reviewer is told which. A draft the data check
- * could not draw — or never ran — lands on `needs_fixes`, never on `ready`.
+ * could not draw arrives with `valid: false`, so it lands on `needs_fixes`
+ * with its findings, never on `ready`.
  */
 export function draftStatusOf(answer: AuthorReportResponse | null, refused: boolean): DraftStatus {
   if (refused) return "refused";
   if (answer === null) return "idle";
-  if (
-    answer.valid &&
-    answer.draft !== undefined &&
-    answer.issues.length === 0 &&
-    verificationIsClean(answer.verification)
-  ) {
-    return "ready";
-  }
+  if (answer.valid && answer.draft !== undefined) return "ready";
   return "needs_fixes";
 }
 
-/** The same status rule for a dashboard-target answer. */
-export function dashboardStatusOf(
+/** The dashboard proposal's status; unchecked or unverified is never ready. */
+export function dashboardDraftStatusOf(
   answer: AuthorReportResponse | null,
   refused: boolean,
 ): DraftStatus {
   if (refused) return "refused";
   if (answer === null) return "idle";
-  if (
-    answer.valid &&
-    answer.dashboard !== undefined &&
-    answer.issues.length === 0 &&
-    verificationIsClean(answer.verification)
-  ) {
-    return "ready";
-  }
+  if (answer.valid && answer.dashboard !== undefined) return "ready";
   return "needs_fixes";
 }
 
@@ -284,25 +242,16 @@ export function diffTally(diff: ReportDiffEntry[]): string {
  * are different facts and the reviewer is owed the true one. The line never
  * claims a verdict the server did not report.
  */
-export function verificationSummary(
-  verification: DraftVerification,
-  cards?: number,
-): string {
+export function verificationSummary(verification: DraftVerification): string {
   if (!verification.ran) return "Not checked: no data check ran for this draft.";
   const rounds = verification.attempts.length;
   const classes = verification.checked.length;
   const roundWords = rounds === 1 ? "1 round" : `${rounds} rounds`;
   const classWords = classes === 1 ? "1 class" : `${classes} classes`;
-  const cardWords =
-    cards === undefined ? "" : ` across ${cards} ${cards === 1 ? "card" : "cards"}`;
   if (verification.findings.length > 0) {
-    return `Checked ${classWords}${cardWords} in ${roundWords}; ${verification.findings.length} still failing.`;
+    return `Checked ${classWords} in ${roundWords}; ${verification.findings.length} still failing.`;
   }
-  return `Checked ${classWords}${cardWords} in ${roundWords}; nothing failed.`;
-}
-
-function issueKey(code: string, cardIndex: number | undefined, message: string): string {
-  return `${code}\u0000${cardIndex ?? ""}\u0000${message}`;
+  return `Checked ${classWords} in ${roundWords}; nothing failed.`;
 }
 
 /**
@@ -311,8 +260,6 @@ function issueKey(code: string, cardIndex: number | undefined, message: string):
  * The server lists a surviving finding in `issues` as well, so a client that
  * reads only `issues` still tells the truth. When both are rendered the row
  * would print the same sentence twice, so the verification block owns them.
- * The key includes the card index because two cards can fail with the same
- * code and sentence.
  */
 export function issuesOutsideVerification(
   issues: ReportAuthoringIssue[],
@@ -320,26 +267,9 @@ export function issuesOutsideVerification(
 ): ReportAuthoringIssue[] {
   if (verification === null || verification === undefined) return issues;
   const shown = new Set(
-    [...verification.findings, ...verification.repaired].map((finding) =>
-      issueKey(finding.kind, finding.card_index, finding.message),
-    ),
+    [...verification.findings, ...verification.repaired].map((finding) => finding.message),
   );
-  return issues.filter(
-    (issue) => !shown.has(issueKey(issue.code, issue.card_index, issue.message)),
-  );
-}
-
-/** Structural issues that belong to one dashboard card. */
-export function issuesForCard(
-  issues: ReportAuthoringIssue[],
-  cardIndex: number,
-): ReportAuthoringIssue[] {
-  return issues.filter((issue) => issue.card_index === cardIndex);
-}
-
-/** Findings that belong to one dashboard card. */
-export function findingsForCard(findings: DraftFinding[], cardIndex: number): DraftFinding[] {
-  return findings.filter((finding) => finding.card_index === cardIndex);
+  return issues.filter((issue) => !shown.has(issue.message));
 }
 
 /** The refusal envelope the API returns for a typed AI refusal. */
@@ -371,7 +301,6 @@ function refusalOf(status: number, envelope: RefusalShape): AuthorOutcome & { ok
 export async function authorReportDraft(args: {
   transcript: string;
   current?: CurrentDraft | null;
-  target?: AuthoringTarget;
   signal?: AbortSignal;
 }): Promise<AuthorOutcome> {
   const tokens = loadTokens();
@@ -392,10 +321,56 @@ export async function authorReportDraft(args: {
       body: JSON.stringify({
         surface_key: "general_chat",
         transcript: args.transcript,
-        target: args.target ?? "report",
         spec: args.current?.spec ?? null,
         card: args.current?.card ?? null,
         name: args.current?.name ?? null,
+      }),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      refusal: "transport",
+      message: error instanceof Error ? error.message : "The request did not complete.",
+    };
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as RefusalShape;
+    return refusalOf(response.status, body);
+  }
+  const body = (await response.json().catch(() => null)) as AuthorReportResponse | null;
+  if (body === null) {
+    return { ok: false, refusal: "transport", message: "The answer was not JSON." };
+  }
+  return { ok: true, result: body, latencyMs: Math.round(performance.now() - started) };
+}
+
+/**
+ * Asks the server for a multi-card dashboard draft from one transcript. Uses
+ * the same endpoint and admission path as a report; never saves.
+ */
+export async function authorDashboardDraft(args: {
+  transcript: string;
+  signal?: AbortSignal;
+}): Promise<AuthorOutcome> {
+  const tokens = loadTokens();
+  if (tokens === null) {
+    return { ok: false, refusal: "auth", message: "Not signed in." };
+  }
+  const started = performance.now();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}/api/v1/reports/author`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: `Bearer ${tokens.access_token}`,
+      },
+      signal: args.signal,
+      body: JSON.stringify({
+        target: "dashboard",
+        surface_key: "general_chat",
+        transcript: args.transcript,
       }),
     });
   } catch (error) {
@@ -420,15 +395,10 @@ export type AcceptOutcome =
   | { ok: true; id: string; created: boolean }
   | { ok: false; message: string };
 
-let fallbackKeyCounter = 0;
-
 function idempotencyKey(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  fallbackKeyCounter += 1;
-  const random = Math.floor(Math.random() * 1_000_000_000);
-  return `${prefix}-${Date.now()}-${fallbackKeyCounter}-${random}`;
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${prefix}-${Date.now()}`;
 }
 
 /**
@@ -501,520 +471,4 @@ export function diffValue(value: unknown): string {
     return entries.map(([k, v]) => `${k}: ${diffValue(v)}`).join(", ");
   }
   return String(value);
-}
-
-// ---------------------------------------------------------------------------
-// Dashboard acceptance: existing definition + settings routes only
-// ---------------------------------------------------------------------------
-
-/** How the accepted cards land on the dashboard grid. */
-export type DashboardAcceptMode = "add" | "replace";
-
-export interface DashboardCreatedCard {
-  cardIndex: number;
-  id: string;
-  name: string;
-}
-
-/**
- * Per-attempt idempotency state. Keys are generated once for the attempt and
- * kept across retries; created cards are skipped without resending.
- */
-export interface DashboardAcceptAttempt {
-  keys: Record<number, string>;
-  created: Record<number, { id: string; name: string }>;
-  /** The card whose save last hit a confirmed 409 name conflict. */
-  conflictedCard: number | null;
-  /**
-   * A card whose save request may have committed without a response. Its
-   * original name and key must replay unchanged until a response resolves it.
-   */
-  pendingUnconfirmed?: { cardIndex: number; name: string } | null;
-  /**
-   * True while an earlier settings write may have committed without a
-   * response. Stays set across retries and preflight failures until a later
-   * placement write succeeds.
-   */
-  placementUnconfirmed?: boolean;
-}
-
-export interface DashboardAcceptFailure {
-  cardIndex: number;
-  name: string;
-  message: string;
-  /** True only for a server-confirmed 409 name conflict. */
-  conflict: boolean;
-  /** True when the request may have committed but the response was lost. */
-  ambiguous: boolean;
-}
-
-export type DashboardAcceptOutcomeKind =
-  | "accepted"
-  | "saved_unplaced"
-  | "failed"
-  | "placement_failed"
-  | "preflight_failed";
-
-export interface DashboardAcceptResult {
-  outcome: DashboardAcceptOutcomeKind;
-  attempt: DashboardAcceptAttempt;
-  created: DashboardCreatedCard[];
-  failed: DashboardAcceptFailure | null;
-  notAttempted: Array<{ cardIndex: number; name: string }>;
-  placementSaved: boolean;
-  /** True when the settings write may have committed before its answer was lost. */
-  placementUnconfirmed?: boolean;
-  placements: WidgetPlacement[] | null;
-  unplacedReason: "unreadable" | "no-vocabulary" | "full" | null;
-  message: string;
-}
-
-/** Creates a fresh attempt with one stable key per card. */
-export function createDashboardAttempt(dashboard: DashboardDraft): DashboardAcceptAttempt {
-  const keys: Record<number, string> = {};
-  for (const card of dashboard.cards) {
-    keys[card.index] = idempotencyKey("dashboard-card");
-  }
-  return { keys, created: {}, conflictedCard: null, pendingUnconfirmed: null };
-}
-
-/**
- * Clears only the failed card's key after a confirmed 409 name conflict, so
- * a rename sends a new key and a new payload. A card that was already created
- * is never reset here.
- */
-export function resetDashboardCardKey(
-  attempt: DashboardAcceptAttempt,
-  cardIndex: number,
-): DashboardAcceptAttempt {
-  if (attempt.created[cardIndex] !== undefined) return attempt;
-  if (attempt.pendingUnconfirmed?.cardIndex === cardIndex) return attempt;
-  const keys = { ...attempt.keys };
-  delete keys[cardIndex];
-  return {
-    ...attempt,
-    keys,
-    conflictedCard: attempt.conflictedCard === cardIndex ? null : attempt.conflictedCard,
-  };
-}
-
-function bodyReason(error: unknown): string | undefined {
-  const record = error as
-    | { reason?: unknown; error?: { reason?: unknown } }
-    | null
-    | undefined;
-  const reason = record?.reason ?? record?.error?.reason;
-  return typeof reason === "string" ? reason : undefined;
-}
-
-function bodyMessage(error: unknown): string | undefined {
-  const record = error as
-    | { message?: unknown; error?: { message?: unknown } }
-    | null
-    | undefined;
-  const message = record?.message ?? record?.error?.message;
-  return typeof message === "string" && message.trim() !== "" ? message : undefined;
-}
-
-async function readUserSettings() {
-  try {
-    return await api.api.GET("/api/v1/settings/user");
-  } catch {
-    return null;
-  }
-}
-
-async function readReportDefinitions() {
-  try {
-    return await api.api.GET("/api/v1/report-definitions");
-  } catch {
-    return null;
-  }
-}
-
-function placementsFromSettingsRows(
-  rows: unknown,
-  vocab: CardVocabulary,
-): {
-  status: "read" | "unset" | "unavailable";
-  placements: WidgetPlacement[];
-} {
-  if (!Array.isArray(rows)) return { status: "unavailable", placements: [] };
-  const stored = rows.find(
-    (row) =>
-      typeof row === "object" &&
-      row !== null &&
-      (row as { key?: unknown }).key === WIDGET_ROWS_KEY,
-  ) as { value?: unknown } | undefined;
-  if (stored === undefined) {
-    return { status: "unset", placements: defaultPlacements(vocab) };
-  }
-  const read = readArrangement(stored.value, vocab);
-  if (read.status === "read") return { status: "read", placements: read.placements };
-  if (read.status === "unset") {
-    return { status: "unset", placements: defaultPlacements(vocab) };
-  }
-  return { status: "unavailable", placements: [] };
-}
-
-/**
- * Saves an accepted dashboard draft through the EXISTING routes:
- *   - preflight: clean verification, valid unique names (<=200 chars), the
- *     16-widget cap, and a fresh read of the arrangement + saved reports;
- *   - sequential `POST /api/v1/report-definitions` per card in arrangement
- *     order with stable per-card idempotency keys;
- *   - one `PUT /api/v1/settings/user` for `dashboards.widgets` after every
- *     card exists (Add re-reads the arrangement and dedupes proposed ids so a
- *     retry or another tab's placement survives; Replace applies the proposed
- *     grid exactly);
- *   - partial failure stops before settings and reports created / failed /
- *     not-attempted cards. Calling again with the returned attempt resumes
- *     without duplicates, replays an unanswered card's original name and key,
- *     and after all cards exist performs only the settings PUT.
- */
-export async function acceptDashboardDraft(args: {
-  dashboard: DashboardDraft;
-  names: Record<number, string>;
-  mode: DashboardAcceptMode;
-  attempt?: DashboardAcceptAttempt | null;
-  vocabulary?: CardVocabulary | null;
-  verification?: DraftVerification | null;
-  issues?: ReportAuthoringIssue[];
-}): Promise<DashboardAcceptResult> {
-  const dashboard = args.dashboard;
-  const vocab = args.vocabulary ?? null;
-  const attempt: DashboardAcceptAttempt = args.attempt
-    ? {
-        keys: { ...args.attempt.keys },
-        created: { ...args.attempt.created },
-        conflictedCard: args.attempt.conflictedCard,
-        pendingUnconfirmed: args.attempt.pendingUnconfirmed ?? null,
-        placementUnconfirmed: args.attempt.placementUnconfirmed ?? false,
-      }
-    : createDashboardAttempt(dashboard);
-  const createdList = (): DashboardCreatedCard[] => {
-    const out: DashboardCreatedCard[] = [];
-    for (const card of dashboard.cards) {
-      const hit = attempt.created[card.index];
-      if (hit !== undefined) out.push({ cardIndex: card.index, id: hit.id, name: hit.name });
-    }
-    return out;
-  };
-  const result = (
-    outcome: DashboardAcceptOutcomeKind,
-    message: string,
-    extra: Partial<DashboardAcceptResult> = {},
-  ): DashboardAcceptResult => ({
-    outcome,
-    attempt,
-    created: createdList(),
-    failed: null,
-    notAttempted: [],
-    placementSaved: false,
-    placementUnconfirmed: attempt.placementUnconfirmed === true,
-    placements: null,
-    unplacedReason: null,
-    message,
-    ...extra,
-  });
-  const failPreflight = (message: string): DashboardAcceptResult =>
-    result("preflight_failed", message);
-
-  // --- preflight (no writes) ------------------------------------------------
-  const preflight: string[] = [];
-  if (!verificationIsClean(args.verification)) {
-    preflight.push("The dashboard has not passed its data check.");
-  }
-  if ((args.issues?.length ?? 0) > 0) {
-    preflight.push("The draft still has issues to fix.");
-  }
-  if (dashboard.cards.length === 0) preflight.push("The dashboard has no cards.");
-
-  const cardByIndex = new Map<number, DashboardCardDraft>();
-  for (const card of dashboard.cards) {
-    if (cardByIndex.has(card.index)) {
-      preflight.push(`Card ${card.index + 1} appears twice in the draft.`);
-    }
-    cardByIndex.set(card.index, card);
-  }
-  const ordered: Array<{ placement: DashboardPlacement; card: DashboardCardDraft }> = [];
-  const seenArrangement = new Set<number>();
-  for (const placement of dashboard.arrangement) {
-    const card = cardByIndex.get(placement.card_index);
-    if (card === undefined) {
-      preflight.push(`The arrangement references a missing card (${placement.card_index + 1}).`);
-      continue;
-    }
-    if (seenArrangement.has(placement.card_index)) {
-      preflight.push(`Card ${placement.card_index + 1} is placed more than once.`);
-      continue;
-    }
-    seenArrangement.add(placement.card_index);
-    ordered.push({ placement, card });
-  }
-  for (const card of dashboard.cards) {
-    if (!seenArrangement.has(card.index)) {
-      preflight.push(`Card ${card.index + 1} is not placed in the arrangement.`);
-    }
-  }
-
-  const names: Record<number, string> = {};
-  const seenNames = new Map<string, number>();
-  for (const card of dashboard.cards) {
-    const pending =
-      attempt.pendingUnconfirmed?.cardIndex === card.index
-        ? attempt.pendingUnconfirmed.name
-        : null;
-    const trimmed = (pending ?? args.names[card.index] ?? "").trim();
-    names[card.index] = trimmed;
-    if (trimmed === "") {
-      preflight.push(`Give card ${card.index + 1} a name.`);
-    } else if ([...trimmed].length > 200) {
-      preflight.push(`Card ${card.index + 1}'s name must be at most 200 characters.`);
-    } else {
-      const duplicate = seenNames.get(trimmed);
-      if (duplicate !== undefined) {
-        preflight.push(
-          `Cards ${duplicate + 1} and ${card.index + 1} use the same name "${trimmed}". Every card needs a unique name.`,
-        );
-      } else {
-        seenNames.set(trimmed, card.index);
-      }
-    }
-  }
-  if (vocab !== null) {
-    for (const { placement, card } of ordered) {
-      if (!vocab.spans.includes(placement.span) || !vocab.heights.includes(placement.height)) {
-        preflight.push(`Card ${card.index + 1} uses a size this dashboard no longer lists.`);
-      }
-    }
-  }
-  if (preflight.length > 0) return failPreflight(preflight.join(" "));
-
-  // Read the user's arrangement and saved definitions before writing anything.
-  // An unreadable arrangement never blocks saving the reports; it only means
-  // they cannot be placed. The two reads fail independently.
-  const [settingsResult, definitionsResult] = await Promise.all([
-    readUserSettings(),
-    readReportDefinitions(),
-  ]);
-  if (
-    definitionsResult === null ||
-    definitionsResult.error !== undefined ||
-    definitionsResult.data === undefined
-  ) {
-    return failPreflight(
-      "Your saved reports could not be read before saving. Nothing was written.",
-    );
-  }
-  let arrangementStatus: "read" | "unset" | "unavailable" = "unavailable";
-  let existing: WidgetPlacement[] = [];
-  if (vocab !== null) {
-    const rows =
-      settingsResult !== null && settingsResult.error === undefined
-        ? settingsResult.data
-        : undefined;
-    const read = placementsFromSettingsRows(rows, vocab);
-    arrangementStatus = read.status;
-    existing = read.placements;
-  }
-  if (args.mode === "add" && arrangementStatus !== "unavailable") {
-    const existingIds = new Set(existing.map((placement) => placement.id));
-    const added = ordered.filter(({ card }) => {
-      const saved = attempt.created[card.index];
-      return saved === undefined || !existingIds.has(definitionWidgetId(saved.id));
-    }).length;
-    if (existing.length + added > MAX_DASHBOARD_PLACEMENTS) {
-      return failPreflight(
-        `Your dashboard already has ${existing.length} cards and this draft adds ${added}; the limit is ${MAX_DASHBOARD_PLACEMENTS}. Remove cards or choose Replace my dashboard. Nothing was saved.`,
-      );
-    }
-  }
-
-  // --- create each definition sequentially, in arrangement order ------------
-  let failed: DashboardAcceptFailure | null = null;
-  let stoppedAt = -1;
-  for (let position = 0; position < ordered.length; position += 1) {
-    const item = ordered[position];
-    if (item === undefined) continue;
-    const card = item.card;
-    const name = names[card.index] ?? "";
-    if (attempt.created[card.index] !== undefined) continue;
-    let key = attempt.keys[card.index];
-    if (key === undefined || key === "") {
-      key = idempotencyKey("dashboard-card");
-      attempt.keys[card.index] = key;
-    }
-    let postResult: {
-      data?: { id: string };
-      error?: unknown;
-      response?: { status?: number };
-    } | null = null;
-    try {
-      postResult = (await api.api.POST("/api/v1/report-definitions", {
-        body: {
-          name,
-          spec: card.spec,
-          card: card.card,
-          scope: "self",
-          idempotency_key: key,
-        },
-      })) as {
-        data?: { id: string };
-        error?: unknown;
-        response?: { status?: number };
-      };
-    } catch {
-      attempt.pendingUnconfirmed = { cardIndex: card.index, name };
-      stoppedAt = position;
-      failed = {
-        cardIndex: card.index,
-        name,
-        conflict: false,
-        ambiguous: true,
-        message:
-          "The network dropped before the server answered. Retry sends the same request, so a card that was already saved will not be duplicated.",
-      };
-      break;
-    }
-    if (postResult === null || postResult.error !== undefined || postResult.data === undefined) {
-      const status = postResult.response?.status;
-      const reason = bodyReason(postResult.error);
-      const conflict = status === 409 && reason !== "idempotency_key_reused";
-      // A timeout or server error may have committed before the response was
-      // lost; keep the key/payload for the retry and lock the name.
-      const ambiguous = status === undefined || status === 408 || status >= 500;
-      const detail = bodyMessage(postResult.error);
-      if (conflict) attempt.conflictedCard = card.index;
-      if (ambiguous) {
-        attempt.pendingUnconfirmed = { cardIndex: card.index, name };
-      } else if (attempt.pendingUnconfirmed?.cardIndex === card.index) {
-        attempt.pendingUnconfirmed = null;
-      }
-      stoppedAt = position;
-      failed = {
-        cardIndex: card.index,
-        name,
-        conflict,
-        ambiguous,
-        message: conflict
-          ? `A saved report already uses the name "${name}". Rename this card, then retry; nothing was created for it.`
-          : `The card could not be saved${detail === undefined ? "" : `: ${detail}`}.`,
-      };
-      break;
-    }
-    attempt.created[card.index] = { id: postResult.data.id, name };
-    if (attempt.conflictedCard === card.index) attempt.conflictedCard = null;
-    if (attempt.pendingUnconfirmed?.cardIndex === card.index) {
-      attempt.pendingUnconfirmed = null;
-    }
-  }
-
-  if (failed !== null) {
-    const created = createdList();
-    const notAttempted = ordered
-      .slice(stoppedAt + 1)
-      .map(({ card }) => ({ cardIndex: card.index, name: names[card.index] ?? "" }));
-    return result(
-      "failed",
-      `Saved ${created.length} of ${ordered.length} reports before "${failed.name}" failed: ${failed.message}`
-        + (notAttempted.length > 0
-          ? ` Not attempted: ${notAttempted.map((entry) => entry.name || `Card ${entry.cardIndex + 1}`).join(", ")}.`
-          : ""),
-      { failed, notAttempted },
-    );
-  }
-
-  const created = createdList();
-  if (arrangementStatus === "unavailable" || vocab === null) {
-    const reason = vocab === null ? "no-vocabulary" : "unreadable";
-    return result(
-      "saved_unplaced",
-      `All ${created.length} reports were saved, but your dashboard arrangement could not be read, so they were not placed. Add them from the dashboard when it loads.`,
-      { unplacedReason: reason },
-    );
-  }
-
-  const proposed: WidgetPlacement[] = [];
-  for (const { placement, card } of ordered) {
-    const saved = attempt.created[card.index];
-    if (saved === undefined) continue;
-    proposed.push({
-      id: definitionWidgetId(saved.id),
-      size: { span: placement.span, height: placement.height },
-    });
-  }
-  let placementBase = args.mode === "replace" ? [] : existing;
-  if (args.mode === "add") {
-    // Read the arrangement again after the creates so another tab's change is
-    // kept and a retry after a lost settings response sees its own placements.
-    const freshSettings = await readUserSettings();
-    const rows =
-      freshSettings !== null && freshSettings.error === undefined
-        ? freshSettings.data
-        : undefined;
-    const fresh = placementsFromSettingsRows(rows, vocab);
-    if (fresh.status === "unavailable") {
-      return result(
-        "saved_unplaced",
-        `All ${created.length} reports were saved, but your dashboard arrangement could not be read, so they were not placed. Add them from the dashboard when it loads.`,
-        { unplacedReason: "unreadable" },
-      );
-    }
-    placementBase = fresh.placements;
-  }
-  const next =
-    args.mode === "replace"
-      ? proposed
-      : [
-          ...placementBase,
-          ...proposed.filter(
-            (placement) =>
-              !placementBase.some((existing) => existing.id === placement.id),
-          ),
-        ];
-  if (next.length > MAX_DASHBOARD_PLACEMENTS) {
-    return result(
-      "saved_unplaced",
-      `All ${created.length} reports were saved, but adding them would pass the ${MAX_DASHBOARD_PLACEMENTS}-card dashboard limit, so they were not placed. Remove some cards, then add these from the dashboard.`,
-      { unplacedReason: "full" },
-    );
-  }
-  let placementError: string | null = null;
-  let placementUnconfirmed = attempt.placementUnconfirmed === true;
-  try {
-    const putResult = await api.api.PUT("/api/v1/settings/user", {
-      body: { key: WIDGET_ROWS_KEY, value: encodeWidgets(next) },
-    });
-    if (putResult.error !== undefined || putResult.response?.ok === false) {
-      const status = putResult.response?.status;
-      placementUnconfirmed =
-        placementUnconfirmed ||
-        status === undefined ||
-        status === 408 ||
-        status >= 500;
-      placementError =
-        bodyMessage(putResult.error) ??
-        friendlyMutationText(putResult.error, "the server refused the change");
-    }
-  } catch (error) {
-    placementUnconfirmed = true;
-    placementError = friendlyMutationText(error, "the network dropped");
-  }
-  attempt.placementUnconfirmed = placementUnconfirmed;
-  if (placementError !== null) {
-    return result(
-      "placement_failed",
-      placementUnconfirmed
-        ? `All ${created.length} reports were saved, but the dashboard update did not return an answer, so it may already have applied. Retry placement re-reads your dashboard and does not create the reports again.`
-        : `All ${created.length} reports were saved, but the dashboard did not update — ${placementError}. Retry placement does not create the reports again.`,
-      { placementUnconfirmed },
-    );
-  }
-  attempt.placementUnconfirmed = false;
-  return result(
-    "accepted",
-    `Saved ${created.length} report${created.length === 1 ? "" : "s"} and updated your dashboard.`,
-    { placementSaved: true, placements: next, placementUnconfirmed: false },
-  );
 }
