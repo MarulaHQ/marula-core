@@ -68,6 +68,13 @@ impl WorkflowTemplate {
         }
         let doc = WorkflowDocument::parse(&self.document)
             .map_err(|e| format!("template {} document does not validate: {e}", self.key))?;
+        if !doc.subject_kinds.is_empty() && !doc.subject_kinds.contains(&self.subject_kind) {
+            return Err(format!(
+                "template {} document subject_kinds must include the declared subject kind {}",
+                self.key,
+                self.subject_kind.as_str()
+            ));
+        }
         let derived = doc.effective_execution_mode().as_str();
         if self.execution_mode != derived {
             return Err(format!(
@@ -76,6 +83,19 @@ impl WorkflowTemplate {
             ));
         }
         Ok(())
+    }
+
+    /// Every subject kind this template accepts, primary first.
+    pub fn subject_kinds(&self) -> Vec<AutomationSubjectKind> {
+        let mut kinds = vec![self.subject_kind];
+        if let Ok(doc) = WorkflowDocument::parse(&self.document) {
+            for kind in doc.subject_kinds {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+        }
+        kinds
     }
 
     /// A compact preview the studio and agent tools read.
@@ -88,6 +108,11 @@ impl WorkflowTemplate {
             "category": self.category,
             "tags": self.tags,
             "subjectKind": self.subject_kind.as_str(),
+            "subjectKinds": self
+                .subject_kinds()
+                .iter()
+                .map(|kind| kind.as_str())
+                .collect::<Vec<_>>(),
             "triggerKind": self.trigger_kind,
             "triggerEvent": self.trigger_event,
             "executionMode": self.execution_mode,

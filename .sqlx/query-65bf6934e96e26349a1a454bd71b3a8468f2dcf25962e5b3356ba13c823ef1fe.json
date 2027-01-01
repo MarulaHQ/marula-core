@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, client_id, workflow_id, result_id, period_key, failure_kind, status,\n                  ticket_id, summary, resolved_at, resolved_by_run_id, resolution_note,\n                  created_at, updated_at FROM workflow_followups\n          WHERE org_id = $1 AND client_id = $2 AND period_key = $3 AND failure_kind = $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "workflow_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "result_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "period_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "failure_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "ticket_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "summary",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "resolved_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "resolved_by_run_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 12,
+        "name": "resolution_note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "65bf6934e96e26349a1a454bd71b3a8468f2dcf25962e5b3356ba13c823ef1fe"
+}

@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, client_id, name, description, status, billing_method,\n                  budget_minor, currency, start_date, due_date, billing_contract_id,\n                  client_hold_reason, pre_hold_status, created_at, updated_at\n           FROM projects\n           WHERE org_id = $1 AND name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "billing_method",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "budget_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "start_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 10,
+        "name": "due_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 11,
+        "name": "billing_contract_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 12,
+        "name": "client_hold_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "pre_hold_status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "1dcee273f51ec0d76fb00cc936772559bacdcae251c19f12f7c401e640bec092"
+}

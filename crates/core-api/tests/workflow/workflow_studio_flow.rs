@@ -107,8 +107,15 @@ async fn defaults_seed_idempotently_and_lifecycle_is_safe() {
         .await
         .expect("count installs");
     tx.commit().await.expect("commit");
+    let expected_defaults = core_domain::workflow_templates::catalogue()
+        .iter()
+        .filter(|t| t.install_by_default)
+        .count() as i64;
     assert_eq!(second, 0, "second sync installs nothing");
-    assert_eq!(installs, 1, "one install row per seeded workflow");
+    assert_eq!(
+        installs, expected_defaults,
+        "one install row per seeded default workflow"
+    );
 
     // Catalogue lists metadata, capabilities and the installed copy.
     let response = send(
@@ -512,10 +519,14 @@ async fn template_catalogue_and_installs_are_org_scoped_under_rls() {
         .map(|i| i["workflow_id"].as_str().unwrap_or("").to_string())
         .collect();
     assert!(!all_installed.contains(&workflow_id));
+    let expected_defaults = core_domain::workflow_templates::catalogue()
+        .iter()
+        .filter(|t| t.install_by_default)
+        .count();
     assert_eq!(
         all_installed.len(),
-        1,
-        "only B's seeded default is installed"
+        expected_defaults,
+        "only B's seeded defaults are installed"
     );
 
     // Under RLS (as the constrained app role), B's org-bound transaction sees

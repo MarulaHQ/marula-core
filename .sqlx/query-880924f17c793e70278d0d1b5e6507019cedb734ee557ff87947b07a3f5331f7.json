@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SAVEPOINT workflow_schedule_backup_followup",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "880924f17c793e70278d0d1b5e6507019cedb734ee557ff87947b07a3f5331f7"
+}

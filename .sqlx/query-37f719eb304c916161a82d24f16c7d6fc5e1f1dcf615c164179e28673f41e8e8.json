@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n           SELECT 1 FROM workflow_runs\n            WHERE org_id = $1 AND rule_id = $2\n              AND subject_kind = $3 AND subject_id IS NOT DISTINCT FROM $4\n              AND status IN ('running','waiting')\n         )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "37f719eb304c916161a82d24f16c7d6fc5e1f1dcf615c164179e28673f41e8e8"
+}
