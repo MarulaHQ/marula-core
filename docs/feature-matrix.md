@@ -12,7 +12,7 @@ is planned. Every row is checked against the code, not against a plan.
 
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
-Last checked against `main` on 2026-12-30. The API column counts the documented
+Last checked against `main` on 2026-12-31. The API column counts the documented
 surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
@@ -217,6 +217,8 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Ad-hoc run | A spec run server-side | API | Shipped | `crates/core-api/src/routes/reports.rs` |
 | Schedules | Delivery on a schedule with history | Web, API | Shipped | `crates/core-api/src/routes/report_schedules.rs` |
 | Dashboards | A widget grid of pinned views | Web | Shipped | `apps/web/app/dashboards` |
+| Described reports | Describe a report in typed text or on-device speech. The server validates it, checks it against real data with bounded repair, and hands over an editable draft that saves through the existing report definition routes | Web, API | Built | `crates/core-api/src/routes/report_authoring.rs`, `apps/web/components/reports/describe-draft-panel.tsx` |
+| Described dashboards | Describe a dashboard of several cards in typed text or on-device speech. Each card is validated and checked against data. Card order and sizes are normalized, a layout preview shows the result, and acceptance uses the existing report and dashboard routes with honest retry after a partial failure | Web, API | Built | `crates/core-api/src/routes/report_authoring.rs`, `apps/web/components/reports/dashboard-draft-row.tsx` |
 | Scorecards | Organisation, client, personal scorecards | Web, API | Shipped | `crates/core-api/src/routes/scorecards.rs` |
 | Read models | Documented `ops.v1_*` views, including invoice FX/base snapshot columns, behind a read API | API, CLI | Shipped | `docs/reference/read-model.md` |
 | Analytics marts | Versioned utilisation, recurring-revenue, profitability, cohort and money-fact views with shared metric definitions | API, CLI, BI | Shipped | `docs/reference/analytics-metrics.md`, `crates/core-db/migrations/0281_analytics_marts.sql` |
@@ -337,7 +339,6 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Item | What it would do | Status |
 |---|---|---|
 | AI-drafted commercial documents | Draft a quote or contract from the catalogue, pricing and terms, as a proposal a person edits and approves | Later |
-| Reports and dashboards from a description | Build a report or dashboard from existing views and charts, run it against real data, then hand it over as an editable proposal | Later |
 | Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and next packs for French, Spanish, Mandarin and Arabic | Later |
 
 ## Keeping this current

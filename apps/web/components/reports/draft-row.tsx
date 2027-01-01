@@ -290,7 +290,7 @@ export function DraftRow({
  * then the sentence. Repaired findings are muted because they are history;
  * surviving ones carry attention because they are why Accept is off.
  */
-function FindingList({
+export function FindingList({
   title,
   findings,
   tone,

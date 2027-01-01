@@ -126,6 +126,24 @@ export function emptyDraft(view: ViewId = "tickets"): BuilderDraft {
   };
 }
 
+/**
+ * The inclusive UTC day bounds a card's `window_days` means when the caller
+ * supplies no bounds. Mirrors `run_window_bounds` in core-api: the window ends
+ * today and spans `window_days` days including both ends.
+ */
+export function defaultWindowBounds(
+  windowDays: number,
+  now: Date = new Date(),
+): { from: string; to: string } {
+  const days = Number.isFinite(windowDays) ? Math.max(1, Math.floor(windowDays)) : 30;
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const start = new Date(today - (days - 1) * 86_400_000);
+  return {
+    from: start.toISOString().slice(0, 10),
+    to: new Date(today).toISOString().slice(0, 10),
+  };
+}
+
 /** The typed operand a draft filter's value parses into, per column class. */
 export function operandType(valueType: string): "uuid" | "text" | "timestamp" | "date" | "int" | "bool" {
   switch (valueType) {

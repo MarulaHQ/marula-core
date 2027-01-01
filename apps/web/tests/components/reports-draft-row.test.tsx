@@ -103,7 +103,9 @@ describe("DraftRow verification block", () => {
           verification,
           // The server lists a surviving finding in `issues` too. The row must
           // print it once, under the block that owns it.
-          issues: [{ code: "no_rows", path: "card[3]", message: finding.message }],
+          issues: [
+            { code: "no_rows", path: "card[3]", card_index: 2, message: finding.message },
+          ],
         })}
       />,
     );

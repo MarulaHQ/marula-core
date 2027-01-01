@@ -1725,4 +1725,77 @@ mod verifier_gate_tests {
         assert_eq!(findings.len(), 1, "findings: {findings:?}");
         assert_eq!(findings[0].kind, "view_forbidden");
     }
+
+    #[test]
+    fn dashboard_view_gates_cover_every_card() {
+        use crate::routes::report_authoring::{
+            DashboardCardDraft, DashboardDraft, DashboardPlacement,
+        };
+        let card: CardSpec = serde_json::from_value(json!({"window_days": 30})).unwrap();
+        let allowed = ReportSpec {
+            view: ViewId::Tickets,
+            filters: vec![],
+            group_by: vec!["priority".into()],
+            measures: vec![MeasureSpec {
+                agg: Aggregate::Count,
+                column: None,
+            }],
+            viz: VizHint::Bar,
+        };
+        let forbidden = ReportSpec {
+            view: ViewId::ProfitabilityDaily,
+            filters: vec![],
+            group_by: vec!["client_id".into()],
+            measures: vec![MeasureSpec {
+                agg: Aggregate::Sum,
+                column: Some("revenue_base_minor".into()),
+            }],
+            viz: VizHint::Bar,
+        };
+        let dashboard = DashboardDraft {
+            name: None,
+            reads: String::new(),
+            cards: vec![
+                DashboardCardDraft {
+                    index: 0,
+                    name: None,
+                    spec: allowed,
+                    card,
+                    shape: "chart".into(),
+                    reads: String::new(),
+                    diff: Vec::new(),
+                },
+                DashboardCardDraft {
+                    index: 1,
+                    name: None,
+                    spec: forbidden,
+                    card,
+                    shape: "chart".into(),
+                    reads: String::new(),
+                    diff: Vec::new(),
+                },
+            ],
+            arrangement: vec![
+                DashboardPlacement {
+                    card_index: 0,
+                    span: card.size.span,
+                    height: card.size.height,
+                },
+                DashboardPlacement {
+                    card_index: 1,
+                    span: card.size.span,
+                    height: card.size.height,
+                },
+            ],
+        };
+        let principal = principal(vec![Permission::Matrix {
+            module: Module::Reporting,
+            action: Action::View,
+        }]);
+        assert!(
+            crate::routes::report_authoring::require_dashboard_view_gates(&principal, &dashboard)
+                .is_err(),
+            "the second card's gate must refuse the whole dashboard"
+        );
+    }
 }
