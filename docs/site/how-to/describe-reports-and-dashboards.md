@@ -52,7 +52,10 @@ If a report cannot be created, earlier reports from that attempt are removed
 and the dashboard is not changed. If the reports are created and the
 arrangement write fails, the reports stay in **Reports** and the panel offers
 **Retry placing reports**. That retry uses the existing reports and does not
-create duplicates. **Reject** writes nothing.
+create duplicates. Once reports from the draft exist, accepting again and
+**Reject** are unavailable until placement is retried or the reports are
+handled in **Reports**. Before any report is created, **Reject** writes
+nothing.
 
 After acceptance, edit a card in the ordinary **Reports** builder. The
 dashboard draft creates saved-report cards only; built-in widgets and plugin

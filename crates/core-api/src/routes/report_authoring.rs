@@ -2128,7 +2128,8 @@ pub struct AuthorReportCatalogue {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthorReportResponse {
-    /// True when `draft` is present and passed the save/run boundary.
+    /// True when the report or dashboard draft passed the save/run boundary
+    /// and the data check ran clean.
     pub valid: bool,
     /// Always false — this endpoint never writes.
     pub saved: bool,
@@ -2138,7 +2139,10 @@ pub struct AuthorReportResponse {
     /// The validated multi-card draft, when the request targeted a dashboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<DashboardDraft>,
-    /// Typed validation issues; empty means `draft` is present and saveable.
+    /// Typed top-level issues (envelope, transport, or report-level validation).
+    /// For a report, empty plus `valid` means the draft is saveable. For a
+    /// dashboard, inspect `valid`, each `dashboard.cards[*].issues`, and
+    /// `verification.findings`; card-level issues are not repeated here.
     pub issues: Vec<ReportAuthoringIssue>,
     /// The changes the draft makes against the caller's current draft (or an
     /// empty base when generating fresh).

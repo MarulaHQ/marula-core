@@ -101,6 +101,30 @@ function issuesForCard(
   return card.issues.filter((issue) => !shown.has(issue.message));
 }
 
+function IssueList({
+  issues,
+}: {
+  issues: AuthorReportResponse["issues"];
+}): React.JSX.Element | null {
+  if (issues.length === 0) return null;
+  return (
+    <div className="grid gap-1">
+      <h4 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
+        What the registry refused
+      </h4>
+      <ul className="grid gap-1 text-[12px]">
+        {issues.map((issue) => (
+          <li key={`${issue.code}:${issue.path ?? ""}:${issue.message}`}>
+            <span className="font-mono text-[11px] text-muted-foreground">{issue.code}</span>
+            {issue.card_index !== undefined ? ` · card ${issue.card_index + 1}` : ""}
+            <span className="block text-muted-foreground">{issue.message}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function CardReview({
   card,
   name,
@@ -228,6 +252,7 @@ export function DashboardDraftPanel({
 
   const draft: DashboardDraft | null = answer?.dashboard ?? null;
   const verification = answer?.verification ?? null;
+  const hasSavedReports = failure !== null && failure.cards.length > 0;
   const canAccept =
     status === "ready" &&
     draft !== null &&
@@ -237,11 +262,13 @@ export function DashboardDraftPanel({
     verification.ran &&
     verification.findings.length === 0 &&
     !accepting &&
+    !hasSavedReports &&
     names.length === draft.cards.length &&
     names.every((name) => name.trim() !== "") &&
     new Set(names.map((name) => name.trim())).size === names.length;
 
   const generate = useCallback(async () => {
+    if (hasSavedReports) return;
     setStatus("drafting");
     setRefusal(null);
     setAcceptError(null);
@@ -258,16 +285,18 @@ export function DashboardDraftPanel({
     setAnswer(outcome.result);
     setNames(outcome.result.dashboard?.cards.map((card) => card.name) ?? []);
     setStatus(dashboardDraftStatusOf(outcome.result, false));
-  }, [transcript]);
+  }, [hasSavedReports, transcript]);
 
   const reject = useCallback(() => {
+    if (hasSavedReports) return;
     setAnswer(null);
     setRefusal(null);
     setAcceptError(null);
     setFailure(null);
+    setKeys(undefined);
     setAccepted(null);
     setStatus("rejected");
-  }, []);
+  }, [hasSavedReports]);
 
   const applyAccepted = useCallback(
     (outcome: Extract<DashboardAcceptOutcome, { ok: true }>) => {
@@ -362,11 +391,44 @@ export function DashboardDraftPanel({
         onChange={setTranscript}
         onGenerate={() => void generate()}
         busy={status === "drafting"}
-        disabled={transcript.trim() === ""}
+        disabled={transcript.trim() === "" || hasSavedReports}
       />
 
       {status === "refused" && refusal !== null ? (
         <AiGateNotice reason={refusal.code} message={refusal.message} surface="dashboards" />
+      ) : null}
+
+      {showRow && draft === null && answer !== null ? (
+        <section
+          className="grid gap-4 rounded-[16px] border p-4"
+          style={{ borderColor: "var(--m-border)", background: "var(--m-surface-2)" }}
+          data-testid="dashboard-draft-panel"
+          data-status={status}
+        >
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Icon name="layers" size={16} />
+                <h2 className="text-[15px] font-semibold">No dashboard draft</h2>
+                <Pill tone={DRAFT_STATUS_TONE[status]} dot>
+                  {DRAFT_STATUS_LABEL[status]}
+                </Pill>
+              </div>
+              <p className="mt-1 text-[13px] leading-[1.5] text-muted-foreground">
+                The answer did not come back as a dashboard draft. Nothing was stored.
+              </p>
+            </div>
+          </header>
+          {answer.error !== undefined ? (
+            <Callout icon={<Icon name="alert" size={14} />}>{answer.error}</Callout>
+          ) : null}
+          <IssueList issues={answer.issues} />
+          <div className="flex justify-end">
+            <Button variant="ghost" onClick={reject}>
+              Dismiss
+            </Button>
+          </div>
+        </section>
       ) : null}
 
       {showRow && draft !== null ? (
@@ -423,22 +485,7 @@ export function DashboardDraftPanel({
             </div>
           ) : null}
 
-          {answer !== null && answer.issues.length > 0 ? (
-            <div className="grid gap-1">
-              <h4 className="text-[11px] font-semibold uppercase tracking-[.06em] text-muted-foreground">
-                What the registry refused
-              </h4>
-              <ul className="grid gap-1 text-[12px]">
-                {answer.issues.map((issue) => (
-                  <li key={`${issue.code}:${issue.path ?? ""}:${issue.message}`}>
-                    <span className="font-mono text-[11px] text-muted-foreground">{issue.code}</span>
-                    {issue.card_index !== undefined ? ` · card ${issue.card_index + 1}` : ""}
-                    <span className="block text-muted-foreground">{issue.message}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+          {answer !== null ? <IssueList issues={answer.issues} /> : null}
 
           {draft.arrangement_adjustments.length > 0 ? (
             <Callout icon={<Icon name="info" size={14} />}>
@@ -474,7 +521,7 @@ export function DashboardDraftPanel({
                       <CardReview
                         card={card}
                         name={names[card.card_index] ?? ""}
-                        nameDisabled={status === "accepted" || accepting}
+                        nameDisabled={status === "accepted" || accepting || hasSavedReports}
                         onName={(value) =>
                           setNames((current) =>
                             current.map((item, index) =>
@@ -503,7 +550,7 @@ export function DashboardDraftPanel({
                     name="dashboard-accept-mode"
                     checked={mode === "add"}
                     onChange={() => setMode("add")}
-                    disabled={accepting}
+                    disabled={accepting || hasSavedReports}
                     className="mt-0.5"
                   />
                   <span>
@@ -518,7 +565,7 @@ export function DashboardDraftPanel({
                       name="dashboard-accept-mode"
                       checked={mode === "replace"}
                       onChange={() => setMode("replace")}
-                      disabled={accepting}
+                      disabled={accepting || hasSavedReports}
                       className="mt-0.5"
                     />
                     <span>
@@ -587,7 +634,7 @@ export function DashboardDraftPanel({
             </p>
           ) : null}
 
-          {status !== "accepted" ? (
+          {status !== "accepted" && !hasSavedReports ? (
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Button variant="ghost" onClick={reject} disabled={accepting}>
                 Reject

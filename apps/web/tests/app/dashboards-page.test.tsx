@@ -1251,6 +1251,83 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     cleanup();
   });
 
+  it("shows typed issues when an answer cannot become a dashboard draft", async () => {
+    const mock = setupApi(MANAGER_ME, CATALOG, () => ({
+      json: {
+        ...AUTHORED,
+        valid: false,
+        dashboard: undefined,
+        issues: [
+          {
+            code: "too_many_cards",
+            message: "A dashboard draft can carry at most 8 cards; the answer had 9.",
+          },
+        ],
+        verification: {
+          ...AUTHORED.verification,
+          ran: false,
+          attempts: [],
+          findings: [],
+        },
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A dashboard with too many cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    expect(panel).toHaveAttribute("data-status", "needs_fixes");
+    expect(within(panel).getByText("too_many_cards")).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/at most 8 cards; the answer had 9/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("dashboard-accept-draft")).not.toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Dismiss" }));
+    expect(await screen.findByText(/dashboard draft is gone/i)).toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("keeps saved reports after a placement failure and blocks duplicate accept or reject", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("PUT", "/api/v1/settings/user", () => ({
+      status: 500,
+      json: { error: { message: "the settings store is unavailable" } },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("My time", {}, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("dashboard-describe-entry"));
+    fireEvent.change(await screen.findByLabelText("What should this dashboard show?"), {
+      target: { value: "A service desk overview with two cards." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft" }));
+    const panel = await screen.findByTestId("dashboard-draft-panel", {}, { timeout: 5000 });
+    await waitFor(() => expect(panel).toHaveAttribute("data-status", "ready"));
+    fireEvent.click(screen.getByTestId("dashboard-accept-draft"));
+
+    await screen.findByTestId("dashboard-retry-placement", {}, { timeout: 5000 });
+    expect(mock.callsTo("POST", "/api/v1/report-definitions")).toHaveLength(2);
+    expect(panel).toHaveTextContent(/2 reports saved/i);
+    expect(screen.queryByTestId("dashboard-accept-draft")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-draft-name-0")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Generate a draft/i })).toBeDisabled();
+    cleanup();
+  });
+
   it("states why AI cannot draft, with the remedy, on the dashboard entry", async () => {
     const mock = setupApi(MANAGER_ME, CATALOG, () => ({
       status: 403,

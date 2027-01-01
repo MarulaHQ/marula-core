@@ -19184,14 +19184,22 @@ export interface components {
             draft?: components["schemas"]["ReportDraft"] | null;
             /** @description Set when the model transport failed; the caller reports this honestly. */
             error?: string | null;
-            /** @description Typed validation issues; empty means `draft` is present and saveable. */
+            /**
+             * @description Typed top-level issues (envelope, transport, or report-level validation).
+             *     For a report, empty plus `valid` means the draft is saveable. For a
+             *     dashboard, inspect `valid`, each `dashboard.cards[*].issues`, and
+             *     `verification.findings`; card-level issues are not repeated here.
+             */
             issues: components["schemas"]["ReportAuthoringIssue"][];
             model_info: components["schemas"]["AuthorModelInfo"];
             /** @description Always false — this endpoint never writes. */
             saved: boolean;
             tool_calls: components["schemas"]["AuthoringToolCall"][];
             usage: components["schemas"]["AuthorUsage"];
-            /** @description True when `draft` is present and passed the save/run boundary. */
+            /**
+             * @description True when the report or dashboard draft passed the save/run boundary
+             *     and the data check ran clean.
+             */
             valid: boolean;
             /**
              * @description What the data check did: the classes it checked, every round, what a
