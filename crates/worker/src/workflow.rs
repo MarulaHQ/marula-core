@@ -1629,6 +1629,31 @@ enum NodeFlow {
     Stop(RunStatus, Option<String>, Option<String>),
 }
 
+/// Whether a node whose step row is still `running` can be re-executed under
+/// the SAME invocation key after a worker crash. Idempotent registry nodes and
+/// pure value/condition/query nodes are safe; nodes whose external effect is
+/// deduplicated by the deterministic invocation key are named explicitly.
+/// Non-idempotent writes such as `ticket.addChecklistItem` are refused instead
+/// of risking a duplicate side effect.
+fn replay_safe_node(node_type: &str) -> bool {
+    if matches!(
+        node_type,
+        "ticket.sendConfirmation" | "email.send" | "csat.request"
+    ) {
+        return true;
+    }
+    node_registry::get(node_type).is_some_and(|node| {
+        node.idempotent
+            || matches!(
+                node.executor,
+                ExecutorPath::Condition
+                    | ExecutorPath::Value
+                    | ExecutorPath::Trigger
+                    | ExecutorPath::DomainQuery
+            )
+    })
+}
+
 /// Runs ONE node: record the step, execute it, finish the step, apply the
 /// outcome to the cursor. Shared by the main walk and a foreach body.
 ///
@@ -1688,58 +1713,130 @@ async fn run_one_node<E: EffectApi>(
         .map(|n| n.label)
         .unwrap_or(node.node_type.as_str());
     // A retried start recovers its own run. If the previous attempt recorded
-    // this step as succeeded before failing to checkpoint the cursor, replay
-    // the recorded outcome instead of re-executing side effects.
-    if let Some(existing) = runs_db::step_for_attempt(conn, ctx.org_id, ctx.run_id, step_index, 1)
+    // this step before failing to checkpoint the cursor, recover that attempt
+    // instead of inserting the same attempt number again.
+    let existing_step = runs_db::step_for_attempt(conn, ctx.org_id, ctx.run_id, step_index, 1)
         .await
         .ok()
-        .flatten()
-    {
-        if existing.status == StepStatus::Succeeded && existing.node_id == node.node_type {
-            let output = existing.output.unwrap_or_else(|| json!({}));
-            let edges = if let Some(label) = output.get("branch").and_then(Value::as_str) {
-                EdgeOutcome::Labels(vec![label.to_string()])
-            } else if let Some(label) = output.get("case").and_then(Value::as_str) {
-                EdgeOutcome::Labels(vec![label.to_string()])
-            } else {
-                EdgeOutcome::All
-            };
-            cursor.record_node(&node.id, output);
-            cursor.parked_node = None;
-            match edges {
-                EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
-                EdgeOutcome::Labels(labels) => {
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    cursor.fire_labelled(doc, &node.id, &refs);
-                }
-                EdgeOutcome::None => {}
-            }
-            return NodeFlow::Continue;
-        }
-    }
-    let step = match runs_db::insert_step(
-        conn,
-        ctx.org_id,
-        ctx.run_id,
-        &NewStep {
-            step_index,
-            node_id: node.node_type.clone(),
-            node_label: label.to_string(),
-            attempt: 1,
-            iteration,
-            input: exec_params.clone(),
-        },
-    )
-    .await
-    {
-        Ok(step) => step,
-        Err(error) => {
-            tracing::error!(%error, node = %node.id, "insert_step failed");
+        .flatten();
+    let mut reuse_step = None;
+    if let Some(existing) = existing_step {
+        if existing.node_id != node.node_type {
             return NodeFlow::Stop(
                 RunStatus::Failed,
-                Some("ledger_write_failed".into()),
-                Some(error.to_string()),
+                Some("step_recovery_mismatch".into()),
+                Some(format!(
+                    "step {} was recorded for {} but the cursor now names {}",
+                    existing.id, existing.node_id, node.node_type
+                )),
             );
+        }
+        match existing.status {
+            StepStatus::Succeeded => {
+                let output = existing.output.unwrap_or_else(|| json!({}));
+                let edges = if let Some(label) = output.get("branch").and_then(Value::as_str) {
+                    EdgeOutcome::Labels(vec![label.to_string()])
+                } else if let Some(label) = output.get("case").and_then(Value::as_str) {
+                    EdgeOutcome::Labels(vec![label.to_string()])
+                } else {
+                    EdgeOutcome::All
+                };
+                cursor.record_node(&node.id, output);
+                cursor.parked_node = None;
+                match edges {
+                    EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
+                    EdgeOutcome::Labels(labels) => {
+                        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        cursor.fire_labelled(doc, &node.id, &refs);
+                    }
+                    EdgeOutcome::None => {}
+                }
+                return NodeFlow::Continue;
+            }
+            StepStatus::Waiting => {
+                // Crash after the step parked but before the run row recorded
+                // its wake. Restore the park from the step row.
+                let output = existing.output.unwrap_or_else(|| json!({}));
+                let wake_at = output
+                    .get("wake_at")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc));
+                cursor.parked_node = Some(node.id.clone());
+                cursor.wake_at = wake_at.map(|at| at.to_rfc3339());
+                cursor.wake_on = output
+                    .get("wake_on")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                return NodeFlow::Parked;
+            }
+            StepStatus::Running => {
+                if !replay_safe_node(&node.node_type) {
+                    let detail = format!(
+                        "step {} ({}) was interrupted while running; rerunning it could duplicate side effects",
+                        node.id, node.node_type
+                    );
+                    let _ = runs_db::finish_step(
+                        conn,
+                        ctx.org_id,
+                        existing.id,
+                        StepStatus::Failed,
+                        None,
+                        Some("step_interrupted"),
+                        Some(&detail),
+                    )
+                    .await;
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("step_interrupted".into()),
+                        Some(detail),
+                    );
+                }
+                // A safe node (for example the deterministic Message-ID
+                // confirmation) reuses its existing attempt row under the
+                // same invocation key instead of colliding on insert.
+                reuse_step = Some(existing);
+            }
+            other => {
+                return NodeFlow::Stop(
+                    RunStatus::Failed,
+                    Some("step_recovery_failed".into()),
+                    Some(format!(
+                        "step {} is already terminal as {} before the cursor advanced",
+                        existing.id,
+                        other.as_str()
+                    )),
+                );
+            }
+        }
+    }
+    let step = if let Some(existing) = reuse_step {
+        existing
+    } else {
+        match runs_db::insert_step(
+            conn,
+            ctx.org_id,
+            ctx.run_id,
+            &NewStep {
+                step_index,
+                node_id: node.node_type.clone(),
+                node_label: label.to_string(),
+                attempt: 1,
+                iteration,
+                input: exec_params.clone(),
+            },
+        )
+        .await
+        {
+            Ok(step) => step,
+            Err(error) => {
+                tracing::error!(%error, node = %node.id, "insert_step failed");
+                return NodeFlow::Stop(
+                    RunStatus::Failed,
+                    Some("ledger_write_failed".into()),
+                    Some(error.to_string()),
+                );
+            }
         }
     };
     let resolved_node = WorkflowNode {
@@ -4855,5 +4952,20 @@ mod tests {
             core_domain::policy::Action::Edit
         )));
         assert!(permissions_of_roles(&[]).is_empty());
+    }
+
+    #[test]
+    fn interrupted_steps_only_replay_when_the_node_is_safe_to_repeat() {
+        // Deterministic/idempotent nodes reuse their unfinished attempt row.
+        assert!(replay_safe_node("ticket.sendConfirmation"));
+        assert!(replay_safe_node("email.send"));
+        assert!(replay_safe_node("csat.request"));
+        assert!(replay_safe_node("ticket.setPriority"));
+        assert!(replay_safe_node("value.reference"));
+        // A non-idempotent write must fail cleanly instead of duplicating.
+        assert!(!replay_safe_node("ticket.addChecklistItem"));
+        assert!(!replay_safe_node("ticket.comment"));
+        assert!(!replay_safe_node("notification.send"));
+        assert!(!replay_safe_node("ticket.sendConfirmation.unknown"));
     }
 }

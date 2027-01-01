@@ -33,6 +33,14 @@ fn document() -> Value {
                 "required": false,
                 "default": "Your request \"{{ticket.summary}}\" was received and registered as ticket {{ticket.number}}.\nReply to this email to add information — keep the [{{ticket.number}}] tag in the subject.",
                 "description": "Plain-text body for the confirmation. Uses the closed email template variables."
+            },
+            {
+                "key": "html_template",
+                "label": "Confirmation HTML body",
+                "type": "long_text",
+                "required": false,
+                "default": "",
+                "description": "Optional HTML body for the confirmation. Leave empty for a text-only message."
             }
         ],
         "nodes": [
@@ -51,7 +59,8 @@ fn document() -> Value {
                 "node_type": "ticket.sendConfirmation",
                 "params": {
                     "subject": { "$ref": { "from": "inputs", "path": "subject_template" } },
-                    "body": { "$ref": { "from": "inputs", "path": "body_template" } }
+                    "body": { "$ref": { "from": "inputs", "path": "body_template" } },
+                    "html": { "$ref": { "from": "inputs", "path": "html_template" } }
                 }
             },
             { "id": "stop", "node_type": "flow.stop", "params": {} }

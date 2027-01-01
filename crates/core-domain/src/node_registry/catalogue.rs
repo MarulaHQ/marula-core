@@ -1094,7 +1094,7 @@ declare_nodes! {
     .idempotent(DomainOp::CsatRequest.idempotent())
     .emits(&["csat.survey_sent"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to act on; omit to use the ticket that triggered the run"},"minIntervalHours":{"type":"integer","minimum":0,"maximum":8760,"description":"Skip when this client received a survey within this many hours. Defaults to the org setting (168)."},"tokenTtlDays":{"type":"integer","minimum":1,"maximum":90,"description":"Days the single-use response link stays valid. Defaults to the org setting (14)."},"quietFrom":{"type":"string","maxLength":5,"description":"Local HH:MM start of quiet hours; empty disables the window."},"quietUntil":{"type":"string","maxLength":5,"description":"Local HH:MM end of quiet hours; empty disables the window."},"delay":{"type":"string","maxLength":32,"description":"Optional delay before the survey becomes due, e.g. 24h or 30m."},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
-    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"surveyId":{"type":"string","format":"uuid"},"status":{"type":"string"},"scheduledFor":{"type":"string","format":"date-time"}}}"#),
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"surveyId":{"type":["string","null"],"format":"uuid"},"status":{"type":"string"},"scheduledFor":{"type":["string","null"],"format":"date-time"}}}"#),
 
     ACTION_TICKET_SEND_CONFIRMATION: NodeType::new(
         "ticket.sendConfirmation",
@@ -1107,8 +1107,8 @@ declare_nodes! {
     .executable()
     .idempotent(DomainOp::TicketSendConfirmation.idempotent())
     .emits(&["email.message_recorded"])
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to confirm; omit to use the ticket that triggered the run"},"subject":{"type":"string","maxLength":400,"description":"Subject template. Supports {{ticket.number}}, {{ticket.summary}}, {{ticket.priority}} and the other email template variables."},"body":{"type":"string","maxLength":50000,"description":"Body template. Supports the same closed email template variables."},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
-    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"messageId":{"type":"string","format":"uuid"},"to":{"type":"string"},"status":{"type":"string"},"threaded":{"type":"boolean"}}}"#),
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The ticket to confirm; omit to use the ticket that triggered the run"},"subject":{"type":"string","maxLength":64000,"description":"Subject template. Supports {{ticket.number}}, {{ticket.summary}}, {{ticket.priority}} and the other email template variables."},"body":{"type":"string","maxLength":64000,"description":"Body template. Supports the same closed email template variables."},"html":{"type":"string","maxLength":64000,"description":"Optional HTML body template, rendered against the same closed variable vocabulary."},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"messageId":{"type":["string","null"],"format":"uuid"},"to":{"type":["string","null"]},"status":{"type":"string"},"threaded":{"type":"boolean"}}}"#),
 
     ACTION_PORTAL_NOTIFY: NodeType::new(
         "portal.notify",

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT MAX(COALESCE(sent_at, created_at))\n           FROM csat_surveys\n           WHERE org_id = $1 AND client_id = $2\n             AND status IN ('pending', 'sent', 'responded')",
+  "query": "SELECT MAX(COALESCE(sent_at, created_at))\n           FROM csat_surveys\n           WHERE org_id = $1 AND client_id = $2\n             AND status IN ('sent', 'responded')",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "10865d1eae6904e8ce1dfd916217e215eff71ac6c2faa34b59a1820458b97134"
+  "hash": "2aab78ad477ee59a6bbdf196331af04b7af68ef5541d969da721cd8959a1d4a8"
 }

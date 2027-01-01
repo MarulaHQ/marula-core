@@ -1243,12 +1243,42 @@ fn validate_declared_at(schema: &Value, path: &str) -> Result<(), SchemaViolatio
     let Some(spec) = schema.as_object() else {
         return Err(violation(path, "schema must be an object or boolean"));
     };
+    const ALLOWED_TYPES: [&str; 8] = [
+        "object", "array", "string", "integer", "number", "boolean", "null", "uuid",
+    ];
     for (key, value) in spec {
         if !SUPPORTED_SCHEMA_KEYWORDS.contains(&key.as_str()) {
             return Err(violation(
                 path,
                 &format!("keyword {key:?} is outside the declared subset"),
             ));
+        }
+        if key == "type" {
+            let declared: Vec<&str> = match value {
+                Value::String(one) => vec![one.as_str()],
+                Value::Array(many) if !many.is_empty() => many
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .ok_or_else(|| violation(path, "type array entries must be strings"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => {
+                    return Err(violation(
+                        path,
+                        "type must be a type string or a non-empty array of type strings",
+                    ))
+                }
+            };
+            for one in declared {
+                if !ALLOWED_TYPES.contains(&one) {
+                    return Err(violation(
+                        path,
+                        &format!("type {one:?} is outside the declared subset"),
+                    ));
+                }
+            }
+            continue;
         }
         if let Some(declared) = value.as_str() {
             if !matches!(
@@ -1312,10 +1342,38 @@ fn validate_at(schema: &Value, instance: &Value, path: &str) -> Result<(), Schem
         }
     }
 
-    let Some(declared_type) = spec.get("type").and_then(Value::as_str) else {
-        // No type declared: only the const/enum gates above apply.
-        return Ok(());
-    };
+    match spec.get("type") {
+        None => {
+            // No type declared: only the const/enum gates above apply.
+            Ok(())
+        }
+        Some(Value::String(declared_type)) => validate_by_type(declared_type, spec, instance, path),
+        Some(Value::Array(types)) => {
+            let mut allowed = Vec::with_capacity(types.len());
+            for item in types {
+                let Some(declared_type) = item.as_str() else {
+                    return Err(violation(path, "type array entries must be strings"));
+                };
+                if validate_by_type(declared_type, spec, instance, path).is_ok() {
+                    return Ok(());
+                }
+                allowed.push(declared_type);
+            }
+            Err(violation(
+                path,
+                &format!("must match one of types {}", allowed.join(" | ")),
+            ))
+        }
+        Some(_) => Err(violation(path, "type must be a type string or array")),
+    }
+}
+
+fn validate_by_type(
+    declared_type: &str,
+    spec: &serde_json::Map<String, Value>,
+    instance: &Value,
+    path: &str,
+) -> Result<(), SchemaViolation> {
     match declared_type {
         "object" => validate_object(spec, instance, path),
         "array" => validate_array(spec, instance, path),

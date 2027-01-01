@@ -23,7 +23,8 @@ subject and body are workflow inputs in **Automations → Workflows**; the
 `ticket_created_confirmation` row here remains the fallback for a custom
 workflow that omits both subject and body, and upgrade migration copies its
 content into the workflow inputs for existing organisations. Edit the workflow
-inputs to change the default confirmation.
+inputs to change the default confirmation. In a new organisation that workflow
+starts paused, so enable it from Workflows after saving the copy you want.
 
 ## Prerequisites
 
@@ -44,9 +45,14 @@ Provenance has two states, and the list marks them:
   place.
 
 The outbound emails seed as workspace rows with fixed slugs on purpose: the
-sender looks the row up by the kind's slug, so editing the row changes what sends. A duplicate gets its own slug and does **not** replace the
-message that sends. If your goal is to change the invitation email, edit the
-invitation row. Duplicate it only if you want a spare.
+sender looks the row up by the kind's slug, so editing the row changes what
+sends, with one exception. The `ticket_created_confirmation` row is the
+fallback for a custom confirmation workflow that omits subject and body; while
+the default `ticket-created-confirmation` workflow provides its own copy,
+edit that workflow's inputs instead. A duplicate gets its own slug and does
+**not** replace the message that sends. If your goal is to change the
+invitation email, edit the invitation row. Duplicate it only if you want a
+spare.
 
 **Reset to default** appears on shipped defaults that carry a built-in tag. It
 restores the canonical content for that slug. A fork is never restorable,
@@ -124,7 +130,9 @@ Two habits keep the set maintainable:
 - The list holds both shipped starters and workspace rows, and the badge tells
   you which.
 - Outbound email rows are editable in place because the sender looks them up by
-  a fixed slug. A duplicate does not replace them.
+  a fixed slug. A duplicate does not replace them. When the default ticket
+  confirmation workflow is active, its workflow inputs own the confirmation
+  copy and the `ticket_created_confirmation` row is only the fallback.
 - Autosave blocks an empty body or an out-of-vocabulary placeholder locally.
 - The preview uses sample values and never sends. The plain-text fallback is
   derived and read-only.

@@ -43,7 +43,13 @@ pub enum OutboundKind {
     /// org-edited template text with the placeholders already expanded).
     /// Rendering happens at the composition site because only it knows
     /// the template semantics; this module carries it verbatim.
-    Templated { subject: String, body: String },
+    Templated {
+        subject: String,
+        body: String,
+        /// Optional pre-rendered HTML part, already escaped by the caller
+        /// that resolved its template variables.
+        html: Option<String>,
+    },
     /// Single-use auth-token link mail (password reset, email
     /// verification, magic-link sign-in). The caller pre-renders the
     /// fallback subject/body exactly as it did before the stored-template
@@ -173,15 +179,16 @@ impl OutboundKind {
     #[must_use]
     #[allow(clippy::too_many_lines)]
     pub fn html(&self) -> Option<String> {
-        let OutboundKind::UserInvited {
-            display_name,
-            org_name,
-            inviter_name,
-            invite_url,
-            expires_at,
-        } = self
-        else {
-            return None;
+        let (display_name, org_name, inviter_name, invite_url, expires_at) = match self {
+            OutboundKind::Templated { html, .. } => return html.clone(),
+            OutboundKind::UserInvited {
+                display_name,
+                org_name,
+                inviter_name,
+                invite_url,
+                expires_at,
+            } => (display_name, org_name, inviter_name, invite_url, expires_at),
+            _ => return None,
         };
         // Email clients style with inline attributes and tables, not the
         // app's token files. These are the §4.3 light values from
@@ -444,6 +451,7 @@ mod tests {
         let k = OutboundKind::Templated {
             subject: "s".into(),
             body: "b".into(),
+            html: None,
         };
         assert!(k.html().is_none());
     }
@@ -502,6 +510,7 @@ mod tests {
         let k = OutboundKind::Templated {
             subject: "Confirmed: {date}".replace("{date}", "2026-09-15 09:00"),
             body: "Hi Dana,\n\nYour booking is confirmed.".into(),
+            html: None,
         };
         assert_eq!(k.subject(), "Confirmed: 2026-09-15 09:00");
         assert!(k.body().contains("Your booking is confirmed"));
@@ -574,6 +583,7 @@ mod tests {
             OutboundKind::Templated {
                 subject: "s".into(),
                 body: "b".into(),
+                html: None,
             }
             .template_slug(),
             None,

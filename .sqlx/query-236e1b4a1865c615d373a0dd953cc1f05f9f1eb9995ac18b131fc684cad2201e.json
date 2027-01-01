@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM workflow_template_installs WHERE org_id = $1 AND template_key = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "236e1b4a1865c615d373a0dd953cc1f05f9f1eb9995ac18b131fc684cad2201e"
+}

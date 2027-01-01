@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,\n                  token_expires_at, status, skip_reason, scheduled_for, sent_at,\n                  score, comment, responded_at, created_at\n           FROM csat_surveys WHERE org_id = $1 AND id = $2",
+  "query": "SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,\n                  token_expires_at, status, skip_reason, scheduled_for,\n                  min_interval_hours, sent_at, score, comment, responded_at,\n                  created_at\n           FROM csat_surveys WHERE org_id = $1 AND id = $2",
   "describe": {
     "columns": [
       {
@@ -55,26 +55,31 @@
       },
       {
         "ordinal": 10,
+        "name": "min_interval_hours",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
         "name": "sent_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "score",
         "type_info": "Int2"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "comment",
         "type_info": "Text"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "responded_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "created_at",
         "type_info": "Timestamptz"
       }
@@ -96,6 +101,7 @@
       false,
       true,
       false,
+      false,
       true,
       true,
       true,
@@ -103,5 +109,5 @@
       false
     ]
   },
-  "hash": "032791f8fd129744a46b6d20fc4dbcc33c8292c9b717ccfd7797579004acf80e"
+  "hash": "7a81d71d81b5ceccaa58c31aee1ffa534e2e88402f75f9023227e5ccda8de072"
 }

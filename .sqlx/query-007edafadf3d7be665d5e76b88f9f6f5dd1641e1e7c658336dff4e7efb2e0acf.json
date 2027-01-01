@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*)::bigint FROM email_messages WHERE org_id = $1 AND ticket_id = $2 AND direction = 'outbound'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "007edafadf3d7be665d5e76b88f9f6f5dd1641e1e7c658336dff4e7efb2e0acf"
+}

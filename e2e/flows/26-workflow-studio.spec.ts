@@ -638,6 +638,7 @@ test("ticket header stays bounded on a short viewport with populated workflow an
       noteInput!.default = noteText;
       await editor.fill(JSON.stringify(doc, null, 2));
       await authedPage.getByTestId("workflow-advanced-apply").click();
+      await expect(authedPage.getByTestId("workflow-advanced-json")).toHaveCount(0);
 
       const savePatch = authedPage.waitForResponse(
         (res) =>

@@ -500,6 +500,7 @@ async fn issue_portal_magic_link(
                     "Open this single-use link to sign in (valid {PORTAL_MAGIC_TTL_SECS} \
                      seconds):\n{link}\n\nIf it wasn't you, ignore this mail."
                 ),
+                html: None,
             },
             in_reply_to: None,
             references: vec![],

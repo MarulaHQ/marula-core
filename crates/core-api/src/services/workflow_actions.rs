@@ -591,17 +591,15 @@ async fn ticket_send_confirmation(
     };
     let subject = param_str(params, "subject").filter(|s| !s.trim().is_empty());
     let body = param_str(params, "body").filter(|s| !s.trim().is_empty());
-    if subject.is_some_and(|s| s.chars().count() > 400) {
-        return Err(ApiError::Validation(
-            "ticket.sendConfirmation: subject is at most 400 characters".into(),
-        ));
+    let html = param_str(params, "html").filter(|s| !s.trim().is_empty());
+    for (label, value) in [("subject", subject), ("body", body), ("html", html)] {
+        if value.is_some_and(|text| text.chars().count() > 64_000) {
+            return Err(ApiError::Validation(format!(
+                "ticket.sendConfirmation: {label} is at most 64000 characters"
+            )));
+        }
     }
-    if body.is_some_and(|b| b.chars().count() > 50_000) {
-        return Err(ApiError::Validation(
-            "ticket.sendConfirmation: body is at most 50000 characters".into(),
-        ));
-    }
-    let kind = if subject.is_some() || body.is_some() {
+    let kind = if subject.is_some() || body.is_some() || html.is_some() {
         let (Some(subject), Some(body)) = (subject, body) else {
             return Err(ApiError::Validation(
                 "ticket.sendConfirmation: provide both subject and body, or neither".into(),
@@ -616,9 +614,24 @@ async fn ticket_send_confirmation(
             .map_err(|e| ApiError::Validation(format!("ticket.sendConfirmation subject: {e}")))?;
         let rendered_body = tmpl::render(TemplateKind::Email, body, &render_ctx)
             .map_err(|e| ApiError::Validation(format!("ticket.sendConfirmation body: {e}")))?;
+        let rendered_html = match html {
+            Some(html) => {
+                let html_ctx: tmpl::RenderContext = render_ctx
+                    .iter()
+                    .map(|(key, value)| (key.clone(), core_mail::outbound::escape_html(value)))
+                    .collect();
+                Some(
+                    tmpl::render(TemplateKind::Email, html, &html_ctx).map_err(|e| {
+                        ApiError::Validation(format!("ticket.sendConfirmation html: {e}"))
+                    })?,
+                )
+            }
+            None => None,
+        };
         OutboundKind::Templated {
             subject: rendered_subject,
             body: rendered_body,
+            html: rendered_html,
         }
     } else {
         OutboundKind::TicketCreatedConfirmation {

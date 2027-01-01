@@ -122,6 +122,34 @@ describe("/settings/surveys", () => {
     cleanup();
   });
 
+  it("blocks invalid survey policy values before saving", async () => {
+    const mock = setupApi();
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", () => ({
+      json: { ...DOC, enabled: true, revision: 4 },
+    }));
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    fireEvent.click(screen.getByTestId("csat-send-on-resolve"));
+    fireEvent.change(screen.getByTestId("csat-min-interval"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("csat-token-ttl"), { target: { value: "0" } });
+    fireEvent.change(screen.getByTestId("csat-quiet-from"), { target: { value: "22:00" } });
+    fireEvent.change(screen.getByTestId("csat-delay"), { target: { value: "400d" } });
+    fireEvent.click(screen.getByTestId("csat-save"));
+
+    expect(await screen.findByText(/whole number of hours/)).toBeInTheDocument();
+    expect(screen.getByText(/whole number of days/)).toBeInTheDocument();
+    expect(screen.getByText(/both quiet-hour bounds/)).toBeInTheDocument();
+    expect(screen.getByText(/at most 365 days/)).toBeInTheDocument();
+    expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat")).toHaveLength(0);
+    expect(screen.getByTestId("csat-save")).toBeEnabled();
+    cleanup();
+  });
+
   it("disables saving when the CSAT default workflow is missing", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({

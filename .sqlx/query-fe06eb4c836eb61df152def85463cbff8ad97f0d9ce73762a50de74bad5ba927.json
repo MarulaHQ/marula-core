@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.definition, i.base_definition FROM automation_rules a JOIN workflow_template_installs i ON i.workflow_id = a.id WHERE a.org_id = $1 AND a.template_key = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "definition",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "base_definition",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "fe06eb4c836eb61df152def85463cbff8ad97f0d9ce73762a50de74bad5ba927"
+}

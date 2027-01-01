@@ -23,6 +23,7 @@ pub struct CsatSurveyRow {
     pub status: String,
     pub skip_reason: Option<String>,
     pub scheduled_for: chrono::DateTime<chrono::Utc>,
+    pub min_interval_hours: i32,
     pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
     pub score: Option<i16>,
     pub comment: Option<String>,
@@ -43,6 +44,7 @@ pub async fn queue(
     token_hash: &str,
     token_expires_at: chrono::DateTime<chrono::Utc>,
     scheduled_for: chrono::DateTime<chrono::Utc>,
+    min_interval_hours: i32,
 ) -> DbResult<Uuid> {
     let mut conn = pool.acquire().await?;
     queue_on(
@@ -54,6 +56,7 @@ pub async fn queue(
         token_hash,
         token_expires_at,
         scheduled_for,
+        min_interval_hours,
     )
     .await
 }
@@ -68,6 +71,7 @@ pub async fn queue_on(
     token_hash: &str,
     token_expires_at: chrono::DateTime<chrono::Utc>,
     scheduled_for: chrono::DateTime<chrono::Utc>,
+    min_interval_hours: i32,
 ) -> DbResult<Uuid> {
     queue_on_returning(
         conn,
@@ -78,6 +82,7 @@ pub async fn queue_on(
         token_hash,
         token_expires_at,
         scheduled_for,
+        min_interval_hours,
     )
     .await
     .map(|(id, _)| id)
@@ -94,13 +99,14 @@ pub async fn queue_on_returning(
     token_hash: &str,
     token_expires_at: chrono::DateTime<chrono::Utc>,
     scheduled_for: chrono::DateTime<chrono::Utc>,
+    min_interval_hours: i32,
 ) -> DbResult<(Uuid, bool)> {
     let id = Uuid::now_v7();
     let inserted: Option<Uuid> = sqlx::query_scalar!(
         r#"INSERT INTO csat_surveys
              (id, org_id, ticket_id, client_id, contact_email,
-              token_hash, token_expires_at, scheduled_for)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+              token_hash, token_expires_at, scheduled_for, min_interval_hours)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            ON CONFLICT (org_id, ticket_id) DO NOTHING
            RETURNING id"#,
         id,
@@ -111,6 +117,7 @@ pub async fn queue_on_returning(
         token_hash,
         token_expires_at,
         scheduled_for,
+        min_interval_hours,
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -151,13 +158,58 @@ pub async fn last_sent_for_client_on(
         r#"SELECT MAX(COALESCE(sent_at, created_at))
            FROM csat_surveys
            WHERE org_id = $1 AND client_id = $2
-             AND status IN ('pending', 'sent', 'responded')"#,
+             AND status IN ('sent', 'responded')"#,
         org_id,
         client_id,
     )
     .fetch_one(&mut *conn)
     .await?;
     Ok(row)
+}
+
+/// Locks the per-client policy window inside the caller's transaction so two
+/// concurrent closes for one client cannot both pass the interval check.
+pub async fn lock_client_on(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    client_id: Uuid,
+) -> DbResult<()> {
+    let key = format!("csat-interval:{org_id}:{client_id}");
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 42))",
+        key,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// True when another pending survey for this client is scheduled within the
+/// interval around `scheduled_for` (either side of it).
+pub async fn has_pending_survey_near_on(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    client_id: Uuid,
+    ticket_id: Uuid,
+    from: chrono::DateTime<chrono::Utc>,
+    to: chrono::DateTime<chrono::Utc>,
+) -> DbResult<bool> {
+    let found = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM csat_surveys
+             WHERE org_id = $1 AND client_id = $2 AND ticket_id <> $3
+               AND status = 'pending'
+               AND scheduled_for > $4 AND scheduled_for < $5
+           )"#,
+        org_id,
+        client_id,
+        ticket_id,
+        from,
+        to,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(found.unwrap_or(false))
 }
 
 /// Surveys due to send (queued, past their scheduled time), oldest first.
@@ -169,8 +221,9 @@ pub async fn due(
     let rows = sqlx::query_as!(
         CsatSurveyRow,
         r#"SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,
-                  token_expires_at, status, skip_reason, scheduled_for, sent_at,
-                  score, comment, responded_at, created_at
+                  token_expires_at, status, skip_reason, scheduled_for,
+                  min_interval_hours, sent_at, score, comment, responded_at,
+                  created_at
            FROM csat_surveys
            WHERE status = 'pending' AND scheduled_for <= $1
            ORDER BY scheduled_for
@@ -191,8 +244,9 @@ where
     let row = sqlx::query_as!(
         CsatSurveyRow,
         r#"SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,
-                  token_expires_at, status, skip_reason, scheduled_for, sent_at,
-                  score, comment, responded_at, created_at
+                  token_expires_at, status, skip_reason, scheduled_for,
+                  min_interval_hours, sent_at, score, comment, responded_at,
+                  created_at
            FROM csat_surveys WHERE org_id = $1 AND id = $2"#,
         org_id,
         id,
@@ -264,7 +318,7 @@ pub async fn mark_skipped_on(
     sqlx::query!(
         r#"UPDATE csat_surveys
            SET status = 'skipped', skip_reason = $3, updated_at = now()
-           WHERE org_id = $1 AND id = $2"#,
+           WHERE org_id = $1 AND id = $2 AND status = 'pending'"#,
         org_id,
         id,
         reason,
@@ -316,8 +370,9 @@ where
     let row = sqlx::query_as!(
         CsatSurveyRow,
         r#"SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,
-                  token_expires_at, status, skip_reason, scheduled_for, sent_at,
-                  score, comment, responded_at, created_at
+                  token_expires_at, status, skip_reason, scheduled_for,
+                  min_interval_hours, sent_at, score, comment, responded_at,
+                  created_at
            FROM csat_surveys
            WHERE org_id = $1 AND token_hash = $2
              AND client_id = $3

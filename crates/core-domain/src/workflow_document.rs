@@ -400,6 +400,76 @@ impl From<WorkflowDocError> for crate::error::DomainError {
 // Parsing + validation
 // ---------------------------------------------------------------------------
 
+/// Resolves a literal node param or a `$ref` to a workflow input's declared
+/// default. Runtime-only references (upstream nodes, events) stay unresolved
+/// here and are checked when the node actually runs.
+fn static_param_value(params: &Value, key: &str, inputs: &[WorkflowInputDef]) -> Option<Value> {
+    let value = params.get(key)?;
+    if let Some(reference) = value.get("$ref").and_then(Value::as_object) {
+        if reference.get("from").and_then(Value::as_str) != Some("inputs") {
+            return None;
+        }
+        let path = reference.get("path").and_then(Value::as_str).unwrap_or("");
+        let input_key = path.split('.').next()?;
+        return inputs
+            .iter()
+            .find(|input| input.key == input_key)
+            .and_then(|input| input.default.clone());
+    }
+    Some(value.clone())
+}
+
+/// Node-specific semantic checks that the closed JSON-Schema subset cannot
+/// express. These reject bad workflow defaults at save time instead of
+/// letting a run fail only when the event fires.
+fn validate_node_semantics(node: &WorkflowNode, inputs: &[WorkflowInputDef]) -> Result<(), String> {
+    if node.node_type != "csat.request" {
+        return Ok(());
+    }
+    for (key, min, max) in [
+        ("minIntervalHours", 0_i64, 8_760_i64),
+        ("tokenTtlDays", 1, 90),
+    ] {
+        if let Some(value) = static_param_value(&node.params, key, inputs) {
+            let number = value
+                .as_i64()
+                .ok_or_else(|| format!("csat.request: {key} must be an integer"))?;
+            if !(min..=max).contains(&number) {
+                return Err(format!(
+                    "csat.request: {key} must be between {min} and {max}"
+                ));
+            }
+        }
+    }
+    if let Some(value) = static_param_value(&node.params, "delay", inputs) {
+        let delay = value
+            .as_str()
+            .ok_or_else(|| "csat.request: delay must be a string".to_string())?;
+        crate::csat::parse_delay_secs(delay).map_err(|error| format!("csat.request: {error}"))?;
+    }
+    if node.params.get("quietFrom").is_some() || node.params.get("quietUntil").is_some() {
+        // Ok(None) means the param is a runtime reference (or an input with
+        // no default) and cannot be checked until the node runs.
+        let resolve = |key: &str| -> Result<Option<String>, String> {
+            if node.params.get(key).is_none() {
+                return Ok(Some(String::new()));
+            }
+            match static_param_value(&node.params, key, inputs) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .map(|text| Some(text.to_string()))
+                    .ok_or_else(|| format!("csat.request: {key} must be a string")),
+            }
+        };
+        if let (Some(from), Some(until)) = (resolve("quietFrom")?, resolve("quietUntil")?) {
+            crate::csat::validate_quiet_bounds(&from, &until)
+                .map_err(|error| format!("csat.request: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 impl WorkflowDocument {
     /// Parses and validates a raw document value. The single entry point an
     /// author-time boundary or the executor calls.
@@ -470,6 +540,12 @@ impl WorkflowDocument {
                 WorkflowDocError::NodeParams {
                     id: node.id.clone(),
                     detail: e.to_string(),
+                }
+            })?;
+            validate_node_semantics(node, &self.inputs).map_err(|detail| {
+                WorkflowDocError::NodeParams {
+                    id: node.id.clone(),
+                    detail,
                 }
             })?;
             // Coverage (Wave 43 lane 20, item C): the catalogue declares
@@ -2788,5 +2864,66 @@ mod tests {
             dup.validate(),
             Err(WorkflowDocError::DuplicateSubjectKind)
         ));
+    }
+
+    fn csat_doc(inputs: Value, params: Value) -> Value {
+        json!({
+            "version": DOCUMENT_VERSION,
+            "inputs": inputs,
+            "nodes": [
+                { "id": "survey", "node_type": "csat.request", "params": params },
+                { "id": "stop", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [{ "from": "survey", "to": "stop" }]
+        })
+    }
+
+    #[test]
+    fn csat_request_input_defaults_are_validated_at_save_time() {
+        let input_ref = |key: &str| json!({ "$ref": { "from": "inputs", "path": key } });
+        let valid = csat_doc(
+            json!([
+                { "key": "delay", "type": "long_text", "default": "24h" },
+                { "key": "quiet_from", "type": "long_text", "default": "22:00" },
+                { "key": "quiet_until", "type": "long_text", "default": "07:00" },
+                { "key": "min_interval_hours", "type": "number", "default": 168 },
+                { "key": "token_ttl_days", "type": "number", "default": 14 }
+            ]),
+            json!({
+                "delay": input_ref("delay"),
+                "quietFrom": input_ref("quiet_from"),
+                "quietUntil": input_ref("quiet_until"),
+                "minIntervalHours": input_ref("min_interval_hours"),
+                "tokenTtlDays": input_ref("token_ttl_days")
+            }),
+        );
+        WorkflowDocument::parse(&valid).expect("valid CSAT defaults save");
+
+        let bad_delay = csat_doc(
+            json!([{ "key": "delay", "type": "long_text", "default": "400d" }]),
+            json!({ "delay": input_ref("delay") }),
+        );
+        let error = WorkflowDocument::parse(&bad_delay).expect_err("delay cap");
+        assert!(error.to_string().contains("365 days"), "{error}");
+
+        let one_quiet_bound = csat_doc(
+            json!([
+                { "key": "quiet_from", "type": "long_text", "default": "22:00" },
+                { "key": "quiet_until", "type": "long_text", "default": "" }
+            ]),
+            json!({
+                "quietFrom": input_ref("quiet_from"),
+                "quietUntil": input_ref("quiet_until")
+            }),
+        );
+        let error = WorkflowDocument::parse(&one_quiet_bound).expect_err("pair gate");
+        assert!(error.to_string().contains("both bounds"), "{error}");
+
+        let bad_interval = csat_doc(
+            json!([{ "key": "interval", "type": "number", "default": 9000 }]),
+            json!({ "minIntervalHours": input_ref("interval") }),
+        );
+        let error = WorkflowDocument::parse(&bad_interval).expect_err("interval cap");
+        assert!(error.to_string().contains("between 0 and 8760"), "{error}");
     }
 }

@@ -58,6 +58,38 @@ function setInputDefault(doc: WorkflowDocumentView, key: string, value: unknown)
   });
 }
 
+type FieldErrors = Partial<
+  Record<"interval" | "ttl" | "quietFrom" | "quietUntil" | "delay", string>
+>;
+
+const MAX_DELAY_SECONDS = 365 * 86_400;
+
+function delayError(raw: string): string | null {
+  const value = raw.trim();
+  if (value === "") return null;
+  if (/^\d+$/.test(value)) {
+    return Number(value) <= MAX_DELAY_SECONDS
+      ? null
+      : "Delay may be at most 365 days.";
+  }
+  const match = /^(\d+)([smhd])$/.exec(value);
+  if (!match) return "Use a delay such as 30m, 24h or 7d.";
+  const multipliers: Record<string, number> = { s: 1, m: 60, h: 3_600, d: 86_400 };
+  const amount = Number(match[1]);
+  const unit = match[2] ?? "";
+  const seconds = amount * (multipliers[unit] ?? 0);
+  return Number.isSafeInteger(seconds) && seconds <= MAX_DELAY_SECONDS
+    ? null
+    : "Delay may be at most 365 days.";
+}
+
+function timeError(raw: string): string | null {
+  if (raw === "") return null;
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(raw)
+    ? null
+    : "Use a time in HH:MM format.";
+}
+
 export default function SurveysSettingsPage() {
   const auth = useRequireAuth();
   const authed = auth.status === "authed";
@@ -76,6 +108,7 @@ export default function SurveysSettingsPage() {
   const [transport, setTransport] = useState("none");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [dirty, setDirty] = useState(false);
 
   const load = useCallback(async () => {
@@ -116,6 +149,7 @@ export default function SurveysSettingsPage() {
         (values.find((v) => v.key === "email.transport")?.value as string) ??
           (typeof transportRow?.default === "string" ? transportRow.default : "none"),
       );
+      setErrors({});
       setDirty(false);
       setNotice(null);
     } catch (error) {
@@ -134,6 +168,46 @@ export default function SurveysSettingsPage() {
 
   async function save() {
     if (!workflow) return;
+    const nextErrors: FieldErrors = {};
+    const intervalText = interval.trim();
+    const intervalNumber = Number(intervalText);
+    if (
+      intervalText === "" ||
+      !Number.isInteger(intervalNumber) ||
+      intervalNumber < 0 ||
+      intervalNumber > 8_760
+    ) {
+      nextErrors.interval = "Enter a whole number of hours from 0 to 8760.";
+    }
+    const ttlText = ttl.trim();
+    const ttlNumber = Number(ttlText);
+    if (
+      ttlText === "" ||
+      !Number.isInteger(ttlNumber) ||
+      ttlNumber < 1 ||
+      ttlNumber > 90
+    ) {
+      nextErrors.ttl = "Enter a whole number of days from 1 to 90.";
+    }
+    const fromError = timeError(quietFrom);
+    const untilError = timeError(quietUntil);
+    if (fromError) nextErrors.quietFrom = fromError;
+    if (untilError) nextErrors.quietUntil = untilError;
+    if (!fromError && !untilError && (quietFrom === "") !== (quietUntil === "")) {
+      if (quietFrom === "") {
+        nextErrors.quietFrom = "Set both quiet-hour bounds or leave both empty.";
+      } else {
+        nextErrors.quietUntil = "Set both quiet-hour bounds or leave both empty.";
+      }
+    }
+    const delayProblem = delayError(delay);
+    if (delayProblem) nextErrors.delay = delayProblem;
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      setNotice(null);
+      return;
+    }
+    setErrors({});
     setBusy(true);
     setNotice(null);
     try {
@@ -146,8 +220,8 @@ export default function SurveysSettingsPage() {
             : [],
         },
       };
-      setInputDefault(next, INPUT_KEYS.interval, Number(interval));
-      setInputDefault(next, INPUT_KEYS.ttl, Number(ttl));
+      setInputDefault(next, INPUT_KEYS.interval, intervalNumber);
+      setInputDefault(next, INPUT_KEYS.ttl, ttlNumber);
       setInputDefault(next, INPUT_KEYS.quietFrom, quietFrom);
       setInputDefault(next, INPUT_KEYS.quietUntil, quietUntil);
       setInputDefault(next, INPUT_KEYS.delay, delay);
@@ -168,6 +242,15 @@ export default function SurveysSettingsPage() {
       setBusy(false);
     }
   }
+
+  const clearError = (field: keyof FieldErrors) => {
+    setErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  };
 
   const noTransport = transport === "none";
   const quietSet = quietFrom !== "" && quietUntil !== "";
@@ -253,12 +336,20 @@ export default function SurveysSettingsPage() {
               value={interval}
               onChange={(e) => {
                 setInterval(e.target.value);
+                clearError("interval");
                 setDirty(true);
               }}
               disabled={!isAdmin || !send}
+              aria-invalid={Boolean(errors.interval)}
               data-testid="csat-min-interval"
             />
-            <FieldHint>168 = at most one survey per client per week.</FieldHint>
+            {errors.interval ? (
+              <p role="alert" className="text-[13px]" style={{ color: "var(--m-danger)" }}>
+                {errors.interval}
+              </p>
+            ) : (
+              <FieldHint>168 = at most one survey per client per week.</FieldHint>
+            )}
           </div>
           <div className="grid gap-1">
             <Label htmlFor="csat-ttl">Response link validity (days)</Label>
@@ -270,12 +361,20 @@ export default function SurveysSettingsPage() {
               value={ttl}
               onChange={(e) => {
                 setTtl(e.target.value);
+                clearError("ttl");
                 setDirty(true);
               }}
               disabled={!isAdmin || !send}
+              aria-invalid={Boolean(errors.ttl)}
               data-testid="csat-token-ttl"
             />
-            <FieldHint>Links work once, within this window.</FieldHint>
+            {errors.ttl ? (
+              <p role="alert" className="text-[13px]" style={{ color: "var(--m-danger)" }}>
+                {errors.ttl}
+              </p>
+            ) : (
+              <FieldHint>Links work once, within this window.</FieldHint>
+            )}
           </div>
         </div>
 
@@ -288,11 +387,19 @@ export default function SurveysSettingsPage() {
               value={quietFrom}
               onChange={(e) => {
                 setQuietFrom(e.target.value);
+                clearError("quietFrom");
+                clearError("quietUntil");
                 setDirty(true);
               }}
               disabled={!isAdmin || !send}
+              aria-invalid={Boolean(errors.quietFrom)}
               data-testid="csat-quiet-from"
             />
+            {errors.quietFrom ? (
+              <p role="alert" className="text-[13px]" style={{ color: "var(--m-danger)" }}>
+                {errors.quietFrom}
+              </p>
+            ) : null}
           </div>
           <div className="grid gap-1">
             <Label htmlFor="csat-quiet-until">Quiet hours end</Label>
@@ -302,11 +409,19 @@ export default function SurveysSettingsPage() {
               value={quietUntil}
               onChange={(e) => {
                 setQuietUntil(e.target.value);
+                clearError("quietFrom");
+                clearError("quietUntil");
                 setDirty(true);
               }}
               disabled={!isAdmin || !send}
+              aria-invalid={Boolean(errors.quietUntil)}
               data-testid="csat-quiet-until"
             />
+            {errors.quietUntil ? (
+              <p role="alert" className="text-[13px]" style={{ color: "var(--m-danger)" }}>
+                {errors.quietUntil}
+              </p>
+            ) : null}
           </div>
         </div>
         <FieldHint>
@@ -324,15 +439,23 @@ export default function SurveysSettingsPage() {
             value={delay}
             onChange={(e) => {
               setDelay(e.target.value);
+              clearError("delay");
               setDirty(true);
             }}
             disabled={!isAdmin || !send}
+            aria-invalid={Boolean(errors.delay)}
             data-testid="csat-delay"
           />
-          <FieldHint>
-            Leave empty to send once quiet hours allow. A delay adds wait time
-            before the survey becomes due.
-          </FieldHint>
+          {errors.delay ? (
+            <p role="alert" className="text-[13px]" style={{ color: "var(--m-danger)" }}>
+              {errors.delay}
+            </p>
+          ) : (
+            <FieldHint>
+              Leave empty to send once quiet hours allow. A delay adds wait time
+              before the survey becomes due.
+            </FieldHint>
+          )}
         </div>
 
         {notice && (

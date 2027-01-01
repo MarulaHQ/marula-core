@@ -378,12 +378,14 @@ fn validate_input_value(def: &WorkflowInputDef, value: &Value) -> Result<(), Str
     let bad = |what: &str| format!("input {:?} {what}", def.key);
     match def.kind {
         WorkflowInputType::Text => match value.as_str() {
-            Some(s) if !s.trim().is_empty() && s.chars().count() <= 4000 => Ok(()),
-            _ => Err(bad("must be a non-empty string of at most 4000 characters")),
+            Some(s) if !s.trim().is_empty() && s.chars().count() <= 64_000 => Ok(()),
+            _ => Err(bad(
+                "must be a non-empty string of at most 64000 characters",
+            )),
         },
         WorkflowInputType::LongText => match value.as_str() {
-            Some(s) if s.chars().count() <= 50_000 => Ok(()),
-            _ => Err(bad("must be a string of at most 50000 characters")),
+            Some(s) if s.chars().count() <= 64_000 => Ok(()),
+            _ => Err(bad("must be a string of at most 64000 characters")),
         },
         WorkflowInputType::Number => match value.as_f64() {
             Some(n) if n.is_finite() => Ok(()),

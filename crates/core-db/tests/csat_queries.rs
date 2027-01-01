@@ -101,6 +101,7 @@ async fn queue_is_idempotent_per_ticket_and_consume_is_single_use() {
         &hash,
         chrono::Utc::now() + chrono::Duration::days(14),
         chrono::Utc::now(),
+        168,
     )
     .await
     .unwrap();
@@ -115,6 +116,7 @@ async fn queue_is_idempotent_per_ticket_and_consume_is_single_use() {
         &hash2,
         chrono::Utc::now() + chrono::Duration::days(14),
         chrono::Utc::now(),
+        168,
     )
     .await
     .unwrap();
@@ -204,6 +206,7 @@ async fn rollups_window_on_responses_and_count_low_scores() {
             &hash,
             chrono::Utc::now() + chrono::Duration::days(14),
             chrono::Utc::now(),
+            168,
         )
         .await
         .unwrap();

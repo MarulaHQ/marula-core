@@ -171,7 +171,12 @@ fn set_input_default(document: &mut Value, key: &str, value: Value) -> bool {
     false
 }
 
-fn apply_confirmation_copy(document: &mut Value, subject: Option<&str>, body: &str) {
+fn apply_confirmation_copy(
+    document: &mut Value,
+    subject: Option<&str>,
+    body: &str,
+    html: Option<&str>,
+) {
     if let Some(subject) = subject.map(str::trim).filter(|s| !s.is_empty()) {
         set_input_default(
             document,
@@ -181,6 +186,9 @@ fn apply_confirmation_copy(document: &mut Value, subject: Option<&str>, body: &s
     }
     if !body.trim().is_empty() {
         set_input_default(document, "body_template", Value::String(body.to_string()));
+    }
+    if let Some(html) = html.filter(|s| !s.trim().is_empty()) {
+        set_input_default(document, "html_template", Value::String(html.to_string()));
     }
 }
 
@@ -254,6 +262,7 @@ async fn activation_for_template(
                     &mut prepared.document,
                     entry.subject.as_deref(),
                     &entry.body,
+                    entry.html.as_deref(),
                 );
             }
             Ok((
@@ -301,6 +310,25 @@ async fn activation_for_template(
                     .await?
                     .as_ref(),
                 "",
+            );
+            // The old worker ignored an incomplete or unparsable window and
+            // sent surveys with no quiet hours. Carry that effective behavior
+            // into the workflow instead of installing a document that fails
+            // on every close.
+            let timezone = setting_string(
+                crate::settings::get_org_value(
+                    &mut *conn,
+                    org_id,
+                    registry::GENERAL_DEFAULT_TIMEZONE,
+                )
+                .await?
+                .as_ref(),
+                "UTC",
+            );
+            let (quiet_from, quiet_until) = core_domain::csat::normalize_legacy_quiet_bounds(
+                quiet_from,
+                quiet_until,
+                &timezone,
             );
             apply_csat_parameters(
                 &mut prepared.document,

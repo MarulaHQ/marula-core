@@ -67,14 +67,15 @@ migration 0293. On the worker's first template sync after upgrade:
    work have note and notification fields. CSAT has fields for interval,
    link validity, quiet hours and delay. Post-close has task and notification
    fields.
-3. Press **Save**. If an active workflow's change needs confirmation, confirm
+3. After editing in **Advanced** view, press **Apply to canvas** first, then
+   press **Save**. If an active workflow's change needs confirmation, confirm
    the new revision. Use **Test run** to simulate against a ticket without
    side effects.
 4. Press **Enable** (or **Confirm setup & enable** when the banner names a
-   requirement) to turn the behavior on. Press **Disable** to pause it. New
-   runs stop immediately and nothing else sends in their place. A CSAT survey
-   an earlier close already scheduled across quiet hours or a delay stays in
-   the delivery queue and still sends when due.
+   requirement) to turn the behavior on. Press **Pause** to stop it. New runs
+   stop immediately and nothing else sends in their place. A CSAT survey an
+   earlier close already scheduled across quiet hours or a delay stays in the
+   delivery queue and still sends when due.
 5. **Fork** creates an independent copy with no template lineage. **Archive**
    disables without deleting the document or run history. **Restore** brings it
    back paused. **Reset to default** restores the shipped document explicitly.

@@ -24,3 +24,12 @@ CREATE POLICY workflow_legacy_orgs_org ON workflow_legacy_orgs
 INSERT INTO workflow_legacy_orgs (org_id)
 SELECT id FROM orgs
 ON CONFLICT (org_id) DO NOTHING;
+
+-- Each queued survey carries the policy that admitted it, so the deferred
+-- worker sweep can re-check the per-client minimum interval at the moment of
+-- actual delivery (for example after an outage delayed several due sends).
+-- Existing rows keep 0 so the migration does not apply a new window
+-- retroactively to surveys already in flight.
+ALTER TABLE csat_surveys
+  ADD COLUMN min_interval_hours integer NOT NULL DEFAULT 0
+    CHECK (min_interval_hours BETWEEN 0 AND 8760);

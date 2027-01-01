@@ -800,3 +800,29 @@ fn node_param_refs_accept_legacy_empty_and_nodes_from_forms() {
         "unknown keys remain refused on the nodes form"
     );
 }
+
+#[test]
+fn nullable_output_fields_accept_null_and_strings() {
+    let csat = output_schema("csat.request").expect("csat output schema");
+    assert_eq!(
+        csat["properties"]["surveyId"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        csat["properties"]["scheduledFor"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    let confirmation = output_schema("ticket.sendConfirmation").expect("confirmation schema");
+    assert_eq!(
+        confirmation["properties"]["messageId"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        confirmation["properties"]["to"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    let nullable = serde_json::json!({ "type": ["string", "null"] });
+    assert!(validate_against_schema(&nullable, &serde_json::Value::Null).is_ok());
+    assert!(validate_against_schema(&nullable, &serde_json::json!("id")).is_ok());
+    assert!(validate_against_schema(&nullable, &serde_json::json!(7)).is_err());
+}

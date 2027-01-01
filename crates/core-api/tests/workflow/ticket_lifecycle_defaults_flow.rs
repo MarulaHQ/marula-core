@@ -17,7 +17,7 @@ use core_domain::workflow_templates::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 const INTERNAL_TOKEN: &str = "ticket-lifecycle-internal-token";
@@ -35,6 +35,7 @@ async fn boot() -> (AppState, axum::Router) {
     let state = state_with(|config| {
         config.secret_key = core_api::config::SecretKey::new([59; 32]);
         config.internal_token = Some(INTERNAL_TOKEN.to_string());
+        config.email_internal_token = Some(INTERNAL_TOKEN.to_string());
     })
     .await;
     let app = core_api::routes::build_router(state.clone());
@@ -193,6 +194,20 @@ async fn seam_node(
     .await
 }
 
+async fn internal_post(app: &axum::Router, path: &str, body: Value) -> axum::response::Response {
+    let request = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("x-internal-token", INTERNAL_TOKEN)
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("internal request");
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("internal response")
+}
+
 fn ticket_context(ticket_id: Uuid, event_type: &str, call_scope: &str, node_key: &str) -> Value {
     json!({
         "event": { "ticket_id": ticket_id },
@@ -208,14 +223,15 @@ fn ticket_context(ticket_id: Uuid, event_type: &str, call_scope: &str, node_key:
 async fn audit_count(state: &AppState, org_id: Uuid, action: &str) -> i64 {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM audit_events WHERE org_id = $1 AND action = $2",
+        org_id,
+        action,
     )
-    .bind(org_id)
-    .bind(action)
     .fetch_one(&mut *tx)
     .await
-    .expect("audit count");
+    .expect("audit count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     count
 }
@@ -223,15 +239,16 @@ async fn audit_count(state: &AppState, org_id: Uuid, action: &str) -> i64 {
 async fn confirmation_outbound_count(state: &AppState, org_id: Uuid, ticket_id: Uuid) -> i64 {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM email_messages \
          WHERE org_id = $1 AND ticket_id = $2 AND direction = 'outbound'",
+        org_id,
+        ticket_id,
     )
-    .bind(org_id)
-    .bind(ticket_id)
     .fetch_one(&mut *tx)
     .await
-    .expect("outbound count");
+    .expect("outbound count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     count
 }
@@ -239,12 +256,14 @@ async fn confirmation_outbound_count(state: &AppState, org_id: Uuid, ticket_id: 
 async fn add_user_with_role(state: &AppState, org_id: Uuid, builtin: &str) -> Uuid {
     let mut tx = state.pool.begin().await.expect("tx");
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
-    let role: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE org_id = $1 AND builtin = $2")
-        .bind(org_id)
-        .bind(builtin)
-        .fetch_one(&mut *tx)
-        .await
-        .expect("role");
+    let role: Uuid = sqlx::query_scalar!(
+        "SELECT id FROM roles WHERE org_id = $1 AND builtin = $2",
+        org_id,
+        builtin,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("role");
     let id = Uuid::now_v7();
     core_db::users::create_user(
         &mut *tx,
@@ -272,42 +291,44 @@ async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64
     core_db::set_org(&mut tx, org.org_id)
         .await
         .expect("set_org");
-    let installs: Vec<Uuid> = sqlx::query_scalar(
+    let keys = LIFECYCLE_KEYS.map(str::to_string).to_vec();
+    let installs: Vec<Uuid> = sqlx::query_scalar!(
         "SELECT workflow_id FROM workflow_template_installs \
          WHERE org_id = $1 AND template_key = ANY($2)",
+        org.org_id,
+        keys.as_slice(),
     )
-    .bind(org.org_id)
-    .bind(LIFECYCLE_KEYS.map(str::to_string).to_vec())
     .fetch_all(&mut *tx)
     .await
     .expect("legacy installs");
-    sqlx::query(
+    sqlx::query!(
         "DELETE FROM workflow_template_installs WHERE org_id = $1 AND template_key = ANY($2)",
+        org.org_id,
+        keys.as_slice(),
     )
-    .bind(org.org_id)
-    .bind(LIFECYCLE_KEYS.map(str::to_string).to_vec())
     .execute(&mut *tx)
     .await
     .expect("delete installs");
     for workflow_id in installs {
-        sqlx::query("DELETE FROM automation_rules WHERE id = $1")
-            .bind(workflow_id)
+        sqlx::query!("DELETE FROM automation_rules WHERE id = $1", workflow_id)
             .execute(&mut *tx)
             .await
             .expect("delete workflow");
     }
-    sqlx::query("DELETE FROM workflow_template_org_state WHERE org_id = $1")
-        .bind(org.org_id)
-        .execute(&mut *tx)
-        .await
-        .expect("delete state");
-    sqlx::query(
+    sqlx::query!(
+        "DELETE FROM workflow_template_org_state WHERE org_id = $1",
+        org.org_id,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("delete state");
+    sqlx::query!(
         "UPDATE templates SET subject = $2, body = $3 \
          WHERE org_id = $1 AND kind = 'email' AND slug = 'ticket_created_confirmation'",
+        org.org_id,
+        "[{{ticket.number}}] Legacy custom subject",
+        "Legacy custom body for {{ticket.number}}",
     )
-    .bind(org.org_id)
-    .bind("[{{ticket.number}}] Legacy custom subject")
-    .bind("Legacy custom body for {{ticket.number}}")
     .execute(&mut *tx)
     .await
     .expect("custom stored template");
@@ -324,10 +345,10 @@ async fn reset_to_legacy_org(state: &AppState, org: &Org, csat: Option<(i64, i64
                 .expect("csat setting");
         }
     }
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO workflow_legacy_orgs (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING",
+        org.org_id,
     )
-    .bind(org.org_id)
     .execute(&mut *tx)
     .await
     .expect("legacy marker");
@@ -528,17 +549,19 @@ async fn legacy_org_migration_preserves_confirmation_and_maps_csat_settings() {
         core_db::set_org(&mut tx, enabled_org.org_id)
             .await
             .expect("set_org");
-        let (definition, base_definition): (Value, Value) = sqlx::query_as(
+        let row = sqlx::query!(
             "SELECT a.definition, i.base_definition FROM automation_rules a \
              JOIN workflow_template_installs i ON i.workflow_id = a.id \
              WHERE a.org_id = $1 AND a.template_key = $2",
+            enabled_org.org_id,
+            TICKET_CONFIRMATION_KEY,
         )
-        .bind(enabled_org.org_id)
-        .bind(TICKET_CONFIRMATION_KEY)
         .fetch_one(&mut *tx)
         .await
         .expect("confirmation install baseline");
         tx.commit().await.expect("commit");
+        let definition = row.definition.expect("workflow definition");
+        let base_definition = row.base_definition;
         let shipped = core_domain::workflow_templates::get(TICKET_CONFIRMATION_KEY)
             .expect("shipped confirmation template")
             .document;
@@ -587,20 +610,17 @@ async fn legacy_org_migration_preserves_confirmation_and_maps_csat_settings() {
     core_db::set_org(&mut tx, enabled_org.org_id)
         .await
         .expect("set_org");
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         "SELECT detail FROM audit_events \
          WHERE org_id = $1 AND action = 'workflow.template_installed'",
+        enabled_org.org_id,
     )
-    .bind(enabled_org.org_id)
     .fetch_all(&mut *tx)
     .await
     .expect("audit rows");
     tx.commit().await.expect("commit");
     assert_eq!(rows.len(), 6, "one migration audit row per seeded default");
-    let details: Vec<Value> = rows
-        .iter()
-        .map(|row| row.get::<Value, _>("detail"))
-        .collect();
+    let details: Vec<Value> = rows.iter().map(|row| row.detail.clone()).collect();
     let source_of = |key: &str| -> String {
         details
             .iter()
@@ -690,11 +710,12 @@ async fn legacy_org_migration_preserves_confirmation_and_maps_csat_settings() {
     core_db::set_org(&mut tx, enabled_org.org_id)
         .await
         .expect("set_org");
+    // SET is a session utility statement, not a query a checked macro can prepare.
     sqlx::query("SET LOCAL ROLE marula_app")
         .execute(&mut *tx)
         .await
         .expect("app role");
-    let seen: Vec<Uuid> = sqlx::query_scalar("SELECT org_id FROM workflow_legacy_orgs")
+    let seen: Vec<Uuid> = sqlx::query_scalar!("SELECT org_id FROM workflow_legacy_orgs")
         .fetch_all(&mut *tx)
         .await
         .expect("rls select");
@@ -713,6 +734,131 @@ async fn legacy_org_migration_preserves_confirmation_and_maps_csat_settings() {
     assert_eq!(
         audit_count(&state, enabled_org.org_id, "workflow.template_installed").await,
         6
+    );
+}
+
+// ===========================================================================
+// 2b. Legacy HTML, long copy and bad quiet-history normalization
+// ===========================================================================
+
+#[tokio::test]
+async fn legacy_migration_preserves_html_long_copy_and_normalizes_bad_quiet_hours() {
+    let (state, app) = boot().await;
+    let org = test_org(&app, "lifecycle-legacy-long").await;
+    reset_to_legacy_org(&state, &org, Some((72, 30, "22:00", ""))).await;
+    let long_subject = format!("{} [{{{{ticket.number}}}}]", "S".repeat(420));
+    let long_body = "B".repeat(50_500);
+    let legacy_html = "<p>Legacy HTML for {{ticket.number}}</p>";
+    {
+        let mut tx = state.pool.begin().await.expect("tx");
+        core_db::set_org(&mut tx, org.org_id)
+            .await
+            .expect("set_org");
+        sqlx::query!(
+            "UPDATE templates SET subject = $2, body = $3, html = $4 \
+             WHERE org_id = $1 AND kind = 'email' AND slug = 'ticket_created_confirmation'",
+            org.org_id,
+            long_subject.as_str(),
+            long_body.as_str(),
+            legacy_html,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("long stored template");
+        tx.commit().await.expect("commit");
+    }
+    assert_eq!(sync_templates(&state, org.org_id, org.user_id).await, 6);
+    let docs = documents(&app, &org.token).await;
+    let confirmation = document_for(&docs, TICKET_CONFIRMATION_KEY);
+    assert_eq!(
+        input_default(&confirmation["definition"], "subject_template"),
+        json!(long_subject)
+    );
+    assert_eq!(
+        input_default(&confirmation["definition"], "body_template"),
+        json!(long_body)
+    );
+    assert_eq!(
+        input_default(&confirmation["definition"], "html_template"),
+        json!(legacy_html)
+    );
+    core_domain::workflow_document::WorkflowDocument::parse(&confirmation["definition"])
+        .expect("migrated long copy validates at the 64k template limits");
+    let csat = document_for(&docs, TICKET_CLOSED_CSAT_KEY);
+    assert_eq!(input_default(&csat["definition"], "quiet_from"), json!(""));
+    assert_eq!(input_default(&csat["definition"], "quiet_until"), json!(""));
+
+    // The long migrated copy and HTML part still send through the action.
+    let board = default_board(&app, &org).await;
+    let client_id = create_client(&app, &org, "Long Copy Client").await;
+    let contact_id = create_contact(&app, &org, client_id, "long@lifecycle.test").await;
+    let ticket = create_ticket(
+        &app,
+        &org,
+        board,
+        "Long copy ticket",
+        Some(client_id),
+        Some(contact_id),
+    )
+    .await;
+    let response = seam_node(
+        &app,
+        org.org_id,
+        org.user_id,
+        "ticket.sendConfirmation",
+        json!({
+            "subject": input_default(&confirmation["definition"], "subject_template"),
+            "body": input_default(&confirmation["definition"], "body_template"),
+            "html": input_default(&confirmation["definition"], "html_template"),
+        }),
+        ticket_context(ticket, "ticket.created", "run-long", "send_confirmation"),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "long confirmation sends");
+    let output = body_json(response).await["output"].clone();
+    assert_eq!(output["status"], json!("queued"));
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org(&mut tx, org.org_id)
+        .await
+        .expect("set_org");
+    let row = sqlx::query!(
+        "SELECT subject, body_text, body_html FROM email_messages \
+         WHERE org_id = $1 AND id = $2",
+        org.org_id,
+        output["messageId"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap(),
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("outbound row");
+    tx.commit().await.expect("commit");
+    let subject = row.subject.expect("subject");
+    let body_text = row.body_text.expect("body_text");
+    assert!(subject.starts_with(&"S".repeat(420)));
+    assert!(body_text.contains(&"B".repeat(50_500)));
+    let html = row.body_html.expect("html part persisted");
+    let ticket_number: String = {
+        let mut tx = state.pool.begin().await.expect("tx");
+        core_db::set_org(&mut tx, org.org_id)
+            .await
+            .expect("set_org");
+        let number: String = sqlx::query_scalar!(
+            "SELECT number FROM tickets WHERE org_id = $1 AND id = $2",
+            org.org_id,
+            ticket,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("ticket number");
+        tx.commit().await.expect("commit");
+        number
+    };
+    assert!(
+        html.contains(&format!("Legacy HTML for {ticket_number}")),
+        "{html}"
     );
 }
 
@@ -783,12 +929,14 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
         core_db::set_org(&mut tx, org.org_id)
             .await
             .expect("set_org");
-        let number = sqlx::query_scalar("SELECT number FROM tickets WHERE org_id = $1 AND id = $2")
-            .bind(org.org_id)
-            .bind(ticket)
-            .fetch_one(&mut *tx)
-            .await
-            .expect("ticket number");
+        let number: String = sqlx::query_scalar!(
+            "SELECT number FROM tickets WHERE org_id = $1 AND id = $2",
+            org.org_id,
+            ticket,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("ticket number");
         tx.commit().await.expect("commit");
         number
     };
@@ -821,18 +969,18 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
         core_db::set_org(&mut tx, org.org_id)
             .await
             .expect("set_org");
-        let row = sqlx::query(
+        let row = sqlx::query!(
             "SELECT subject, body_text, in_reply_to FROM email_messages \
              WHERE org_id = $1 AND id = $2",
+            org.org_id,
+            message_id.parse::<Uuid>().unwrap(),
         )
-        .bind(org.org_id)
-        .bind(message_id.parse::<Uuid>().unwrap())
         .fetch_one(&mut *tx)
         .await
         .expect("outbound row");
-        let subject: String = row.get("subject");
-        let body_text: String = row.get("body_text");
-        let in_reply_to: Option<String> = row.get("in_reply_to");
+        let subject = row.subject.expect("subject");
+        let body_text = row.body_text.expect("body_text");
+        let in_reply_to = row.in_reply_to;
         assert!(
             subject.contains(&format!("[{ticket_number}]"))
                 && subject.contains("We received Printer is down"),
@@ -891,14 +1039,15 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
     core_db::set_org(&mut tx, org.org_id)
         .await
         .expect("set_org");
-    let checklist_count: i64 = sqlx::query_scalar(
+    let checklist_count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM checklist_items WHERE org_id = $1 AND ticket_id = $2",
+        org.org_id,
+        ticket,
     )
-    .bind(org.org_id)
-    .bind(ticket)
     .fetch_one(&mut *tx)
     .await
-    .expect("checklist count");
+    .expect("checklist count")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(checklist_count, 1);
 
@@ -930,28 +1079,29 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
         core_db::set_org(&mut tx, org.org_id)
             .await
             .expect("set_org");
-        let row = sqlx::query(
+        let row = sqlx::query!(
             "SELECT status, contact_email, token_hash FROM csat_surveys \
              WHERE org_id = $1 AND id = $2",
+            org.org_id,
+            survey_id,
         )
-        .bind(org.org_id)
-        .bind(survey_id)
         .fetch_one(&mut *tx)
         .await
         .expect("survey row");
-        assert_eq!(row.get::<String, _>("status"), "sent");
-        assert_eq!(row.get::<String, _>("contact_email"), email);
-        let hash: String = row.get("token_hash");
-        let mail = sqlx::query_scalar::<_, String>(
+        assert_eq!(row.status, "sent");
+        assert_eq!(row.contact_email, email);
+        let hash = row.token_hash;
+        let mail = sqlx::query_scalar!(
             "SELECT body_text FROM email_messages \
              WHERE org_id = $1 AND ticket_id = $2 AND direction = 'outbound' \
              ORDER BY created_at DESC LIMIT 1",
+            org.org_id,
+            ticket,
         )
-        .bind(org.org_id)
-        .bind(ticket)
         .fetch_one(&mut *tx)
         .await
-        .expect("survey mail");
+        .expect("survey mail")
+        .expect("survey mail body");
         let token = mail
             .split("token=")
             .nth(1)
@@ -1011,16 +1161,16 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
     core_db::set_org(&mut tx, org.org_id)
         .await
         .expect("set_org");
-    let (status, reason): (String, Option<String>) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT status, skip_reason FROM csat_surveys WHERE org_id = $1 AND ticket_id = $2",
+        org.org_id,
+        second_ticket,
     )
-    .bind(org.org_id)
-    .bind(second_ticket)
     .fetch_one(&mut *tx)
     .await
     .expect("skipped survey");
-    assert_eq!(status, "skipped");
-    assert_eq!(reason.as_deref(), Some("min_interval"));
+    assert_eq!(row.status, "skipped");
+    assert_eq!(row.skip_reason.as_deref(), Some("min_interval"));
     tx.commit().await.expect("commit");
 
     // Quiet hours alone defer instead of sending.
@@ -1123,11 +1273,11 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
         core_db::set_org(&mut tx, org.org_id)
             .await
             .expect("set_org");
-        let expires_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+        let expires_at: chrono::DateTime<Utc> = sqlx::query_scalar!(
             "SELECT token_expires_at FROM csat_surveys WHERE org_id = $1 AND ticket_id = $2",
+            org.org_id,
+            delayed_ticket,
         )
-        .bind(org.org_id)
-        .bind(delayed_ticket)
         .fetch_one(&mut *tx)
         .await
         .expect("scheduled survey expiry");
@@ -1137,6 +1287,171 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
             "link expiry starts from scheduled delivery, not request time"
         );
     }
+
+    // Delayed surveys respect the interval against pending scheduled sends,
+    // and a deferred send re-checks the interval at delivery time.
+    let interval_client = create_client(&app, &org, "Delayed Interval Client").await;
+    let interval_email = format!("delayed-{}@lifecycle.test", Uuid::now_v7().simple());
+    let interval_contact = create_contact(&app, &org, interval_client, &interval_email).await;
+    let first_delayed = create_ticket(
+        &app,
+        &org,
+        board,
+        "First delayed survey",
+        Some(interval_client),
+        Some(interval_contact),
+    )
+    .await;
+    let response = seam_node(
+        &app,
+        org.org_id,
+        org.user_id,
+        "csat.request",
+        json!({
+            "minIntervalHours": 24,
+            "tokenTtlDays": 14,
+            "quietFrom": "",
+            "quietUntil": "",
+            "delay": "3h",
+        }),
+        ticket_context(
+            first_delayed,
+            "ticket.closed",
+            "run-delay-1",
+            "request_survey",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        body_json(response).await["output"]["status"],
+        json!("scheduled")
+    );
+    let second_delayed = create_ticket(
+        &app,
+        &org,
+        board,
+        "Second delayed survey",
+        Some(interval_client),
+        Some(interval_contact),
+    )
+    .await;
+    let response = seam_node(
+        &app,
+        org.org_id,
+        org.user_id,
+        "csat.request",
+        json!({
+            "minIntervalHours": 24,
+            "tokenTtlDays": 14,
+            "quietFrom": "",
+            "quietUntil": "",
+            "delay": "2h",
+        }),
+        ticket_context(
+            second_delayed,
+            "ticket.closed",
+            "run-delay-2",
+            "request_survey",
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        body_json(response).await["output"]["status"],
+        json!("skipped_min_interval"),
+        "a pending survey scheduled within the interval blocks another"
+    );
+
+    // Two pending surveys already due (as after an outage) re-check the
+    // interval at send time: only the first email is delivered.
+    let due_a = create_ticket(
+        &app,
+        &org,
+        board,
+        "Due survey A",
+        Some(interval_client),
+        Some(interval_contact),
+    )
+    .await;
+    let due_b = create_ticket(
+        &app,
+        &org,
+        board,
+        "Due survey B",
+        Some(interval_client),
+        Some(interval_contact),
+    )
+    .await;
+    let raw_a = format!("raw-a-{}", Uuid::now_v7().simple());
+    let raw_b = format!("raw-b-{}", Uuid::now_v7().simple());
+    let (survey_a, survey_b) = {
+        let mut tx = state.pool.begin().await.expect("tx");
+        core_db::set_org(&mut tx, org.org_id)
+            .await
+            .expect("set_org");
+        let expires = Utc::now() + Duration::days(14);
+        let due = Utc::now() - Duration::seconds(1);
+        let survey_a = core_db::csat::queue_on(
+            &mut tx,
+            org.org_id,
+            due_a,
+            Some(interval_client),
+            &interval_email,
+            &hex::encode(Sha256::digest(raw_a.as_bytes())),
+            expires,
+            due,
+            24,
+        )
+        .await
+        .expect("pending survey A");
+        let survey_b = core_db::csat::queue_on(
+            &mut tx,
+            org.org_id,
+            due_b,
+            Some(interval_client),
+            &interval_email,
+            &hex::encode(Sha256::digest(raw_b.as_bytes())),
+            expires,
+            due,
+            24,
+        )
+        .await
+        .expect("pending survey B");
+        tx.commit().await.expect("commit");
+        (survey_a, survey_b)
+    };
+    let first_send = internal_post(
+        &app,
+        "/api/internal/email/csat",
+        json!({
+            "org_id": org.org_id,
+            "survey_id": survey_a,
+            "ticket_id": due_a,
+            "contact_email": interval_email,
+            "token": raw_a,
+        }),
+    )
+    .await;
+    assert_eq!(first_send.status(), 200);
+    assert_eq!(body_json(first_send).await["outcome"], json!("queued"));
+    let second_send = internal_post(
+        &app,
+        "/api/internal/email/csat",
+        json!({
+            "org_id": org.org_id,
+            "survey_id": survey_b,
+            "ticket_id": due_b,
+            "contact_email": interval_email,
+            "token": raw_b,
+        }),
+    )
+    .await;
+    assert_eq!(second_send.status(), 200);
+    assert_eq!(
+        body_json(second_send).await["outcome"],
+        json!("skipped_min_interval")
+    );
 
     // No transport means no survey row and an honest typed status.
     {
@@ -1182,14 +1497,15 @@ async fn ticket_lifecycle_nodes_are_idempotent_scoped_and_permission_checked() {
     core_db::set_org(&mut tx, org.org_id)
         .await
         .expect("set_org");
-    let none_rows: i64 = sqlx::query_scalar(
+    let none_rows: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM csat_surveys WHERE org_id = $1 AND ticket_id = $2",
+        org.org_id,
+        none_ticket,
     )
-    .bind(org.org_id)
-    .bind(none_ticket)
     .fetch_one(&mut *tx)
     .await
-    .expect("none rows");
+    .expect("none rows")
+    .unwrap_or(0);
     tx.commit().await.expect("commit");
     assert_eq!(none_rows, 0, "none transport creates no fake survey");
 
