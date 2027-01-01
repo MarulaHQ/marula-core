@@ -1827,11 +1827,11 @@ impl DraftVerification {
     }
 }
 
-/// A finding compared across rounds by its stable card identity, class and
+/// A finding compared across rounds by its final card index, class and
 /// message body, ignoring the card number a reorder changes.
 #[derive(PartialEq, Eq)]
 struct FindingIdentity {
-    card: Option<String>,
+    card_index: Option<usize>,
     kind: String,
     message: String,
 }
@@ -1849,56 +1849,69 @@ fn finding_message_core(finding: &DraftFinding) -> String {
     finding.message.clone()
 }
 
-fn finding_identity(finding: &DraftFinding, keys: &[String]) -> FindingIdentity {
-    let card = finding.card_index.map(|index| {
-        keys.get(index)
-            .cloned()
-            .unwrap_or_else(|| format!("index:{index}"))
-    });
+fn finding_identity(finding: &DraftFinding, final_index: Option<usize>) -> FindingIdentity {
     FindingIdentity {
-        card,
+        card_index: final_index,
         kind: finding.kind.clone(),
         message: finding_message_core(finding),
     }
 }
 
-/// Maps a historical finding onto the same card's final index, updating the
-/// "Card N" prefix when the card moved. A card that is no longer present has
-/// no card row to show the note under, so its finding is not returned.
-fn map_repaired_finding(
-    finding: &DraftFinding,
+/// Finds where a historical card's key sits in the final answer. A repair can
+/// also replace a card's key; when the card count is unchanged and the final
+/// card at that position is new, treat that position as the same card.
+fn resolve_final_card_index(
+    old_index: usize,
     attempt_keys: &[String],
     final_keys: &[String],
-) -> Option<DraftFinding> {
-    let Some(old_index) = finding.card_index else {
-        return Some(finding.clone());
+) -> Option<usize> {
+    let old_key = attempt_keys.get(old_index)?;
+    if let Some(new_index) = final_keys.iter().position(|key| key == old_key) {
+        return Some(new_index);
+    }
+    if final_keys.len() == attempt_keys.len() {
+        let candidate = final_keys.get(old_index)?;
+        if !attempt_keys.iter().any(|key| key == candidate) {
+            return Some(old_index);
+        }
+    }
+    None
+}
+
+/// Maps a historical finding onto the same card's final index, updating the
+/// "Card N" prefix when the card moved.
+fn map_repaired_finding(finding: &DraftFinding, final_index: Option<usize>) -> DraftFinding {
+    let Some(new_index) = final_index else {
+        return finding.clone();
     };
-    let key = attempt_keys.get(old_index)?;
-    let new_index = final_keys.iter().position(|final_key| final_key == key)?;
     let mut message = finding.message.clone();
-    if old_index != new_index {
-        let old_subject = format!("Card {}'s ", old_index + 1);
-        let new_subject = format!("Card {}'s ", new_index + 1);
-        if let Some(rest) = message.strip_prefix(&old_subject) {
-            message = format!("{new_subject}{rest}");
-        } else {
-            let old_stem = format!("Card {}: ", old_index + 1);
-            let new_stem = format!("Card {}: ", new_index + 1);
-            if let Some(rest) = message.strip_prefix(&old_stem) {
-                message = format!("{new_stem}{rest}");
+    if let Some(old_index) = finding.card_index {
+        if old_index != new_index {
+            let old_subject = format!("Card {}'s ", old_index + 1);
+            let new_subject = format!("Card {}'s ", new_index + 1);
+            if let Some(rest) = message.strip_prefix(&old_subject) {
+                message = format!("{new_subject}{rest}");
+            } else {
+                let old_stem = format!("Card {}: ", old_index + 1);
+                let new_stem = format!("Card {}: ", new_index + 1);
+                if let Some(rest) = message.strip_prefix(&old_stem) {
+                    message = format!("{new_stem}{rest}");
+                }
             }
         }
     }
-    Some(DraftFinding {
+    DraftFinding {
         kind: finding.kind.clone(),
         card_index: Some(new_index),
         message,
-    })
+    }
 }
 
 /// Findings an earlier round produced that the final answer no longer has,
-/// matched by stable card key rather than by position. A failure that simply
-/// moved to a new index with its card is still present, not repaired.
+/// matched by stable card identity rather than by position. A failure that
+/// simply moved to a new index with its card is still present, not repaired.
+/// A removed card has no row to show the note under, so its finding is not
+/// returned.
 fn repaired_findings(
     attempts: &[VerificationAttempt],
     attempt_card_keys: &[Vec<String>],
@@ -1907,7 +1920,7 @@ fn repaired_findings(
 ) -> Vec<DraftFinding> {
     let remaining_identities: Vec<FindingIdentity> = remaining
         .iter()
-        .map(|finding| finding_identity(finding, final_card_keys))
+        .map(|finding| finding_identity(finding, finding.card_index))
         .collect();
     let mut cleared: Vec<DraftFinding> = Vec::new();
     let mut cleared_identities: Vec<FindingIdentity> = Vec::new();
@@ -1917,14 +1930,22 @@ fn repaired_findings(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         for finding in &attempt.findings {
-            let identity = finding_identity(finding, keys);
+            let final_index = match finding.card_index {
+                None => None,
+                Some(old_index) => {
+                    let Some(new_index) =
+                        resolve_final_card_index(old_index, keys, final_card_keys)
+                    else {
+                        continue;
+                    };
+                    Some(new_index)
+                }
+            };
+            let identity = finding_identity(finding, final_index);
             if remaining_identities.contains(&identity) || cleared_identities.contains(&identity) {
                 continue;
             }
-            let Some(mapped) = map_repaired_finding(finding, keys, final_card_keys) else {
-                continue;
-            };
-            cleared.push(mapped);
+            cleared.push(map_repaired_finding(finding, final_index));
             cleared_identities.push(identity);
         }
     }
