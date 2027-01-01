@@ -202,7 +202,7 @@ export default function TaxSettingsPage(): ReactNode {
       <div className="grid gap-3">
         <EmptyState message={loadError} />
         <div>
-          <Button size="sm" variant="secondary" data-testid="tax-retry" onClick={() => void loadAll()}>
+          <Button size="sm" variant="secondary" data-testid="tax-retry" disabled={busy} onClick={() => void loadAll()}>
             Retry
           </Button>
         </div>
@@ -217,6 +217,13 @@ export default function TaxSettingsPage(): ReactNode {
       const next = { ...previous };
       delete next[section];
       return next;
+    });
+  };
+  const syncCalcCode = (items: Record<string, unknown>[]) => {
+    setCalcCodeId((current) => {
+      const active = items.filter((code) => code.active !== false);
+      if (current && active.some((code) => str(code.id) === current)) return current;
+      return str((active[0] ?? items[0])?.id ?? "");
     });
   };
 
@@ -261,7 +268,7 @@ export default function TaxSettingsPage(): ReactNode {
       {anyReadFailure && (
         <div role="alert" data-testid="tax-read-error" className="mb-3 flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--m-status-danger-fg)" }}>
           <span>Some tax configuration could not be loaded. Retry before editing.</span>
-          <Button size="sm" variant="secondary" data-testid="tax-retry" onClick={() => void loadAll()}>
+          <Button size="sm" variant="secondary" data-testid="tax-retry" disabled={busy} onClick={() => void loadAll()}>
             Retry
           </Button>
         </div>
@@ -422,7 +429,9 @@ export default function TaxSettingsPage(): ReactNode {
                 setCodeValue(""); setCodeLabel("");
                 const fresh = await taxApi.codes();
                 if (fresh.ok) {
-                  setCodes(asRecordArray(fresh.data?.items));
+                  const items = asRecordArray(fresh.data?.items);
+                  setCodes(items);
+                  syncCalcCode(items);
                   clearReadFailure("codes");
                 } else {
                   setActionError(errorText(fresh.message));
@@ -441,7 +450,9 @@ export default function TaxSettingsPage(): ReactNode {
                     if (!res.ok) return { ok: false, message: res.message };
                     const fresh = await taxApi.codes();
                     if (fresh.ok) {
-                      setCodes(asRecordArray(fresh.data?.items));
+                      const items = asRecordArray(fresh.data?.items);
+                      setCodes(items);
+                      syncCalcCode(items);
                       clearReadFailure("codes");
                     } else {
                       setActionError(errorText(fresh.message));
@@ -465,7 +476,9 @@ export default function TaxSettingsPage(): ReactNode {
                   if (!res.ok) return { ok: false, message: res.message };
                   const fresh = await taxApi.codes();
                   if (fresh.ok) {
-                    setCodes(asRecordArray(fresh.data?.items));
+                    const items = asRecordArray(fresh.data?.items);
+                    setCodes(items);
+                    syncCalcCode(items);
                     clearReadFailure("codes");
                   } else {
                     setActionError(errorText(fresh.message));

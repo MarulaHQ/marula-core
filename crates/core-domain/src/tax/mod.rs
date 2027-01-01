@@ -1028,6 +1028,92 @@ mod tests {
         let mut empty = request(seller("CA"), None, vec![]);
         empty.source_assessment = Some(Box::new(excl));
         assert!(provider.calculate(&empty).is_err());
+
+        // Five compound components must not overflow the ordered factor.
+        let long_rule = vec![rule(
+            73,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 19_000_001),
+                comp(2, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(3, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(4, TaxBaseKind::NetPlusPrior, 19_000_001),
+                comp(5, TaxBaseKind::NetPlusPrior, 19_000_001),
+            ],
+        )];
+        let long_provider = TableTaxProvider::new(snapshot(long_rule));
+        let customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        let mut long_excl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Exclusive,
+        );
+        long_excl.unit_amount_minor = 10_000;
+        let long_excl = long_provider
+            .calculate(&request(seller("CA"), customer.clone(), vec![long_excl]))
+            .unwrap();
+        assert_eq!(long_excl.gross_total.minor, 23_864);
+        let mut long_incl = line(
+            "standard",
+            TaxTreatment::Standard,
+            TaxPricingBehavior::Inclusive,
+        );
+        long_incl.unit_amount_minor = 23_864;
+        let long_incl = long_provider
+            .calculate(&request(seller("CA"), customer, vec![long_incl]))
+            .unwrap();
+        assert_eq!(long_incl.subtotal_net.minor, 10_000);
+        assert_eq!(long_incl.tax_total.minor, 13_864);
+
+        // An inactive future compound component does not fail per_group.
+        let mut mixed_rule = rule(
+            74,
+            "CA",
+            TaxTreatment::Standard,
+            Some(TaxTreatment::Standard),
+            CustomerType::Any,
+            10,
+            false,
+            vec![
+                comp(1, TaxBaseKind::Net, 20_000_000),
+                TaxRateComponent {
+                    authority: "future".into(),
+                    level: TaxJurisdictionLevel::Country,
+                    component_order: 2,
+                    base_kind: TaxBaseKind::NetPlusPrior,
+                    rate_e8: 5_000_000,
+                    effective_from: Some(NaiveDate::from_ymd_opt(2030, 1, 1).unwrap()),
+                    effective_to: None,
+                    rounding_policy: TaxRoundingPolicy::PerLine,
+                },
+            ],
+        );
+        mixed_rule.effective_to = None;
+        let mixed_provider = TableTaxProvider::new(snapshot(vec![mixed_rule]));
+        let future_customer = Some(TaxCustomerProfile {
+            country: Some("CA".into()),
+            ..Default::default()
+        });
+        let mut future_req = request(
+            seller("CA"),
+            future_customer,
+            vec![line(
+                "standard",
+                TaxTreatment::Standard,
+                TaxPricingBehavior::Exclusive,
+            )],
+        );
+        future_req.rounding_policy = TaxRoundingPolicy::PerGroup;
+        let future_assessment = mixed_provider.calculate(&future_req).unwrap();
+        assert_eq!(future_assessment.tax_total.minor, 2_000);
     }
 
     #[test]

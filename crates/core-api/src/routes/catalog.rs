@@ -101,8 +101,10 @@ pub struct CreateCatalogItemRequest {
     #[serde(default = "default_true")]
     pub taxable: bool,
     /// Nullable default sale tax code (issue 426).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_sale_tax_code_id: Option<Uuid>,
     /// `exclusive` | `inclusive`; absent/null inherits the org default.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing_behavior: Option<String>,
     pub category: Option<String>,
     pub group_name: Option<String>,

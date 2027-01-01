@@ -229,6 +229,10 @@ describe("/settings/tax", () => {
     expect(await screen.findByTestId("tax-action-notice")).toHaveTextContent("Tax code saved.");
     await waitFor(() => expect(screen.queryByTestId("tax-read-error-codes")).toBeNull());
     expect(screen.getByText("Standard-rated")).toBeDefined();
+    fireEvent.click(screen.getByTestId("tax-tab-preview"));
+    await waitFor(() =>
+      expect((screen.getByTestId("tax-calc-run") as HTMLButtonElement).disabled).toBe(false),
+    );
   });
 
   it("allows creating a tax profile for a client with no profile yet", async () => {

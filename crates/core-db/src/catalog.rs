@@ -159,33 +159,35 @@ pub async fn update_catalog_item<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let sql = format!(
-        "UPDATE catalog_items SET name = $3, sku = $4, description = $5, unit = $6,
+    let row = sqlx::query_as!(
+        CatalogItemRow,
+        r#"UPDATE catalog_items SET name = $3, sku = $4, description = $5, unit = $6,
                                   currency = $7, unit_price_minor = $8, cost_minor = $9,
                                   taxable = $10, default_sale_tax_code_id = $11,
                                   pricing_behavior = $12, category = $13, group_name = $14,
                                   active = $15, updated_at = now()
          WHERE org_id = $1 AND id = $2
-         RETURNING {COLUMNS}"
-    );
-    let row = sqlx::query_as::<_, CatalogItemRow>(&sql)
-        .bind(item.org_id)
-        .bind(item.id)
-        .bind(item.name.trim())
-        .bind(item.sku.as_deref().map(str::trim))
-        .bind(item.description.as_deref())
-        .bind(item.unit.trim())
-        .bind(&item.currency)
-        .bind(item.unit_price_minor)
-        .bind(item.cost_minor)
-        .bind(item.taxable)
-        .bind(item.default_sale_tax_code_id)
-        .bind(item.pricing_behavior.as_deref())
-        .bind(item.category.as_deref())
-        .bind(item.group_name.as_deref())
-        .bind(item.active)
-        .fetch_optional(executor)
-        .await?;
+         RETURNING id, org_id, name, sku, description, unit, currency, unit_price_minor,
+                   cost_minor, taxable, default_sale_tax_code_id, pricing_behavior,
+                   category, group_name, active, created_by, created_at, updated_at"#,
+        item.org_id,
+        item.id,
+        item.name.trim(),
+        item.sku.as_deref().map(str::trim),
+        item.description.as_deref(),
+        item.unit.trim(),
+        &item.currency,
+        item.unit_price_minor,
+        item.cost_minor,
+        item.taxable,
+        item.default_sale_tax_code_id,
+        item.pricing_behavior.as_deref(),
+        item.category.as_deref(),
+        item.group_name.as_deref(),
+        item.active,
+    )
+    .fetch_optional(executor)
+    .await?;
     Ok(row.map(item_row))
 }
 

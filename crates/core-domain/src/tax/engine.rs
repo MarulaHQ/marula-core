@@ -699,10 +699,10 @@ fn apply_group_rounding(
         if line.components.is_empty() {
             continue;
         }
-        if rule
-            .rates
+        if line
+            .components
             .iter()
-            .any(|r| r.base_kind == TaxBaseKind::NetPlusPrior)
+            .any(|c| c.base_kind == TaxBaseKind::NetPlusPrior)
         {
             return Err(TaxError::InvalidRequest(
                 "per_group rounding does not support net_plus_prior components".into(),
@@ -819,43 +819,40 @@ fn calculate_line(
         }
         // Compound components: each rate applies to net (or net plus the prior
         // components' tax), so the total factor is ordered, not a sum of rates.
-        // Keep the ordered factors exact as reduced rationals until the final
-        // net is rounded, so an exact-tax inclusive round trip returns the net.
-        let mut prior: (i128, i128) = (0, 1);
-        let mut total_factor: (i128, i128) = (0, 1);
+        // D = 1 + total factor evolves exactly:
+        //   Net: D += r/S;  NetPlusPrior: D *= 1 + r/S;  net = gross / D.
+        // Use arbitrary-width unsigned integers for the ordered factor so long
+        // component lists do not overflow a fixed-width rational.
+        let scale = RATE_SCALE as u64;
+        let mut d_num = BigUint::from_u64(1);
+        let mut d_den = BigUint::from_u64(1);
         for r in &sorted {
-            let rate = r.rate_e8 as i128;
-            let factor = match r.base_kind {
-                TaxBaseKind::Net => reduce_fraction(rate, RATE_SCALE)?,
-                TaxBaseKind::NetPlusPrior => {
-                    let one_plus_prior = prior
-                        .0
-                        .checked_add(prior.1)
-                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-                    let num = rate
-                        .checked_mul(one_plus_prior)
-                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-                    let den = RATE_SCALE
-                        .checked_mul(prior.1)
-                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-                    reduce_fraction(num, den)?
+            let rate = u64::try_from(r.rate_e8).map_err(|_| {
+                TaxError::Calculation(
+                    "negative rate is not supported in compound assessment".into(),
+                )
+            })?;
+            match r.base_kind {
+                TaxBaseKind::Net => {
+                    let scaled = d_num.mul_u64(scale);
+                    let extra = d_den.mul_u64(rate);
+                    d_num = scaled.add(&extra);
+                    d_den = d_den.mul_u64(scale);
                 }
-            };
-            total_factor = add_fractions(total_factor, factor)?;
-            prior = add_fractions(prior, factor)?;
+                TaxBaseKind::NetPlusPrior => {
+                    let factor = scale
+                        .checked_add(rate)
+                        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
+                    d_num = d_num.mul_u64(factor);
+                    d_den = d_den.mul_u64(scale);
+                }
+            }
         }
-        let net_denom = total_factor
-            .1
-            .checked_add(total_factor.0)
-            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-        let net = if net_denom > 0 {
-            let numer = (gross as i128)
-                .checked_mul(total_factor.1)
-                .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-            div_half_even(numer, net_denom) as i64
-        } else {
-            gross
-        };
+        let gross_u64 = u64::try_from(gross)
+            .map_err(|_| TaxError::Calculation("negative gross amount".into()))?;
+        let numer = d_den.mul_u64(gross_u64);
+        let net = i64::try_from(div_half_even_big(&numer, &d_num, gross_u64)?)
+            .map_err(|_| TaxError::Calculation("amount out of range".into()))?;
         let mut tax = 0_i64;
         let mut prior_tax = 0_i64;
         for r in &sorted {
@@ -986,45 +983,128 @@ fn mul_div_half_even(a: i64, b: i64, denom: i64) -> Result<i64, TaxError> {
     i64::try_from(q).map_err(|_| TaxError::Calculation("amount out of range".into()))
 }
 
-fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
-    while b != 0 {
-        let remainder = a % b;
-        a = b;
-        b = remainder;
+/// Minimal little-endian unsigned big integer for exact compound factors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BigUint {
+    limbs: Vec<u64>,
+}
+
+impl BigUint {
+    fn from_u64(value: u64) -> Self {
+        if value == 0 {
+            Self { limbs: Vec::new() }
+        } else {
+            Self { limbs: vec![value] }
+        }
     }
-    if a == 0 {
-        1
-    } else {
-        a
+
+    fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    fn normalize(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn mul_u64(&self, factor: u64) -> Self {
+        if factor == 0 || self.is_zero() {
+            return Self::default();
+        }
+        let mut out = Vec::with_capacity(self.limbs.len() + 1);
+        let mut carry = 0_u128;
+        for &limb in &self.limbs {
+            let product = limb as u128 * factor as u128 + carry;
+            out.push(product as u64);
+            carry = product >> 64;
+        }
+        if carry > 0 {
+            out.push(carry as u64);
+        }
+        Self { limbs: out }
+    }
+
+    fn add(&self, other: &Self) -> Self {
+        let len = self.limbs.len().max(other.limbs.len());
+        let mut out = Vec::with_capacity(len + 1);
+        let mut carry = 0_u128;
+        for idx in 0..len {
+            let left = *self.limbs.get(idx).unwrap_or(&0) as u128;
+            let right = *other.limbs.get(idx).unwrap_or(&0) as u128;
+            let sum = left + right + carry;
+            out.push(sum as u64);
+            carry = sum >> 64;
+        }
+        if carry > 0 {
+            out.push(carry as u64);
+        }
+        Self { limbs: out }
+    }
+
+    fn cmp_big(&self, other: &Self) -> std::cmp::Ordering {
+        if self.limbs.len() != other.limbs.len() {
+            return self.limbs.len().cmp(&other.limbs.len());
+        }
+        for idx in (0..self.limbs.len()).rev() {
+            match self.limbs[idx].cmp(&other.limbs[idx]) {
+                std::cmp::Ordering::Equal => continue,
+                ordering => return ordering,
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+
+    /// Requires `self >= other`.
+    fn sub(&self, other: &Self) -> Self {
+        let mut out = Vec::with_capacity(self.limbs.len());
+        let mut borrow = 0_i128;
+        for (idx, &limb) in self.limbs.iter().enumerate() {
+            let left = limb as i128;
+            let right = *other.limbs.get(idx).unwrap_or(&0) as i128;
+            let diff = left - right - borrow;
+            if diff < 0 {
+                out.push((diff + (1_i128 << 64)) as u64);
+                borrow = 1;
+            } else {
+                out.push(diff as u64);
+                borrow = 0;
+            }
+        }
+        let mut result = Self { limbs: out };
+        result.normalize();
+        result
     }
 }
 
-fn reduce_fraction(num: i128, den: i128) -> Result<(i128, i128), TaxError> {
-    if den == 0 {
+fn div_half_even_big(numer: &BigUint, denom: &BigUint, max_quotient: u64) -> Result<u64, TaxError> {
+    if denom.is_zero() {
         return Err(TaxError::Calculation("division by zero".into()));
     }
-    let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
-    let gcd = gcd_i128(num, den);
-    Ok((num / gcd, den / gcd))
-}
-
-fn add_fractions(a: (i128, i128), b: (i128, i128)) -> Result<(i128, i128), TaxError> {
-    let gcd = gcd_i128(a.1, b.1);
-    let a_den_factor = a.1 / gcd;
-    let b_den_factor = b.1 / gcd;
-    let num =
-        a.0.checked_mul(b_den_factor)
-            .and_then(|left| {
-                b.0.checked_mul(a_den_factor)
-                    .and_then(|right| left.checked_add(right))
-            })
-            .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-    let den = a_den_factor
-        .checked_mul(b.1)
-        .ok_or_else(|| TaxError::Calculation("arithmetic overflow".into()))?;
-    reduce_fraction(num, den)
+    if numer.is_zero() {
+        return Ok(0);
+    }
+    let mut low = 0_u64;
+    let mut high = max_quotient;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if denom.mul_u64(mid).cmp_big(numer) != std::cmp::Ordering::Greater {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let remainder = numer.sub(&denom.mul_u64(low));
+    let twice = remainder.mul_u64(2);
+    let ordering = twice.cmp_big(denom);
+    let round_up = ordering == std::cmp::Ordering::Greater
+        || (ordering == std::cmp::Ordering::Equal && low % 2 == 1);
+    if round_up {
+        low.checked_add(1)
+            .ok_or_else(|| TaxError::Calculation("amount out of range".into()))
+    } else {
+        Ok(low)
+    }
 }
 
 fn div_half_even(numer: i128, denom: i128) -> i128 {
