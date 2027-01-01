@@ -700,9 +700,8 @@ mod tests {
     use super::*;
     use crate::routes::payroll_plugin::validate_provider_settings;
     use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
-    use core_payroll::{
-        assemble_dataset, EmployeeStatus, PayEntryInput, PayPeriod, ProviderContextCreds,
-    };
+    use core_payroll::dataset::PayEntryInput;
+    use core_payroll::{assemble_dataset, EmployeeStatus, PayPeriod, ProviderContextCreds};
     use serde_json::json;
 
     const GOLDEN_FIXTURE: &str = include_str!(concat!(
@@ -728,7 +727,9 @@ mod tests {
     }
 
     fn day_start() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 3, 2, 9, 0, 0).expect("instant")
+        Utc.with_ymd_and_hms(2026, 3, 2, 9, 0, 0)
+            .single()
+            .expect("instant")
     }
 
     fn entry_input(
@@ -1110,7 +1111,7 @@ mod tests {
         for row in rows.iter().skip(1) {
             assert_eq!(row.len(), 10);
             assert_eq!(row[0], "AB1");
-            assert_eq!(row[1], "PB01");
+            assert_eq!(row[1], "pb01");
         }
         // Explicit batch id and pay number replace the defaults.
         assert_eq!(rows[1][2], "000104");
@@ -1121,19 +1122,23 @@ mod tests {
         assert_eq!(rows[1][7], "1.50");
         assert_eq!(rows[1][8], "TRAINING");
         assert_eq!(rows[1][9], "0.33");
-        assert_eq!(rows[2].join(","), "AB1,PB01,000104,2,,,TRAVEL,0.75,,");
+        assert_eq!(rows[2].join(","), "AB1,pb01,000104,2,,,TRAVEL,0.75,,");
         assert_eq!(
             rows[3].join(","),
-            "AB1,PB01,A-77,2,8.00,0.25,INCENT,0.02,PTO,0.13"
+            "AB1,pb01,A-77,2,8.00,0.25,INCENT,0.02,PTO,0.13"
         );
     }
 
     #[test]
     fn default_batch_id_is_period_end_yymmdd() {
         let entries = vec![PayEntryInput {
-            started_at: Utc.with_ymd_and_hms(2026, 1, 31, 9, 0, 0).expect("instant"),
+            started_at: Utc
+                .with_ymd_and_hms(2026, 1, 31, 9, 0, 0)
+                .single()
+                .expect("instant"),
             ended_at: Utc
                 .with_ymd_and_hms(2026, 1, 31, 10, 0, 0)
+                .single()
                 .expect("instant"),
             ..entry_input(1, 10, "r", 60, "approved", day_start())
         }];

@@ -106,6 +106,7 @@ pub fn fixture_provider() -> Arc<FixturePayrollProvider> {
 fn builtin_provider(state: &AppState, key: &str) -> Option<Arc<dyn PayrollProvider>> {
     match key {
         "generic_csv" => Some(Arc::new(GenericCsvProvider::new())),
+        "adp" => Some(crate::routes::payroll_adp::provider()),
         "stub_api" if state.config.dev_tools => Some(fixture_provider()),
         _ => None,
     }

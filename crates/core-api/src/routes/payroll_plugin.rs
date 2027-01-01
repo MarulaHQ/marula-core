@@ -459,6 +459,7 @@ pub async fn provider_catalog(
     if state.config.dev_tools {
         out.push(stub_api_descriptor());
     }
+    out.push(crate::routes::payroll_adp::descriptor());
     let mut seen: Vec<String> = out.iter().map(|d| d.key.clone()).collect();
     for descriptor in plugin_descriptors(tx, org_id).await? {
         if !seen.contains(&descriptor.key) {
@@ -525,9 +526,9 @@ pub async fn resolve_plugin_descriptor(
     else {
         return Ok(None);
     };
-    // Lock the install before returning the descriptor; the build holds the
-    // lock until its transaction commits, so its pinned version and surface
-    // declaration stay fixed across validation and generation.
+    // Lock the install while reading the descriptor so this snapshot sees one
+    // pinned version and surface declaration. Provider validation and artifact
+    // generation run after the snapshot transaction commits.
     let install = match core_db::plugins::lock_install(tx, org_id, candidate.install_id).await {
         Ok(install) => install,
         Err(core_db::DbError::NotFound) => return Ok(None),
@@ -594,20 +595,23 @@ pub fn validate_worker_id(descriptor: &ProviderDescriptor, value: &str) -> Resul
         descriptor.worker_identifier_label.as_str()
     };
     match descriptor.worker_identifier_format {
-        SurfacePayrollWorkerIdFormat::Text => Ok(()),
+        SurfacePayrollWorkerIdFormat::Text => {}
         SurfacePayrollWorkerIdFormat::Digits => {
             if trimmed.len() > 32 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
                 return Err(format!("{label} must be 1-32 digits"));
             }
-            Ok(())
         }
         SurfacePayrollWorkerIdFormat::Alphanumeric => {
             if trimmed.len() > 32 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return Err(format!("{label} must be 1-32 ASCII letters or digits"));
             }
-            Ok(())
         }
     }
+    if descriptor.key == crate::routes::payroll_adp::PROVIDER_KEY {
+        crate::routes::payroll_adp::validate_file_number(trimmed)
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
 }
 
 /// Validates a pay code against the provider's declared allowed pay types.
@@ -615,6 +619,9 @@ pub fn validate_pay_code(descriptor: &ProviderDescriptor, code: &str) -> Result<
     let trimmed = code.trim();
     if trimmed.is_empty() {
         return Err("provider_pay_code must not be empty".into());
+    }
+    if descriptor.key == crate::routes::payroll_adp::PROVIDER_KEY {
+        crate::routes::payroll_adp::validate_pay_code(trimmed)?;
     }
     if descriptor.pay_types.is_empty() {
         return Ok(());
