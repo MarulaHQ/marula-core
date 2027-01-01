@@ -47,7 +47,7 @@ workflow steps.
    disabled, archived, restored and reset, and has a stable key. Side-effecting
    defaults install paused for fresh organisations.
 5. **Migration preserves existing behavior once, with no hidden fallback.**
-   Migration 0290 marks organisations that existed before these defaults
+   Migration 0293 marks organisations that existed before these defaults
    shipped. The worker's template sync reads that marker when it installs the
    defaults. A legacy organisation gets the inbound-email confirmation enabled with any stored
    confirmation copy moved into the workflow inputs, and gets the CSAT

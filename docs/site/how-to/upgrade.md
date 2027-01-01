@@ -120,7 +120,7 @@ releases, so volumes written by an earlier release stay writable.
 ### Workflow defaults after upgrade
 
 Releases that ship ticket lifecycle defaults mark existing organisations in
-migration 0290. On the worker's first boot after upgrade, template sync adds
+migration 0293. On the worker's first boot after upgrade, template sync adds
 the new defaults once:
 
 - The inbound email confirmation is enabled, with the organisation's stored

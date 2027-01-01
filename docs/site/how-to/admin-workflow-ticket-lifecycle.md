@@ -39,7 +39,7 @@ the workflow and enables it. **Templates & examples** still lists every
 template and can create a separate draft copy at any time.
 
 An organisation that existed before these defaults shipped is marked once by
-migration 0290. On the worker's first template sync after upgrade:
+migration 0293. On the worker's first template sync after upgrade:
 
 - **Ticket received confirmation** installs **enabled**, and any custom copy in
   the organisation's stored `ticket_created_confirmation` email template is
