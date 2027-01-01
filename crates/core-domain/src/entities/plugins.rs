@@ -1217,10 +1217,10 @@ pub struct PluginSurfaceProfile {
     /// its own guardrails; there is no default that weakens them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<SurfaceRead>,
-    /// Payroll provider surfaces (issue #486): each declaration contributes
-    /// one payroll provider under the `payroll.providers` grant. The plugin
-    /// is invoked through the plugin host to validate mappings and generate or
-    /// submit the export under the #526 payroll foundation seam.
+    /// Payroll provider surfaces: each declaration contributes one payroll
+    /// provider under the `payroll.providers` grant. The plugin is invoked
+    /// through the plugin host to validate mappings and generate or submit the
+    /// export on the payroll export foundation seam.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payroll_providers: Vec<SurfacePayrollProvider>,
 }

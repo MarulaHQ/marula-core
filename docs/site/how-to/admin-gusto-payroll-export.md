@@ -1,5 +1,5 @@
 ---
-description: "Export approved time to Gusto as a Smart Import hours CSV: connect the bundled Gusto payroll provider, map workers and pay codes, download the CSV, and import it in Gusto."
+description: "Export approved time to Gusto as a Smart Import hours CSV: connect the provider, map workers and pay codes, then import the file in Gusto."
 ---
 
 # Export approved time to Gusto

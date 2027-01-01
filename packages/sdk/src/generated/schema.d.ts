@@ -32969,10 +32969,10 @@ export interface components {
             /** @description JSON-Schema validators for board custom fields. */
             field_validators?: components["schemas"]["SurfaceFieldValidator"][];
             /**
-             * @description Payroll provider surfaces (issue #486): each declaration contributes
-             *     one payroll provider under the `payroll.providers` grant. The plugin
-             *     is invoked through the plugin host to validate mappings and generate or
-             *     submit the export under the #526 payroll foundation seam.
+             * @description Payroll provider surfaces: each declaration contributes one payroll
+             *     provider under the `payroll.providers` grant. The plugin is invoked
+             *     through the plugin host to validate mappings and generate or submit the
+             *     export on the payroll export foundation seam.
              */
             payroll_providers?: components["schemas"]["SurfacePayrollProvider"][];
             /**
