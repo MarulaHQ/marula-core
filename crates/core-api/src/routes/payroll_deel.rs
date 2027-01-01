@@ -225,6 +225,32 @@ fn bound_detail(raw: &str, limit: usize) -> String {
     out
 }
 
+/// Replaces any literal occurrence of the credential in a vendor response
+/// before the body is parsed into error detail, so a provider that echoes the
+/// bearer token cannot leak it into API responses, run detail, audit or events.
+fn redact_secret_bytes(body: Vec<u8>, secret: &str) -> Vec<u8> {
+    let needle = secret.as_bytes();
+    if needle.is_empty() || body.len() < needle.len() {
+        return body;
+    }
+    if !body.windows(needle.len()).any(|window| window == needle) {
+        return body;
+    }
+    let replacement = b"[redacted]";
+    let mut out = Vec::with_capacity(body.len());
+    let mut index = 0;
+    while index < body.len() {
+        if index + needle.len() <= body.len() && &body[index..index + needle.len()] == needle {
+            out.extend_from_slice(replacement);
+            index += needle.len();
+        } else {
+            out.push(body[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
 /// Validates and normalizes the connection base URL against the exact Deel
 /// production and sandbox hosts. `None` selects production. Anything else is
 /// a configuration error: no arbitrary host, scheme, port, userinfo, query,
@@ -631,7 +657,10 @@ impl DeelProvider {
                 "Deel response exceeded the {MAX_RESPONSE_BYTES}-byte limit"
             )));
         }
-        Ok(response)
+        Ok(DeelResponse {
+            body: redact_secret_bytes(response.body, &target.token),
+            ..response
+        })
     }
 
     async fn compensate(&self, target: &DeelTarget, created: &[String]) -> Option<String> {
@@ -676,23 +705,28 @@ impl DeelProvider {
         original: ProviderError,
         force_uncertain: bool,
     ) -> ProviderError {
-        let compensation_failure = self.compensate(target, created).await;
         let uncertain = force_uncertain || original.acceptance_unknown();
         let context = bound_detail(context, 800);
-        match compensation_failure {
-            None if !uncertain => original,
-            None => {
-                let detail = bound_detail(
-                    &format!("{context}; {}", provider_error_text(&original)),
-                    MAX_ERROR_DETAIL_CHARS,
-                );
-                match original {
-                    ProviderError::Network { .. } => ProviderError::Network { detail },
-                    _ => ProviderError::Unavailable {
-                        detail: Some(detail),
-                    },
-                }
-            }
+        // On an uncertain outcome, keep every accepted shift. Deel caches the
+        // successful create response for its idempotency key, so deleting a
+        // shift here would let a same-run resend replay that cached success
+        // for a shift that no longer exists. Retaining the shifts lets the
+        // resend reuse the same keys and resume the batch. Only a definitive
+        // rejection compensates by deleting already-created shifts.
+        if uncertain {
+            let detail = bound_detail(
+                &format!("{context}; {}", provider_error_text(&original)),
+                MAX_ERROR_DETAIL_CHARS,
+            );
+            return match original {
+                ProviderError::Network { .. } => ProviderError::Network { detail },
+                _ => ProviderError::Unavailable {
+                    detail: Some(detail),
+                },
+            };
+        }
+        match self.compensate(target, created).await {
+            None => original,
             Some(compensation) => {
                 let detail = bound_detail(
                     &format!(
@@ -2318,6 +2352,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vendor_error_bodies_never_echo_the_api_token() {
+        let json_case = json_response(
+            401,
+            json!({"errors":[{"code":"UNAUTHORIZED","message":format!("Invalid token {TOKEN}")}]}),
+        );
+        let plain_case = response(
+            422,
+            format!("rejected token {TOKEN} by policy").into_bytes(),
+        );
+        for (case, expected) in [(json_case, "UNAUTHORIZED"), (plain_case, "rejected token")] {
+            let stub = StubTransport::new(vec![Ok(case)]);
+            let provider = DeelProvider::with_transport(stub);
+            let err = provider
+                .test_connection(&test_ctx(None))
+                .await
+                .expect_err("vendor error");
+            let detail = err.detail().unwrap_or_default();
+            assert!(detail.contains(expected), "detail: {detail}");
+            assert!(detail.contains("[redacted]"), "detail: {detail}");
+            assert!(!detail.contains(TOKEN), "detail leaked token: {detail}");
+            assert!(!format!("{err:?}").contains(TOKEN));
+        }
+        // A success body that echoes the credential is redacted before any
+        // decoder or error summary can copy it into a detail string.
+        let echo = json_response(
+            200,
+            json!({"data":[],"organization":{"id":"org","name":TOKEN}}),
+        );
+        let stub = StubTransport::new(vec![Ok(echo)]);
+        let provider = DeelProvider::with_transport(stub);
+        let tested = provider
+            .test_connection(&test_ctx(None))
+            .await
+            .expect("redacted success response still parses");
+        assert!(!tested.detail.contains(TOKEN), "detail: {}", tested.detail);
+        assert!(
+            tested.detail.contains("[redacted]"),
+            "detail: {}",
+            tested.detail
+        );
+        assert!(!format!("{tested:?}").contains(TOKEN));
+    }
+
+    #[tokio::test]
     async fn test_connection_sends_beta_bearer_and_reports_safe_account() {
         let stub = StubTransport::new(vec![Ok(json_response(
             200,
@@ -3362,7 +3440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_pending_or_unapproved_patch_is_uncertain_and_compensated() {
+    async fn submit_pending_or_unapproved_patch_is_uncertain_and_keeps_shifts() {
         let (dataset, workers, codes) = two_shift_data();
         // Shift 1 is accepted; shift 2 returns PENDING and PATCH says PENDING.
         let responses = vec![
@@ -3375,8 +3453,6 @@ mod tests {
                 200,
                 json!({"data":{"id":"shift-2","status":"PENDING"}}),
             )),
-            Ok(response(204, Vec::new())),
-            Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
         let provider = DeelProvider::with_transport(stub.clone());
@@ -3397,12 +3473,14 @@ mod tests {
         assert!(!detail.contains(TOKEN));
         assert!(!detail.contains("worked_hours"));
         let requests = stub.recorded();
-        assert_eq!(requests.len(), 5);
-        assert_eq!(requests[3].method, DeelMethod::Delete);
-        assert_eq!(requests[4].method, DeelMethod::Delete);
-        let delete_urls: BTreeSet<&str> = requests[3..].iter().map(|r| r.url.as_str()).collect();
-        assert!(delete_urls.contains("https://api.letsdeel.com/rest/time-tracking/shifts/shift-2"));
-        assert!(delete_urls.contains("https://api.letsdeel.com/rest/time-tracking/shifts/shift-1"));
+        assert_eq!(
+            requests.len(),
+            3,
+            "uncertain outcome retains accepted shifts"
+        );
+        assert!(requests
+            .iter()
+            .all(|request| request.method != DeelMethod::Delete));
 
         // A PATCH that fails (422) is still uncertain, never a success.
         let responses = vec![
@@ -3414,7 +3492,6 @@ mod tests {
                 422,
                 json!({"errors":[{"code":"INVALID_STATUS","message":"Cannot approve"}]}),
             )),
-            Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
         let provider = DeelProvider::with_transport(stub.clone());
@@ -3428,7 +3505,11 @@ mod tests {
         assert!(matches!(err, ProviderError::Unavailable { .. }));
         assert!(err.acceptance_unknown());
         assert!(err.detail().unwrap_or_default().contains("INVALID_STATUS"));
-        assert_eq!(stub.request_count(), 3);
+        assert_eq!(stub.request_count(), 2);
+        assert!(stub
+            .recorded()
+            .iter()
+            .all(|request| request.method != DeelMethod::Delete));
     }
 
     #[tokio::test]
@@ -3520,23 +3601,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_original_uncertain_stays_uncertain_with_context_after_compensation() {
+    async fn submit_original_uncertain_keeps_accepted_shifts_for_resend() {
         let (dataset, workers, codes) = two_shift_data();
+        let req = submission(&dataset, &workers, &codes, "run-uncertain");
         let responses = vec![
             approved_shift("shift-1"),
             Ok(json_response(
                 503,
                 json!({"errors":[{"code":"UNAVAILABLE","message":"Try later"}]}),
             )),
-            Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
         let provider = DeelProvider::with_transport(stub.clone());
         let err = provider
-            .submit(
-                &test_ctx(None),
-                &submission(&dataset, &workers, &codes, "run-uncertain"),
-            )
+            .submit(&test_ctx(None), &req)
             .await
             .expect_err("acceptance unknown");
         assert!(matches!(err, ProviderError::Unavailable { .. }));
@@ -3549,13 +3627,33 @@ mod tests {
         assert!(detail.contains("UNAVAILABLE"));
         assert!(!detail.contains(TOKEN));
         assert!(!detail.contains("worked_hours"));
+        let first_requests = stub.recorded();
+        assert_eq!(first_requests.len(), 2);
+        assert_eq!(first_requests[0].method, DeelMethod::Post);
+        assert_eq!(first_requests[1].method, DeelMethod::Post);
+        assert!(first_requests
+            .iter()
+            .all(|request| request.method != DeelMethod::Delete));
+
+        // Resending the same run reuses the create keys and resumes the batch.
+        let replay = StubTransport::new(vec![approved_shift("shift-1"), approved_shift("shift-2")]);
+        let replay_provider = DeelProvider::with_transport(replay.clone());
+        let receipt = replay_provider
+            .submit(&test_ctx(None), &req)
+            .await
+            .expect("resend resumes accepted shift");
+        assert_eq!(receipt.provider_reference, "shift-1,shift-2");
+        let replay_requests = replay.recorded();
+        assert_eq!(
+            first_requests[0].idempotency_key,
+            replay_requests[0].idempotency_key
+        );
 
         let responses = vec![
             approved_shift("shift-1"),
             Err(ProviderError::Network {
                 detail: "connection reset".into(),
             }),
-            Ok(response(204, Vec::new())),
         ];
         let stub = StubTransport::new(responses);
         let provider = DeelProvider::with_transport(stub.clone());
@@ -3572,10 +3670,14 @@ mod tests {
         assert!(detail.contains("shift 2/2"));
         assert!(detail.contains("connection reset"));
         assert!(!detail.contains(TOKEN));
+        assert!(stub
+            .recorded()
+            .iter()
+            .all(|request| request.method != DeelMethod::Delete));
     }
 
     #[tokio::test]
-    async fn submit_malformed_success_response_is_uncertain_and_compensated() {
+    async fn submit_malformed_success_response_is_uncertain_and_keeps_shifts() {
         let (dataset, workers, codes) = two_shift_data();
         let bad_responses: Vec<DeelResponse> = vec![
             response(200, Vec::new()),
@@ -3586,13 +3688,7 @@ mod tests {
             json_response(200, json!({"data":{"id":"shift-2","status":"WHATEVER"}})),
         ];
         for bad in bad_responses {
-            let responses = vec![
-                approved_shift("shift-1"),
-                Ok(bad),
-                Ok(response(204, Vec::new())),
-                Ok(response(204, Vec::new())),
-                Ok(response(204, Vec::new())),
-            ];
+            let responses = vec![approved_shift("shift-1"), Ok(bad)];
             let stub = StubTransport::new(responses);
             let provider = DeelProvider::with_transport(stub.clone());
             let err = provider
@@ -3608,6 +3704,11 @@ mod tests {
             assert!(detail.contains("shift 2/2"));
             assert!(!detail.contains(TOKEN));
             assert!(!detail.contains("worked_hours"));
+            assert_eq!(stub.request_count(), 2);
+            assert!(stub
+                .recorded()
+                .iter()
+                .all(|request| request.method != DeelMethod::Delete));
         }
     }
 
