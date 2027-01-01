@@ -22,8 +22,8 @@ Each exported row is one mapped worker with at least one positive approved-minut
 
 | Gusto CSV column | Marula source |
 |---|---|
-| `Last Name` | Last whitespace-separated token of the worker display name (or the optional provider display name on the worker mapping) |
-| `First Name` | Remaining display-name text before the last token |
+| `Last Name` | Last whitespace-separated token of the worker display name (or the optional provider display name on the worker mapping); blank when the name is a single token such as `Cher` |
+| `First Name` | Remaining display-name text before the last token; for a single-token display name such as `Cher`, the whole name goes here with `Last Name` blank |
 | `Gusto Employee ID` | Worker mapping `provider_worker_id`: 1–32 ASCII letters or digits (the Gusto worker code, for example `5G9934`, or a numeric employee ID), saved as validated on the **Mappings** screen |
 | `Regular Hours` | Minutes whose Marula pay code is mapped to Gusto pay type `regular` |
 | `Overtime Hours` | Minutes mapped to `overtime` |
