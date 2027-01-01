@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO payroll_provider_connections\n             (id, org_id, provider_key, provider_entry_key, label, base_url, settings,\n              sealed_secrets, secret_version, created_by)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,\n                 CASE WHEN $8::bytea IS NULL THEN 0 ELSE 1 END, $9)\n         ON CONFLICT (org_id, provider_key) DO NOTHING\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Bytea",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5828ba446c25bb5548f97f5e1c5334ba95a4c1639f993ffb69e1ab1450ebef0b"
+}

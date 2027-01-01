@@ -884,6 +884,12 @@
           "audience": "all",
           "updated": "2026-12-30",
           "title": "Payroll export reference"
+        },
+        {
+          "path": "how-to/admin-gusto-payroll-export",
+          "audience": "admin",
+          "updated": "2026-12-31",
+          "title": "Export approved time to Gusto"
         }
       ]
     }

@@ -812,8 +812,19 @@ impl PluginPool {
         let store_for_thread = Arc::clone(&bridge);
         // The window is computed before the request moves into the blocking
         // thread: only an install that declares egress profiles pays for the
-        // transport budget.
-        let window = invocation_window(&request, INVOCATION_TIMEOUT);
+        // transport budget. A digest this sandbox has not compiled yet pays
+        // the host compile window, the same allowance the pool gives a worker
+        // whose frame carries module bytes; compiling is host work and is not
+        // charged against the invocation's own clock.
+        let not_cached = !sandbox.contains(&artifact.digest);
+        let window = invocation_window(
+            &request,
+            if not_cached {
+                LOAD_TIMEOUT
+            } else {
+                INVOCATION_TIMEOUT
+            },
+        );
 
         // wasmtime execution is synchronous: running it on the reactor would
         // stop every other request for the duration of one guest. This thread

@@ -32,6 +32,7 @@ fn parse_surface(value: String) -> DbResult<&'static str> {
         "field_validator" => Ok("field_validator"),
         "automation_trigger" => Ok("automation_trigger"),
         "read" => Ok("read"),
+        "payroll_provider" => Ok("payroll_provider"),
         _ => Err(DbError::Conflict(format!(
             "unknown plugin surface kind {value:?}"
         ))),
@@ -67,7 +68,7 @@ pub async fn sync_surface_section(
     .await?;
     for (entry_key, label, definition) in entries {
         let contract = node_contract_columns(definition);
-        sqlx::query!(
+        if let Err(error) = sqlx::query!(
             r#"INSERT INTO plugin_surface_entries
                  (id, org_id, install_id, surface, entry_key, label, definition,
                   output_schema, idempotent, emits, audience, agent_description)
@@ -87,7 +88,18 @@ pub async fn sync_surface_section(
             contract.agent_description,
         )
         .execute(&mut *tx)
-        .await?;
+        .await
+        {
+            if let sqlx::Error::Database(db) = &error {
+                if db.is_unique_violation() {
+                    return Err(DbError::Conflict(format!(
+                        "plugin surface {}: entry key {:?} or provider key is already registered in this workspace",
+                        surface, entry_key
+                    )));
+                }
+            }
+            return Err(error.into());
+        }
     }
     Ok(())
 }

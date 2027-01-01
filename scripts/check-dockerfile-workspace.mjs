@@ -23,7 +23,9 @@
 // Rust (deploy/Dockerfile.rust) fails when:
 //   - a workspace member's Cargo.toml is not covered by any COPY source;
 //   - a COPY source does not exist in the repo (a rename the Dockerfile missed);
-//   - .dockerignore excludes a member's directory.
+//   - .dockerignore excludes a member's directory;
+//   - the plugin worker binary the default plugin pool spawns is not built,
+//     copied into /out and installed beside /usr/local/bin/marula.
 // Web (deploy/Dockerfile.web) fails when:
 //   - a workspace package apps/web depends on (transitively, via `workspace:`)
 //     has no package.json COPY'd before the `pnpm install` step, or its
@@ -110,6 +112,27 @@ export function checkRust({ members, copySources, ignore, exists }) {
   for (const src of copySources) {
     if (src === "." || /[*?]/.test(src)) continue;
     if (!exists(src)) errors.push(`rust: COPY source "${src}" does not exist in the repository`);
+  }
+  return errors;
+}
+
+/**
+ * Pure check: the packaged plugin worker must exist in the same image as
+ * core-api, because the default `pool` isolation spawns it as a sibling of
+ * `/usr/local/bin/marula` (core-api falls back to PATH only if that file is
+ * absent).
+ */
+export function checkRustPluginWorkerImage(dockerfile) {
+  const flat = dockerfile.replace(/\\\n/g, " ");
+  const errors = [];
+  if (!/cargo build[^\n]*--package plugin-host\b/.test(flat)) {
+    errors.push("rust: Dockerfile.rust does not build plugin-host (marula-plugin-worker) in the builder stage");
+  }
+  if (!/\bcp\s+target\/release\/marula-plugin-worker\s+\/out\/marula-plugin-worker\b/.test(flat)) {
+    errors.push("rust: Dockerfile.rust does not copy marula-plugin-worker into /out");
+  }
+  if (!/COPY --from=build \/out\/marula-plugin-worker \/usr\/local\/bin\/marula-plugin-worker/.test(flat)) {
+    errors.push("rust: Dockerfile.rust does not install marula-plugin-worker beside /usr/local/bin/marula");
   }
   return errors;
 }
@@ -250,6 +273,28 @@ function selfTest() {
   expect("rust: ignored member dir is caught", checkRust({ ...rust, ignore: ["installer"] }).length, 1);
   expect("rust: missing COPY source is caught", checkRust({ ...rust, exists: (p) => p !== "plugins" }).length, 1);
 
+  const workerDockerfile = [
+    "RUN --mount=type=cache,target=/s cargo build --release --locked --package core-api --package plugin-host \\",
+    "    && cp target/release/marula-plugin-worker /out/marula-plugin-worker",
+    "COPY --from=build /out/marula-plugin-worker /usr/local/bin/marula-plugin-worker",
+  ].join("\n");
+  expect("rust: packaged plugin worker passes", checkRustPluginWorkerImage(workerDockerfile).length, 0);
+  expect(
+    "rust: unbuilt plugin worker is caught",
+    checkRustPluginWorkerImage(workerDockerfile.replace(" --package plugin-host", "")).length,
+    1,
+  );
+  expect(
+    "rust: missing /out copy is caught",
+    checkRustPluginWorkerImage(workerDockerfile.replace(" && cp target/release/marula-plugin-worker /out/marula-plugin-worker", "")).length,
+    1,
+  );
+  expect(
+    "rust: missing runtime install is caught",
+    checkRustPluginWorkerImage(workerDockerfile.replace("COPY --from=build /out/marula-plugin-worker /usr/local/bin/marula-plugin-worker", "")).length,
+    1,
+  );
+
   const ins = parseInstructions(
     [
       "COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./",
@@ -285,7 +330,9 @@ if (process.argv.includes("--self-test")) {
   const ignore = exists(".dockerignore") ? parseIgnore(read(".dockerignore")) : [];
 
   const members = parseMembers(read("Cargo.toml"));
-  const errors = checkRust({ members, copySources: parseCopySources(read("deploy/Dockerfile.rust")), ignore, exists });
+  const rustDockerfile = read("deploy/Dockerfile.rust");
+  const errors = checkRust({ members, copySources: parseCopySources(rustDockerfile), ignore, exists });
+  errors.push(...checkRustPluginWorkerImage(rustDockerfile));
 
   const dirs = workspaceClosure("apps/web");
   const escapes = scanEscapes(dirs);

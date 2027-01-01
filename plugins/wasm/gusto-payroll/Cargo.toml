@@ -1,0 +1,18 @@
+[package]
+name = "gusto-payroll"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+# Detached from the Marula workspace: plugin artifacts target
+# wasm32-unknown-unknown and must never pollute the shared build cache.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+marula-pdk = { path = "../../../packages/plugin-kit/pdk/rust" }
+
+[dev-dependencies]
+serde_json = "1"

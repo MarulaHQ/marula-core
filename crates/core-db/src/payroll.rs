@@ -28,6 +28,8 @@ pub struct PayrollConnectionRow {
     pub id: Uuid,
     pub org_id: Uuid,
     pub provider_key: String,
+    /// Plugin surface entry key that owns this connection; `None` for built-ins.
+    pub provider_entry_key: Option<String>,
     pub label: String,
     pub base_url: Option<String>,
     pub settings: Value,
@@ -45,7 +47,8 @@ pub struct PayrollConnectionRow {
     pub run_count: i64,
 }
 
-const SELECT_CONNECTION: &str = "SELECT c.id, c.org_id, c.provider_key, c.label, c.base_url,
+const SELECT_CONNECTION: &str = "SELECT c.id, c.org_id, c.provider_key, c.provider_entry_key,
+        c.label, c.base_url,
         c.settings, c.sealed_secrets, c.secret_version, c.mapping_version, c.status,
         c.status_detail, c.last_tested_at, c.created_by, c.created_at, c.updated_at,
         (SELECT count(*) FROM payroll_worker_mappings w
@@ -61,6 +64,7 @@ fn row_to_connection(r: &sqlx::postgres::PgRow) -> DbResult<PayrollConnectionRow
         id: r.try_get("id")?,
         org_id: r.try_get("org_id")?,
         provider_key: r.try_get("provider_key")?,
+        provider_entry_key: r.try_get("provider_entry_key")?,
         label: r.try_get("label")?,
         base_url: r.try_get("base_url")?,
         settings: r.try_get("settings")?,
@@ -154,6 +158,7 @@ pub struct NewPayrollConnection<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
     pub provider_key: &'a str,
+    pub provider_entry_key: Option<&'a str>,
     pub label: &'a str,
     pub base_url: Option<&'a str>,
     pub settings: &'a Value,
@@ -169,15 +174,16 @@ pub async fn create_connection(
     // typed conflict rather than a unique-violation leak.
     let inserted = sqlx::query_scalar!(
         "INSERT INTO payroll_provider_connections
-             (id, org_id, provider_key, label, base_url, settings, sealed_secrets,
-              secret_version, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $7::bytea IS NULL THEN 0 ELSE 1 END, $8)
+             (id, org_id, provider_key, provider_entry_key, label, base_url, settings,
+              sealed_secrets, secret_version, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                 CASE WHEN $8::bytea IS NULL THEN 0 ELSE 1 END, $9)
          ON CONFLICT (org_id, provider_key) DO NOTHING
          RETURNING id",
         spec.id,
         spec.org_id,
         spec.provider_key,
+        spec.provider_entry_key,
         spec.label,
         spec.base_url,
         spec.settings,

@@ -42,10 +42,12 @@ const KNOWN_CAPABILITIES = new Set([
   "automation.triggers", "automation.reads", "events.emit",
   "service_accounts.manage", "org_usage.read",
   // Wave 45 RAG namespace, the Wave 47 A8 domain surface, the Wave 47 A7
-  // suspension notice, the Wave 52 R12 observability read scope, and the
-  // Wave 52 R16 directory pair. All 35 wire strings must be here.
+  // suspension notice, the Wave 52 R12 observability read scope, the
+  // Wave 52 R16 directory pair, and the payroll provider surface. All 36 wire
+  // strings must be here.
   "rag.read", "rag.write", "org_custom_domain.manage", "org_suspension.read",
   "observability.read", "directory_groups.read", "directory_groups.write",
+  "payroll.providers",
 ]);
 const SLOTS = new Set(["dashboard", "ticket_pane"]);
 const WIDGET_KINDS = new Set(["stat", "metric", "list"]);
@@ -66,7 +68,7 @@ const fail = (msg) => {
 };
 
 const idOk = (id) =>
-  /^[a-z][a-z0-9_]{0,63}$/.test(id);
+  typeof id === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(id);
 
 const labelOk = (label) =>
   typeof label === "string" && label.trim().length > 0 && Buffer.byteLength(label) <= 120;
@@ -230,6 +232,91 @@ for (const v of profile.field_validators ?? []) {
   seen.add(`v:${v.id}`);
   if (!labelOk(v.label)) fail(`field validator ${v.id}: label must be 1..120 bytes`);
   checkSchema(v.schema, `field validator ${v.id}.schema`);
+}
+
+// Payroll provider surfaces (issue #486): the closed declaration the core
+// validates in `PluginSurfaceProfile::validate` and derives into
+// `plugin_surface_entries` under the `payroll.providers` grant.
+const HANDOFF_MODES = new Set(["file_artifact"]);
+const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric"]);
+const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api"]);
+const SECRET_FIELD_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const PAYROLL_PROVIDERS_MAX = 8;
+const PAY_TYPES_MAX = 32;
+const providers = profile.payroll_providers;
+if (providers !== undefined) {
+  if (!Array.isArray(providers)) fail("surface_profile.payroll_providers must be an array");
+  if (providers.length > PAYROLL_PROVIDERS_MAX)
+    fail(`surface_profile.payroll_providers: max ${PAYROLL_PROVIDERS_MAX} entries`);
+  if (providers.length > 0 && kind !== "wasm")
+    fail("http_connector manifests may not declare payroll_providers (wasm-only surface)");
+  const providerIds = new Set();
+  for (const p of providers) {
+    if (typeof p !== "object" || p === null || Array.isArray(p))
+      fail("payroll provider declaration must be an object");
+    if (!idOk(p.id) || p.id.length < 2 || p.id.length > 48)
+      fail(`payroll provider id ${JSON.stringify(p.id)} must be 2..48 characters matching [a-z][a-z0-9_]{0,63}`);
+    if (providerIds.has(p.id)) fail(`payroll provider id ${p.id} declared twice`);
+    if (RESERVED_PROVIDER_KEYS.has(p.id))
+      fail(`payroll provider id ${p.id} is reserved for a built-in provider`);
+    providerIds.add(p.id);
+    if (!labelOk(p.display_name)) fail(`payroll provider ${p.id}: display_name must be 1..120 bytes`);
+    if (typeof p.description !== "string" || p.description.trim() === "" || Buffer.byteLength(p.description) > 400)
+      fail(`payroll provider ${p.id}: description must be 1..400 bytes`);
+    if (p.setup_guidance !== undefined && (typeof p.setup_guidance !== "string" || Buffer.byteLength(p.setup_guidance) > 2000))
+      fail(`payroll provider ${p.id}: setup_guidance must be a string of at most 2000 bytes`);
+    for (const field of ["worker_identifier_label", "worker_identifier_hint", "pay_code_hint"]) {
+      const value = p[field];
+      if (value !== undefined) {
+        if (typeof value !== "string" || Buffer.byteLength(value) > 400 || /[\u0000-\u001f\u007f-\u009f]/.test(value))
+          fail(`payroll provider ${p.id}: ${field} must be a string of at most 400 bytes without control characters`);
+      }
+    }
+    if (!HANDOFF_MODES.has(p.handoff_mode))
+      fail(`payroll provider ${p.id}: handoff_mode must be file_artifact (plugin API submission is not implemented)`);
+    const format = p.worker_identifier_format === undefined ? "text" : p.worker_identifier_format;
+    if (!WORKER_ID_FORMATS.has(format))
+      fail(`payroll provider ${p.id}: worker_identifier_format must be text, digits or alphanumeric`);
+    for (const field of ["supports_connection_test", "supports_mapping_validation", "supports_status_reconciliation", "supports_worker_refresh"]) {
+      if (p[field] !== undefined && typeof p[field] !== "boolean")
+        fail(`payroll provider ${p.id}: ${field} must be a boolean`);
+    }
+    const secrets = p.secret_fields === undefined ? [] : p.secret_fields;
+    if (!Array.isArray(secrets) || secrets.length > 32)
+      fail(`payroll provider ${p.id}: secret_fields must be an array of at most 32 entries`);
+    const seenSecrets = new Set();
+    for (const name of secrets) {
+      if (typeof name !== "string" || !SECRET_FIELD_RE.test(name))
+        fail(`payroll provider ${p.id}: secret field ${JSON.stringify(name)} must match [A-Za-z0-9_-]{1,64}`);
+      if (seenSecrets.has(name)) fail(`payroll provider ${p.id}: secret field ${name} declared twice`);
+      seenSecrets.add(name);
+    }
+    const payTypes = p.pay_types;
+    if (!Array.isArray(payTypes) || payTypes.length === 0)
+      fail(`payroll provider ${p.id}: pay_types must be a non-empty array`);
+    if (payTypes.length > PAY_TYPES_MAX)
+      fail(`payroll provider ${p.id}: pay_types max ${PAY_TYPES_MAX} entries`);
+    const seenCodes = new Set();
+    const seenColumns = new Set();
+    for (const t of payTypes) {
+      if (typeof t !== "object" || t === null || Array.isArray(t))
+        fail(`payroll provider ${p.id}: pay type declaration must be an object`);
+      if (typeof t.code !== "string" || !idOk(t.code)) fail(`payroll provider ${p.id}: pay type code ${JSON.stringify(t.code)} must match [a-z][a-z0-9_]{0,63}`);
+      if (seenCodes.has(t.code)) fail(`payroll provider ${p.id}: pay type code ${t.code} declared twice`);
+      seenCodes.add(t.code);
+      if (!labelOk(t.label)) fail(`payroll provider ${p.id}/${t.code}: label must be 1..120 bytes`);
+      const column = t.column;
+      if (
+        typeof column !== "string" ||
+        column.trim() === "" ||
+        Buffer.byteLength(column) > 120 ||
+        /[\u0000-\u001f\u007f-\u009f]/.test(column)
+      )
+        fail(`payroll provider ${p.id}/${t.code}: column must be 1..120 printable characters`);
+      if (seenColumns.has(column)) fail(`payroll provider ${p.id}: pay type column ${JSON.stringify(column)} declared twice`);
+      seenColumns.add(column);
+    }
+  }
 }
 
 const wasmPath = join(dir, "plugin.wasm");

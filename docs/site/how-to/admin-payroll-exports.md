@@ -12,7 +12,7 @@ Marula exports **approved time**. It does not run payroll, calculate withholding
 
 - **Payroll manage** (`payroll:manage`) to create connections, edit mappings, generate, submit, retry and download. **Payroll read** (`payroll:read`) opens the preview and history without those actions. The Owner and Admin presets carry both keys. Grant them to a custom role under **Settings → Team** for anyone else.
 - Approved time entries in the period. Draft, submitted and rejected entries are excluded and counted in the preview.
-- For an API provider, the provider's credential (its `api_key`-style secret) and any sandbox base URL you want to verify against.
+- For an API provider, the provider's credential (its `api_key`-style secret) and any sandbox base URL you want to verify against. File-only providers such as Gusto need no credentials; see [Export approved time to Gusto](admin-gusto-payroll-export.md) for the Gusto Smart Import CSV flow and its field mapping.
 
 ## 1. Add a provider connection
 
@@ -83,4 +83,5 @@ Run history is paged and filterable by status. Opening a run shows its dataset, 
 
 - [Payroll export reference](../reference/payroll-exports.md) — dataset columns, period boundary rules, statuses, mapping rules and the provider adapter contract.
 - [Understand role permissions](admin-roles-and-permissions.md) — how to grant the payroll permissions to a custom role.
-- Provider setup pages for ADP, Gusto and Deel land with those provider adapters.
+- [Export approved time to Gusto](admin-gusto-payroll-export.md) — the bundled Gusto Smart Import CSV provider, mapping table, sample bytes and import steps.
+- Provider setup pages for ADP and Deel land with those provider adapters.

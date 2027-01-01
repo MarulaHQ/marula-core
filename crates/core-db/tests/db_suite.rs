@@ -9783,6 +9783,38 @@ async fn plugin_health_quarantines_after_three_failures_and_stops_counting() {
     tx.commit().await.expect("commit restart");
 }
 
+/// An export build holds `plugins::lock_install` across plugin execution. When
+/// the worker fails, the pool records the first health row in a second
+/// transaction, and its foreign-key check on `plugin_installs` must not wait on
+/// the export transaction that is awaiting it.
+#[tokio::test]
+async fn lock_install_allows_the_first_worker_health_row_while_held() {
+    let db = test_db().await;
+    let app = db.app.clone();
+    let s = seed_org(&app, 9140).await;
+    let admin = seed_user(&app, &s, 91_250).await;
+    let install = seed_plugin_install(&app, s.org, 91_260, "lock-install-health", admin).await;
+
+    let mut export_tx = org_tx(&app, s.org).await;
+    let locked = core_db::plugins::lock_install(&mut export_tx, s.org, install)
+        .await
+        .expect("the install row locks");
+    assert_eq!(locked.id, install);
+
+    let mut health_tx = org_tx(&app, s.org).await;
+    let row = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        plugin_health::record_failure(&mut health_tx, install, "plugin_worker_failed", 3),
+    )
+    .await
+    .expect("the first health insert must not wait on the export's install lock")
+    .expect("health write succeeds")
+    .expect("the install is visible");
+    assert_eq!(row.consecutive_failures, 1);
+    health_tx.commit().await.expect("commit health row");
+    export_tx.commit().await.expect("commit export lock");
+}
+
 /// Wave 53 lane 4, migration 0156: the digest pin, its rollback target, and
 /// revoke's reason.
 ///

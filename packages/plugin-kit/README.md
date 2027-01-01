@@ -56,9 +56,11 @@ packages and never a plugin bundle. A bundle is built per plugin directory, with
 
 1. **Validates** `<plugin-dir>/manifest.json` against the manifest v2 shape —
    the SAME closed vocabularies the host enforces at ingest: the capability
-   list, widget slots/kinds, action effects, id/label shapes, per-section size
-   caps, the JSON-Schema subsets (`props_schema`, `params_schema`, validator
-   `schema`), and the `connector_profile.outbound_scopes` egress allowlist
+   list, widget slots/kinds, action effects, payroll provider declarations
+   (handoff mode, digit/text worker-id format, secret fields, allowed pay-type
+   codes/labels/columns), id/label shapes, per-section size caps, the
+   JSON-Schema subsets (`props_schema`, `params_schema`, validator `schema`),
+   and the `connector_profile.outbound_scopes` egress allowlist
    (https, exact host, no credentials, no query). Any violation fails the build
    — a bundle the host would refuse is never produced.
 2. **Checks** `plugin.wasm` against ABI v1: the magic, the four-MiB member cap,

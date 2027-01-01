@@ -47,6 +47,8 @@ pub struct DerivedSurface {
     /// Wave 43 lane 4 (D): read nodes, the only kind that lets a workflow
     /// FETCH from an external system.
     pub reads: Vec<DerivedEntry>,
+    /// Payroll provider declarations (issue #486).
+    pub payroll_providers: Vec<DerivedEntry>,
 }
 
 impl DerivedSurface {
@@ -57,6 +59,7 @@ impl DerivedSurface {
             && self.field_validators.is_empty()
             && self.triggers.is_empty()
             && self.reads.is_empty()
+            && self.payroll_providers.is_empty()
     }
 }
 
@@ -192,6 +195,15 @@ pub fn derive_profile(
             ));
         }
     }
+    if granted_of(PluginCapability::PayrollProviders) {
+        for p in &profile.payroll_providers {
+            out.payroll_providers.push((
+                PluginSurfaceProfile::entry_key(slug, &p.id),
+                p.display_name.clone(),
+                serde_json::to_value(p).unwrap_or(Value::Null),
+            ));
+        }
+    }
     out
 }
 
@@ -254,13 +266,21 @@ pub async fn sync_derived(
     )
     .await?;
     plugin_surface::sync_surface_section(tx, org_id, install_id, "read", &derived.reads).await?;
+    plugin_surface::sync_surface_section(
+        tx,
+        org_id,
+        install_id,
+        "payroll_provider",
+        &derived.payroll_providers,
+    )
+    .await?;
     Ok(())
 }
 
-/// The six surface sections a manifest can declare, as the INVOCATION path
-/// names them (W53-5).
+/// The seven surface sections a manifest can declare, as the INVOCATION path
+/// names them (W53-5; `payroll_provider` added in #486).
 ///
-/// [`derive_profile`] writes these six into `plugin_surface_entries` and
+/// [`derive_profile`] writes these seven into `plugin_surface_entries` and
 /// [`SurfaceKind::as_str`] is the `surface` column value it uses, so the
 /// derivation and the invocation read one vocabulary. The capability is the
 /// same one the section gate above already applied — an invocation cannot ask
@@ -273,17 +293,19 @@ pub enum SurfaceKind {
     FieldValidator,
     Trigger,
     Read,
+    PayrollProvider,
 }
 
 impl SurfaceKind {
     /// Every kind, in the order the derivation writes them.
-    pub const ALL: [SurfaceKind; 6] = [
+    pub const ALL: [SurfaceKind; 7] = [
         SurfaceKind::Widget,
         SurfaceKind::Action,
         SurfaceKind::ReportRender,
         SurfaceKind::FieldValidator,
         SurfaceKind::Trigger,
         SurfaceKind::Read,
+        SurfaceKind::PayrollProvider,
     ];
 
     /// The `plugin_surface_entries.surface` value (and the `surface` a caller
@@ -296,6 +318,7 @@ impl SurfaceKind {
             SurfaceKind::FieldValidator => "field_validator",
             SurfaceKind::Trigger => "automation_trigger",
             SurfaceKind::Read => "read",
+            SurfaceKind::PayrollProvider => "payroll_provider",
         }
     }
 
@@ -307,6 +330,7 @@ impl SurfaceKind {
             "field_validator" => Some(SurfaceKind::FieldValidator),
             "automation_trigger" => Some(SurfaceKind::Trigger),
             "read" => Some(SurfaceKind::Read),
+            "payroll_provider" => Some(SurfaceKind::PayrollProvider),
             _ => None,
         }
     }
@@ -322,6 +346,7 @@ impl SurfaceKind {
             SurfaceKind::FieldValidator => PluginCapability::FieldsValidate,
             SurfaceKind::Trigger => PluginCapability::AutomationTriggers,
             SurfaceKind::Read => PluginCapability::AutomationReads,
+            SurfaceKind::PayrollProvider => PluginCapability::PayrollProviders,
         }
     }
 
@@ -484,6 +509,28 @@ mod tests {
                     may_return_secrets: false,
                 },
             }],
+            payroll_providers: vec![core_domain::entities::plugins::SurfacePayrollProvider {
+                id: "gusto".into(),
+                display_name: "Gusto".into(),
+                description: "Gusto Smart Import hours CSV.".into(),
+                setup_guidance: "Download the CSV and upload it in Gusto.".into(),
+                worker_identifier_label: "Gusto employee ID".into(),
+                worker_identifier_hint: String::new(),
+                pay_code_hint: String::new(),
+                handoff_mode: core_domain::entities::plugins::SurfacePayrollHandoff::FileArtifact,
+                supports_connection_test: true,
+                supports_mapping_validation: true,
+                supports_status_reconciliation: false,
+                supports_worker_refresh: false,
+                secret_fields: Vec::new(),
+                pay_types: vec![core_domain::entities::plugins::SurfacePayrollPayType {
+                    code: "regular".into(),
+                    label: "Regular hours".into(),
+                    column: "Regular Hours".into(),
+                }],
+                worker_identifier_format:
+                    core_domain::entities::plugins::SurfacePayrollWorkerIdFormat::Text,
+            }],
         }
     }
 
@@ -496,6 +543,7 @@ mod tests {
                 | PluginCapability::FieldsValidate
                 | PluginCapability::AutomationTriggers
                 | PluginCapability::AutomationReads
+                | PluginCapability::PayrollProviders
         )
     }
 
@@ -594,6 +642,58 @@ mod tests {
     }
 
     #[test]
+    fn payroll_provider_section_registers_only_with_the_payroll_grant() {
+        use core_domain::entities::plugins::{
+            SurfacePayrollHandoff, SurfacePayrollPayType, SurfacePayrollProvider,
+        };
+        let profile = PluginSurfaceProfile {
+            payroll_providers: vec![SurfacePayrollProvider {
+                id: "gusto".into(),
+                display_name: "Gusto".into(),
+                description: "Gusto Smart Import hours CSV.".into(),
+                setup_guidance: "Download the CSV and upload it in Gusto.".into(),
+                worker_identifier_label: "Gusto employee ID".into(),
+                worker_identifier_hint: "Numeric Gusto employee ID.".into(),
+                pay_code_hint: "Map each Marula pay code to a Gusto hours column.".into(),
+                handoff_mode: SurfacePayrollHandoff::FileArtifact,
+                supports_connection_test: true,
+                supports_mapping_validation: true,
+                supports_status_reconciliation: false,
+                supports_worker_refresh: false,
+                secret_fields: Vec::new(),
+                pay_types: vec![SurfacePayrollPayType {
+                    code: "regular".into(),
+                    label: "Regular hours".into(),
+                    column: "Regular Hours".into(),
+                }],
+                worker_identifier_format:
+                    core_domain::entities::plugins::SurfacePayrollWorkerIdFormat::Digits,
+            }],
+            ..PluginSurfaceProfile::default()
+        };
+        let derived = derive_profile("gusto-payroll", &profile, |cap| {
+            cap == PluginCapability::PayrollProviders
+        });
+        assert_eq!(derived.payroll_providers.len(), 1);
+        assert_eq!(derived.payroll_providers[0].0, "plugin.gusto-payroll.gusto");
+        assert_eq!(derived.payroll_providers[0].1, "Gusto");
+        assert_eq!(
+            derived.payroll_providers[0].2["handoff_mode"],
+            "file_artifact"
+        );
+        let ungranted = derive_profile("gusto-payroll", &profile, |_| false);
+        assert!(ungranted.is_empty());
+        assert_eq!(
+            SurfaceKind::parse("payroll_provider"),
+            Some(SurfaceKind::PayrollProvider)
+        );
+        assert_eq!(
+            SurfaceKind::PayrollProvider.capability(),
+            PluginCapability::PayrollProviders
+        );
+    }
+
+    #[test]
     fn derive_surface_should_read_manifest_profile_and_install_grants() {
         let m = PluginManifestV2 {
             name: "CSAT Widget".into(),
@@ -621,7 +721,7 @@ mod tests {
 
     #[test]
     fn every_surface_kind_reads_and_writes_the_sections_own_string() {
-        // The six kinds are the six sections `sync_derived` persists; a drift
+        // The seven kinds are the seven sections `sync_derived` persists; a drift
         // here would make an invocation look up a surface the sync never wrote.
         let persisted = [
             "widget",
@@ -630,6 +730,7 @@ mod tests {
             "field_validator",
             "automation_trigger",
             "read",
+            "payroll_provider",
         ];
         for (kind, surface) in SurfaceKind::ALL.into_iter().zip(persisted) {
             assert_eq!(kind.as_str(), surface);
@@ -652,6 +753,7 @@ mod tests {
                 SurfaceKind::FieldValidator => derived.field_validators,
                 SurfaceKind::Trigger => derived.triggers,
                 SurfaceKind::Read => derived.reads,
+                SurfaceKind::PayrollProvider => derived.payroll_providers,
             };
             assert_eq!(section.len(), 1, "{:?} registered nothing", kind);
         }

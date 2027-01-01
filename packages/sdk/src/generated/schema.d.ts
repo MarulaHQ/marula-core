@@ -30570,9 +30570,17 @@ export interface components {
         MappingHealthResponse: {
             /** Format: int32 */
             mapping_version: number;
+            pay_code_hint: string;
             pay_code_options: components["schemas"]["PayCodeOptionView"][];
+            pay_types: components["schemas"]["PayrollPayTypeView"][];
+            /** @description Provider-specific mapping guidance and allowed pay types. */
+            provider_key: string;
+            provider_name: string;
             unmapped_pay_codes: components["schemas"]["PayCodeOptionView"][];
             unmapped_workers: components["schemas"]["StaffLiteView"][];
+            worker_identifier_format: string;
+            worker_identifier_hint: string;
+            worker_identifier_label: string;
         };
         MappingRefusalView: {
             unmapped_pay_codes: components["schemas"]["UnmappedPayCodeView"][];
@@ -32301,6 +32309,11 @@ export interface components {
             secrets?: Record<string, never> | null;
             settings?: unknown;
         };
+        PayrollPayTypeView: {
+            code: string;
+            column: string;
+            label: string;
+        };
         PayrollPreviewQuery: {
             /** Format: uuid */
             connection_id: string;
@@ -32315,19 +32328,33 @@ export interface components {
             timezone?: string | null;
         };
         PayrollProviderView: {
+            /** @description True when the provider is shipped inside the Core binary. */
+            bundled: boolean;
+            description: string;
             display_name: string;
             /** @description `file_artifact` | `api_submission`. */
             handoff_mode: string;
             key: string;
+            pay_code_hint: string;
+            /**
+             * @description Allowed provider pay types/columns (empty for providers that accept
+             *     arbitrary pay codes).
+             */
+            pay_types: components["schemas"]["PayrollPayTypeView"][];
             /**
              * @description Names of credential fields this provider reads. Values are never
              *     returned anywhere.
              */
             secret_fields: string[];
+            setup_guidance: string;
             supports_connection_test: boolean;
             supports_mapping_validation: boolean;
             supports_status_reconciliation: boolean;
             supports_worker_refresh: boolean;
+            /** @description `text` | `digits` | `alphanumeric`. */
+            worker_identifier_format: string;
+            worker_identifier_hint: string;
+            worker_identifier_label: string;
         };
         PayrollRunDetailView: components["schemas"]["RunSummaryView"] & {
             artifact_filename?: string | null;
@@ -32626,7 +32653,7 @@ export interface components {
          *     no key for them).
          * @enum {string}
          */
-        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite";
+        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite" | "PayrollProviders";
         /**
          * @description Install lifecycle. Deny-by-default: `Disabled` until an explicit
          *     admin enable; `Revoked` is terminal (registry revocation or explicit
@@ -32941,6 +32968,13 @@ export interface components {
             actions?: components["schemas"]["SurfaceAction"][];
             /** @description JSON-Schema validators for board custom fields. */
             field_validators?: components["schemas"]["SurfaceFieldValidator"][];
+            /**
+             * @description Payroll provider surfaces: each declaration contributes one payroll
+             *     provider under the `payroll.providers` grant. The plugin is invoked
+             *     through the plugin host to validate mappings and generate or submit the
+             *     export on the payroll export foundation seam.
+             */
+            payroll_providers?: components["schemas"]["SurfacePayrollProvider"][];
             /**
              * @description (ADR 0017 §3, §5): READ nodes, the only kind that
              *     lets a workflow FETCH from an external system. Every entry carries
@@ -39764,6 +39798,54 @@ export interface components {
             /** @description The JSON-Schema subset applied to the field's value on write. */
             schema: unknown;
         };
+        /**
+         * @description How a declared payroll provider hands off generated export artifacts.
+         * @enum {string}
+         */
+        SurfacePayrollHandoff: "file_artifact" | "api_submission";
+        /** @description One allowed provider pay type (a Gusto earning/hours column, for example). */
+        SurfacePayrollPayType: {
+            /** @description Stable mapping code stored in `payroll_pay_code_mappings.provider_pay_code`. */
+            code: string;
+            /** @description Exact provider file column header for this pay type. */
+            column: string;
+            /** @description Human label shown in the mapping UI. */
+            label: string;
+        };
+        /**
+         * @description One declared payroll provider a plugin contributes under
+         *     `payroll.providers`. The declaration is DATA: it renders on consent, the
+         *     payroll provider catalogue surfaces its setup guidance and allowed pay
+         *     types, and every operation runs through the plugin host executor.
+         */
+        SurfacePayrollProvider: {
+            description: string;
+            display_name: string;
+            handoff_mode: components["schemas"]["SurfacePayrollHandoff"];
+            /** @description Provider key stored on the payroll connection (`gusto`, ...). */
+            id: string;
+            pay_code_hint?: string;
+            /** @description Allowed pay types mapped to provider file columns/earning codes. */
+            pay_types?: components["schemas"]["SurfacePayrollPayType"][];
+            /**
+             * @description Credential field names the provider reads. Empty for a file-only
+             *     provider (for example Gusto Smart Import).
+             */
+            secret_fields?: string[];
+            setup_guidance?: string;
+            supports_connection_test?: boolean;
+            supports_mapping_validation?: boolean;
+            supports_status_reconciliation?: boolean;
+            supports_worker_refresh?: boolean;
+            worker_identifier_format?: components["schemas"]["SurfacePayrollWorkerIdFormat"];
+            worker_identifier_hint?: string;
+            worker_identifier_label?: string;
+        };
+        /**
+         * @description The shape a mapped provider worker id must have when saved.
+         * @enum {string}
+         */
+        SurfacePayrollWorkerIdFormat: "text" | "digits" | "alphanumeric";
         /**
          * @description One declared READ node (ADR 0017 §5).
          *

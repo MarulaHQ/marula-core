@@ -114,6 +114,39 @@ describe("consent screen — declared trigger surfaces (Wave 43 lane 5)", () => 
     expect(screen.getByText(/Read nodes — the plugin may fetch EXTERNAL data/)).toBeInTheDocument();
   });
 
+  it("describes payroll providers as executable while declarative surfaces are not", () => {
+    render(
+      <ConsentSummary
+        artifact={{ ...artifact(), declared_capabilities: ["payroll.providers"] }}
+        surfaceProfile={{
+          payroll_providers: [
+            {
+              id: "gusto",
+              display_name: "Gusto",
+              description: "Smart Import hours CSV",
+              setup_guidance: "Map workers and pay codes.",
+              worker_identifier_label: "Gusto employee ID",
+              worker_identifier_hint: "Worker code",
+              pay_code_hint: "Map each pay code",
+              handoff_mode: "file_artifact",
+              supports_connection_test: true,
+              supports_mapping_validation: true,
+              supports_status_reconciliation: false,
+              supports_worker_refresh: false,
+              secret_fields: [],
+              pay_types: [],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Payroll providers:/)).toBeInTheDocument();
+    expect(screen.getByText(/contributes no executable code to those surfaces/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Payroll providers run the plugin's WebAssembly module through the plugin host/),
+    ).toBeInTheDocument();
+  });
+
   it("renders no trigger block for a plugin that declares none", () => {
     render(
       <ConsentSummary
