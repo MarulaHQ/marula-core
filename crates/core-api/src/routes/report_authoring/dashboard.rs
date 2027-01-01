@@ -208,9 +208,9 @@ pub fn normalize_arrangement(
         }),
     }
 
-    for index in 0..cards.len() {
-        if !seen[index] {
-            seen[index] = true;
+    for (index, is_seen) in seen.iter_mut().enumerate() {
+        if !*is_seen {
+            *is_seen = true;
             order.push(index);
             adjustments.push(ArrangementAdjustment {
                 kind: "missing".to_string(),
@@ -344,9 +344,7 @@ pub fn parse_dashboard_output(
             .collect(),
     );
     let mut cards = Vec::with_capacity(parsed_cards.len());
-    for (index, ((_, spec, card), name)) in
-        parsed_cards.into_iter().zip(names.into_iter()).enumerate()
-    {
+    for (index, ((_, spec, card), name)) in parsed_cards.into_iter().zip(names).enumerate() {
         let mut card_issues = validate_candidate(&spec, Some(&card), scope, now);
         for issue in &mut card_issues {
             issue.card_index = Some(index);
@@ -358,7 +356,7 @@ pub fn parse_dashboard_output(
             &ReportDraft {
                 name: Some(name.clone()),
                 spec: spec.clone(),
-                card: card.clone(),
+                card,
                 shape: shape.clone(),
                 reads: reads.clone(),
             },

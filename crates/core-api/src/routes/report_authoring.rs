@@ -1587,7 +1587,7 @@ pub async fn run_authoring_loop(
                 .iter()
                 .map(|card| DashboardCard {
                     spec: card.spec.clone(),
-                    card: card.card.clone(),
+                    card: card.card,
                 })
                 .collect();
             let findings = verify_dashboard(verifier, &cards, scope, now).await;
@@ -2247,7 +2247,7 @@ pub async fn author(
     let base = if req.target == ReportAuthoringTarget::Dashboard {
         None
     } else {
-        match (req.spec.clone(), req.card.clone()) {
+        match (req.spec.clone(), req.card) {
             (Some(spec), card) => {
                 let issues = validate_candidate(&spec, card.as_ref(), scope, now);
                 if !issues.is_empty() {
