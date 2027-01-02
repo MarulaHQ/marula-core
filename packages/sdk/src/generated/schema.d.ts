@@ -31065,6 +31065,7 @@ export interface components {
             /** @description Provider-specific mapping guidance and allowed pay types. */
             provider_key: string;
             provider_name: string;
+            settings_fields: components["schemas"]["PayrollSettingFieldView"][];
             unmapped_pay_codes: components["schemas"]["PayCodeOptionView"][];
             unmapped_workers: components["schemas"]["StaffLiteView"][];
             worker_identifier_format: string;
@@ -32869,6 +32870,8 @@ export interface components {
              *     returned anywhere.
              */
             secret_fields: string[];
+            /** @description Non-secret provider setup fields rendered by the generic settings form. */
+            settings_fields: components["schemas"]["PayrollSettingFieldView"][];
             setup_guidance: string;
             supports_connection_test: boolean;
             supports_mapping_validation: boolean;
@@ -32916,6 +32919,18 @@ export interface components {
             runs: components["schemas"]["RunSummaryView"][];
             /** Format: int64 */
             total: number;
+        };
+        PayrollSettingFieldView: {
+            default?: string | null;
+            /** @description `text` | `alphanumeric` | `digits` */
+            format: string;
+            hint: string;
+            key: string;
+            label: string;
+            max_len: number;
+            min_len: number;
+            required: boolean;
+            uppercase: boolean;
         };
         PayrollTestConnectionResponse: {
             account?: string | null;
