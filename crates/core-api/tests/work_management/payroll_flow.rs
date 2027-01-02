@@ -3332,6 +3332,7 @@ async fn secret_leak_count(state: &AppState, org_id: Uuid, needle: &str) -> i64 
 #[tokio::test]
 async fn payroll_adp_paydata_file_export_end_to_end() {
     let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
     let slug = format!("payroll-adp-{}", Uuid::now_v7().simple());
     let owner = register_org(&app, "ADP Co", &slug).await["access_token"]
         .as_str()
@@ -3448,10 +3449,18 @@ async fn payroll_adp_paydata_file_export_end_to_end() {
     assert_eq!(conn["settings"]["pay_number"], json!("1"));
     assert_eq!(conn["secrets_set"], json!([]));
     assert_eq!(conn["secrets_unreadable"], json!(false));
+    let adp_installs: Vec<String> =
+        sqlx::query_scalar(
+            "SELECT c.slug FROM plugin_installs i JOIN plugin_catalog c ON c.id = i.catalog_id WHERE i.org_id = $1",
+        )
+            .bind(org_id)
+            .fetch_all(&state.pool)
+            .await
+            .expect("ADP plugin installs");
     assert_eq!(
-        count_audit(&state, org_id, "plugin.catalog_entry_created").await,
-        1,
-        "bundled ADP plugin is provisioned on the first ADP connection"
+        adp_installs,
+        vec!["adp-payroll".to_string()],
+        "the first ADP connection provisions only the bundled ADP plugin"
     );
 
     let test_conn = send(
@@ -3867,6 +3876,7 @@ async fn payroll_adp_paydata_file_export_end_to_end() {
 #[tokio::test]
 async fn payroll_deel_api_export_with_dev_stub_end_to_end() {
     let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
     let slug = format!("payroll-deel-{}", Uuid::now_v7().simple());
     let owner = register_org(&app, "Deel Co", &slug).await["access_token"]
         .as_str()
@@ -3966,10 +3976,18 @@ async fn payroll_deel_api_export_with_dev_stub_end_to_end() {
         !conn.to_string().contains(token),
         "connection view must not leak api_token"
     );
+    let deel_installs: Vec<String> =
+        sqlx::query_scalar(
+            "SELECT c.slug FROM plugin_installs i JOIN plugin_catalog c ON c.id = i.catalog_id WHERE i.org_id = $1",
+        )
+            .bind(org_id)
+            .fetch_all(&state.pool)
+            .await
+            .expect("Deel plugin installs");
     assert_eq!(
-        count_audit(&state, org_id, "plugin.catalog_entry_created").await,
-        1,
-        "bundled Deel plugin is provisioned on the first Deel connection"
+        deel_installs,
+        vec!["deel-payroll".to_string()],
+        "the first Deel connection provisions only the bundled Deel plugin"
     );
 
     let test_conn = send(
