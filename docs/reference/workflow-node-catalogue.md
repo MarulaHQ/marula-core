@@ -45,8 +45,10 @@ A document may declare typed `inputs` for manual and scheduled runs. Values are
 validated (including defaults and required fields) before anything is queued.
 A document can accept more than one subject kind through `subject_kinds`, opt
 into `duplicate_policy: "refuse_active"` for at most one active run per subject,
-and mark `allow_new_subject: true` so a manual start may create a client from
-validated new-client inputs under an idempotency key before binding the run.
+and mark `allow_new_subject: true` so a manual start may create a client or a
+staff user from validated inputs under an idempotency key before binding the
+run. A new-hire start creates the user inactive through the normal invitation
+path with validated roles and returns the one-time invite token once.
 `POST /api/v1/workflows/documents/{id}/run` starts any workflow manually against a
 valid subject; the run records the starter and executes as the workflow owner under
 the owner's re-checked authority. `POST /api/v1/workflows/documents/{id}/simulate`
@@ -368,7 +370,7 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | Assets | `stockItem.create`, `stockItem.move` (a real ledger movement, never an UPDATE), `toolCheckout`, `toolCheckin`, `loan.issue`, `loan.return`, `purchaseOrder.create`, `purchaseOrder.receive`, `purchaseOrder.postBill` |
 | Records | `document.create`, `document.attach`, `attachment.upload`, `kbArticle.create`, `kbArticle.update`, `secret.record` (write-only; never read a secret value into a workflow) |
 | Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
-| People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `secret.revokeOwnedShares` |
+| People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `user.onboardingStatus`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
 
 `csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. Both are code-backed: a document parameterises the policy and copy, never code.

@@ -2615,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 33] = [
+const SEAM_NODE_IDS: [&str; 34] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2645,6 +2645,7 @@ const SEAM_NODE_IDS: [&str; 33] = [
     "portalUser.disable",
     "apiKey.revokeOwned",
     "user.offboardingInventory",
+    "user.onboardingStatus",
     "user.reassignOpenWork",
     "secret.revokeOwnedShares",
     "backupVerification.open",
@@ -2757,13 +2758,15 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             },
             board_op: None,
         },
-        "email.send" | "csat.request" | "user.offboardingInventory" => NodeAuthority::Matrix {
-            permission: Permission::Matrix {
-                module: Module::Admin,
-                action: Action::Edit,
-            },
-            board_op: None,
-        },
+        "email.send" | "csat.request" | "user.offboardingInventory" | "user.onboardingStatus" => {
+            NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Admin,
+                    action: Action::Edit,
+                },
+                board_op: None,
+            }
+        }
         "plugin.action" => NodeAuthority::InstallGrant,
         "decision.ask" | "ai.completion" | "ai.transcription" => NodeAuthority::Matrix {
             permission: Permission::Matrix {

@@ -4636,6 +4636,7 @@ mod tests {
             "portalUser.disable",
             "apiKey.revokeOwned",
             "user.offboardingInventory",
+            "user.onboardingStatus",
             "user.reassignOpenWork",
             "secret.revokeOwnedShares",
             "backupVerification.open",

@@ -8,5 +8,6 @@
 //! established the pattern with the ticket status transition.
 
 pub mod csat;
+pub mod org_invites;
 pub mod tickets;
 pub mod workflow_actions;

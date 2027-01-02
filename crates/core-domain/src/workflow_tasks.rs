@@ -587,7 +587,19 @@ fn validate_field_value(field: &FormField, value: &Value) -> Result<(), String> 
                     .and_then(|s| Uuid::parse_str(s).ok());
                 if matches!(
                     kind,
-                    "ticket" | "client" | "asset" | "user" | "invoice" | "contract"
+                    "ticket"
+                        | "client"
+                        | "asset"
+                        | "user"
+                        | "invoice"
+                        | "contract"
+                        | "stock_item"
+                        | "tool_kit"
+                        | "tool_checkout"
+                        | "loan"
+                        | "document"
+                        | "kb_article"
+                        | "sign_off"
                 ) && id.is_some()
                 {
                     Ok(())
@@ -941,5 +953,47 @@ mod tests {
         assert!(validate_completion(&spec.fields, &spec.evidence, &duplicate).is_err());
         duplicate.files = vec![a, b];
         validate_completion(&spec.fields, &spec.evidence, &duplicate).unwrap();
+    }
+
+    #[test]
+    fn record_fields_accept_equipment_and_document_kinds() {
+        let fields = vec![FormField {
+            key: "record".into(),
+            label: None,
+            kind: FormFieldKind::Record,
+            required: true,
+            options: vec![],
+            description: None,
+        }];
+        for kind in [
+            "asset",
+            "stock_item",
+            "tool_kit",
+            "tool_checkout",
+            "loan",
+            "document",
+            "kb_article",
+            "sign_off",
+        ] {
+            let completion = TaskCompletion {
+                note: None,
+                fields: BTreeMap::from([(
+                    "record".to_string(),
+                    json!({ "kind": kind, "id": Uuid::now_v7().to_string() }),
+                )]),
+                files: vec![],
+            };
+            validate_completion(&fields, &EvidenceRules::default(), &completion)
+                .unwrap_or_else(|e| panic!("{kind} should validate: {e}"));
+        }
+        let bad = TaskCompletion {
+            note: None,
+            fields: BTreeMap::from([(
+                "record".to_string(),
+                json!({ "kind": "not_a_record", "id": Uuid::now_v7().to_string() }),
+            )]),
+            files: vec![],
+        };
+        assert!(validate_completion(&fields, &EvidenceRules::default(), &bad).is_err());
     }
 }

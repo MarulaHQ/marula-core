@@ -381,13 +381,14 @@ pub enum DomainOp {
     ApiKeyRevokeOwned,
     UserOffboardingInventory,
     UserReassignOpenWork,
+    UserOnboardingStatus,
     // backup verification
     BackupVerificationOpen,
     BackupVerificationRecord,
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 80] = [
+    pub const ALL: [DomainOp; 81] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -466,6 +467,7 @@ impl DomainOp {
         Self::ApiKeyRevokeOwned,
         Self::UserOffboardingInventory,
         Self::UserReassignOpenWork,
+        Self::UserOnboardingStatus,
         Self::BackupVerificationOpen,
         Self::BackupVerificationRecord,
     ];
@@ -552,6 +554,7 @@ impl DomainOp {
             Self::ApiKeyRevokeOwned => "api_key.revoke_owned",
             Self::UserOffboardingInventory => "user.offboarding_inventory",
             Self::UserReassignOpenWork => "user.reassign_open_work",
+            Self::UserOnboardingStatus => "user.onboarding_status",
             Self::BackupVerificationOpen => "backup_verification.open",
             Self::BackupVerificationRecord => "backup_verification.record",
         }
@@ -623,9 +626,10 @@ impl DomainOp {
             Self::ProjectTaskCreate | Self::ProjectTaskComplete | Self::ProjectTaskAssign => {
                 "project_task"
             }
-            Self::UserDisable | Self::UserOffboardingInventory | Self::UserReassignOpenWork => {
-                "user"
-            }
+            Self::UserDisable
+            | Self::UserOffboardingInventory
+            | Self::UserReassignOpenWork
+            | Self::UserOnboardingStatus => "user",
             Self::ApiKeyRevokeOwned => "api_key",
             Self::BackupVerificationOpen | Self::BackupVerificationRecord => "backup_verification",
         }
@@ -709,7 +713,7 @@ impl DomainOp {
             Self::ProjectTaskAssign => "project.task_updated",
             Self::UserDisable => "user.deactivated",
             Self::ApiKeyRevokeOwned => "api_key.revoked",
-            Self::UserOffboardingInventory => "",
+            Self::UserOffboardingInventory | Self::UserOnboardingStatus => "",
             Self::UserReassignOpenWork => "ticket.assigned",
             Self::BackupVerificationOpen => "workflow.verification_opened",
             Self::BackupVerificationRecord => "workflow.verification_recorded",
