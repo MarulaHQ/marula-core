@@ -10,7 +10,9 @@ Marula exports **approved time**. It does not run ADP payroll, calculate pay, ra
 
 ## The ADP surface this adapter uses
 
-The adapter targets **ADP Workforce Now Paydata Import** batch files: a header-based CSV with the documented paydata fields `Co Code`, `Batch ID`, `File #`, `Pay#`, `Regular Hours`, `O/T Hours`, `Hours 3 Code`, `Hours 3 Amount`, `Hours 4 Code`, `Hours 4 Amount`. You download the file from the export run and import it through Workforce Now's Import Paydata flow (or your account's documented paydata file process). The adapter ships inside Marula Core as the built-in `adp` provider and stores no ADP credentials.
+The adapter targets **ADP Workforce Now Paydata Import** batch files: a header-based CSV with the documented paydata fields `Co Code`, `Batch ID`, `File #`, `Pay#`, `Regular Hours`, `O/T Hours`, `Hours 3 Code`, `Hours 3 Amount`, `Hours 4 Code`, `Hours 4 Amount`. You download the file from the export run and import it through Workforce Now's Import Paydata flow (or your account's documented paydata file process).
+
+The adapter ships inside Marula Core as the bundled `adp-payroll` WebAssembly plugin, built with the plugin SDK (`packages/plugin-kit`, `crates/plugin-host`) under the `payroll.providers` capability. Its source under `plugins/wasm/adp-payroll` is a worked example of a file-artifact payroll plugin: the manifest declares the settings fields, identifier and pay-code rules and provider metadata, and the guest generates the CSV. Creating the first ADP connection provisions the bundled install, enables it, grants `payroll.providers`, admits the pinned module bytes and records the plugin lifecycle in the audit trail. No marketplace install is needed and no ADP credential is stored.
 
 The ADP Payroll Data Input API is documented, but it requires OAuth client credentials plus mutual TLS certificates and has no documented idempotency key; a duplicate batch ID can create a second batch. Marula does not use that API. A live API handoff would need a separate, sandbox-verified design for idempotency and reconciliation. Only the paydata file surface (`file_artifact`) is implemented here.
 
@@ -41,7 +43,7 @@ Each exported row is one ADP File # with its earning codes. Columns are fixed in
 - `R` fills `Regular Hours` and `O` fills `O/T Hours`. Every other code fills the `Hours 3`/`Hours 4` pair in ASCII sort order. The first row for a worker carries the regular and overtime hours plus the first two other codes. When a worker has more than two other codes, additional rows repeat the same File # and carry the remaining codes two per row; regular and overtime cells stay blank on those additional rows. No hours are dropped.
 - Rows are sorted by ADP File # byte order, then by row order for that worker.
 - Filename is `PR{company_code}EPI.csv` (for example `PRAB1EPI.csv`). Content type is `text/csv; charset=utf-8`. The run records the SHA-256 of the exact bytes.
-- A file above 5,000 data rows or 4 MiB is refused with a validation error instead of being truncated.
+- A file above 5,000 data rows or 1,000,000 bytes is refused with a validation error instead of being truncated.
 
 ### Sample bytes
 
@@ -52,7 +54,7 @@ AB1,260307,000104,1,,,TRAVEL,0.75,,
 AB1,260307,A-77,1,8.00,0.25,INCENT,0.02,PTO,0.13
 ```
 
-The golden fixture lives at `crates/core-api/tests/fixtures/payroll/adp-paydata.csv`. Its SHA-256 is `325dac08e901f861faea325ce4043a6fdcfffe07a4a42d5a586c069d3d29c0f7`. The same approved dataset and mappings always produce the same bytes and the same run `content_hash`.
+The golden fixture lives at `plugins/wasm/adp-payroll/tests/golden/adp-paydata.csv`. Its SHA-256 is `325dac08e901f861faea325ce4043a6fdcfffe07a4a42d5a586c069d3d29c0f7`. The same approved dataset and mappings always produce the same bytes and the same run `content_hash`.
 
 Period boundaries, timezone and DST follow the payroll foundation: local inclusive dates in the selected IANA timezone, converted to half-open UTC instants. Only approved entries are included; entries in any other approval state are excluded and counted in the preview.
 
@@ -66,7 +68,7 @@ Period boundaries, timezone and DST follow the payroll foundation: local inclusi
 6. Optionally enter a **Pay number** of 1–2 digits. Leave it blank for `1`.
 7. Leave credential fields empty. ADP is file-only and refuses stored credentials.
 8. Press **Create connection**.
-9. Press **Test connection**. The test validates the settings locally. It does not contact ADP and reports that ADP accepts the file only when an admin imports it in Workforce Now.
+9. Press **Test connection**. The test runs the bundled plugin in the plugin host and validates the settings locally. It does not contact ADP and reports that ADP accepts the file only when an admin imports it in Workforce Now.
 
 Unknown setting keys, commas, control characters, overlong values and malformed values are refused when you save.
 
@@ -138,3 +140,4 @@ Live ADP Workforce Now import verification has **not** been performed. Marula ge
 - [Payroll export reference](../reference/payroll-exports.md) — dataset rules, statuses, provider contract and security posture.
 - [How to export approved time to payroll](admin-payroll-exports.md) — the shared connection, mapping, preview and run workflow for every provider.
 - [Export approved time to Gusto](admin-gusto-payroll-export.md) — the bundled Gusto Smart Import CSV provider.
+- [Write a payroll provider plugin](write-a-payroll-plugin.md) — manifest declaration, settings fields, file generation and tests.

@@ -68,7 +68,7 @@ Thirty-six keys, in declaration order.
 | `observability.read` | `ViewObservability` | read the audit trail and observability data, and nothing else |
 | `directory_groups.read` | `ViewDirectoryGroups` | read groups and their members |
 | `directory_groups.write` | `ManageDirectoryGroups` | write groups and their members |
-| `payroll.providers` | `ManagePayrollExports` | declare a payroll provider surface and run mapping validation/artifact generation through the payroll export foundation (no payroll execution, taxes or payments) |
+| `payroll.providers` | `ManagePayrollExports` | declare a payroll provider surface, generate file artifacts, and submit approved time through declared egress profiles with host-injected connection credentials (no payroll execution, taxes or payments) |
 
 The `vault:ingress` key keeps the ADR's literal spelling with a colon rather than a dot, because
 ADR 0006 names the scope that way and the vocabulary is a wire contract.

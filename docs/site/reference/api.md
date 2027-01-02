@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**893 paths · 1176 operations · 1898 schemas.**
+**893 paths · 1176 operations · 1899 schemas.**
 
 ## accounting
 
@@ -2884,6 +2884,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-payrollrundetailview"></a>`PayrollRunDetailView` | composite |  |
 | <a id="schema-payrollrunlistquery"></a>`PayrollRunListQuery` | object |  |
 | <a id="schema-payrollrunlistresponse"></a>`PayrollRunListResponse` | object |  |
+| <a id="schema-payrollsettingfieldview"></a>`PayrollSettingFieldView` | object |  |
 | <a id="schema-payrolltestconnectionresponse"></a>`PayrollTestConnectionResponse` | object |  |
 | <a id="schema-payrollupdateconnectionrequest"></a>`PayrollUpdateConnectionRequest` | object |  |
 | <a id="schema-phaseallocationlistview"></a>`PhaseAllocationListView` | object | Every allocation in the org, or in one project. |
@@ -3758,4 +3759,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1898 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1899 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

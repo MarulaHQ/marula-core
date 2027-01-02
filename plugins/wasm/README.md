@@ -39,11 +39,14 @@ entries → the core renders / executes them through its own components:
 | `triage-note-action/` | a typed automation action kind (internal-comment effect) | `automation.actions` | `log` |
 | `asset-tag-validator/` | a JSON-Schema validator for custom fields | `fields.validate` | `log` |
 | `gusto-payroll/` | the bundled Gusto Smart Import payroll-hours CSV provider | `payroll.providers` | none (pure JSON request/reply) |
+| `adp-payroll/` | the bundled ADP Workforce Now paydata CSV provider, with manifest settings fields | `payroll.providers` | none (file artifact generated locally) |
+| `deel-payroll/` | the bundled Deel Time Tracking Shifts provider, with host-injected credential egress | `payroll.providers` | `http_request` (declared egress profiles), JSON continuations |
 
-They stay on `log` and `now` on purpose: both ship today, and the data-plane
-calls (`read_model_query`, `emit_event`, `kv_*`, `http_request`) are typed
-refusals until W53-5, W53-6 and W53-7 land. A reference plugin that called one
-would fail at runtime, not document the ABI.
+The small UI plugins stay on `log` and `now` on purpose. The payroll plugins
+show the two provider shapes: a local file artifact with declarative settings,
+and an API provider whose `http_request` calls use allowlisted egress profiles,
+host-injected connection credentials and bounded continuation batches. See
+[Write a payroll provider plugin](../../docs/site/how-to/write-a-payroll-plugin.md).
 
 ## Build
 
@@ -59,9 +62,10 @@ cp plugins/wasm/target/wasm32-unknown-unknown/release/escalation_widget.wasm \
 node packages/plugin-kit/bin/build.mjs plugins/wasm/escalation-widget
 ```
 
-The bundled Gusto payroll provider uses the same two steps with
-`plugins/wasm/gusto-payroll` (the built `plugin.wasm` is committed and pinned
-in core-api; see its README).
+The bundled payroll providers use the same two steps with
+`plugins/wasm/gusto-payroll`, `plugins/wasm/adp-payroll` and
+`plugins/wasm/deel-payroll` (each built `plugin.wasm` is committed and pinned
+in core-api; see each provider's README).
 
 The kit validates the manifest against the SAME closed vocabularies the plugin
 host enforces at ingest (capabilities, widget slots/kinds, action effects,

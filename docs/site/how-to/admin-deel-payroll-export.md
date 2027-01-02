@@ -10,6 +10,8 @@ Marula exports **approved time**. It does not run Deel payroll, calculate pay, w
 
 ## The Deel surface this adapter uses
 
+The adapter ships inside Marula Core as the bundled `deel-payroll` WebAssembly plugin, built with the plugin SDK (`packages/plugin-kit`, `crates/plugin-host`) under the `payroll.providers` capability. Its source under `plugins/wasm/deel-payroll` is a worked example of an API-submission payroll plugin: the manifest declares two exact egress profiles and a credential binding, and the guest handles batched requests through continuation replies. Creating the first Deel connection provisions the bundled install, enables it, grants `payroll.providers`, admits the pinned module bytes and records the plugin lifecycle in the audit trail. No marketplace install is needed.
+
 The adapter uses Deel's documented **Time Tracking Shifts API** at API version `2026-01-01`. Deel marks the shifts endpoints beta and requires the `X-Beta: true` header on every request. The adapter pins that header.
 
 | Endpoint | Purpose |
@@ -34,7 +36,7 @@ The credential is a Deel **organization API token** with these scopes:
 - `time-tracking:read` — read shifts for reconciliation
 - `time-tracking:write` — create, approve and delete shifts
 
-Store the token as `api_token`. Marula seals it at rest, sends it only in the `Authorization: Bearer` header, and never puts it in a URL, request body, artifact, error detail or log line. The base URL is the only optional connection setting and needs no non-secret setup fields.
+Store the token as `api_token`. Marula seals it at rest and never puts it in a URL, request body, artifact, error detail or log line. The plugin process never receives the token value: the manifest's credential binding names the `authorization` header and `Bearer ` prefix for the `deel_production` and `deel_sandbox` egress profiles, and the parent injects the header on allowlisted requests and redacts credential echoes from the response. The base URL is the only optional connection setting and needs no non-secret setup fields.
 
 ### Surface limits
 
@@ -43,7 +45,7 @@ Store the token as `api_token`. Marula seals it at rest, sends it only in the `A
 - **Pay-as-you-go contracts are read-only.** A `pay_as_you_go_time_based` contract can read shifts but cannot record, correct or remove them through this API. Mapping validation holds the run with an itemised issue naming the worker and contract instead of attempting a write.
 - **Closed shift-type set:** `REGULAR`, `OVERTIME`, `ON_CALL`, `KEEP_IN_TOUCH` and `DAY_TRACKING`. Deel's contract policy decides which of these a contract accepts. No other type is offered or saved, and a value outside the set is refused on save and again during validation.
 - **Approved time only.** Marula creates duration-only shifts with `date`, `worked_hours`, the period timezone and `status: APPROVED`. It does not create timesheets, projects, breaks, time off, clock-in or clock-out entries, invoice adjustments or payroll payments.
-- **Bounded plans.** A plan may contain at most 1,000 shifts and the artifact is capped at 2 MiB. A period that would exceed either cap fails validation instead of producing an unbounded payload.
+- **Bounded plans.** A plan may contain at most 1,000 shifts and the artifact is capped at 1,000,000 bytes. A period that would exceed either cap fails validation instead of producing an unbounded payload.
 
 ## Field mapping
 
@@ -108,7 +110,7 @@ Top-level keys are `provider`, `api_version`, `period` (`from`, `to`, `timezone`
 }
 ```
 
-The golden fixture in `crates/core-api/tests/fixtures/payroll/deel-payroll.json` is byte-equal to the builder output for its sample dataset and period.
+The golden fixture in `plugins/wasm/deel-payroll/tests/golden/deel-payroll.json` is byte-equal to the builder output for its sample dataset and period. Its SHA-256 is `012d37821a9801fe6223cf00bd264c31b1116faad0b1ea759bf49be010e09a6d`.
 
 ## Connect Deel
 
@@ -116,9 +118,9 @@ The golden fixture in `crates/core-api/tests/fixtures/payroll/deel-payroll.json`
 2. Open **Settings → Payroll** and choose **Deel** under **Add a connection**.
 3. Give the connection a label and paste the token into the `api_token` credential field.
 4. Leave the base URL blank for production, or enter `https://api-staging.letsdeel.com/rest` for the sandbox.
-5. Press **Create connection**, then **Test connection**. The test calls `GET /rest/contracts?limit=1` with `X-Beta: true`. On success it reports the organization identity when Deel returns a safe organization ID or name.
+5. Press **Create connection**, then **Test connection**. The test invokes the bundled plugin; the plugin calls `GET /rest/contracts?limit=1` with `X-Beta: true` through the declared egress profile. On success it reports the organization identity when Deel returns a safe organization ID or name.
 
-Credentials are write-only. The connection view lists which fields are set and never shows the value. A missing, blank or malformed token is a configuration error.
+Credentials are write-only. The connection view lists which fields are set and never shows the value. A missing, blank or malformed token is a configuration error, and a token with spaces or control characters is refused when you save.
 
 ## Map workers and pay codes
 
@@ -148,9 +150,9 @@ Mapping changes never rewrite earlier runs.
 
 ## Submit and confirm
 
-Press **Submit to provider** on a ready run. Marula sends shifts in artifact order with `X-Beta: true`, the bearer token, the documented body and a per-shift `Idempotency-Key`.
+Press **Submit to provider** on a ready run. The bundled plugin sends shifts in artifact order with `X-Beta: true`, the documented body and a per-shift `Idempotency-Key`. The parent adds the bearer header from the sealed connection credential. The plugin batches up to 16 shifts per host invocation and continues with the next batch until the run settles, so large periods stay inside the plugin host's per-invocation call and transport limits.
 
-- Each shift key is derived from the run id and the shift's contract, date and type: `deel-` followed by 48 hex characters of SHA-256, 53 characters total. Repeating the same run reuses the same keys, so Deel returns existing shifts instead of creating duplicates.
+- Each shift key is derived from the run id and the shift's contract, date and type: `deel-` followed by 48 hex characters of SHA-256, 53 characters total. Repeating the same run reuses the same keys, so Deel returns existing shifts instead of creating duplicates. Compensation deletes also run in bounded batches.
 - Deel retains an idempotency key for 24 hours. If a run is resent after that window, reconcile the run against Deel first to avoid creating shifts twice.
 - If Deel answers a create with `PENDING` despite the requested `APPROVED` status, the adapter sends `PATCH /rest/time-tracking/shifts/{shift_id}` with `{"data":{"status":"APPROVED"}}` under a second stable key derived from the same run and shift. The shift counts only when the patch answers `APPROVED`, or when a follow-up `GET` on the same shift returns `APPROVED` (so cached `PENDING` responses do not keep an approved shift unresolved). A shift that still reads pending returns an uncertain result, never success.
 - On a definitive rejection after earlier shifts were accepted, the adapter deletes the accepted shifts in reverse order with `DELETE /rest/time-tracking/shifts/{shift_id}`. A `200`, `204` or `404` delete response is accepted as clean. A `202` delete-pending response is uncertain, not success, and any delete failure leaves the outcome uncertain.
@@ -187,7 +189,7 @@ Failed takes precedence over missing, and missing takes precedence over pending.
 | `provider_rejected` | Deel returned another `4xx`, such as `404` for an unknown route. Check the contract and shift IDs. |
 | `rate_limited` | Deel returned `429`, or `409` with `IDEMPOTENCY_CONFLICT` or `IDEMPOTENCY_KEY_REUSED` and a `Retry-After`. Retry after the reported window. `Retry-After` is capped at 3,600 seconds. A submit `409` idempotency conflict keeps the run **Submitted** with accepted shifts retained because the conflicting request can still complete. A reused key without `Retry-After` is treated as a validation error. |
 | `provider_unavailable` | Deel returned `5xx`, a redirect, an oversized response (over 256 KiB), malformed or empty `2xx` JSON, or a submit could not be confirmed. The run stays **Submitted** when acceptance is unknown. Reconcile before resending. |
-| `network_failed` | DNS, connect, TLS or timeout failure. Connect and request timeouts are 10 and 30 seconds. The run stays **Submitted**; resend the same run while the idempotency window holds. |
+| `network_failed` | DNS, connect, TLS or timeout failure. Each outbound request is bounded by the plugin host's 5-second HTTP timeout and each invocation by its 120-second transport budget. The run stays **Submitted**; resend the same run while the idempotency window holds. |
 | Held with pay-as-you-go issue | The contract type is `pay_as_you_go_time_based`. The shifts API is read-only for it; fix the mapping in Deel or use a supported contract. |
 | Held with duplicate contract issue | Two workers map to the same Deel contract ID. Correct one mapping. |
 | Submit reports uncertain with shift context | Check the named shift and contract in Deel, compare with the run's shift IDs, then resend the same run or reconcile. Do not start a second run for the same period until the outcome is clear. |
@@ -209,9 +211,10 @@ No Deel credentials or network calls are used in tests or CI. A maintainer with 
 
 ## Live verification status
 
-Live Deel verification has **not** been performed. No Deel credentials are stored in the repository, and the test suite exercises the adapter with a local transport stub and no network. Every status and error shape above is covered by that stub, including partial submission compensation and the `202` deletion-pending path. Run the sandbox checklist before relying on the adapter for real approved hours, and keep sandbox tokens out of fixtures and commit history.
+Live Deel verification has **not** been performed. No Deel credentials are stored in the repository. The guest unit tests use a scripted mock transport with no network, and the end-to-end test runs the bundled plugin through the plugin host with a deterministic in-guest dev stub that is only selected when the server runs with development tools and the connection setting `fixture_mode` is `succeed`. Every status and error shape above is covered by those tests, including partial submission compensation and the `202` deletion-pending path. Run the sandbox checklist before relying on the adapter for real approved hours, and keep sandbox tokens out of fixtures and commit history.
 
 ## Related
 
 - [Payroll export reference](../reference/payroll-exports.md) — dataset rules, statuses, provider contract and security posture.
 - [How to export approved time to payroll](admin-payroll-exports.md) — the shared connection, mapping, preview and run workflow for every provider.
+- [Write a payroll provider plugin](write-a-payroll-plugin.md) — manifest declaration, credential bindings for egress and continuation replies.

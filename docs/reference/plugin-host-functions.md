@@ -60,6 +60,10 @@ on a refusal, because a refusal is an answer.
 | `http_request` response | 2 MiB | `HTTP_RESPONSE_MAX_BYTES` |
 | `http_request` redirects | 0 | `HTTP_MAX_REDIRECTS` |
 | Host calls per invocation | 64 | `MAX_HOST_CALLS_PER_INVOCATION` |
+| Default guest wall clock | 250 ms | `WALL_CLOCK_MS` |
+| Payroll provider guest wall clock | 2,000 ms | `PAYROLL_PROVIDER_WALL_CLOCK_MS` |
+| Default transport budget per invocation | 5,000 ms | `TRANSPORT_BUDGET` |
+| Payroll provider transport budget per invocation | 120,000 ms | `PAYROLL_PROVIDER_TRANSPORT_BUDGET_MS` |
 
 The host-call cap is the one that matters for a guest that loops on KV. Once an invocation has
 spent its 64 calls, every later call answers `plugin_fuel_exhausted` with no store work behind it.
@@ -82,8 +86,10 @@ erase are operator actions, documented in the data-lifecycle reference.
 
 The gate has three questions, asked in this order:
 
-1. **The capability.** A `GET`, `HEAD` or `OPTIONS` needs `automation.reads`; anything else needs
-   `automation.actions`. Absent grant, `plugin_capability_not_granted` before the profile is read.
+1. **The capability.** On an ordinary surface a `GET`, `HEAD` or `OPTIONS` needs `automation.reads`
+   and anything else needs `automation.actions`. On a `payroll_provider` invocation either method
+   needs `payroll.providers`, and the automation grants do not stand in for it. Absent grant,
+   `plugin_capability_not_granted` before the profile is read.
 2. **The profile.** The name must appear in the install's consented egress scopes. Absent,
    `plugin_egress_profile_missing`.
 3. **The URL.** Scheme must be `https` and the host must match the profile's allowlist, matched by
@@ -93,7 +99,11 @@ The gate has three questions, asked in this order:
 
 The worker holds no HTTP client. The request crosses a pipe to the parent, which performs it
 (`crates/core-api/src/plugin_http.rs`), so `nm` on the worker binary finds no `reqwest`, `rustls`
-or `hyper`. A credential a profile needs is resolved parent-side and never reaches the guest.
+or `hyper`. A credential a profile needs is resolved parent-side and never reaches the guest. For a
+payroll provider, the connection's sealed credential is injected on the profiles declared in the
+manifest's `credential_bindings`; the guest names the profile and sends no credential header. The
+parent strips the bound response header and redacts literal and JSON-escaped credential echoes from
+the response body and headers before the guest sees them.
 
 ## The two deferred entries refuse today
 
@@ -137,7 +147,7 @@ and the API envelope carry; the code is what a `u32`-returning entry hands the g
 | 16 | `plugin_input_too_large` | the invocation payload is over 1 MiB |
 | 17 | `plugin_output_too_large` | the guest claimed a reply over 1 MiB |
 | 18 | `plugin_fuel_exhausted` | the fuel budget, or the host-call allowance, ran out |
-| 19 | `plugin_wall_clock_exceeded` | the 250 ms deadline fired before fuel ran out |
+| 19 | `plugin_wall_clock_exceeded` | the invocation's wall-clock deadline fired before fuel ran out (250 ms default, 2,000 ms for a payroll provider) |
 | 20 | `plugin_guest_trap` | a panic, `unreachable`, an out-of-bounds access, a stack overflow, or growth past the memory cap |
 | 21 | `plugin_install_quarantined` | three consecutive worker failures and no operator clear |
 | 22 | `plugin_rate_limited` | over 300 invocations a minute for one install |
