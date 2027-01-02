@@ -391,8 +391,10 @@ export const esignApi = {
   async uploadTempPdf(file: File): Promise<EsignResult<EsignTempUploadView>> {
     const send = () => {
       const headers = new Headers(authHeaders());
+      const asciiName =
+        file.name.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_") || "document.pdf";
       headers.set("content-type", "application/pdf");
-      headers.set("x-filename", file.name);
+      headers.set("x-filename", asciiName);
       headers.set("accept", "application/json");
       return fetch(`${apiBaseUrl()}/api/v1/esign/uploads`, {
         method: "POST",

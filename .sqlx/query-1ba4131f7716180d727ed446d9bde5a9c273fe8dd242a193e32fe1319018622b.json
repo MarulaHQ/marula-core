@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE esign_requests SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $4, error_detail = $5, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at",
+  "query": "UPDATE esign_requests SET status = $3, sent_at = CASE WHEN $3 IN ('sent','viewed','signed','declined','voided','expired') THEN COALESCE(sent_at, now()) ELSE sent_at END, viewed_at = CASE WHEN $3 IN ('viewed','signed') THEN COALESCE(viewed_at, now()) ELSE viewed_at END, signed_at = CASE WHEN $3 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, declined_at = CASE WHEN $3 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, voided_at = CASE WHEN $3 = 'voided' THEN COALESCE(voided_at, now()) ELSE voided_at END, expired_at = CASE WHEN $3 = 'expired' THEN COALESCE(expired_at, now()) ELSE expired_at END, error_at = CASE WHEN $3 = 'error' THEN COALESCE(error_at, now()) ELSE error_at END, submission_uncertain_at = CASE WHEN $3 = 'submission_uncertain' THEN COALESCE(submission_uncertain_at, now()) ELSE submission_uncertain_at END, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -200,21 +200,31 @@
       },
       {
         "ordinal": 39,
+        "name": "certificate_expected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 40,
+        "name": "send_connection_config_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 41,
         "name": "last_reconciled_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 40,
+        "ordinal": 42,
         "name": "created_by",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 41,
+        "ordinal": 43,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 42,
+        "ordinal": 44,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -223,8 +233,6 @@
       "Left": [
         "Uuid",
         "Uuid",
-        "Uuid",
-        "Text",
         "Text"
       ]
     },
@@ -268,11 +276,13 @@
       false,
       true,
       false,
+      false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "65c8b400e157df0d8cbac928b3092156c13c2145dec7022b6d6bccecb7265b76"
+  "hash": "1ba4131f7716180d727ed446d9bde5a9c273fe8dd242a193e32fe1319018622b"
 }

@@ -133,6 +133,12 @@ CREATE TABLE esign_requests (
   send_attempts integer NOT NULL DEFAULT 0 CHECK (send_attempts >= 0),
   last_resent_at timestamptz,
   resend_count integer NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+  -- Whether the provider was expected to supply a separate certificate file
+  -- for this request, snapshotted at creation from the provider declaration.
+  certificate_expected boolean NOT NULL DEFAULT false,
+  -- Connection config_version when the request was created, so uncertain
+  -- recovery refuses to reuse the idempotency key against changed creds.
+  send_connection_config_version integer,
   -- Last scheduled/worker poll, so reconciliation cycles fairly across more
   -- requests than one batch.
   last_reconciled_at timestamptz,
@@ -274,6 +280,63 @@ CREATE TABLE esign_webhook_events (
 
 CREATE INDEX idx_esign_webhook_events_request
   ON esign_webhook_events (org_id, request_id, received_at DESC);
+
+-- A request's referenced records must belong to the same organization as the
+-- request. The foreign keys protect existence; this trigger prevents an org-A
+-- row from naming org-B's connection, document, attachment, client, quote or
+-- contract even if a caller bypasses the application lookup layer.
+CREATE OR REPLACE FUNCTION esign_requests_org_refs() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM esign_provider_connections c
+     WHERE c.id = NEW.connection_id AND c.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request connection must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.source_document_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM documents d
+     WHERE d.id = NEW.source_document_id AND d.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request document must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.source_document_attachment_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM documents_attachments a
+     WHERE a.id = NEW.source_document_attachment_id AND a.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request attachment must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'INSERT' AND NEW.source_temp_upload_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM esign_temp_uploads u
+     WHERE u.id = NEW.source_temp_upload_id AND u.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request temp upload must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.client_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM clients cl
+     WHERE cl.id = NEW.client_id AND cl.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request client must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.quote_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM quotes q
+     WHERE q.id = NEW.quote_id AND q.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request quote must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.contract_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM contracts ct
+     WHERE ct.id = NEW.contract_id AND ct.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request contract must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_esign_requests_org_refs
+  BEFORE INSERT OR UPDATE ON esign_requests
+  FOR EACH ROW EXECUTE FUNCTION esign_requests_org_refs();
 
 -- Row-level security on every new table.
 ALTER TABLE esign_provider_connections ENABLE ROW LEVEL SECURITY;

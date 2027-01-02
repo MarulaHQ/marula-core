@@ -1608,6 +1608,8 @@ async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
             subject: "Please sign the quote",
             message: "",
             created_by: None,
+            certificate_expected: false,
+            send_connection_config_version: Some(1),
         },
     )
     .await

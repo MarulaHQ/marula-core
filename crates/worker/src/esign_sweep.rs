@@ -24,6 +24,9 @@ pub const SEND_JOB_KIND: &str = "esign.send";
 pub const RECONCILE_PATH: &str = "/api/internal/esign/reconcile";
 /// The internal seam this sweep posts temp-upload cleanup to.
 pub const CLEANUP_PATH: &str = "/api/internal/esign/cleanup";
+/// Requests reconciled per org per sweep. Kept small so a batch of provider
+/// polls plus signed-copy downloads completes well inside the effect timeout.
+pub const RECONCILE_BATCH_LIMIT: u32 = 10;
 
 /// Dispatches one reconcile call per org and then the cleanup call, checking
 /// the shutdown flag before every new call so a shutdown during the first
@@ -41,7 +44,10 @@ pub(crate) async fn dispatch_sweep(
             return dispatched;
         }
         match effects
-            .post(RECONCILE_PATH, json!({ "org_id": org_id, "limit": 100 }))
+            .post(
+                RECONCILE_PATH,
+                json!({ "org_id": org_id, "limit": RECONCILE_BATCH_LIMIT }),
+            )
             .await
         {
             EffectOutcome::Applied => dispatched += 1,

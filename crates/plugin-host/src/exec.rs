@@ -1113,7 +1113,14 @@ impl TransactionHostCalls<'_> {
             .await;
         self.slot_budget = self.slot_budget.saturating_sub(started.elapsed());
         match sent {
-            Ok(response) => HostCallOutcome::Ok(HostCallValue::Http(response)),
+            Ok(response) => {
+                if self.esign_granted() && response_is_pdf(&response) {
+                    // Document bytes belong in slots, never in a guest-visible
+                    // upload response.
+                    return refused_host(HostCallRefusal::EgressResponseRefused);
+                }
+                HostCallOutcome::Ok(HostCallValue::Http(response))
+            }
             Err(refusal) => refused_host(host_refusal(refusal)),
         }
     }

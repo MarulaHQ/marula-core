@@ -4416,16 +4416,25 @@ pub async fn esign_reconcile(
         rows.into_iter().map(|row| row.id).collect()
     };
     let mut checked = 0usize;
+    let mut failed = 0usize;
     for request_id in ids {
-        if crate::routes::esign::process_reconcile_request(&state, req.org_id, request_id)
-            .await
-            .unwrap_or(false)
+        match crate::routes::esign::process_reconcile_request(&state, req.org_id, request_id).await
         {
-            checked += 1;
+            Ok(true) => checked += 1,
+            Ok(false) => {}
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(%error, %request_id, org = %req.org_id, "esign reconcile failed for request");
+            }
         }
     }
+    if failed > 0 && checked == 0 {
+        return Err(ApiError::Unavailable(
+            "e-signature reconciliation could not complete; next sweep retries".into(),
+        ));
+    }
     Ok(Json(
-        serde_json::json!({ "applied": true, "checked": checked }),
+        serde_json::json!({ "applied": true, "checked": checked, "failed": failed }),
     ))
 }
 

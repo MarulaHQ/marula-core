@@ -47,7 +47,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_domain::egress::{self, EgressTarget};
 use plugin_host::abi::{self, HttpRequest, HttpResponse, Refusal};
@@ -216,8 +216,13 @@ impl ParentEgress {
         // this module would reject must not resolve a name, open a connection,
         // or touch the vault (the credential is decrypted in `prepare`, after
         // the guest's headers have been judged).
+        let started = Instant::now();
         let (headers, credentials) = self.prepare(request, credential)?;
-        let addrs = resolve(target).await?;
+        let addrs = resolve_within(target, timeout).await?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(Refusal::EgressHostDenied);
+        }
         let client = client_for(target.host(), &addrs)?;
         send_with(
             &client,
@@ -226,7 +231,7 @@ impl ParentEgress {
             &headers,
             credentials.as_ref(),
             credential.map(effective_header_name),
-            timeout,
+            remaining,
         )
         .await
     }
@@ -356,7 +361,12 @@ impl ParentEgress {
             }
             None => None,
         };
-        let addrs = resolve(target).await?;
+        let started = Instant::now();
+        let addrs = resolve_within(target, timeout).await?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(Refusal::EgressHostDenied);
+        }
         let client = client_for(target.host(), &addrs)?;
         let method = parse_method(&request.method)?;
         let mut form = reqwest::multipart::Form::new();
@@ -378,7 +388,7 @@ impl ParentEgress {
             }
         }
         let bound_header = credential.map(effective_header_name);
-        upload_once(builder, bound_header, timeout).await
+        upload_once(builder, bound_header, remaining).await
     }
 
     /// Streams one download into a bounded parent-side buffer. The caller
@@ -399,7 +409,12 @@ impl ParentEgress {
             }
             None => None,
         };
-        let addrs = resolve(target).await?;
+        let started = Instant::now();
+        let addrs = resolve_within(target, timeout).await?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(Refusal::EgressHostDenied);
+        }
         let client = client_for(target.host(), &addrs)?;
         let method = parse_method(&request.method)?;
         let mut builder = client.request(method, target.as_str());
@@ -413,7 +428,7 @@ impl ParentEgress {
         }
         let bound_header = credential.map(effective_header_name);
         let (reply, body) =
-            download_once(builder, request.slot.clone(), bound_header, timeout).await?;
+            download_once(builder, request.slot.clone(), bound_header, remaining).await?;
         Ok((reply, body))
     }
 
@@ -461,6 +476,38 @@ async fn resolve(target: &EgressTarget) -> Result<Vec<SocketAddr>, Refusal> {
     let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
     egress::check_resolved(&ips).map_err(plugin_host::abi::refusal_for)?;
     Ok(addrs)
+}
+
+/// Resolve a host inside the remaining caller budget so a stalled resolver
+/// cannot retain a worker beyond the transfer window.
+async fn resolve_within(
+    target: &EgressTarget,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, Refusal> {
+    tokio::time::timeout(timeout, resolve(target))
+        .await
+        .map_err(|_| Refusal::EgressHostDenied)?
+}
+
+/// Keep download slot metadata well below the 16 KiB slot-reply wire cap
+/// even with JSON escaping.
+fn fit_slot_headers(headers: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let budget = 4096usize;
+    let mut used = 0usize;
+    let mut out = BTreeMap::new();
+    for (name, value) in headers {
+        let base = name.len() + 8;
+        if used + base + value.len() <= budget {
+            used += base + value.len();
+            out.insert(name, value);
+        } else if used + base + 16 <= budget {
+            let max = budget - used - base;
+            let truncated = truncate_utf8(&value, max).to_string();
+            used += base + truncated.len();
+            out.insert(name, truncated);
+        }
+    }
+    out
 }
 
 /// One pinned client and the address set it was built for.
@@ -658,6 +705,7 @@ async fn download_once(
                 response_headers.remove(&bound.to_ascii_lowercase());
             }
         }
+        let response_headers = fit_slot_headers(response_headers);
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()

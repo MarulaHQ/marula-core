@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claimed_at IS NULL RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at",
+  "query": "UPDATE esign_requests SET last_resent_at = now(), resend_count = resend_count + 1, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -200,28 +200,37 @@
       },
       {
         "ordinal": 39,
+        "name": "certificate_expected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 40,
+        "name": "send_connection_config_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 41,
         "name": "last_reconciled_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 40,
+        "ordinal": 42,
         "name": "created_by",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 41,
+        "ordinal": 43,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 42,
+        "ordinal": 44,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid",
         "Uuid"
       ]
@@ -266,11 +275,13 @@
       false,
       true,
       false,
+      false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "9da1b92a92a33c35cfae647e88203a2520da75881afb0aeae8c17cd8a220fc75"
+  "hash": "552fff69761b9221c9a311b5dccb55413ab30044bb173f1446bb0346b314d1a0"
 }

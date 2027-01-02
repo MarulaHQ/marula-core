@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests r WHERE r.org_id = $1 AND ( (r.provider_envelope_id IS NOT NULL AND ( (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') OR (r.status = 'signed' AND NOT EXISTS ( SELECT 1 FROM esign_request_files f WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) )) OR (r.status = 'created' AND r.provider_envelope_id IS NULL AND r.send_claimed_at IS NOT NULL AND r.send_claimed_at < now() - interval '5 minutes') ) ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $2",
+  "query": "UPDATE esign_requests SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, void_reason = $4, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -200,21 +200,31 @@
       },
       {
         "ordinal": 39,
+        "name": "certificate_expected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 40,
+        "name": "send_connection_config_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 41,
         "name": "last_reconciled_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 40,
+        "ordinal": 42,
         "name": "created_by",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 41,
+        "ordinal": 43,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 42,
+        "ordinal": 44,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
@@ -222,7 +232,9 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8"
+        "Uuid",
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -265,11 +277,13 @@
       false,
       true,
       false,
+      false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "922f1d054b8c80e86e03f255c5d124b5448fe7b213f056d081b6f3ae317592d5"
+  "hash": "f80274f974403e266bcaf4e158a3f2a0b2a7f86f2b5f456b04016bac546aa1c1"
 }

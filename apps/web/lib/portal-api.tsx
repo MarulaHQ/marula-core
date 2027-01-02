@@ -284,16 +284,18 @@ async function portalFetchBinary(
     });
   let response = await send(stored?.access_token);
   if (response.status === 401) {
-    let retry: Response;
+    let next: PortalTokens;
     try {
-      const next = await rotateSession(stored);
-      retry = await send(next.access_token);
+      next = await rotateSession(stored);
     } catch {
       // Rotation failed: the session is genuinely gone, so clear tokens and
       // report unauthorized.
       clearPortalTokens();
       throw new PortalError("unauthorized", 401);
     }
+    // A transport failure on the retried request is not an auth failure:
+    // let the error surface and keep the rotated session tokens.
+    const retry = await send(next.access_token);
     if (retry.ok) return retry;
     if (retry.status === 401) {
       clearPortalTokens();

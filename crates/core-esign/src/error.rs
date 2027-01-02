@@ -185,108 +185,138 @@ fn truncate(value: &str, max_bytes: usize) -> String {
 /// detail string before it is stored, audited or returned. Provider error
 /// bodies can echo a key, an Authorization header or a recipient email; the
 /// detail keeps enough shape to debug, never those values.
-fn sanitize_detail(value: &str, max_bytes: usize) -> String {
-    let truncated = truncate(value, max_bytes);
-    let mut out = String::new();
-    let mut token = String::new();
-    let mut pending = String::new();
-    let mut redact_next = false;
-
-    let is_separator = |c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '{' | '}' | '[' | ']' | '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\''
+fn sensitive_key_name(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    lowered.contains("api_key")
+        || lowered.contains("api-key")
+        || lowered.contains("apikey")
+        || lowered.contains("authorization")
+        || lowered.contains("password")
+        || lowered.contains("secret")
+        || lowered.contains("token")
+        || lowered.contains("signature")
+        || (lowered.contains("key")
+            && !matches!(
+                lowered.as_str(),
+                "key" | "monkey" | "keyboard" | "hotkey" | "shortcut"
             )
-    };
+            && lowered
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+}
 
-    fn flush(token: &mut String, pending: &mut String, _out: &mut String, redact_next: &mut bool) {
-        if token.is_empty() {
+fn credential_like(word: &str) -> bool {
+    let lowered = word.to_ascii_lowercase();
+    let all_allowed = word
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':'));
+    (word.chars().count() >= 16 && all_allowed)
+        || word.contains('@')
+        || lowered.starts_with("sk_")
+        || lowered.starts_with("sk-")
+        || lowered.starts_with("whsec_")
+}
+
+fn redact_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if sensitive_key_name(key) {
+                    *entry = serde_json::Value::String("[redacted]".into());
+                } else {
+                    redact_json_value(entry);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::String(text) => {
+            if credential_like(text) {
+                *text = "[redacted]".into();
+            } else {
+                *text = redact_plain(text);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_plain(input: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    let mut word = String::new();
+
+    let flush = |word: &mut String, out: &mut Vec<String>, redact_next: &mut bool| {
+        if word.is_empty() {
             return;
         }
-        let lowered = token.to_ascii_lowercase();
+        let lowered = word.to_ascii_lowercase();
         let is_auth_scheme = matches!(lowered.as_str(), "bearer" | "basic");
-        let is_sensitive_key = lowered.contains("api_key")
-            || lowered.contains("api-key")
-            || lowered.contains("apikey")
-            || lowered.contains("authorization")
-            || lowered.contains("password")
-            || lowered.contains("secret")
-            || lowered.contains("token")
-            || lowered.contains("signature");
-        let credential_chars = token.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':')
+        let split = word.find([':', '=']).map(|idx| {
+            let (key, rest) = word.split_at(idx);
+            (
+                key.to_string(),
+                rest.chars().next().unwrap_or('='),
+                rest.chars().skip(1).collect::<String>(),
+            )
         });
-        let token_like = token.chars().count() >= 16 && credential_chars;
-        let email_like = token.contains('@');
-        let known_prefix = lowered.starts_with("sk_")
-            || lowered.starts_with("sk-")
-            || lowered.starts_with("whsec_");
-        let keyed = !is_sensitive_key && (token.contains('=') || token.contains(':')) && {
-            let key = token
-                .split(['=', ':'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            key.contains("key")
-                || key.contains("secret")
-                || key.contains("token")
-                || key.contains("password")
-                || key.contains("authorization")
-        };
-        if *redact_next || token_like || email_like || known_prefix || keyed {
-            if is_auth_scheme && *redact_next {
-                pending.push_str(token);
-                pending.push(' ');
-            } else if keyed {
-                if let Some((key, _)) = token.split_once(['=', ':']) {
-                    pending.push_str(key);
-                    pending.push_str("=[redacted] ");
-                } else {
-                    pending.push_str("[redacted] ");
-                }
-            } else {
-                pending.push_str("[redacted] ");
+        if let Some((key, sep, value)) = split {
+            if sensitive_key_name(&key) {
+                out.push(format!("{key}{sep}[redacted]"));
+                *redact_next = value.is_empty();
+                word.clear();
+                return;
             }
-            *redact_next = is_auth_scheme;
-        } else if is_sensitive_key {
-            pending.push_str(token);
-            pending.push(' ');
+            if *redact_next || credential_like(word) {
+                out.push("[redacted]".into());
+                *redact_next = false;
+                word.clear();
+                return;
+            }
+            out.push(word.clone());
+            word.clear();
+            return;
+        }
+        if is_auth_scheme && *redact_next {
+            out.push(word.clone());
+        } else if *redact_next || credential_like(word) {
+            out.push("[redacted]".into());
+            *redact_next = false;
+        } else if sensitive_key_name(word) {
+            out.push(word.clone());
             *redact_next = true;
         } else {
-            pending.push_str(token);
-            pending.push(' ');
+            out.push(word.clone());
         }
-        token.clear();
-    }
+        word.clear();
+    };
 
-    for ch in truncated.chars() {
-        if is_separator(ch) {
-            flush(&mut token, &mut pending, &mut out, &mut redact_next);
-            if ch == ':' || ch == '=' {
-                // A JSON key/value separator keeps the pending prompt (the
-                // key was just emitted) and starts the value next.
-                pending.push(ch);
-                pending.push(' ');
-            } else if !pending.is_empty() {
-                out.push_str(pending.trim_end());
-                out.push(' ');
-                pending.clear();
-            }
-        } else if ch == ':' || ch == '=' {
-            flush(&mut token, &mut pending, &mut out, &mut redact_next);
-            pending.push(ch);
-            pending.push(' ');
+    for ch in input.chars() {
+        let boundary = ch.is_whitespace()
+            || matches!(
+                ch,
+                '{' | '}' | '[' | ']' | '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\''
+            );
+        if boundary {
+            flush(&mut word, &mut out, &mut redact_next);
         } else {
-            token.push(ch);
+            word.push(ch);
         }
     }
-    flush(&mut token, &mut pending, &mut out, &mut redact_next);
-    if !pending.is_empty() {
-        out.push_str(pending.trim_end());
+    flush(&mut word, &mut out, &mut redact_next);
+    out.join(" ")
+}
+
+fn sanitize_detail(value: &str, max_bytes: usize) -> String {
+    let truncated = truncate(value, max_bytes);
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&truncated) {
+        redact_json_value(&mut parsed);
+        return truncate(&parsed.to_string(), max_bytes);
     }
-    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate(&joined, max_bytes)
+    redact_plain(&truncated)
 }
 
 #[cfg(test)]
@@ -406,6 +436,20 @@ mod tests {
             ProviderError::RecipientRejected { .. }
         ));
         assert!(!classified.to_string().contains(sentinel));
+
+        // A long sensitive field name keeps its value redacted, and a
+        // credential containing embedded separators is redacted whole.
+        let long_key = ProviderError::from_guest_code(
+            "auth_failed",
+            "x_client_authorization_header: short-secret-value",
+        );
+        let rendered = long_key.to_string();
+        assert!(!rendered.contains("short-secret-value"), "{rendered}");
+        let embedded =
+            ProviderError::from_http_status(401, "token=abcdefghijklmnop:qrstuvwxyz123456 failed");
+        let rendered = embedded.to_string();
+        assert!(!rendered.contains("abcdefghijklmnop"), "{rendered}");
+        assert!(!rendered.contains("qrstuvwxyz123456"), "{rendered}");
     }
 
     #[test]

@@ -7,7 +7,8 @@
     "signatures": [
       {
         "signer_email_address": "ana@example.com",
-        "status_code": "viewed"
+        "status_code": "awaiting_signature",
+        "last_viewed_at": 1700000000
       },
       {
         "signer_email_address": "ben@example.com",

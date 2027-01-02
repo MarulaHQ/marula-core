@@ -771,6 +771,18 @@ fn build_upload_request(
         fields.push(("message".to_string(), message.to_string()));
     }
     fields.push(("title".to_string(), truncate(subject, 200)));
+    if let Some(Json::Obj(pairs)) = root.get("metadata") {
+        for (key, value) in pairs {
+            if key.is_empty() || key.chars().count() > 40 {
+                continue;
+            }
+            if let Some(text) = value.as_str() {
+                if text.chars().count() <= 1000 {
+                    fields.push((format!("metadata[{key}]"), text.to_string()));
+                }
+            }
+        }
+    }
     signers_fields(root, ctx, &mut fields)?;
 
     let mut out = String::from("{\"method\":\"POST\",\"url\":\"");
@@ -832,7 +844,7 @@ fn create_envelope(root: &Json, host: &dyn HostCalls) -> String {
                         )
                     }
                 };
-                let Some(envelope_id) = sr_id(&sr) else {
+                let Some(envelope_id) = sr_id(&sr).filter(|id| !id.is_empty()) else {
                     return err(
                         "timeout_ambiguous",
                         "the provider send response carried no signature_request_id; the outcome is unknown",
@@ -942,6 +954,7 @@ fn resend_envelope(root: &Json, host: &dyn HostCalls) -> String {
         }
     }
     let remind_url = format!("{}/signature_request/remind/{envelope_id}", ctx.base_url);
+    let mut first_error: Option<String> = None;
     for email in emails {
         let mut body = String::from("{\"email_address\":");
         write_json_string(&mut body, &email);
@@ -951,16 +964,26 @@ fn resend_envelope(root: &Json, host: &dyn HostCalls) -> String {
         request.push_str("\",\"headers\":{\"Content-Type\":\"application/json\"},\"body\":");
         write_json_string(&mut request, &body);
         request.push('}');
-        match host.http_request(API_PROFILE, &request) {
+        let failure = match host.http_request(API_PROFILE, &request) {
             Ok(bytes) => match parse_host_response(&bytes) {
-                Ok(response) if (200..300).contains(&response.status) => {}
-                Ok(response) => return status_error(response.status, &response.body),
-                Err(e) => return e,
+                Ok(response) if (200..300).contains(&response.status) => None,
+                Ok(response) => Some(status_error(response.status, &response.body)),
+                Err(e) => Some(e),
             },
-            Err(refusal) => return host_refusal_error(refusal, false),
+            Err(refusal) => Some(host_refusal_error(refusal, false)),
+        };
+        // Keep reminding the remaining outstanding signers even if one call
+        // fails; report the first failure after every signer was attempted.
+        if let Some(failure) = failure {
+            if first_error.is_none() {
+                first_error = Some(failure);
+            }
         }
     }
-    "{\"ok\":true}".to_string()
+    match first_error {
+        Some(failure) => failure,
+        None => "{\"ok\":true}".to_string(),
+    }
 }
 
 fn fetch_status(root: &Json, host: &dyn HostCalls) -> String {
@@ -1325,6 +1348,7 @@ mod tests {
             "message": "Please review and sign.",
             "filename": "quote.pdf",
             "idempotency_key": "esign-request-abc",
+            "metadata": {"custom_id": "1234"},
             "document_slot": "document",
             "recipients": [
                 {"name": "Ana Signer", "email": "ana@example.com", "role": "signer", "routing_order": 1},
@@ -1365,6 +1389,7 @@ mod tests {
         assert_eq!(upload["fields"]["signers[0][email_address]"], "ana@example.com");
         assert_eq!(upload["fields"]["signers[0][order]"], "1");
         assert_eq!(upload["fields"]["cc_email_addresses[0]"], "cc@example.com");
+        assert_eq!(upload["fields"]["metadata[custom_id]"], "1234");
         assert!(upload["fields"].get("client_id").is_none());
         assert_eq!(upload["headers"]["Idempotency-Key"], "esign-request-abc");
         assert_eq!(upload["fields"]["test_mode"], "1");

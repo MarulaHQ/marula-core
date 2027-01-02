@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE esign_provider_connections SET status = CASE WHEN $4::boolean THEN 'connected' ELSE 'error' END, status_detail = $5, last_tested_at = now(), tested_config_version = CASE WHEN $4::boolean THEN $3::integer ELSE NULL END, enabled = CASE WHEN $4::boolean THEN enabled ELSE false END, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at",
+  "query": "UPDATE esign_provider_connections SET status = CASE WHEN $4::boolean THEN 'connected' ELSE 'error' END, status_detail = $5, last_tested_at = now(), tested_config_version = CASE WHEN $4::boolean THEN $3::integer ELSE NULL END, enabled = CASE WHEN $4::boolean THEN enabled ELSE false END, updated_at = now() WHERE org_id = $1 AND id = $2 AND config_version = $3::integer RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -136,5 +136,5 @@
       false
     ]
   },
-  "hash": "fc9b89ab0a93a04a4f45d8879ecd4323e7ac0d60095901a21352f91d8f296615"
+  "hash": "3450d22f56d138e228973280b18acadd97793def2e70f195336e720917d6a9bc"
 }

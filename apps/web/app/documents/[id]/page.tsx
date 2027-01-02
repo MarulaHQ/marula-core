@@ -91,6 +91,9 @@ export default function DocumentDetailPage() {
   const [links, setLinks] = useState<ResolvedLink[] | null>(null);
   const [attachments, setAttachments] = useState<DocumentAttachmentView[] | null>(null);
   const [attachmentsUnavailable, setAttachmentsUnavailable] = useState(false);
+  const attachmentsSeq = useRef(0);
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attachBusy, setAttachBusy] = useState(false);
@@ -134,9 +137,12 @@ export default function DocumentDetailPage() {
   }, [id]);
 
   const loadAttachments = useCallback(async () => {
+    const seq = ++attachmentsSeq.current;
+    const requestedId = id;
     const res = await api.api.GET("/api/v1/documents/{id}/attachments", {
       params: { path: { id } },
     });
+    if (seq !== attachmentsSeq.current || currentIdRef.current !== requestedId) return;
     if (res.error !== undefined || res.data === undefined) {
       setAttachments(null);
       setAttachmentsUnavailable(true);
@@ -170,6 +176,11 @@ export default function DocumentDetailPage() {
   }, [id, loadVersions, loadLinks, loadAttachments]);
 
   useEffect(() => {
+    // Clear the previous document's attachments before the new read starts so
+    // the signature dialog can never submit A's attachment under B's id.
+    attachmentsSeq.current += 1;
+    setAttachments(null);
+    setAttachmentsUnavailable(false);
     if (auth.status === "authed" && id !== "") void refresh();
   }, [auth.status, id, refresh]);
 

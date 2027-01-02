@@ -54,7 +54,7 @@ pub const BUNDLED_DROPBOX_PROVIDER_KEY: &str = "dropbox_sign";
 pub const BUNDLED_DROPBOX_VERSION: &str = "1.0.0";
 /// Pinned SHA-256 of `plugins/wasm/dropbox-sign/plugin.wasm`.
 pub const BUNDLED_DROPBOX_MODULE_SHA256: &str =
-    "5497daf5b63e8b339e38dea8a2384efac2d17f5bd1ffb3cd454202a988a2ccc4";
+    "e7573b17a0634e431e0f7493a00a9ab8bb585d49ae3a8c57e1bec0a4e72f799f";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0002;
@@ -913,6 +913,11 @@ impl PluginEsignProvider {
                 .and_then(|e| e.get("detail"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if is_create && code == "invalid_response" {
+                return Err(ambiguous_create(format!(
+                    "the provider send response was not readable: {detail}"
+                )));
+            }
             return Err(ProviderError::from_guest_code(code, detail));
         }
         Ok((reply, context))
@@ -1033,9 +1038,19 @@ impl EsignProvider for PluginEsignProvider {
             "request_id".into(),
             Value::String(request.request_id.to_string()),
         );
+        // Namespace the provider-facing key by organization and request id:
+        // two organizations (or two requests) can share a user-supplied key,
+        // while the provider scopes idempotency to the provider account only.
+        let provider_idempotency_key = core_payroll::artifact_sha256(
+            format!(
+                "{}:{}:{}",
+                self.org_id, request.request_id, request.idempotency_key
+            )
+            .as_bytes(),
+        );
         extra.insert(
             "idempotency_key".into(),
-            Value::String(request.idempotency_key.clone()),
+            Value::String(provider_idempotency_key),
         );
         extra.insert("filename".into(), Value::String(request.filename.clone()));
         extra.insert("subject".into(), Value::String(request.subject.clone()));
@@ -1055,8 +1070,10 @@ impl EsignProvider for PluginEsignProvider {
             .get("envelope_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| ProviderError::InvalidResponse {
-                detail: "provider send returned no envelope id".into(),
+            .ok_or_else(|| ProviderError::Timeout {
+                detail: "provider send returned no readable envelope id; the outcome is unknown"
+                    .into(),
+                ambiguous: true,
             })?
             .to_string();
         let status = reply
@@ -1211,6 +1228,15 @@ impl EsignProvider for PluginEsignProvider {
         let context = self.build_context(None, &[])?;
         let mut extra = Map::new();
         extra.insert("raw_body".into(), Value::String(body.to_string()));
+        // Delivery headers are available to provider plugins that require a
+        // header beyond the body (for example a provider-specific signature
+        // header); the bundled Dropbox Sign plugin uses the JSON event hash.
+        let header_map: Map<String, Value> = headers
+            .values
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        extra.insert("headers".into(), Value::Object(header_map));
         let (reply, _) = self.invoke_method("verify_webhook", extra, context).await?;
         let mut events = Vec::new();
         if let Some(rows) = reply.get("events").and_then(Value::as_array) {

@@ -72,6 +72,10 @@ test("esign settings: connection setup, webhook rotation, export policy and send
     }
   }
   const existing = await get<ConnectionView[]>("/esign/connections");
+  const client = await post<{ id: string }>("/clients", {
+    name: `E2E esign client ${suffix}`,
+    idempotency_key: `e2e-esign-client-${suffix}`,
+  });
 
   try {
     await authedPage.goto("/settings/esign");
@@ -140,9 +144,7 @@ test("esign settings: connection setup, webhook rotation, export policy and send
       await expect(row).toContainText("Webhook token: configured");
 
       // The send dialog must surface the untested connection honestly.
-      const clients = await get<{ id: string }[]>("/clients?limit=5");
-      expect(clients.length, "the demo org has a client to mount the panel on").toBeGreaterThan(0);
-      await authedPage.goto(`/clients/${clients[0].id}`);
+      await authedPage.goto(`/clients/${client.id}`);
       await expect(authedPage.getByTestId("esign-status-panel")).toBeVisible({
         timeout: 30_000,
       });
@@ -162,9 +164,7 @@ test("esign settings: connection setup, webhook rotation, export policy and send
       // without mutating it, and the send dialog opens.
       const first = existing[0];
       await expect(authedPage.getByTestId(`esign-connection-${first.id}`)).toBeVisible();
-      const clients = await get<{ id: string }[]>("/clients?limit=5");
-      expect(clients.length, "the demo org has a client to mount the panel on").toBeGreaterThan(0);
-      await authedPage.goto(`/clients/${clients[0].id}`);
+      await authedPage.goto(`/clients/${client.id}`);
       await expect(authedPage.getByTestId("esign-status-panel")).toBeVisible({
         timeout: 30_000,
       });

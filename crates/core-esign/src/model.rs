@@ -505,8 +505,7 @@ mod tests {
     #[test]
     fn idempotency_key_is_stable_per_request() {
         let id = Uuid::now_v7();
-        assert_eq!(idempotency_key(id), idempotency_key(id));
-        assert!(idempotency_key(id).starts_with("esign-request-"));
+        assert_eq!(idempotency_key(id), format!("esign-request-{id}"));
     }
 }
 

@@ -1338,7 +1338,13 @@ pub async fn test_connection(
                 ok,
                 status_detail.as_deref(),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                core_db::DbError::NotFound => ApiError::Conflict(
+                    "the connection configuration changed during the test; run it again".into(),
+                ),
+                other => other.into(),
+            })?;
             core_db::audit::insert(
                 &mut *ctx.tx,
                 &audit_event(
@@ -1878,6 +1884,16 @@ pub async fn create_request(
             "source.kind must be document_attachment or temp_upload".into(),
         ));
     }
+    if source_kind == "document_attachment" && req.source.temp_upload_id.is_some() {
+        return Err(ApiError::Validation(
+            "source.temp_upload_id is not used with document_attachment".into(),
+        ));
+    }
+    if source_kind == "temp_upload" && req.source.attachment_id.is_some() {
+        return Err(ApiError::Validation(
+            "source.attachment_id is not used with temp_upload".into(),
+        ));
+    }
     // Record-level edit authority for the source/related records (issue #406).
     if source_kind == "document_attachment"
         || (source_kind == "temp_upload" && req.source.document_id.is_some())
@@ -1973,7 +1989,7 @@ pub async fn create_request(
                     .into(),
             ));
         }
-        let _descriptor = esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &connection)
+        let descriptor = esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &connection)
             .await?
             .ok_or_else(|| {
                 ApiError::Conflict(
@@ -1981,6 +1997,7 @@ pub async fn create_request(
                         .into(),
                 )
             })?;
+        let certificate_expected = descriptor.supports_certificate;
 
         // Related record existence + client derivation.
         let mut client_id = req.client_id;
@@ -2027,6 +2044,13 @@ pub async fn create_request(
             }
         }
         if let Some(client_id) = client_id {
+            require_permission(
+                &authed.principal,
+                Permission::Matrix {
+                    module: Module::Clients,
+                    action: Action::Edit,
+                },
+            )?;
             let exists: bool = sqlx::query_scalar!(
                 r#"SELECT EXISTS(SELECT 1 FROM clients WHERE org_id = $1 AND id = $2) AS "exists!""#,
                 org_id,
@@ -2176,6 +2200,8 @@ pub async fn create_request(
                 subject: &subject,
                 message: &message,
                 created_by: staff_id,
+                certificate_expected,
+                send_connection_config_version: Some(connection.config_version),
             },
         )
         .await
@@ -2967,14 +2993,9 @@ pub async fn void_request(
     let request = load_request(&state, org_id, id).await?;
     require_request_linked_edit(&authed.principal, &request)?;
     let status = request.status.as_str();
-    if status == "created"
-        && request
-            .send_claimed_at
-            .is_some_and(|at| at > Utc::now() - chrono::Duration::minutes(5))
-    {
+    if status == "created" && request.send_claimed_at.is_some() {
         return Err(ApiError::Conflict(
-            "a send is already in progress for this request; wait for it to finish before voiding"
-                .into(),
+            "a send attempt may have reached the provider; sync the request before voiding".into(),
         ));
     }
     match status {
@@ -3009,10 +3030,7 @@ pub async fn void_request(
         let current = esign::lock_request(&mut ctx.tx, org_id, id).await?;
         let current_status = current.status.as_str();
         let allowed = if status == "created" {
-            current_status == "created"
-                && !current
-                    .send_claimed_at
-                    .is_some_and(|at| at > Utc::now() - chrono::Duration::minutes(5))
+            current_status == "created" && current.send_claimed_at.is_none()
         } else {
             current_status == "sent" || current_status == "viewed"
         };
@@ -3166,6 +3184,7 @@ pub async fn sync_request(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let (actor, staff_id) = acting_identity(&authed);
     let (request, connection, provider) = load_provider_for_request(&state, org_id, id).await?;
 
     if request.status == "created" && request.provider_envelope_id.is_none() {
@@ -3207,7 +3226,7 @@ pub async fn sync_request(
                 Some("created"),
                 false,
                 json!({}),
-                Some(user_id),
+                staff_id,
             )
             .await?;
             let request = esign::get_request(&mut ctx.tx, org_id, id).await?;
@@ -3225,6 +3244,14 @@ pub async fn sync_request(
                 "the e-signature connection is disabled or needs a successful connection test before sending"
                     .into(),
             ));
+        }
+        if let Some(expected_version) = request.send_connection_config_version {
+            if connection.config_version != expected_version {
+                return Err(ApiError::Conflict(
+                    "the connection configuration changed after this send started; check the provider for an existing envelope before sending a new request"
+                        .into(),
+                ));
+            }
         }
         // Dropbox Sign honours an Idempotency-Key for 24 hours. Past that
         // window resubmitting the same key would create a second envelope, so
@@ -3316,14 +3343,14 @@ pub async fn sync_request(
                 Some(target.as_str()),
                 false,
                 json!({ "provider_envelope_id": created.envelope_id }),
-                Some(user_id),
+                staff_id,
             )
             .await?;
             core_db::audit::insert(
                 &mut *ctx.tx,
                 &audit_event(
                     org_id,
-                    Actor::Human(user_id),
+                    actor.clone(),
                     "esign.request_state_changed",
                     ENTITY_REQUEST,
                     &id.to_string(),
@@ -3390,7 +3417,7 @@ pub async fn sync_request(
             "reconcile",
             fetched.provider_event_id.as_deref(),
             fetched.detail.as_deref(),
-            Some(user_id),
+            staff_id,
         )
         .await?;
         let row = esign::get_request(&mut ctx.tx, org_id, id).await?;
@@ -4094,23 +4121,34 @@ pub async fn process_send_job(
                     tracing::warn!(
                         %error,
                         %request_id,
-                        "esign send result was not persisted; releasing the claim for an idempotent retry"
+                        "esign send result was not persisted; recording submission_uncertain to prevent a duplicate create"
                     );
-                    if let Err(release_error) =
+                    // The provider accepted the envelope, so this request must
+                    // not be released for an automatic second create. Mark it
+                    // uncertain (keeping the attempt's claim identity) so a
+                    // staff Sync resolves it with the same idempotency key.
+                    if let Err(mark_error) =
                         org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
-                            esign::release_send_claim(&mut ctx.tx, org_id, request_id, claim_id)
-                                .await?;
+                            let _ = esign::mark_request_uncertain(
+                                &mut ctx.tx,
+                                org_id,
+                                request_id,
+                                claim_id,
+                                Some("persistence_error"),
+                                Some("the provider response could not be persisted"),
+                            )
+                            .await?;
                             Ok((ctx, ()))
                         })
                         .await
                     {
                         tracing::warn!(
-                            %release_error,
+                            %mark_error,
                             %request_id,
-                            "esign send claim release failed after persistence error"
+                            "esign uncertain marker after persistence error failed; the claim stays owned for stale-claim expiry"
                         );
                     }
-                    Ok(SendJobOutcome::Retry)
+                    Ok(SendJobOutcome::Done)
                 }
             }
         }
