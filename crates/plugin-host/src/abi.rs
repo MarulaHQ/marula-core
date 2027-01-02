@@ -370,6 +370,60 @@ pub fn parse_frame(frame: &[u8]) -> Result<&[u8], Refusal> {
 // fuel figure and the duration even when the call is a refusal.
 // ---------------------------------------------------------------------------
 
+/// Per-invocation limits the parent may raise for a bulk provider surface.
+/// `None` keeps the ADR 0023 defaults; values are validated against hard caps
+/// in [`InvocationRequest::validate`], so a malformed frame cannot widen a
+/// limit past the ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InvocationLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_clock_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_budget_ms: Option<u64>,
+}
+
+/// Hard ceiling for an invocation-specific guest wall clock (payroll batches).
+pub const MAX_INVOCATION_WALL_CLOCK_MS: u64 = 5_000;
+/// Hard ceiling for an invocation-specific transport budget (payroll batches).
+pub const MAX_INVOCATION_TRANSPORT_BUDGET_MS: u64 = 120_000;
+/// Wall clock a payroll provider invocation may use for multi-step work.
+pub const PAYROLL_PROVIDER_WALL_CLOCK_MS: u64 = 2_000;
+/// Total outbound transport budget for one payroll provider invocation.
+pub const PAYROLL_PROVIDER_TRANSPORT_BUDGET_MS: u64 = 120_000;
+
+impl InvocationLimits {
+    /// Limits for a payroll provider invocation. Other surfaces keep the
+    /// defaults.
+    pub const fn for_surface(surface: crate::surface::SurfaceKind) -> Self {
+        match surface {
+            crate::surface::SurfaceKind::PayrollProvider => Self {
+                wall_clock_ms: Some(PAYROLL_PROVIDER_WALL_CLOCK_MS),
+                transport_budget_ms: Some(PAYROLL_PROVIDER_TRANSPORT_BUDGET_MS),
+            },
+            _ => Self {
+                wall_clock_ms: None,
+                transport_budget_ms: None,
+            },
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Refusal> {
+        if self
+            .wall_clock_ms
+            .is_some_and(|ms| ms == 0 || ms > MAX_INVOCATION_WALL_CLOCK_MS)
+        {
+            return Err(Refusal::FrameInvalid);
+        }
+        if self
+            .transport_budget_ms
+            .is_some_and(|ms| ms == 0 || ms > MAX_INVOCATION_TRANSPORT_BUDGET_MS)
+        {
+            return Err(Refusal::FrameInvalid);
+        }
+        Ok(())
+    }
+}
+
 /// What a worker was asked to run. The parent has already resolved every
 /// authorization gate; the worker re-checks nothing it cannot prove, it
 /// enforces limits and runs the module. Every field is therefore a value the
@@ -394,6 +448,13 @@ pub struct InvocationRequest {
     /// The install's consented egress profile: profile name -> allowlist.
     #[serde(default)]
     pub egress: EgressScopes,
+    /// The surface kind (`payroll_provider`, `automation_action`, ...), from
+    /// the parent's `SurfaceCall`. Gates payroll egress and per-surface limits.
+    #[serde(default)]
+    pub surface: String,
+    /// Optional per-invocation limits (payroll bulk operations).
+    #[serde(default)]
+    pub limits: InvocationLimits,
 }
 
 impl InvocationRequest {
@@ -413,6 +474,10 @@ impl InvocationRequest {
         {
             return Err(Refusal::FrameInvalid);
         }
+        if !self.surface.is_empty() && crate::surface::SurfaceKind::parse(&self.surface).is_none() {
+            return Err(Refusal::FrameInvalid);
+        }
+        self.limits.validate()?;
         Ok(())
     }
 }
@@ -718,6 +783,8 @@ mod tests {
             granted: vec!["ui.widgets".into()],
             declared_events: vec![],
             egress: EgressScopes::new(),
+            surface: String::new(),
+            limits: Default::default(),
         };
         assert_eq!(request.validate(), Ok(()));
 

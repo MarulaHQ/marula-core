@@ -74,6 +74,8 @@ fn request(install_id: Uuid) -> InvocationRequest {
         )]
         .into_iter()
         .collect(),
+        surface: String::new(),
+        limits: Default::default(),
     }
 }
 

@@ -134,6 +134,8 @@ fn request(case: &Case) -> InvocationRequest {
         granted: case.grants.clone(),
         declared_events: case.declared_events.clone(),
         egress: Default::default(),
+        surface: String::new(),
+        limits: Default::default(),
     }
 }
 

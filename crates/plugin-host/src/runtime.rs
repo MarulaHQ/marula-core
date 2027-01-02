@@ -191,7 +191,11 @@ fn invocation_window(request: &InvocationRequest, base: Duration) -> Duration {
     if request.egress.is_empty() {
         base
     } else {
-        base + TRANSPORT_BUDGET
+        base + request
+            .limits
+            .transport_budget_ms
+            .map(Duration::from_millis)
+            .unwrap_or(TRANSPORT_BUDGET)
     }
 }
 

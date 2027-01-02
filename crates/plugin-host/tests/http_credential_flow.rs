@@ -77,6 +77,7 @@ struct Recorder {
 impl HttpEgress for Recorder {
     fn send<'a>(
         &'a mut self,
+        _profile: &'a str,
         target: &'a core_domain::egress::EgressTarget,
         _request: &'a HttpRequest,
         credential: Option<&'a SealedCredential>,

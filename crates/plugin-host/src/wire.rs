@@ -612,6 +612,21 @@ pub fn encode_invoke(frame: &InvokeFrame) -> Result<Vec<u8>, WireError> {
             writer.str(scope)?;
         }
     }
+    writer.str(&request.surface)?;
+    match request.limits.wall_clock_ms {
+        Some(ms) => {
+            writer.u8(1);
+            writer.u64(ms);
+        }
+        None => writer.u8(0),
+    }
+    match request.limits.transport_budget_ms {
+        Some(ms) => {
+            writer.u8(1);
+            writer.u64(ms);
+        }
+        None => writer.u8(0),
+    }
 
     writer.str(&frame.digest)?;
     match &frame.module {
@@ -813,6 +828,17 @@ pub fn decode_invoke(body: &[u8]) -> Result<InvokeFrame, WireError> {
         }
         egress.insert(name, scopes);
     }
+    let surface = reader.str()?;
+    let wall_clock_ms = if reader.bool()? {
+        Some(reader.u64()?)
+    } else {
+        None
+    };
+    let transport_budget_ms = if reader.bool()? {
+        Some(reader.u64()?)
+    } else {
+        None
+    };
 
     let digest = reader.str()?;
     let module = if reader.bool()? {
@@ -834,6 +860,11 @@ pub fn decode_invoke(body: &[u8]) -> Result<InvokeFrame, WireError> {
             granted,
             declared_events,
             egress,
+            surface,
+            limits: abi::InvocationLimits {
+                wall_clock_ms,
+                transport_budget_ms,
+            },
         },
     })
 }
@@ -1295,6 +1326,8 @@ mod tests {
             granted: vec!["automation.actions".into(), "events.emit".into()],
             declared_events: vec!["ticket.escalated".into()],
             egress,
+            surface: String::new(),
+            limits: Default::default(),
         }
     }
 

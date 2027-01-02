@@ -50,6 +50,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use core_domain::egress::{self, EgressTarget};
+use core_domain::entities::plugins::{
+    SurfacePayrollCredentialBinding, SurfacePayrollCredentialFormat,
+};
+use core_payroll::ProviderContextCreds;
 use plugin_host::abi::{self, HttpRequest, HttpResponse, Refusal};
 use plugin_host::egress::{HttpEgress, SealedCredential};
 use reqwest::redirect::Policy;
@@ -64,16 +68,8 @@ use crate::crypto;
 ///
 /// The one list: `routes::plugin_credentials` refuses to bind a credential to a
 /// name on it, and this module refuses to send a request that carries one.
-pub const HOST_OWNED_HEADERS: [&str; 8] = [
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "upgrade",
-    "proxy-connection",
-    "te",
-    "trailer",
-];
+pub const HOST_OWNED_HEADERS: [&str; 8] =
+    core_domain::entities::plugins::RESERVED_CREDENTIAL_HEADERS;
 
 /// Methods the ABI accepts. A method outside this set is a frame error rather
 /// than a write: [`HttpRequest::is_write`] treats everything unknown as a write,
@@ -93,6 +89,7 @@ const MAX_CACHED_CLIENTS: usize = 32;
 /// credential was bound. Kept a pair rather than a struct because the two halves
 /// have different laws — one may be logged, the other prints names only — and the
 /// call site consumes them in that order.
+#[cfg(test)]
 type PreparedHeaders = (Vec<(String, String)>, Option<HostCredentials>);
 
 /// The headers the HOST adds after the guest's have been judged.
@@ -148,6 +145,7 @@ impl ParentEgress {
 impl HttpEgress for ParentEgress {
     fn send<'a>(
         &'a mut self,
+        _profile: &'a str,
         target: &'a EgressTarget,
         request: &'a HttpRequest,
         credential: Option<&'a SealedCredential>,
@@ -155,35 +153,65 @@ impl HttpEgress for ParentEgress {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<HttpResponse, Refusal>> + Send + 'a>,
     > {
-        Box::pin(async move { self.perform(target, request, credential, timeout).await })
+        Box::pin(async move {
+            self.perform_inner(target, request, credential, None, timeout)
+                .await
+        })
     }
 }
 
 impl ParentEgress {
-    async fn perform(
+    async fn perform_inner(
         &self,
         target: &EgressTarget,
         request: &HttpRequest,
         credential: Option<&SealedCredential>,
+        static_credential: Option<&HostCredentials>,
         timeout: Duration,
     ) -> Result<HttpResponse, Refusal> {
         // Everything that can refuse without a socket refuses first: a request
         // this module would reject must not resolve a name, open a connection,
         // or touch the vault (the credential is decrypted in `prepare`, after
         // the guest's headers have been judged).
-        let (headers, credentials) = self.prepare(request, credential)?;
+        if credential.is_some() && static_credential.is_some() {
+            return Err(Refusal::CredentialRefused);
+        }
+        let reserved_header = static_credential
+            .and_then(|headers| headers.headers.first().map(|(name, _)| name.as_str()))
+            .or_else(|| credential.map(|credential| credential.header_name.as_str()));
+        let headers = guest_headers(request, reserved_header)?;
+        let (credentials, secrets): (Option<HostCredentials>, Vec<String>) =
+            match (static_credential, credential) {
+                (Some(static_credential), None) => (
+                    Some(static_credential.clone()),
+                    static_credential
+                        .headers
+                        .iter()
+                        .map(|(_, value)| value.clone())
+                        .collect(),
+                ),
+                (None, Some(credential)) => {
+                    let (name, value) = self.present(credential)?;
+                    let secrets = vec![value.clone()];
+                    (Some(HostCredentials::header(&name, &value)?), secrets)
+                }
+                (None, None) => (None, Vec::new()),
+                (Some(_), Some(_)) => return Err(Refusal::CredentialRefused),
+            };
         let addrs = resolve(target).await?;
         let client = client_for(target.host(), &addrs)?;
-        send_with(
+        let timeout = timeout.min(Duration::from_millis(abi::HTTP_TIMEOUT_MS));
+        let response = send_with(
             &client,
             target.as_str(),
             request,
             &headers,
             credentials.as_ref(),
-            credential.map(|credential| credential.header_name.as_str()),
+            reserved_header,
             timeout,
         )
-        .await
+        .await?;
+        Ok(redact_response(response, &secrets))
     }
 
     /// The guest's headers, judged, and the host's own if there is a credential.
@@ -193,12 +221,16 @@ impl ParentEgress {
     /// only. Order matters too — the guest's headers are validated BEFORE the
     /// credential is decrypted, so a guest that names a host-owned header cannot
     /// make the host open a vault record.
+    #[cfg(test)]
     fn prepare(
         &self,
         request: &HttpRequest,
         credential: Option<&SealedCredential>,
     ) -> Result<PreparedHeaders, Refusal> {
-        let headers = guest_headers(request, credential)?;
+        let headers = guest_headers(
+            request,
+            credential.map(|credential| credential.header_name.as_str()),
+        )?;
         let credentials = match credential {
             Some(credential) => {
                 let (name, value) = self.present(credential)?;
@@ -258,6 +290,134 @@ impl ParentEgress {
             return Err(Refusal::CredentialRefused);
         }
         Ok((credential.header_name.to_ascii_lowercase(), value))
+    }
+}
+
+/// Removes every literal and JSON-escaped occurrence of the injected secret
+/// from the response before the guest or an error detail sees it. The guest
+/// never had the value, so a vendor echo cannot become a leak through the guest.
+fn redact_response(mut response: HttpResponse, secrets: &[String]) -> HttpResponse {
+    for secret in secrets {
+        if secret.is_empty() {
+            continue;
+        }
+        let quoted = serde_json::to_string(secret).unwrap_or_default();
+        let escaped = quoted
+            .strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+            .unwrap_or("");
+        for value in response.headers.values_mut() {
+            *value = redact_text(value, secret, escaped);
+        }
+        response.body = redact_text(&response.body, secret, escaped);
+    }
+    response
+}
+
+fn redact_text(text: &str, raw: &str, escaped: &str) -> String {
+    let mut out = if raw.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(raw, "[redacted]")
+    };
+    if !escaped.is_empty() && escaped != raw {
+        out = out.replace(escaped, "[redacted]");
+    }
+    out
+}
+
+/// The parent transport for a payroll plugin connection, keyed by egress
+/// profile. Missing credentials refuse instead of falling back to an anonymous
+/// request; a separate install-level credential binding is refused too, so one
+/// request never carries two credentials.
+pub struct PayrollEgress {
+    inner: ParentEgress,
+    profiles: BTreeMap<String, Option<HostCredentials>>,
+}
+
+impl PayrollEgress {
+    pub fn new(
+        key: SecretKey,
+        bindings: &[SurfacePayrollCredentialBinding],
+        credentials: &ProviderContextCreds,
+    ) -> Result<Self, String> {
+        let mut profiles: BTreeMap<String, Option<HostCredentials>> = BTreeMap::new();
+        for binding in bindings {
+            let credential = match credentials.get(&binding.field) {
+                Some(value) => {
+                    if binding.value_format == SurfacePayrollCredentialFormat::Token
+                        && (value.is_empty()
+                            || value.len() > MAX_HEADER_VALUE_BYTES
+                            || !value.bytes().all(|b| (0x21..=0x7e).contains(&b)))
+                    {
+                        return Err(format!(
+                            "credential field {:?} must be a printable ASCII token without spaces",
+                            binding.field
+                        ));
+                    }
+                    let value = format!("{}{}", binding.prefix, value);
+                    if value.len() > MAX_HEADER_VALUE_BYTES {
+                        return Err(format!(
+                            "credential field {:?} is too long to send as an HTTP header",
+                            binding.field
+                        ));
+                    }
+                    Some(
+                        HostCredentials::header(&binding.header_name, &value).map_err(|_| {
+                            format!(
+                                "credential field {:?} cannot be sent as an HTTP header",
+                                binding.field
+                            )
+                        })?,
+                    )
+                }
+                None => None,
+            };
+            for profile in &binding.profiles {
+                if profiles.contains_key(profile) {
+                    return Err(format!(
+                        "egress profile {profile:?} is bound by more than one credential"
+                    ));
+                }
+                profiles.insert(profile.clone(), credential.clone());
+            }
+        }
+        Ok(Self {
+            inner: ParentEgress::new(key),
+            profiles,
+        })
+    }
+
+    pub fn has_profile(&self, profile: &str) -> bool {
+        self.profiles.contains_key(profile)
+    }
+}
+
+impl HttpEgress for PayrollEgress {
+    fn send<'a>(
+        &'a mut self,
+        profile: &'a str,
+        target: &'a EgressTarget,
+        request: &'a HttpRequest,
+        credential: Option<&'a SealedCredential>,
+        timeout: Duration,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<HttpResponse, Refusal>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            if credential.is_some() {
+                return Err(Refusal::CredentialRefused);
+            }
+            let Some(entry) = self.profiles.get(profile) else {
+                return Err(Refusal::CredentialRefused);
+            };
+            let Some(credentials) = entry.as_ref() else {
+                return Err(Refusal::CredentialRefused);
+            };
+            self.inner
+                .perform_inner(target, request, None, Some(credentials), timeout)
+                .await
+        })
     }
 }
 
@@ -413,7 +573,7 @@ fn parse_method(raw: &str) -> Result<Method, Refusal> {
 /// transport owns is a frame error, not an override.
 fn guest_headers(
     request: &HttpRequest,
-    credential: Option<&SealedCredential>,
+    reserved_header: Option<&str>,
 ) -> Result<Vec<(String, String)>, Refusal> {
     if request.headers.len() > MAX_GUEST_HEADERS {
         return Err(Refusal::FrameInvalid);
@@ -428,9 +588,9 @@ fn guest_headers(
         if HOST_OWNED_HEADERS.contains(&name.as_str()) {
             return Err(Refusal::FrameInvalid);
         }
-        if credential.is_some_and(|credential| credential.header_name.eq_ignore_ascii_case(&name)) {
-            // The guest may not add a second value to the header its own
-            // credential is injected as.
+        if reserved_header.is_some_and(|reserved| reserved.eq_ignore_ascii_case(&name)) {
+            // The guest may not add a second value to the header the host
+            // injects its credential as.
             return Err(Refusal::FrameInvalid);
         }
         total += name.len() + value.len();
@@ -839,6 +999,146 @@ mod tests {
     async fn a_name_that_does_not_resolve_is_refused() {
         let target = egress::screen("https://no-such-host.invalid/v1").expect("a public name");
         assert_eq!(resolve(&target).await, Err(Refusal::EgressHostDenied));
+    }
+
+    fn payroll_binding(profiles: &[&str]) -> SurfacePayrollCredentialBinding {
+        SurfacePayrollCredentialBinding {
+            field: "api_token".into(),
+            header_name: "authorization".into(),
+            prefix: "Bearer ".into(),
+            profiles: profiles.iter().map(|p| (*p).to_string()).collect(),
+            value_format: SurfacePayrollCredentialFormat::Token,
+        }
+    }
+
+    #[test]
+    fn payroll_egress_builds_the_bound_header_and_refuses_bad_tokens() {
+        let creds = ProviderContextCreds::from_pairs(&[("api_token", "s3cret-token")]);
+        let egress = PayrollEgress::new(
+            key(),
+            &[payroll_binding(&["deel_production", "deel_sandbox"])],
+            &creds,
+        )
+        .expect("valid binding");
+        assert!(egress.has_profile("deel_production"));
+        assert!(egress.has_profile("deel_sandbox"));
+        let header = egress
+            .profiles
+            .get("deel_production")
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            header.headers,
+            vec![(
+                "authorization".to_string(),
+                "Bearer s3cret-token".to_string()
+            )]
+        );
+        assert!(!format!("{header:?}").contains("s3cret-token"));
+
+        let bad = ProviderContextCreds::from_pairs(&[("api_token", "token with spaces")]);
+        assert!(PayrollEgress::new(key(), &[payroll_binding(&["deel_production"])], &bad).is_err());
+
+        let missing = ProviderContextCreds::default();
+        assert!(
+            PayrollEgress::new(key(), &[payroll_binding(&["deel_production"])], &missing).is_ok()
+        );
+
+        let duplicate = [
+            payroll_binding(&["deel_production"]),
+            payroll_binding(&["deel_production"]),
+        ];
+        assert!(PayrollEgress::new(key(), &duplicate, &creds).is_err());
+    }
+
+    #[test]
+    fn a_guest_cannot_supply_the_payroll_authorization_header() {
+        let mut request = request("https://api.letsdeel.com/rest/time-tracking/shifts");
+        request
+            .headers
+            .insert("Authorization".into(), "Bearer guest".into());
+        assert_eq!(
+            guest_headers(&request, Some("authorization")),
+            Err(Refusal::FrameInvalid)
+        );
+        request.headers.remove("Authorization");
+        assert_eq!(
+            guest_headers(&request, Some("authorization")),
+            Ok(Vec::new())
+        );
+    }
+
+    #[tokio::test]
+    async fn payroll_egress_refuses_missing_or_dual_credentials_before_sending() {
+        let target = egress::screen("https://api.letsdeel.com/rest/contracts")
+            .expect("public allowed target");
+        let request = request("https://api.letsdeel.com/rest/contracts");
+        let missing = ProviderContextCreds::default();
+        let mut egress =
+            PayrollEgress::new(key(), &[payroll_binding(&["deel_production"])], &missing)
+                .expect("binding");
+        assert_eq!(
+            egress
+                .send(
+                    "deel_production",
+                    &target,
+                    &request,
+                    None,
+                    Duration::from_secs(1)
+                )
+                .await,
+            Err(Refusal::CredentialRefused)
+        );
+        assert_eq!(
+            egress
+                .send("unknown", &target, &request, None, Duration::from_secs(1))
+                .await,
+            Err(Refusal::CredentialRefused)
+        );
+        let creds = ProviderContextCreds::from_pairs(&[("api_token", "s3cret-token")]);
+        let mut egress =
+            PayrollEgress::new(key(), &[payroll_binding(&["deel_production"])], &creds)
+                .expect("binding");
+        let sealed = SealedCredential {
+            org_id: uuid::Uuid::now_v7(),
+            record_id: uuid::Uuid::now_v7(),
+            field_key: "secret".into(),
+            header_name: "authorization".into(),
+            sealed: vec![0u8; 16],
+        };
+        assert_eq!(
+            egress
+                .send(
+                    "deel_production",
+                    &target,
+                    &request,
+                    Some(&sealed),
+                    Duration::from_secs(1)
+                )
+                .await,
+            Err(Refusal::CredentialRefused)
+        );
+    }
+
+    #[test]
+    fn response_redaction_removes_raw_and_json_escaped_credentials() {
+        let mut headers = BTreeMap::new();
+        let secret = "s3cret\"token";
+        headers.insert("x-echo".to_string(), format!("prefix {secret} suffix"));
+        let response = HttpResponse {
+            status: 401,
+            headers,
+            body: format!("raw {secret} and escaped s3cret\\\"token"),
+        };
+        let redacted = redact_response(response, &[secret.to_string()]);
+        assert!(!redacted.body.contains(secret));
+        assert!(!redacted.body.contains("s3cret\\\"token"));
+        assert!(redacted.body.contains("[redacted]"));
+        assert_eq!(
+            redacted.headers.get("x-echo").unwrap(),
+            "prefix [redacted] suffix"
+        );
     }
 
     #[test]

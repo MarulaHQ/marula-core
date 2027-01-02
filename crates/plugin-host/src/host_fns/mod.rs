@@ -151,7 +151,9 @@ impl HostGate {
                 let raw = memory.read(args[2] as u32, args[3] as u32)?;
                 let request: abi::HttpRequest =
                     serde_json::from_slice(&raw).map_err(|_| Refusal::FrameInvalid)?;
-                let capability = if request.is_write() {
+                let capability = if state.surface() == "payroll_provider" {
+                    PluginCapability::PayrollProviders
+                } else if request.is_write() {
                     PluginCapability::AutomationActions
                 } else {
                     PluginCapability::AutomationReads
@@ -363,6 +365,7 @@ pub struct InvocationState {
     granted: Vec<PluginCapability>,
     declared_events: Vec<String>,
     egress: abi::EgressScopes,
+    surface: String,
     log_lines: u32,
     log_bytes: usize,
     logs: Vec<LogLine>,
@@ -379,6 +382,7 @@ impl InvocationState {
             granted: Vec::new(),
             declared_events: Vec::new(),
             egress: abi::EgressScopes::new(),
+            surface: String::new(),
             log_lines: 0,
             log_bytes: 0,
             logs: Vec::new(),
@@ -398,6 +402,7 @@ impl InvocationState {
             .collect();
         state.declared_events = request.declared_events.clone();
         state.egress = request.egress.clone();
+        state.surface = request.surface.clone();
         Ok(state)
     }
 
@@ -434,6 +439,10 @@ impl InvocationState {
 
     pub fn egress(&self) -> &abi::EgressScopes {
         &self.egress
+    }
+
+    pub fn surface(&self) -> &str {
+        &self.surface
     }
 
     /// The install's granted permissions in the standard matrix vocabulary —
@@ -883,6 +892,65 @@ mod tests {
     }
 
     #[test]
+    fn payroll_surface_egress_requires_payroll_providers_not_automation_grants() {
+        let mut payroll = state();
+        payroll.surface = "payroll_provider".into();
+        payroll
+            .grant(PluginCapability::AutomationReads)
+            .grant(PluginCapability::AutomationActions)
+            .consent_egress(
+                "deel_production",
+                vec!["https://api.letsdeel.com/rest".into()],
+            );
+        let mut harness = Harness::new(payroll);
+        let (profile, profile_len) = harness.put_str("deel_production");
+        let (write, write_len) = harness.put_str(
+            r#"{"method":"POST","url":"https://api.letsdeel.com/rest/time-tracking/shifts"}"#,
+        );
+        let args = [
+            profile as i32,
+            profile_len as i32,
+            write as i32,
+            write_len as i32,
+        ];
+        assert_eq!(
+            harness.call("http_request", &args),
+            Err(Refusal::CapabilityNotGranted),
+            "automation grants must not authorize payroll provider egress"
+        );
+
+        let mut payroll = state();
+        payroll.surface = "payroll_provider".into();
+        payroll
+            .grant(PluginCapability::PayrollProviders)
+            .consent_egress(
+                "deel_production",
+                vec!["https://api.letsdeel.com/rest".into()],
+            );
+        let mut harness = Harness::new(payroll);
+        let (profile, profile_len) = harness.put_str("deel_production");
+        let (write, write_len) = harness.put_str(
+            r#"{"method":"POST","url":"https://no-such-host.invalid/rest/time-tracking/shifts"}"#,
+        );
+        let result = harness.call(
+            "http_request",
+            &[
+                profile as i32,
+                profile_len as i32,
+                write as i32,
+                write_len as i32,
+            ],
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Refusal::EgressHostDenied) | Err(Refusal::NotImplemented)
+            ),
+            "the payroll grant passes the capability gate and reaches the egress screen/transport: {result:?}"
+        );
+    }
+
+    #[test]
     fn emit_event_requires_the_grant_and_the_declaration() {
         let mut harness = Harness::new(state());
         harness
@@ -998,6 +1066,8 @@ mod tests {
             granted: vec!["automation.actions".into(), "events.emit".into()],
             declared_events: vec!["ticket.escalated".into()],
             egress: abi::EgressScopes::new(),
+            surface: String::new(),
+            limits: Default::default(),
         };
         let state = InvocationState::from_request(&request).expect("valid frame");
         assert!(state.allows(PluginCapability::AutomationActions));
