@@ -24,9 +24,11 @@ pub const SEND_JOB_KIND: &str = "esign.send";
 pub const RECONCILE_PATH: &str = "/api/internal/esign/reconcile";
 /// The internal seam this sweep posts temp-upload cleanup to.
 pub const CLEANUP_PATH: &str = "/api/internal/esign/cleanup";
-/// Requests reconciled per org per sweep. Kept small so a batch of provider
-/// polls plus signed-copy downloads completes well inside the effect timeout.
-pub const RECONCILE_BATCH_LIMIT: u32 = 10;
+/// Requests reconciled per org per sweep. Each request can spend up to one
+/// 15 s status poll plus a 15 s PDF download and an optional 15 s certificate
+/// download (45 s worst case); three requests stay inside the 180 s effect
+/// timeout so the handler finishes rather than being cancelled mid-batch.
+pub const RECONCILE_BATCH_LIMIT: u32 = 3;
 
 /// Dispatches one reconcile call per org and then the cleanup call, checking
 /// the shutdown flag before every new call so a shutdown during the first

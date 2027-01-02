@@ -270,7 +270,7 @@ export default function PortalQuotePage() {
                 : quote.esign.status === "sent" || quote.esign.status === "viewed"
                   ? quote.esign.status === "viewed"
                     ? "The signing document has been opened. Waiting for every signer to finish."
-                    : "This quote is out for signature. Check your email for the signing link."
+                    : "This quote is out for signature. The signers will receive the signing link by email."
                   : quote.esign.status === "signed"
                     ? quote.esign.signed_at !== null
                       ? `Signed on ${longDate(quote.esign.signed_at, timeZone)}.`
@@ -303,7 +303,9 @@ export default function PortalQuotePage() {
                         if (copySeq.current !== seq) return;
                         setCopyError(
                           err instanceof PortalError
-                            ? err.message
+                            ? err.status === 401
+                              ? "Your session has expired. Sign in again to download the signed copy."
+                              : err.message
                             : friendlyMutationText(
                                 err,
                                 "The signed copy couldn't be downloaded. Try again in a moment.",

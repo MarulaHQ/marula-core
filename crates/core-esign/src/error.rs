@@ -161,6 +161,16 @@ impl ProviderError {
                 detail,
                 ambiguous: false,
             },
+            // Defense in depth if a guest returns the host refusal code
+            // directly after an upload/create: the provider may already have
+            // accepted the envelope, so never classify it as a mere invalid
+            // response.
+            "plugin_egress_transport_failed"
+            | "plugin_egress_response_refused"
+            | "plugin_egress_response_too_large" => ProviderError::Network {
+                detail,
+                ambiguous: true,
+            },
             "webhook_signature_invalid" => ProviderError::WebhookSignatureInvalid,
             "webhook_malformed" => ProviderError::WebhookMalformed { detail },
             "secrets_unreadable" => ProviderError::SecretsUnreadable { detail },
@@ -264,6 +274,14 @@ fn redact_plain(input: &str) -> String {
         }
         let lowered = word.to_ascii_lowercase();
         let is_auth_scheme = matches!(lowered.as_str(), "bearer" | "basic");
+        // A standalone assignment separator after a sensitive key
+        // (`password = hunter2`) is part of the assignment, not a value:
+        // keep redaction pending for the token that follows.
+        if *redact_next && matches!(word.as_str(), "=" | ":") {
+            out.push(word.clone());
+            word.clear();
+            return;
+        }
         let split = word.find([':', '=']).map(|idx| {
             let (key, rest) = word.split_at(idx);
             (
@@ -275,7 +293,10 @@ fn redact_plain(input: &str) -> String {
         if let Some((key, sep, value)) = split {
             if sensitive_key_name(&key) {
                 out.push(format!("{key}{sep}[redacted]"));
-                *redact_next = value.is_empty();
+                // `Authorization:Bearer <token>` carries the credential in
+                // the next token; keep redaction pending for a scheme value.
+                let scheme = matches!(value.to_ascii_lowercase().as_str(), "bearer" | "basic");
+                *redact_next = value.is_empty() || scheme;
                 word.clear();
                 return;
             }
@@ -289,8 +310,11 @@ fn redact_plain(input: &str) -> String {
             word.clear();
             return;
         }
-        if is_auth_scheme && *redact_next {
+        if is_auth_scheme {
+            // A standalone `Bearer`/`Basic` still introduces a credential;
+            // keep redacting the token that follows it.
             out.push(word.clone());
+            *redact_next = true;
         } else if *redact_next || credential_like(word) {
             out.push("[redacted]".into());
             *redact_next = false;
@@ -320,12 +344,13 @@ fn redact_plain(input: &str) -> String {
 }
 
 fn sanitize_detail(value: &str, max_bytes: usize) -> String {
-    let truncated = truncate(value, max_bytes);
-    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&truncated) {
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(value) {
         redact_json_value(&mut parsed);
         return truncate(&parsed.to_string(), max_bytes);
     }
-    redact_plain(&truncated)
+    // Redact complete tokens before truncating: a cut token must not slip
+    // below the credential heuristic and survive the byte cap.
+    truncate(&redact_plain(value), max_bytes)
 }
 
 #[cfg(test)]
@@ -465,6 +490,30 @@ mod tests {
         );
         let rendered = url.to_string();
         assert!(!rendered.contains("shorturlsecret"), "{rendered}");
+
+        // Spaced assignments and inline authorization schemes both keep the
+        // credential out of the printable detail.
+        for raw in [
+            ProviderError::from_guest_code("auth_failed", "password = hunter2"),
+            ProviderError::from_guest_code("auth_failed", "password: hunter2"),
+            ProviderError::from_guest_code(
+                "auth_failed",
+                "Authorization:Bearer abcdefghijklmnop~qrstuv",
+            ),
+        ] {
+            let rendered = raw.to_string();
+            let detail = match &raw {
+                ProviderError::Authentication { detail } => detail.as_str(),
+                _ => "",
+            };
+            assert!(
+                !rendered.contains("hunter2")
+                    && !rendered.contains("abcdefghijklmnop")
+                    && !rendered.contains("qrstuv"),
+                "credential leaked: {rendered}"
+            );
+            assert!(!detail.contains("hunter2"), "detail leaked: {detail}");
+        }
     }
 
     #[test]
@@ -478,5 +527,39 @@ mod tests {
             "invalid_response"
         );
         assert!(ProviderError::from_guest_code("timeout", "x").is_ambiguous());
+    }
+
+    #[test]
+    fn redaction_handles_spaced_and_standalone_schemes_and_cut_tokens() {
+        for input in [
+            "password = hunter2",
+            "Authorization:Bearer abcdefghijklmnop~qrstuv",
+            "Bearer abcdefghijklmnop~qrstuv",
+            "Basic abcdefghijklmnop~qrstuv",
+        ] {
+            let cleaned = sanitize_detail(input, 600);
+            assert!(
+                !cleaned.contains("hunter2") && !cleaned.contains("abcdefghijklmnop~qrstuv"),
+                "credential leaked for {input:?}: {cleaned}"
+            );
+        }
+        let padded = format!("{}{}", "error ".repeat(98), "abcdefghijklmnopqrst");
+        let cleaned = sanitize_detail(&padded, 600);
+        assert!(
+            !cleaned.contains("abcdefghijkl"),
+            "cut credential leaked: {cleaned}"
+        );
+    }
+
+    #[test]
+    fn raw_egress_transport_refusals_are_ambiguous() {
+        for code in [
+            "plugin_egress_transport_failed",
+            "plugin_egress_response_refused",
+            "plugin_egress_response_too_large",
+        ] {
+            let error = ProviderError::from_guest_code(code, "after upload");
+            assert!(error.is_ambiguous(), "{code} must be ambiguous: {error:?}");
+        }
     }
 }

@@ -607,6 +607,16 @@ fn signature_request_from_body(body: &str) -> Result<Json, String> {
         .ok_or_else(|| err("invalid_response", "provider response has no signature_request"))
 }
 
+/// Whether a Dropbox Sign signature status still accepts a reminder. Closed
+/// states (`signed`, `completed`, `success`, `declined`, `expired`, `error`)
+/// are never reminded; only outstanding signers are.
+fn pending_signature(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "awaiting_signature" | "sent" | "viewed" | "awaiting"
+    )
+}
+
 fn recipient_status(code: &str, last_viewed_at: Option<&str>) -> &'static str {
     match code.trim().to_ascii_lowercase().as_str() {
         "signed" | "completed" | "success" => "signed",
@@ -669,18 +679,23 @@ fn sr_status(sr: &Json) -> &'static str {
     }
     let mut saw_progress = false;
     if let Some(signatures) = sr.get("signatures").and_then(Json::as_array) {
+        let mut saw_expired = false;
         for signature in signatures {
             let viewed_timestamp = signature
                 .get("last_viewed_at")
                 .and_then(Json::as_text)
                 .is_some_and(|value| !value.trim().is_empty());
             match signature.get("status_code").and_then(Json::as_str).unwrap_or("") {
+                "expired" => saw_expired = true,
                 "viewed" | "signed" | "completed" | "success" | "declined" => {
                     saw_progress = true
                 }
                 _ if viewed_timestamp => saw_progress = true,
                 _ => {}
             }
+        }
+        if saw_expired {
+            return "expired";
         }
     }
     if saw_progress {
@@ -918,6 +933,10 @@ fn envelope_from_path(root: &Json) -> Result<String, String> {
 }
 
 fn void_envelope(root: &Json, host: &dyn HostCalls) -> String {
+    // Dropbox Sign's HTTP 200 accepts the cancellation into its queue; the
+    // provider confirms the terminal cancellation later through the
+    // `signature_request_canceled` callback (or a status fetch). The core
+    // void flow records the accepted cancellation request.
     let ctx = parse_context(root);
     let envelope_id = match envelope_from_path(root) {
         Ok(id) => id,
@@ -976,7 +995,7 @@ fn resend_envelope(root: &Json, host: &dyn HostCalls) -> String {
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            if matches!(code.as_str(), "signed" | "completed" | "declined") {
+            if !pending_signature(&code) {
                 continue;
             }
             if let Some(email) = signature
@@ -1046,6 +1065,16 @@ fn fetch_status(root: &Json, host: &dyn HostCalls) -> String {
                 field_str(&mut out, "status", status, true);
                 recipients_json(&mut out, &sr);
                 out.push('}');
+                out
+            }
+            // Dropbox Sign answers 410 (deleted) for a canceled or deleted
+            // request; report the terminal voided state instead of a malformed
+            // status error so reconciliation can close it out.
+            Ok(response) if response.status == 410 => {
+                let mut out = String::from("{\"ok\":true,\"envelope_id\":");
+                write_json_string(&mut out, &envelope_id);
+                field_str(&mut out, "status", "voided", true);
+                out.push_str(",\"recipients\":[]}");
                 out
             }
             Ok(response) => status_error(response.status, &response.body),
@@ -1196,8 +1225,13 @@ fn verify_webhook(root: &Json, host: &dyn HostCalls) -> String {
     if envelope_id.is_empty() {
         return err("webhook_malformed", "signature_request_id is missing");
     }
+    // Dropbox Sign's event_hash covers only the account key, event_time and
+    // event_type, so two envelopes with the same event type in the same second
+    // share it. Include the envelope id in the dedup key; a replay of the same
+    // callback still produces the same id.
+    let event_id = format!("{event_hash}:{event_type}:{envelope_id}");
     let mut out = String::from("{\"ok\":true,\"events\":[{");
-    field_str(&mut out, "event_id", event_hash, false);
+    field_str(&mut out, "event_id", &event_id, false);
     field_str(&mut out, "envelope_id", envelope_id, true);
     field_str(&mut out, "status", status, true);
     recipients_json(&mut out, sr);
@@ -1491,6 +1525,20 @@ mod tests {
         );
         let out = call(create_params(), &host);
         assert_eq!(out["error"]["code"], "timeout_ambiguous");
+
+        for refusal in [
+            "plugin_egress_transport_failed",
+            "plugin_egress_response_refused",
+            "plugin_egress_response_too_large",
+        ] {
+            let host = FakeCalls::default();
+            host.refuse("/signature_request/send", refusal);
+            let out = call(create_params(), &host);
+            assert_eq!(
+                out["error"]["code"], "timeout_ambiguous",
+                "{refusal}: {out}"
+            );
+        }
     }
 
     #[test]
@@ -1539,6 +1587,33 @@ mod tests {
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["status"], "viewed");
         assert_eq!(out["recipients"][0]["status"], "viewed");
+
+        // An expired signer signature maps the request to expired even when
+        // the top-level completion flags are false.
+        let host = FakeCalls::default();
+        host.respond_raw(
+            "/signature_request/env-expired",
+            r#"{"signature_request":{"signature_request_id":"env-expired","signatures":[{"signer_email_address":"ana@example.com","status_code":"expired","last_viewed_at":"1700000000"}]}}"#,
+        );
+        let out = call(
+            serde_json::json!({"method": "fetch_status", "context": {}, "envelope_id": "env-expired"}),
+            &host,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["status"], "expired");
+
+        // Dropbox Sign reports a canceled/deleted envelope as HTTP 410.
+        let host = FakeCalls::default();
+        host.respond(
+            "/signature_request/env-canceled",
+            serde_json::json!({"status": 410, "headers": {}, "body": "{}"}),
+        );
+        let out = call(
+            serde_json::json!({"method": "fetch_status", "context": {}, "envelope_id": "env-canceled"}),
+            &host,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["status"], "voided");
     }
 
     #[test]
@@ -1553,7 +1628,10 @@ mod tests {
         assert!(host.http_request.lock().unwrap()[0].1.contains("signature_request/cancel/env-9"));
 
         let host = FakeCalls::default();
-        host.respond_raw("/signature_request/env-9", r#"{"signature_request":{"signature_request_id":"env-9","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature"},{"signer_email_address":"done@example.com","status_code":"signed"}]}}"#);
+        host.respond_raw(
+            "/signature_request/env-9",
+            r#"{"signature_request":{"signature_request_id":"env-9","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature"},{"signer_email_address":"done@example.com","status_code":"signed"},{"signer_email_address":"completed@example.com","status_code":"completed"},{"signer_email_address":"success@example.com","status_code":"success"},{"signer_email_address":"expired@example.com","status_code":"expired"}]}}"#,
+        );
         host.respond("/signature_request/remind/env-9", serde_json::json!({"status": 200, "headers": {}, "body": "{}"}));
         let out = call(
             serde_json::json!({"method": "resend_envelope", "context": {}, "envelope_id": "env-9"}),
@@ -1566,6 +1644,9 @@ mod tests {
         assert!(calls[1].1.contains("email_address"));
         assert!(calls[1].1.contains("ana@example.com"));
         assert!(!calls[1].1.contains("done@example.com"));
+        assert!(!calls[1].1.contains("completed@example.com"));
+        assert!(!calls[1].1.contains("success@example.com"));
+        assert!(!calls[1].1.contains("expired@example.com"));
         drop(calls);
 
         let host = FakeCalls::default();
@@ -1640,7 +1721,10 @@ mod tests {
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["events"][0]["status"], "signed");
         assert_eq!(out["events"][0]["envelope_id"], "env-complete");
-        assert_eq!(out["events"][0]["event_id"], "event-hash-1");
+        assert_eq!(
+            out["events"][0]["event_id"],
+            "event-hash-1:signature_request_all_signed:env-complete"
+        );
         let hmac = host.hmac.lock().unwrap();
         assert_eq!(hmac[0].0, "dropbox_sign_webhook");
         assert_eq!(hmac[0].1, "1700000000signature_request_all_signed");
@@ -1656,6 +1740,18 @@ mod tests {
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["events"][0]["status"], "signed");
         assert_eq!(out["events"][0]["envelope_id"], "env-complete");
+
+        // Two envelopes with the same callback hash still get distinct ids.
+        let other = r#"{"event":{"event_type":"signature_request_all_signed","event_time":"1700000000","event_hash":"event-hash-1"},"signature_request":{"signature_request_id":"env-other","is_complete":true,"signatures":[]}}"#;
+        let host = FakeCalls::default();
+        *host.hmac_valid.lock().unwrap() = true;
+        let out = call(
+            serde_json::json!({"method": "verify_webhook", "raw_body": other}),
+            &host,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_ne!(out["events"][0]["event_id"], "event-hash-1:signature_request_all_signed:env-complete");
+        assert_eq!(out["events"][0]["envelope_id"], "env-other");
 
         let host = FakeCalls::default();
         *host.hmac_valid.lock().unwrap() = false;

@@ -203,6 +203,29 @@ where
         .collect())
 }
 
+/// Renews the leases on the jobs this worker still owns. Returns only the ids
+/// that were refreshed; a job missing from the result was reclaimed by another
+/// worker and must not be run a second time.
+pub async fn renew_claims<'e, E>(
+    executor: E,
+    ids: &[Uuid],
+    worker_name: &str,
+) -> DbResult<Vec<Uuid>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query_scalar!(
+        r#"UPDATE jobs SET claimed_at = now(), updated_at = now()
+           WHERE id = ANY($1) AND status = 'running' AND claimed_by = $2
+           RETURNING id"#,
+        ids,
+        worker_name,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows)
+}
+
 /// Marks a processed job complete.
 pub async fn mark_done<'e, E>(executor: E, id: Uuid) -> DbResult<()>
 where

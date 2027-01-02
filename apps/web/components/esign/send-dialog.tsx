@@ -70,15 +70,26 @@ function validEmail(email: string): string | null {
   const parts = trimmed.split("@");
   if (parts.length !== 2) return "Email must contain exactly one @.";
   const [local = "", domain = ""] = parts;
-  if (
-    local.length === 0 ||
-    local.length > 64 ||
-    domain.length === 0 ||
-    !domain.includes(".") ||
-    domain.startsWith(".") ||
-    domain.endsWith(".") ||
-    domain.includes("..")
-  ) {
+  const localOk =
+    local.length > 0 &&
+    local.length <= 64 &&
+    !local.startsWith(".") &&
+    !local.endsWith(".") &&
+    !local.includes("..") &&
+    /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]+$/.test(local);
+  const domainOk =
+    domain.length > 0 &&
+    domain.length <= 255 &&
+    domain.includes(".") &&
+    domain
+      .split(".")
+      .every(
+        (label) =>
+          label.length > 0 &&
+          label.length <= 63 &&
+          /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+      );
+  if (!localOk || !domainOk) {
     return "That email address is not valid.";
   }
   return null;
@@ -208,8 +219,22 @@ export function EsignSendDialog({
     setSourceMode(pdfAttachments.length > 0 ? "document_attachment" : "temp_upload");
     // A fresh open OR a change of the mounted record resets the form and
     // rotates the key so record A's upload can never submit under record B.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, recordKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Attachments can change while the dialog is open. Keep a valid source
+    // selection, or fall back to the upload path without resetting the rest
+    // of the form or its idempotency key.
+    if (pdfAttachments.length === 0) {
+      if (sourceMode === "document_attachment") setSourceMode("temp_upload");
+      if (attachmentId !== "") setAttachmentId("");
+      return;
+    }
+    if (!pdfAttachments.some((attachment) => attachment.id === attachmentId)) {
+      setAttachmentId(pdfAttachments[0]?.id ?? "");
+    }
+  }, [open, pdfAttachments, attachmentId, sourceMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -334,6 +359,7 @@ export function EsignSendDialog({
   }
 
   async function submit() {
+    if (submitting || !canManage || !connectionReady) return;
     const problem = validate();
     if (problem !== null) {
       setFormError(problem);
@@ -382,7 +408,13 @@ export function EsignSendDialog({
     if (submitSeq.current !== submitToken) return;
     setSubmitting(false);
     if (!result.ok) {
-      setFormError(result.message);
+      if (result.status === 409 && result.reason === "idempotency_key_reused") {
+        setFormError(
+          "This dialog already submitted a different set of details under the same retry key. Close it, reload the record, and check whether a signature request was already created before sending a new one.",
+        );
+      } else {
+        setFormError(result.message);
+      }
       return;
     }
     onCreated(result.data);
@@ -437,7 +469,14 @@ export function EsignSendDialog({
             </div>
           </div>
         ) : (
-          <div className="grid gap-4">
+          <form
+            className="grid gap-4"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+          >
             {(providers ?? []).length === 0 ? (
               <p className="text-[13px]" role="status">
                 No e-signature provider is available in this workspace yet. An admin can enable the
@@ -771,11 +810,11 @@ export function EsignSendDialog({
                 ) : null}
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  <Button variant="ghost" onClick={onClose} disabled={submitting}>
+                  <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>
                     Cancel
                   </Button>
                   <Button
-                    onClick={() => void submit()}
+                    type="submit"
                     disabled={submitting || !canManage || !connectionReady}
                     title={
                       !canManage
@@ -794,7 +833,7 @@ export function EsignSendDialog({
                 ) : null}
               </>
             ) : null}
-          </div>
+          </form>
         )}
       </div>
     </div>

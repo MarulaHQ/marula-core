@@ -948,7 +948,7 @@ impl TransactionHostCalls<'_> {
         self.transport_budget = self.transport_budget.saturating_sub(started.elapsed());
         match sent {
             Ok(response) => {
-                if self.esign_granted() && response_is_pdf(&response) {
+                if self.esign_granted() && response_exposes_document(&response) {
                     // E-signature provider document bytes travel only through
                     // invocation-bound upload/download slots; ordinary
                     // `http_request` is for JSON API calls.
@@ -1114,7 +1114,7 @@ impl TransactionHostCalls<'_> {
         self.slot_budget = self.slot_budget.saturating_sub(started.elapsed());
         match sent {
             Ok(response) => {
-                if self.esign_granted() && response_is_pdf(&response) {
+                if self.esign_granted() && response_exposes_document(&response) {
                     // Document bytes belong in slots, never in a guest-visible
                     // upload response.
                     return refused_host(HostCallRefusal::EgressResponseRefused);
@@ -1169,21 +1169,32 @@ impl TransactionHostCalls<'_> {
             return refused_host(HostCallRefusal::SlotTooLarge);
         }
         reply.slot = request.slot.clone();
-        reply.bytes = body.len() as u64;
-        reply.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
-        if let Err(refusal) = self.context.slots.write_output(&request.slot, body) {
-            return refused_host(match refusal {
-                abi::Refusal::SlotTooLarge => HostCallRefusal::SlotTooLarge,
-                _ => HostCallRefusal::SlotUnavailable,
-            });
+        if (200..300).contains(&reply.status) {
+            reply.bytes = body.len() as u64;
+            reply.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+            if let Err(refusal) = self.context.slots.write_output(&request.slot, body) {
+                return refused_host(match refusal {
+                    abi::Refusal::SlotTooLarge => HostCallRefusal::SlotTooLarge,
+                    _ => HostCallRefusal::SlotUnavailable,
+                });
+            }
+        } else {
+            // Error responses (for example a provider 409 when a signed copy
+            // is still being prepared) return status metadata only; their
+            // body must never be published as a download artifact.
+            reply.bytes = 0;
+            reply.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest([]));
         }
         HostCallOutcome::Ok(HostCallValue::Slot(reply))
     }
 }
 
-/// A PDF body must not reach the guest through ordinary `http_request`; an
-/// e-signature provider moves document bytes through invocation slots.
-fn response_is_pdf(response: &abi::HttpResponse) -> bool {
+/// Document bytes must not reach the guest through ordinary `http_request`
+/// or an upload response; an e-signature provider moves them through
+/// invocation slots. This also refuses JSON endpoints that embed base64 PDF
+/// content (for example Dropbox Sign's `files_as_data_uri`), which carry no
+/// PDF content type or raw `%PDF-` header.
+fn response_exposes_document(response: &abi::HttpResponse) -> bool {
     let header = |wanted: &str| {
         response
             .headers
@@ -1199,11 +1210,40 @@ fn response_is_pdf(response: &abi::HttpResponse) -> bool {
         return true;
     }
     if header("content-range").is_some()
-        || header("content-disposition").is_some_and(|value| value.contains(".pdf"))
+        || header("content-disposition")
+            .is_some_and(|value| value.contains(".pdf") || value.contains("attachment"))
     {
         return true;
     }
-    response.body.trim_start().starts_with("%PDF-")
+    if string_exposes_document(&response.body) {
+        return true;
+    }
+    // JSON escapes can hide the same payload from a raw byte scan
+    // (`\u004aVBERi0...`); inspect decoded string values too.
+    if let Ok(parsed) = serde_json::from_str::<Value>(&response.body) {
+        if json_exposes_document(&parsed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn string_exposes_document(value: &str) -> bool {
+    value.to_ascii_lowercase().contains("data:application/pdf")
+        || value.contains("%PDF-")
+        // Base64 of the `%PDF-` magic; catches JSON `data_uri` payloads.
+        || value.contains("JVBERi0")
+}
+
+fn json_exposes_document(value: &Value) -> bool {
+    match value {
+        Value::String(text) => string_exposes_document(text),
+        Value::Array(items) => items.iter().any(json_exposes_document),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| string_exposes_document(key) || json_exposes_document(value)),
+        _ => false,
+    }
 }
 
 /// A refusal the parent decided, in the shape the bridge carries.
@@ -1915,5 +1955,48 @@ mod tests {
         assert_eq!(KV_LIMITS.max_bytes, crate::kv::KV_BYTES_PER_INSTALL);
         assert_eq!(KV_LIMITS.page, crate::kv::KV_LIST_PAGE);
         assert_eq!(KV_LIMITS.page, i64::from(abi::KV_LIST_PAGE));
+    }
+
+    #[test]
+    fn esign_responses_that_embed_pdf_bytes_are_refused() {
+        let json_data_uri = abi::HttpResponse {
+            status: 200,
+            headers: std::collections::BTreeMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )]),
+            body: r#"{"data_uri":"data:application/pdf;base64,JVBERi0xLjQ="}"#.into(),
+        };
+        assert!(response_exposes_document(&json_data_uri));
+        let base64_only = abi::HttpResponse {
+            status: 200,
+            headers: std::collections::BTreeMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )]),
+            body: r#"{"file":"JVBERi0xLjQK"}"#.into(),
+        };
+        assert!(response_exposes_document(&base64_only));
+        let escaped = abi::HttpResponse {
+            status: 200,
+            headers: std::collections::BTreeMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )]),
+            body: r#"{"file":"\u004aVBERi0xLjQK"}"#.into(),
+        };
+        assert!(
+            response_exposes_document(&escaped),
+            "JSON unicode escapes must not hide a base64 PDF"
+        );
+        let json_reply = abi::HttpResponse {
+            status: 200,
+            headers: std::collections::BTreeMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )]),
+            body: r#"{"signature_request":{"signature_request_id":"env-1"}}"#.into(),
+        };
+        assert!(!response_exposes_document(&json_reply));
     }
 }

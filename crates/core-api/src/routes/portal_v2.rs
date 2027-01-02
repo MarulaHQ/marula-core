@@ -48,7 +48,7 @@ use core_domain::entities::{
 };
 use core_domain::events::types;
 use core_domain::money::CurrencyCode;
-use core_domain::policy::{check_portal, PortalAction};
+use core_domain::policy::{check_portal, PolicyDecision, PortalAction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -1526,9 +1526,10 @@ pub async fn quote_signed_copy(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
     let authed = portal_authed(&extensions)?;
-    check_portal(authed.user.role, PortalAction::ViewQuotes)
-        .expect()
-        .map_err(ApiError::Forbidden)?;
+    match check_portal(authed.user.role, PortalAction::ViewQuotes) {
+        PolicyDecision::Allowed => {}
+        PolicyDecision::Denied { reason } => return Err(ApiError::Forbidden(reason)),
+    }
     let org_id = authed.user.org_id;
     let client_id = authed.user.client_id;
     let actor = portal_actor(authed.user.role, authed.user.id);

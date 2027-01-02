@@ -398,9 +398,12 @@ and cascade when the organization is erased.
   document attachment never loses the snapshot while the request owns it, and
   deleting the request releases the reference. The object inventory's refcount
   and erasure projections include this table.
-- **The timeline** (`esign_request_events`) is append-only: an update is always
+- **The timeline** (`esign_request_events`) is append-only: an update is
   refused and a standalone delete is refused while the request exists; the
-  request cascade and the dev reset bypass are the only deletes.
+  request cascade and the dev reset bypass are the only deletes. The one
+  allowed update is the database's `ON DELETE SET NULL` action clearing
+  `actor_user_id` when the referenced staff user is deleted; every other column
+  must stay unchanged for that update to pass the trigger.
 - **Callbacks** (`esign_webhook_events`) are a replay fence and audit ledger.
   They follow the request's retention; no separate purge window is defined.
 - **Connections** store a sealed credential document that `marula data

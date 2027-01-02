@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND client_id = $2 AND quote_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1",
+  "query": "UPDATE esign_requests SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, void_reason = $4, send_claimed_at = CASE WHEN status = 'created' THEN send_claimed_at ELSE NULL END, send_claim_id = CASE WHEN status = 'created' THEN send_claim_id ELSE NULL END, updated_at = now() WHERE org_id = $1 AND id = $2 AND ((status = 'created' AND send_claimed_at IS NULL AND provider_envelope_id IS NULL) OR status IN ('sent', 'viewed')) RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -238,7 +238,8 @@
       "Left": [
         "Uuid",
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -290,5 +291,5 @@
       false
     ]
   },
-  "hash": "a79880e12d7f0b251d951b3d1f8d0c06f1c64ceb5729f9f48571c4f85d22f5b8"
+  "hash": "c5ef718995e956a8349e6f3a9d0d6323606b03a5fd45bc8e9a0cff675aec0763"
 }

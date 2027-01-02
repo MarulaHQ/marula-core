@@ -154,7 +154,7 @@ describe("/portal/quotes/[id] e-signature summary", () => {
     expect(screen.queryByTestId("portal-quote-signed-copy")).toBeNull();
   });
 
-  it("sent for signature: tells the client to check email without internal details", async () => {
+  it("sent for signature: refers to the nominated signers without internal details", async () => {
     setupApi(
       quote({
         status: "sent",
@@ -169,7 +169,7 @@ describe("/portal/quotes/[id] e-signature summary", () => {
       </PortalAuthProvider>,
     );
     const card = await screen.findByTestId("portal-quote-esign");
-    expect(card).toHaveTextContent(/Check your email for the signing link/);
+    expect(card).toHaveTextContent(/The signers will receive the signing link by email/);
     expect(card.textContent ?? "").not.toMatch(/dropbox|envelope|provider/i);
   });
 
@@ -274,5 +274,37 @@ describe("/portal/quotes/[id] e-signature summary", () => {
     );
     expect(screen.getByTestId("portal-quote-signed-copy")).toBeEnabled();
     expect(mock.callsTo("GET", path)).toHaveLength(1);
+  });
+
+  it("expired session on signed-copy download shows an actionable sign-in message", async () => {
+    const mock = setupApi(
+      quote({
+        status: "signed",
+        signed_copy_available: true,
+        certificate_available: false,
+        signed_at: "2026-12-03T12:00:00Z",
+      }),
+    );
+    const path = "/api/v1/portal/quotes/q1/esign/signed-copy";
+    mock.on("GET", path, () => ({
+      status: 401,
+      json: { error: { message: "unauthorized" } },
+    }));
+    // Fail refresh too so the binary fetch surfaces the 401 instead of
+    // rotating and retrying.
+    mock.on("POST", "/api/v1/portal/refresh", () => ({
+      status: 401,
+      json: { error: { message: "session expired" } },
+    }));
+    render(
+      <PortalAuthProvider>
+        <PortalQuotePage />
+      </PortalAuthProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("portal-quote-signed-copy"));
+    expect(await screen.findByTestId("portal-quote-signed-copy-error")).toHaveTextContent(
+      /session has expired.*Sign in again/i,
+    );
+    expect(screen.queryByText(/^unauthorized$/)).toBeNull();
   });
 });

@@ -491,7 +491,15 @@ export default function EsignSettingsPage() {
               .
             </p>
           ) : (
-            <>
+            <form
+              className="grid gap-4"
+              noValidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!canManage || creating) return;
+                void createConnection();
+              }}
+            >
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="grid gap-1">
                   <Label htmlFor="esign-provider">Provider</Label>
@@ -595,7 +603,7 @@ export default function EsignSettingsPage() {
               ) : null}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  onClick={() => void createConnection()}
+                  type="submit"
                   disabled={!canManage || creating || selectedProvider === null}
                   data-testid="esign-create"
                 >
@@ -607,7 +615,7 @@ export default function EsignSettingsPage() {
                   </span>
                 ) : null}
               </div>
-            </>
+            </form>
           )}
         </Card>
       ) : null}
@@ -829,9 +837,15 @@ export default function EsignSettingsPage() {
                   ) : null}
 
                   {editId === connection.id ? (
-                    <div
+                    <form
                       className="grid gap-3 rounded-[var(--m-radius-control)] border p-3"
                       style={{ borderColor: "var(--m-border)" }}
+                      noValidate
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!canManage || rowBusy) return;
+                        void saveEdit(connection, provider);
+                      }}
                       data-testid={`esign-edit-${connection.id}`}
                     >
                       <div className="grid gap-2 sm:grid-cols-2">
@@ -911,14 +925,15 @@ export default function EsignSettingsPage() {
                       ) : null}
                       <div className="flex flex-wrap gap-2">
                         <Button
+                          type="submit"
                           size="sm"
                           disabled={rowBusy}
-                          onClick={() => void saveEdit(connection, provider)}
                           data-testid={`esign-save-${connection.id}`}
                         >
                           {busy === `save-${connection.id}` ? "Saving…" : "Save changes"}
                         </Button>
                         <Button
+                          type="button"
                           size="sm"
                           variant="ghost"
                           disabled={rowBusy}
@@ -927,7 +942,7 @@ export default function EsignSettingsPage() {
                           Cancel
                         </Button>
                       </div>
-                    </div>
+                    </form>
                   ) : null}
                 </div>
               );

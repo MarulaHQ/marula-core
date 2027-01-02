@@ -757,9 +757,10 @@ mod tests {
         );
         for entry in ATTACHMENT_REF_TABLES {
             let table = entry.table;
+            let key_column = entry.key_column;
             assert!(
                 sql.contains(&format!(
-                    "FROM {table} WHERE org_id = $1 AND storage_key = $2 AND id <> $3"
+                    "FROM {table} WHERE org_id = $1 AND {key_column} = $2 AND id <> $3"
                 )),
                 "the inventory names {table} but the statement does not ask it: {sql}"
             );

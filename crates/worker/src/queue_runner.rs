@@ -227,7 +227,19 @@ async fn tick<S: DeliverySink, E: EffectApi>(
     // the claim→apply latency histogram sample (the private build tracker 2.18).
     let tick_span = tracing::info_span!("queue.tick", batch_size = count);
     let mut settled: u64 = 0;
+    let mut remaining: Vec<uuid::Uuid> = jobs.iter().map(|job| job.id).collect();
     for job in jobs {
+        // Renew every job still waiting in this batch, not only the current
+        // one: a long earlier job could otherwise age later claims past the
+        // stale threshold, letting another worker reclaim and burn attempts
+        // before the job's send ever ran. A job missing from the returned set
+        // was reclaimed and must not be applied twice.
+        let owned = core_db::queue::renew_claims(pool, &remaining, worker).await?;
+        remaining.retain(|id| *id != job.id && owned.contains(id));
+        if !owned.contains(&job.id) {
+            tracing::warn!(job_id = %job.id, "skipping job no longer claimed by this worker");
+            continue;
+        }
         let job_span = tracing::info_span!(
             "queue.job",
             kind = %job.kind,

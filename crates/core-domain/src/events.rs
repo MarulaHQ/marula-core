@@ -970,8 +970,8 @@ pub struct PayrollExportDownloaded {
     pub content_sha256: String,
 }
 
-/// An e-signature provider connection was created, updated, deleted or had
-/// its webhook token rotated. Never carries credential values.
+/// An e-signature provider connection was created, updated or deleted.
+/// Never carries credential values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EsignConnectionChanged {
     pub connection_id: Uuid,

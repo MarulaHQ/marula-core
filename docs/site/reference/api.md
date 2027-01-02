@@ -632,7 +632,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `DELETE` | `/api/v1/esign/connections/{id}` <a id="esign_connections_delete"></a> | esign_connections_delete | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `PATCH` | `/api/v1/esign/connections/{id}` <a id="esign_connections_update"></a> | esign_connections_update | `200`, `400`, `401`, `404`, `415`, `422` | [EsignUpdateConnectionRequest](#schema-esignupdateconnectionrequest) |
 | `POST` | `/api/v1/esign/connections/{id}/disable` <a id="esign_connections_disable"></a> | esign_connections_disable | `200`, `400`, `401`, `404`, `422` | — |
-| `POST` | `/api/v1/esign/connections/{id}/enable` <a id="esign_connections_enable"></a> | esign_connections_enable | `200`, `400`, `401`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/connections/{id}/enable` <a id="esign_connections_enable"></a> | esign_connections_enable | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `POST` | `/api/v1/esign/connections/{id}/rotate-webhook-token` <a id="esign_connections_rotate_webhook_token"></a> | esign_connections_rotate_webhook_token | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `POST` | `/api/v1/esign/connections/{id}/test` <a id="esign_connections_test"></a> | esign_connections_test | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/esign/export-settings` <a id="esign_export_setting_get"></a> | GET /api/v1/esign/export-settings — whether the org export bundle includes signature-request metadata and sha256 file references (default off). | `200`, `401` | — |
@@ -642,9 +642,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/esign/requests` <a id="esign_requests_create"></a> | esign_requests_create | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [EsignCreateRequest](#schema-esigncreaterequest) |
 | `GET` | `/api/v1/esign/requests/{id}` <a id="esign_requests_get"></a> | esign_requests_get | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/esign/requests/{id}/files/{kind}` <a id="esign_requests_file_download"></a> | esign_requests_file_download | `200`, `400`, `401`, `404`, `409`, `422` | — |
-| `POST` | `/api/v1/esign/requests/{id}/resend` <a id="esign_requests_resend"></a> | esign_requests_resend | `200`, `400`, `401`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/requests/{id}/resend` <a id="esign_requests_resend"></a> | esign_requests_resend | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `POST` | `/api/v1/esign/requests/{id}/sync` <a id="esign_requests_sync"></a> | esign_requests_sync | `200`, `400`, `401`, `404`, `409`, `422`, `503` | — |
-| `POST` | `/api/v1/esign/requests/{id}/void` <a id="esign_requests_void"></a> | esign_requests_void | `200`, `400`, `401`, `409`, `415`, `422` | [EsignVoidRequest](#schema-esignvoidrequest) |
+| `POST` | `/api/v1/esign/requests/{id}/void` <a id="esign_requests_void"></a> | esign_requests_void | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [EsignVoidRequest](#schema-esignvoidrequest) |
 | `POST` | `/api/v1/esign/uploads` <a id="esign_temp_upload"></a> | Upload a scanned PDF (raw application/pdf body with x-filename header) | `200`, `400`, `401`, `422` | application/pdf · array |
 
 ## event-types

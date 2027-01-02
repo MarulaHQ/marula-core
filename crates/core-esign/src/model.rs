@@ -220,14 +220,50 @@ fn validate_email(email: &str) -> Result<(), ValidationError> {
             "recipient email must contain exactly one @".into(),
         ));
     };
-    if local.is_empty()
-        || local.len() > 64
-        || domain.is_empty()
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || domain.contains("..")
-    {
+    let local_ok = !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '!' | '#'
+                        | '$'
+                        | '%'
+                        | '&'
+                        | '\''
+                        | '*'
+                        | '+'
+                        | '-'
+                        | '/'
+                        | '='
+                        | '?'
+                        | '^'
+                        | '_'
+                        | '`'
+                        | '{'
+                        | '|'
+                        | '}'
+                        | '~'
+                        | '.'
+                )
+        });
+    let domain_ok = !domain.is_empty()
+        && domain.len() <= 255
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            !bytes.is_empty()
+                && bytes.len() <= 63
+                && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        });
+    if !local_ok || !domain_ok {
         return Err(ValidationError(format!(
             "recipient email {email:?} is not a valid address"
         )));
@@ -520,5 +556,41 @@ mod control_char_tests {
         assert!(validate_subject("Please sign").is_ok());
         assert!(validate_message("Please\nsign\nnow").is_ok());
         assert!(validate_message("Please\u{0007}sign").is_err());
+    }
+
+    #[test]
+    fn invalid_mailbox_syntax_is_rejected() {
+        for email in [
+            "ana@-example.com",
+            "a..b@example.com",
+            ".ana@example.com",
+            "ana.@example.com",
+            "ana@example..com",
+            "ana@exa_mple.com",
+            "ana@example.com.",
+        ] {
+            let recipients = [RecipientInput {
+                name: "Signer".into(),
+                email: email.into(),
+                role: RecipientRole::Signer,
+                routing_order: 1,
+            }];
+            assert!(
+                validate_recipients(&recipients).is_err(),
+                "{email} must be rejected"
+            );
+        }
+        for email in ["ana+tag@example.com", "ana@sub-domain.example.com"] {
+            let recipients = [RecipientInput {
+                name: "Signer".into(),
+                email: email.into(),
+                role: RecipientRole::Signer,
+                routing_order: 1,
+            }];
+            assert!(
+                validate_recipients(&recipients).is_ok(),
+                "{email} must be accepted"
+            );
+        }
     }
 }

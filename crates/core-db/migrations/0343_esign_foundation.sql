@@ -483,7 +483,7 @@ RETURNS TABLE (
   r_sealed_secrets bytea,
   r_config_version integer
 )
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT id, org_id, provider_key, provider_entry_key, enabled, sealed_secrets, config_version
   FROM esign_provider_connections
   WHERE webhook_token_hash = p_hash

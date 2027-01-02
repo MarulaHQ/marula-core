@@ -353,6 +353,10 @@ impl ParentEgress {
         if bytes.len() > abi::SLOT_MAX_BYTES {
             return Err(Refusal::SlotTooLarge);
         }
+        let method = parse_method(&request.method)?;
+        if !request.is_write() {
+            return Err(Refusal::FrameInvalid);
+        }
         let headers = judge_guest_headers(&request.headers, credential)?;
         let credentials = match credential {
             Some(credential) => {
@@ -368,7 +372,6 @@ impl ParentEgress {
             return Err(Refusal::EgressTransportFailed);
         }
         let client = client_for(target.host(), &addrs)?;
-        let method = parse_method(&request.method)?;
         let mut form = reqwest::multipart::Form::new();
         for (name, value) in &request.fields {
             form = form.text(name.clone(), value.clone());
@@ -616,13 +619,17 @@ async fn send_with(
                 return Err(Refusal::EgressResponseTooLarge);
             }
         }
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
+            return Err(Refusal::EgressResponseTooLarge);
+        }
         Ok(HttpResponse {
             status,
             headers,
             // v1 bodies are UTF-8 (the ABI's `body: String`). A binary body is
             // replaced rather than refused, and a `body_b64` field is the
             // additive fix the ABI comment already names.
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body,
         })
     };
     tokio::time::timeout(timeout, exchange)
@@ -667,10 +674,16 @@ async fn upload_once(
                 return Err(Refusal::EgressResponseTooLarge);
             }
         }
+        // Lossy UTF-8 conversion can expand bytes (one 0xff becomes three
+        // UTF-8 bytes); enforce the wire cap on the converted string too.
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
+            return Err(Refusal::EgressResponseTooLarge);
+        }
         Ok(HttpResponse {
             status,
             headers: response_headers,
-            body: String::from_utf8_lossy(&body).into_owned(),
+            body,
         })
     };
     tokio::time::timeout(timeout, exchange)
@@ -1348,6 +1361,128 @@ mod tests {
             Err(Refusal::SlotTooLarge)
         );
         handle.join().expect("listener");
+    }
+
+    #[tokio::test]
+    async fn download_without_length_is_capped_while_reading_not_after() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            let chunk = vec![b'a'; 1024 * 1024];
+            // Stream chunked frames past the slot cap; a transport that
+            // buffered the whole body first would accept all of them.
+            for _ in 0..18 {
+                if stream
+                    .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .and_then(|()| stream.write_all(&chunk))
+                    .and_then(|()| stream.write_all(b"\r\n"))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("test client");
+        assert_eq!(
+            download_once(
+                client.get(format!("http://{addr}/stream")),
+                "signed_pdf".into(),
+                None,
+                Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS),
+            )
+            .await,
+            Err(Refusal::SlotTooLarge),
+            "a chunked body past the slot cap is refused while reading"
+        );
+        handle.join().expect("listener");
+    }
+
+    #[tokio::test]
+    async fn download_returns_status_metadata_for_provider_error_responses() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"detail\":\"x\"}",
+            );
+        });
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("test client");
+        let (reply, body) = download_once(
+            client.get(format!("http://{addr}/files")),
+            "signed_pdf".into(),
+            None,
+            Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS),
+        )
+        .await
+        .expect("a 409 reply still yields status metadata");
+        assert_eq!(reply.status, 409);
+        assert_eq!(String::from_utf8_lossy(&body), "{\"detail\":\"x\"}");
+        handle.join().expect("listener");
+    }
+
+    #[test]
+    fn slot_download_metadata_fits_the_wire_limit_with_large_headers() {
+        let mut headers = BTreeMap::new();
+        for index in 0..5 {
+            headers.insert(format!("x-huge-{index}"), "v".repeat(3500));
+        }
+        let reply = abi::SlotDownloadReply {
+            status: 200,
+            headers: fit_slot_headers(headers),
+            slot: "signed_pdf".into(),
+            bytes: 0,
+            sha256: "a".repeat(64),
+        };
+        let encoded = serde_json::to_vec(&reply).expect("encode");
+        assert!(
+            encoded.len() <= plugin_host::wire::MAX_HOST_CALL_SLOT_REPLY_BYTES,
+            "slot metadata {} exceeds wire limit",
+            encoded.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_non_write_methods() {
+        let target = egress::screen("https://api.acme.test/v1/upload").expect("public target");
+        let egress = ParentEgress::new(key());
+        let request = abi::HttpUploadRequest {
+            method: "GET".into(),
+            url: target.as_str().to_string(),
+            headers: BTreeMap::new(),
+            fields: BTreeMap::new(),
+            file_field: "files[0]".into(),
+            filename: "doc.pdf".into(),
+            content_type: "application/pdf".into(),
+            slot: "document".into(),
+        };
+        assert_eq!(
+            egress
+                .perform_upload(
+                    &target,
+                    &request,
+                    b"%PDF-1.4",
+                    None,
+                    Duration::from_millis(abi::HTTP_TIMEOUT_MS),
+                )
+                .await,
+            Err(Refusal::FrameInvalid)
+        );
     }
 
     #[tokio::test]

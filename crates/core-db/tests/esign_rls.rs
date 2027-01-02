@@ -10,6 +10,7 @@
 
 mod common;
 
+use chrono::{DateTime, Utc};
 use common::test_db;
 use uuid::Uuid;
 
@@ -296,12 +297,26 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
             .is_none(),
         "a stale claim must never be reclaimed into an automatic second create"
     );
+    let original_claim_at: DateTime<Utc> = sqlx::query_scalar!(
+        r#"SELECT send_claimed_at FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_a,
+        req_a,
+    )
+    .fetch_one(&mut *claim_tx)
+    .await
+    .expect("claim timestamp")
+    .expect("claim timestamp present");
     let expired = core_db::esign::expire_stale_send_claim(&mut claim_tx, org_a, req_a)
         .await
         .expect("expire stale claim")
         .expect("stale claim becomes uncertain");
     assert_eq!(expired.status, "submission_uncertain");
     assert_eq!(expired.send_claim_id, None);
+    assert_eq!(
+        expired.submission_uncertain_at,
+        Some(original_claim_at),
+        "uncertainty time keeps the original send attempt time for the idempotency window"
+    );
     assert!(
         core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, old_claim, "env-old")
             .await
@@ -327,6 +342,12 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         .expect("released request is claimable");
     let new_claim = second.send_claim_id.expect("new claim id");
     assert_ne!(old_claim, new_claim);
+    assert!(
+        !core_db::esign::release_send_claim(&mut claim_tx, org_a, req_a, old_claim)
+            .await
+            .expect("old release must not clear the new claim"),
+        "a late worker must not release a newer claim"
+    );
     assert!(
         core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, old_claim, "env-stale")
             .await

@@ -19,7 +19,7 @@ Statuses are monotonic. A provider callback or manual sync may advance a request
 | `viewed` | At least one signer opened the document. |
 | `signed` | Every signer completed. The signed copy, and a certificate when the provider supplies one, are fetched and stored after this point. |
 | `declined` | A signer declined. |
-| `voided` | Staff or the provider cancelled the envelope. |
+| `voided` | Staff or the provider cancelled the envelope. Dropbox Sign accepts cancellation into its queue, and Marula records the request voided at that point. A later provider callback either confirms it or records a conflicting outcome for reconciliation. |
 | `expired` | The provider expired the envelope. |
 | `error` | A confirmed configuration or provider failure for this request. |
 | `submission_uncertain` | A timeout or ambiguous network failure left the provider's answer unknown. Never retried automatically. |
@@ -32,9 +32,9 @@ Creating a request enqueues one `esign.send` job (or leaves the request `created
 
 - A confirmed success moves the request to `sent`. The request snapshots the connection `config_version` at creation. Uncertain recovery only resubmits when the connection still has that same version, so changed test mode or credentials cannot reuse a provider idempotency key against a different account.
 - A confirmed timeout or network failure (the provider definitely did not accept the create) releases the claim and retries the create with the same idempotency key.
-- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate within the provider's idempotency window (24 hours for Dropbox Sign). Past that window, or if the connection configuration changed since the request was created, Sync refuses and asks staff to check the provider first. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result.
+- An ambiguous timeout, dropped response or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate within the provider's idempotency window (24 hours for Dropbox Sign, counted from the original send attempt). Past that window, or if the connection configuration changed since the send attempt, Sync refuses and asks staff to check the provider first. Only confirmed pre-send failures (`rate_limited`, `timeout_confirmed`, `network_confirmed`) return to the queue for an automatic retry with the same key. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result. If the provider keeps replaying a cached ambiguous error and no callback arrives, the request stays `submission_uncertain` until staff check the provider account.
 - A worker claim that expires without a recorded provider result becomes `submission_uncertain` instead of being reclaimed for an automatic second create; the scheduled sweep also expires stale claims.
-- A non-ambiguous retryable failure (rate limit or provider unavailable) releases the claim and the queue retries with the same key.
+- A non-ambiguous retryable failure (for example a provider rate limit) releases the claim and the queue retries with the same key.
 - A definitive refusal moves the request to `error` with a typed code and detail.
 
 A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) and signed requests whose signed copy is still missing, by polling provider status and retrying the file download, and deletes expired temporary PDF uploads. Each poll stamps a reconciliation timestamp so batches cycle fairly across every unsettled request. Staff can request a sync for one request, retry a `created` request whose send job never completed, resolve a `submission_uncertain` request with no envelope id by re-submitting its stored idempotency key within the provider's idempotency window, or retry a signed request whose copy (or supported certificate) is still being prepared.
@@ -85,11 +85,11 @@ The provider bridge maps failures onto a stable vocabulary:
 | `auth_failed` | No | Provider rejected the credential. |
 | `document_rejected` | No | Provider refused the PDF. |
 | `recipient_rejected` | No | Provider refused a recipient. |
-| `rate_limited` | Yes | Provider rate limit. The send job retries with the same key. |
-| `provider_unavailable` | Yes | Provider temporarily unavailable. The send job retries with the same key. |
-| `timeout` / `network_error` (ambiguous) | Never automatically | Outcome unknown. The request moves to `submission_uncertain`; staff sync resolves it with the same idempotency key. |
-| `timeout_confirmed` / `network_confirmed` / `rate_limited` | Retries with the same idempotency key | The provider definitely did not accept the create; the claim is released for the next queue attempt. A `provider_unavailable` reply to a create is treated as ambiguous, not retried. |
-| `provider_unavailable` on a post-create call | Retryable, ambiguous for create | A provider HTTP 5xx after a create may still have created the envelope; the bundled Dropbox Sign plugin maps it to `timeout_ambiguous`. |
+| `rate_limited` | Yes outside create | Provider rate limit. A send job retries with the same key once the provider confirms it did not create the envelope. |
+| `provider_unavailable` | Yes outside create; ambiguous for create | Provider temporarily unavailable. A create response with this code may still have created the envelope, so it is treated like an ambiguous timeout: never retried automatically, and staff use **Sync status** to resolve it. The bundled Dropbox Sign plugin maps a create HTTP 5xx to `timeout_ambiguous` directly. |
+| `timeout` / `network_error` (ambiguous) | Never automatically | Outcome unknown. The request moves to `submission_uncertain`; staff use **Sync status** to resolve it with the same idempotency key. |
+| `timeout_confirmed` / `network_confirmed` | Retries with the same idempotency key | The provider definitely did not accept the create; the claim is released for the next queue attempt. |
+| `timeout_ambiguous` on create | Never automatically | The provider may have accepted the envelope (for example a dropped response after upload). The request moves to `submission_uncertain`; staff use **Sync status**, not a queue retry. |
 | `invalid_response` | No | Provider reply was malformed or missing required fields. |
 | `webhook_signature_invalid` | — | Webhook signature did not verify (`401`). |
 | `webhook_malformed` | — | Webhook body could not be parsed (`400`). |

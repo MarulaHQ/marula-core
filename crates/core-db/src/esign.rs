@@ -127,6 +127,24 @@ pub async fn get_connection(
         .ok_or(DbError::NotFound)
 }
 
+/// Row-locked connection read for read-modify-write patches, so overlapping
+/// updates cannot restore stale fields another caller already changed.
+pub async fn get_connection_for_update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<EsignConnectionRow> {
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"SELECT id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at FROM esign_provider_connections WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DbError::NotFound)
+}
+
 pub async fn create_connection(
     conn: &mut PgConnection,
     new: NewEsignConnection<'_>,
@@ -579,7 +597,7 @@ pub async fn mark_request_uncertain(
 ) -> DbResult<Option<EsignRequestRow>> {
     let row = sqlx::query_as!(
         EsignRequestRow,
-        r#"UPDATE esign_requests SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = $4, error_detail = $5, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at"#,
+        r#"UPDATE esign_requests SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, send_claimed_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = $4, error_detail = $5, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at"#,
         org_id,
         id,
         claim_id,
@@ -681,7 +699,7 @@ pub async fn mark_request_voided(
 ) -> DbResult<Option<EsignRequestRow>> {
     let row = sqlx::query_as!(
         EsignRequestRow,
-        r#"UPDATE esign_requests SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, void_reason = $4, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status IN ('created', 'sent', 'viewed') RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at"#,
+        r#"UPDATE esign_requests SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, void_reason = $4, send_claimed_at = CASE WHEN status = 'created' THEN send_claimed_at ELSE NULL END, send_claim_id = CASE WHEN status = 'created' THEN send_claim_id ELSE NULL END, updated_at = now() WHERE org_id = $1 AND id = $2 AND ((status = 'created' AND send_claimed_at IS NULL AND provider_envelope_id IS NULL) OR status IN ('sent', 'viewed')) RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at"#,
         org_id,
         id,
         voided_by,
@@ -769,7 +787,7 @@ pub async fn latest_request_for_quote_client(
 ) -> DbResult<Option<EsignRequestRow>> {
     let row = sqlx::query_as!(
         EsignRequestRow,
-        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND client_id = $2 AND quote_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1"#,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND quote_id = $3 AND (client_id = $2 OR client_id IS NULL) AND EXISTS (SELECT 1 FROM quotes q WHERE q.org_id = esign_requests.org_id AND q.id = esign_requests.quote_id AND q.client_id = $2) ORDER BY created_at DESC, id DESC LIMIT 1"#,
         org_id,
         client_id,
         quote_id,
@@ -1195,6 +1213,24 @@ pub async fn get_temp_upload(
         .map_err(Into::into)
 }
 
+/// Row-locked read used by request creation so cleanup cannot delete the
+/// expired upload concurrently while its bytes become a snapshot owner.
+pub async fn get_temp_upload_for_update(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<Option<EsignTempUploadRow>> {
+    sqlx::query_as!(
+        EsignTempUploadRow,
+        r#"SELECT id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at FROM esign_temp_uploads WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
 pub async fn delete_temp_upload(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
     sqlx::query!(
         r#"DELETE FROM esign_temp_uploads WHERE org_id = $1 AND id = $2"#,
@@ -1216,7 +1252,7 @@ pub async fn delete_expired_temp_uploads(
 ) -> DbResult<Vec<EsignTempUploadRow>> {
     sqlx::query_as!(
         EsignTempUploadRow,
-        r#"DELETE FROM esign_temp_uploads WHERE id IN ( SELECT id FROM esign_temp_uploads WHERE org_id = $1 AND expires_at < now() ORDER BY expires_at LIMIT $2) RETURNING id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at"#,
+        r#"DELETE FROM esign_temp_uploads WHERE id IN ( SELECT id FROM esign_temp_uploads WHERE org_id = $1 AND expires_at < now() ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at"#,
         org_id,
         limit.clamp(1, 500),
     )

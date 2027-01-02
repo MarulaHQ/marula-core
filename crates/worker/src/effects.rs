@@ -24,10 +24,11 @@ const ORDINARY_TIMEOUT: Duration = Duration::from_secs(15);
 const AI_NODE_TIMEOUT: Duration = Duration::from_secs(75);
 /// E-signature internal seams cross core-api to a provider plugin; a send
 /// may wait on an upload plus a create call (each slot bounded at 15 s) and
-/// reconciliation polls a batch sequentially. Give those calls bounded room
-/// above the plugin slot timeout without exceeding the stale-job reclaim
-/// threshold.
-const ESIGN_EFFECT_TIMEOUT: Duration = Duration::from_secs(120);
+/// reconciliation polls a small batch sequentially (each request bounded by a
+/// 15 s status fetch plus a 15 s PDF download and an optional 15 s
+/// certificate download). Give those calls bounded room above the worst-case
+/// batch without exceeding the stale-job reclaim threshold.
+const ESIGN_EFFECT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// True when this seam call is an e-signature internal seam.
 fn is_esign_call(path: &str) -> bool {

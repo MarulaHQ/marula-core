@@ -21,7 +21,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::org_tx::OrgTx;
 use crate::state::AppState;
-use core_db::esign::{EsignConnectionRow, EsignWebhookConnectionRow};
+use core_db::esign::EsignConnectionRow;
 use core_db::plugin_surface::{self, SurfaceEntryRow};
 use core_domain::entities::plugins::{
     PluginCapability, PluginCatalogEntry, PluginInstall, PluginInstallStatus, PluginManifestV2,
@@ -54,7 +54,7 @@ pub const BUNDLED_DROPBOX_PROVIDER_KEY: &str = "dropbox_sign";
 pub const BUNDLED_DROPBOX_VERSION: &str = "1.0.0";
 /// Pinned SHA-256 of `plugins/wasm/dropbox-sign/plugin.wasm`.
 pub const BUNDLED_DROPBOX_MODULE_SHA256: &str =
-    "99c8fd756a76a4e3e44d238694e17999c67e01ecf61d69507b6e5018f0e71598";
+    "2c7a8944a6f5768b6ff8eea589d845658149d3e630b6b0ecf92c59501f98c5f9";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0002;
@@ -1394,36 +1394,6 @@ fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .windows(needle.len())
         .position(|window| window == needle)
         .map(|offset| from + offset)
-}
-
-pub fn webhook_provider_from_lookup(
-    state: &AppState,
-    row: &EsignWebhookConnectionRow,
-    descriptor: EsignProviderDescriptor,
-) -> Arc<PluginEsignProvider> {
-    let connection = EsignConnectionRow {
-        id: row.r_id,
-        org_id: row.r_org_id,
-        provider_key: row.r_provider_key.clone(),
-        provider_entry_key: row.r_provider_entry_key.clone(),
-        display_label: String::new(),
-        base_url: None,
-        settings: json!({}),
-        sealed_secrets: row.r_sealed_secrets.clone(),
-        secret_version: 0,
-        config_version: row.r_config_version,
-        tested_config_version: Some(row.r_config_version),
-        status: "connected".into(),
-        status_detail: None,
-        last_tested_at: None,
-        enabled: row.r_enabled,
-        webhook_token_hash: None,
-        webhook_token_rotated_at: None,
-        created_by: None,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
-    };
-    PluginEsignProvider::new(state.clone(), row.r_org_id, connection, descriptor)
 }
 
 #[cfg(test)]

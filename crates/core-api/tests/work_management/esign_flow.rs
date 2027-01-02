@@ -708,25 +708,44 @@ async fn esign_foundation_flow() {
     .expect("re-enable connection");
 
     // The signed-copy download also travels through http_download and a
-    // minted output slot. The blocked host refuses before any socket and the
-    // legal signed status stays intact.
-    let signed_copy = core_api::routes::esign::finalize_signed_copy(
-        &state,
-        org_id,
-        Uuid::parse_str(&request2_id).expect("uuid"),
-        "worker",
+    // minted output slot. Give it a genuinely signed request so the failure
+    // proves the blocked-egress path, not an unsigned-status guard.
+    let uploaded5 = upload_pdf(&app, &owner).await;
+    let upload5 = uploaded5["id"].as_str().expect("upload id").to_string();
+    let (_, req5) = create_request(
+        &app,
+        &owner,
+        &connection_id,
+        &upload5,
+        Some(&format!("idem-{}", Uuid::now_v7())),
     )
     .await;
+    let request5_id = Uuid::parse_str(req5["id"].as_str().expect("request id")).expect("uuid");
+    sqlx::query!(
+        r#"UPDATE esign_requests
+              SET status = 'signed', signed_at = now(), provider_envelope_id = 'env-5'
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        request5_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("seed signed request for download failure");
+    let signed_copy =
+        core_api::routes::esign::finalize_signed_copy(&state, org_id, request5_id, "worker").await;
     assert!(signed_copy.is_err(), "blocked download fails safely");
     let still_signed: String = sqlx::query_scalar!(
         r#"SELECT status FROM esign_requests WHERE org_id = $1 AND id = $2"#,
         org_id,
-        Uuid::parse_str(&request2_id).expect("uuid"),
+        request5_id,
     )
     .fetch_one(&state.pool)
     .await
     .expect("status after failed download");
-    assert_eq!(still_signed, "sent", "status was not advanced by the scan");
+    assert_eq!(
+        still_signed, "signed",
+        "status stays signed after a blocked download"
+    );
 
     let event_time = "1700000000";
     let event_type = "signature_request_viewed";
@@ -904,6 +923,57 @@ async fn esign_foundation_flow() {
     assert_eq!(
         second_status, "viewed",
         "recipient progress applies when aggregate status is unchanged"
+    );
+
+    // A real multipart/form-data callback (the Dropbox Sign default) reaches
+    // the same verification after the route extracts its json field.
+    let multipart_time = "1700000070";
+    let multipart_hash = core_mail::hmac::sign(
+        b"whsec-test-value",
+        format!("{multipart_time}signature_request_viewed").as_bytes(),
+    );
+    let multipart_json = json!({
+        "event": {
+            "event_type": "signature_request_viewed",
+            "event_time": multipart_time,
+            "event_hash": multipart_hash
+        },
+        "signature_request": {
+            "signature_request_id": "env-1",
+            "signatures": [
+                { "signer_email_address": "signer@example.test", "status_code": "viewed" }
+            ]
+        }
+    })
+    .to_string();
+    let multipart_body = format!(
+        "--esign-bound\r\nContent-Disposition: form-data; name=\"json\"\r\n\r\n{multipart_json}\r\n--esign-bound--\r\n"
+    );
+    let multipart = send_raw(
+        &app,
+        axum::http::Method::POST,
+        &webhook_path,
+        &[(
+            "content-type",
+            "multipart/form-data; boundary=esign-bound".into(),
+        )],
+        multipart_body.into_bytes(),
+    )
+    .await;
+    assert_eq!(multipart.status(), 200, "multipart webhook accepted");
+    let multipart_event_id = format!("{multipart_hash}:signature_request_viewed:env-1");
+    let multipart_rows: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM esign_webhook_events
+            WHERE org_id = $1 AND provider_event_id = $2"#,
+        org_id,
+        multipart_event_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("multipart event row");
+    assert_eq!(
+        multipart_rows, 1,
+        "the decoded json field was verified and recorded"
     );
 
     // A conflicting terminal state is recorded, never applied over signed.

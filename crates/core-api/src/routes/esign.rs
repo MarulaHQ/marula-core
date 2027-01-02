@@ -1137,7 +1137,9 @@ pub async fn update_connection(
     let (actor, _staff_id) = acting_identity(&authed);
     let state_ref = &state;
     let view = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-        let existing = esign::get_connection(&mut ctx.tx, org_id, id).await?;
+        // Lock the row before merging omitted fields: concurrent patches of
+        // different fields must not overwrite each other with stale values.
+        let existing = esign::get_connection_for_update(&mut ctx.tx, org_id, id).await?;
         let descriptor = esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &existing)
             .await?
             .ok_or_else(|| {
@@ -1421,7 +1423,7 @@ fn error_detail(error: &ProviderError) -> String {
 
 #[utoipa::path(operation_id = "esign_connections_enable", post, path = "/api/v1/esign/connections/{id}/enable", tag = "esign", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = EsignConnectionView), (status = 409)))]
+    responses((status = 200, body = EsignConnectionView), (status = 404), (status = 409)))]
 pub async fn enable_connection(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2145,7 +2147,9 @@ pub async fn create_request(
                     let upload_id = req.source.temp_upload_id.ok_or_else(|| {
                         ApiError::Validation("source.temp_upload_id is required".into())
                     })?;
-                    let upload = esign::get_temp_upload(&mut ctx.tx, org_id, upload_id)
+                    // Lock the upload row until commit: cleanup must not delete
+                    // it while its bytes are becoming the snapshot owner.
+                    let upload = esign::get_temp_upload_for_update(&mut ctx.tx, org_id, upload_id)
                         .await?
                         .ok_or(ApiError::NotFound)?;
                     if upload.expires_at <= Utc::now() {
@@ -2982,7 +2986,7 @@ async fn load_provider_for_request(
 
 #[utoipa::path(operation_id = "esign_requests_void", post, path = "/api/v1/esign/requests/{id}/void", tag = "esign", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = EsignVoidRequest,
-    responses((status = 200, body = EsignRequestDetail), (status = 409)))]
+    responses((status = 200, body = EsignRequestDetail), (status = 404), (status = 409)))]
 pub async fn void_request(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -3109,7 +3113,7 @@ pub async fn void_request(
 
 #[utoipa::path(operation_id = "esign_requests_resend", post, path = "/api/v1/esign/requests/{id}/resend", tag = "esign", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = EsignRequestDetail), (status = 409)))]
+    responses((status = 200, body = EsignRequestDetail), (status = 404), (status = 409)))]
 pub async fn resend_request(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -3204,9 +3208,12 @@ pub async fn sync_request(
     let user_id = authed.principal.user.id;
     let (actor, staff_id) = acting_identity(&authed);
     let (request, connection, provider) = load_provider_for_request(&state, org_id, id).await?;
+    // Sync can requeue, resubmit or apply provider state to a linked record;
+    // require the same linked-record edit rule as void and resend on every
+    // branch, before any provider call.
+    require_request_linked_edit(&authed.principal, &request)?;
 
     if request.status == "created" && request.provider_envelope_id.is_none() {
-        require_request_linked_edit(&authed.principal, &request)?;
         // Staff retry for a created request whose send job never completed.
         // An active claim belongs to a running send and is never cleared here.
         let detail = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
@@ -3256,7 +3263,6 @@ pub async fn sync_request(
     }
 
     if request.status == "submission_uncertain" && request.provider_envelope_id.is_none() {
-        require_request_linked_edit(&authed.principal, &request)?;
         if !connection_is_ready(&connection) {
             return Err(ApiError::Conflict(
                 "the e-signature connection is disabled or needs a successful connection test before sending"
@@ -3317,6 +3323,27 @@ pub async fn sync_request(
             return Err(ApiError::Conflict(
                 "the stored snapshot does not match its recorded sha256".into(),
             ));
+        }
+        // Recovery resubmits bytes, so it passes the same scan admission gate
+        // as the initial send; a held snapshot keeps the request uncertain.
+        let admission = {
+            let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+            core_db::set_org(&mut tx, org_id)
+                .await
+                .map_err(ApiError::from)?;
+            let admission =
+                crate::routes::attachments::verdict_for(&mut tx, org_id, &request.snapshot_sha256)
+                    .await?;
+            tx.rollback().await.map_err(ApiError::from)?;
+            admission
+        };
+        if let Err(refusal) = crate::routes::attachments::check_admission(
+            admission,
+            crate::routes::attachments::scanner_installed(&state),
+        ) {
+            return Err(ApiError::Conflict(format!(
+                "the stored snapshot is not admitted by the scan gate: {refusal}"
+            )));
         }
         let send = CreateEnvelopeRequest {
             request_id: id,
@@ -3639,12 +3666,20 @@ pub async fn esign_webhook(
         return webhook_ack_response(&provider_key_for_ack);
     }
     let org_id = lookup.r_org_id;
-    // Load the pinned descriptor (fails closed when the install lost its grant).
-    let descriptor = {
+    // Load the connection configuration and its pinned descriptor (fails
+    // closed when the install lost its grant). verify_webhook receives the
+    // same base URL and settings as authenticated provider calls.
+    let (connection_row, descriptor) = {
         let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
         core_db::set_org(&mut tx, org_id)
             .await
             .map_err(ApiError::from)?;
+        let connection_row = esign::get_connection(&mut *tx, org_id, lookup.r_id)
+            .await
+            .map_err(|error| match error {
+                core_db::DbError::NotFound => ApiError::NotFound,
+                other => ApiError::from(other),
+            })?;
         let entry = plugin_surface::get_entry_by_key(
             &mut *tx,
             org_id,
@@ -3657,11 +3692,15 @@ pub async fn esign_webhook(
             .and_then(esign_bridge::descriptor_from_entry)
             .filter(|descriptor| descriptor.key == lookup.r_provider_key);
         tx.commit().await.map_err(ApiError::from)?;
-        descriptor.ok_or_else(|| {
-            ApiError::Conflict(
-                "the e-signature provider plugin pinned to this connection is unavailable".into(),
-            )
-        })?
+        (
+            connection_row,
+            descriptor.ok_or_else(|| {
+                ApiError::Conflict(
+                    "the e-signature provider plugin pinned to this connection is unavailable"
+                        .into(),
+                )
+            })?,
+        )
     };
     // Rate limit before signature verification work. Every delivery counts,
     // including replays of an already-seen event id.
@@ -3675,7 +3714,8 @@ pub async fn esign_webhook(
             retry_after_secs: 30,
         });
     }
-    let provider = esign_bridge::webhook_provider_from_lookup(&state, &lookup, descriptor);
+    let provider =
+        esign_bridge::PluginEsignProvider::new(state.clone(), org_id, connection_row, descriptor);
     let webhook_headers =
         core_esign::WebhookHeaders::new(headers.iter().filter_map(|(name, value)| {
             value
@@ -4477,6 +4517,8 @@ pub async fn process_reconcile_request(
     let fetched = match provider.fetch_status(&envelope_id).await {
         Ok(fetched) => fetched,
         Err(error) => {
+            let code = error.code().to_string();
+            let detail = error_detail(&error);
             org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
                 timeline_event(
                     &mut ctx,
@@ -4486,7 +4528,7 @@ pub async fn process_reconcile_request(
                     "reconcile",
                     None,
                     false,
-                    json!({ "error_code": error.code(), "detail": error_detail(&error) }),
+                    json!({ "error_code": code, "detail": detail }),
                     None,
                 )
                 .await?;
@@ -4494,7 +4536,9 @@ pub async fn process_reconcile_request(
                 Ok((ctx, ()))
             })
             .await?;
-            return Ok(false);
+            // Propagate after recording so the caller counts the failure and
+            // reports the unavailable outcome instead of a silent success.
+            return Err(error_to_api(error));
         }
     };
     let certificate_expected = provider.capabilities().certificate;
@@ -4674,8 +4718,23 @@ mod tests {
         };
         assert_eq!(
             classify_send_failure(&confirmed),
-            SendFailureClass::Terminal,
-            "a confirmed failure never loops"
+            SendFailureClass::Retryable,
+            "a provider-confirmed pre-send timeout retries with the same key"
+        );
+        let confirmed_network = ProviderError::Network {
+            detail: "connection refused".into(),
+            ambiguous: false,
+        };
+        assert_eq!(
+            classify_send_failure(&confirmed_network),
+            SendFailureClass::Retryable
+        );
+        let authentication = ProviderError::Authentication {
+            detail: "401".into(),
+        };
+        assert_eq!(
+            classify_send_failure(&authentication),
+            SendFailureClass::Terminal
         );
         let rejected = ProviderError::RecipientRejected {
             detail: "bad email".into(),

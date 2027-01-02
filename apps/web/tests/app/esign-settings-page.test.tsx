@@ -2,7 +2,7 @@
 // credentials, connection lifecycle controls, webhook URL shown once, export
 // policy toggle and typed server errors.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import EsignSettingsPage from "../../app/settings/esign/page";
 import { AuthProvider } from "../../lib/api";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
@@ -220,9 +220,12 @@ describe("/settings/esign", () => {
     mock.install();
     renderPage();
     const toggle = await screen.findByTestId("esign-export-toggle");
+    await waitFor(() => expect(toggle).toBeEnabled());
     expect(screen.getByTestId("esign-export-policy")).toHaveTextContent("Off by default");
     fireEvent.click(toggle);
-    expect(await screen.findByText(/metadata and sha256 file references/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("esign-settings-notice")).toHaveTextContent(
+      /metadata and sha256 file references/i,
+    );
     expect(mock.lastBody("PUT", "/api/v1/esign/export-settings")).toEqual({ enabled: true });
   });
 

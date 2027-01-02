@@ -2947,6 +2947,69 @@ async fn job_queue_reclaims_stale_running_jobs() {
     assert!(still_running.is_empty());
 }
 
+/// Lease renewal keeps waiting claims alive without burning attempts, and a
+/// worker that no longer owns a job cannot renew it.
+#[tokio::test]
+async fn job_queue_renews_only_owned_leases() {
+    let db = test_db().await;
+    let s = seed_org(&db.app, 406).await;
+    let mut tx = org_tx(&db.app, s.org).await;
+    let first = queue::enqueue(
+        &mut *tx,
+        &queue::NewJob {
+            org_id: s.org,
+            kind: "esign.send".into(),
+            payload: serde_json::json!({}),
+            max_attempts: 5,
+        },
+    )
+    .await
+    .expect("enqueue first");
+    let second = queue::enqueue(
+        &mut *tx,
+        &queue::NewJob {
+            org_id: s.org,
+            kind: "esign.send".into(),
+            payload: serde_json::json!({}),
+            max_attempts: 5,
+        },
+    )
+    .await
+    .expect("enqueue second");
+    tx.commit().await.expect("commit");
+
+    let mut tx = org_tx(&db.app, s.org).await;
+    let claimed = queue::claim_batch(&mut *tx, 5, "worker-a")
+        .await
+        .expect("claim");
+    assert_eq!(claimed.len(), 2);
+    let ids: Vec<Uuid> = claimed.iter().map(|job| job.id).collect();
+    sqlx::query("UPDATE jobs SET claimed_at = now() - interval '10 minutes' WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .expect("age leases");
+
+    let refreshed = queue::renew_claims(&mut *tx, &ids, "worker-a")
+        .await
+        .expect("renew owned");
+    let mut refreshed_sorted = refreshed.clone();
+    refreshed_sorted.sort();
+    let mut ids_sorted = ids.clone();
+    ids_sorted.sort();
+    assert_eq!(refreshed_sorted, ids_sorted);
+    assert_eq!(
+        queue::reclaim_stale(&mut *tx, 300).await.expect("reap"),
+        0,
+        "renewed claims are no longer stale"
+    );
+    assert!(queue::renew_claims(&mut *tx, &[first, second], "worker-b")
+        .await
+        .expect("other worker")
+        .is_empty());
+    tx.commit().await.expect("commit");
+}
+
 /// The worker's sweep read: open tickets with resolved calendars; closed
 /// tickets drop out; attached vs embedded both resolve.
 #[tokio::test]

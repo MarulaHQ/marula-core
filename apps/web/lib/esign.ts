@@ -241,7 +241,7 @@ export interface EsignConnectionPatch {
 
 export type EsignResult<T> =
   | { ok: true; data: T; status: number }
-  | { ok: false; status: number; message: string; forbidden: boolean };
+  | { ok: false; status: number; message: string; forbidden: boolean; reason?: string };
 
 function errorMessage(body: unknown, fallback: string): string {
   if (typeof body === "object" && body !== null) {
@@ -255,6 +255,14 @@ function errorMessage(body: unknown, fallback: string): string {
     if (typeof record.message === "string" && record.message.length > 0) return record.message;
   }
   return fallback;
+}
+
+function errorReason(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const error = (body as Record<string, unknown>).error;
+  if (typeof error !== "object" || error === null) return undefined;
+  const reason = (error as Record<string, unknown>).reason;
+  return typeof reason === "string" && reason.length > 0 ? reason : undefined;
 }
 
 async function request<T>(
@@ -297,11 +305,13 @@ async function request<T>(
       }
     }
     if (!response.ok) {
+      const reason = errorReason(body);
       return {
         ok: false,
         status: response.status,
         forbidden: response.status === 403,
         message: errorMessage(body, `The request did not succeed (${response.status}).`),
+        ...(reason !== undefined ? { reason } : {}),
       };
     }
     return { ok: true, data: body as T, status: response.status };

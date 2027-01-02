@@ -5,7 +5,7 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EsignStatusPanel } from "../../components/esign/status-panel";
-import { AuthProvider } from "../../lib/api";
+import { AuthProvider, useAuth } from "../../lib/api";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 
 vi.mock("next/navigation", () => ({
@@ -146,6 +146,15 @@ function requestDetail(over: Record<string, unknown> = {}) {
         sha256: "b".repeat(64),
         created_at: "2026-12-29T10:21:00Z",
       },
+      {
+        id: "f3",
+        kind: "certificate",
+        filename: "env-1-certificate.pdf",
+        content_type: "application/pdf",
+        size_bytes: 1500,
+        sha256: "c".repeat(64),
+        created_at: "2026-12-29T10:21:00Z",
+      },
     ],
     events: [
       {
@@ -200,28 +209,59 @@ describe("EsignStatusPanel + send dialog", () => {
     mock
       .on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions: ["tickets:view"] } }))
       .install();
-    renderPanel();
+    function AuthProbe() {
+      const auth = useAuth();
+      return <span data-testid="auth-probe">{auth.status}</span>;
+    }
+    render(
+      <AuthProvider>
+        <AuthProbe />
+        <EsignStatusPanel
+          documentId="doc-1"
+          documentAttachments={[
+            { id: "att-1", filename: "sow.pdf", content_type: "application/pdf", size_bytes: 1024 },
+          ]}
+        />
+      </AuthProvider>,
+    );
     await waitFor(() => {
-      expect(screen.queryByTestId("esign-status-panel")).toBeNull();
+      expect(screen.getByTestId("auth-probe")).toHaveTextContent("authed");
     });
+    expect(screen.queryByTestId("esign-status-panel")).toBeNull();
     expect(mock.callsTo("GET", "/api/v1/esign/requests")).toHaveLength(0);
   });
 
   it("signed request: download buttons enabled, void/resend absent, timeline rendered", async () => {
+    const createObjectURL = vi.fn(() => "blob:esign-download");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
     mock = new MockApi();
     mock
       .on("GET", "/api/v1/me", () => ({ json: OWNER_ME }))
       .on("GET", "/api/v1/esign/requests", () => ({ json: { requests: [requestSummary()] } }))
       .on("GET", `/api/v1/esign/requests/${REQUEST_ID}`, () => ({ json: requestDetail() }))
+      .on("GET", `/api/v1/esign/requests/${REQUEST_ID}/files/certificate`, () => ({
+        headers: { "content-disposition": 'attachment; filename="env-1-certificate.pdf"' },
+        json: {},
+      }))
       .install();
     renderPanel();
     expect(await screen.findByTestId("esign-detail-status")).toHaveTextContent("Signed");
     expect(screen.getByTestId("esign-download-signed")).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Download certificate" })).toBeEnabled();
+    const certificate = screen.getByRole("button", { name: "Download certificate" });
+    expect(certificate).toBeEnabled();
+    fireEvent.click(certificate);
+    await waitFor(() =>
+      expect(mock.callsTo("GET", `/api/v1/esign/requests/${REQUEST_ID}/files/certificate`)).toHaveLength(1),
+    );
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId("esign-action-void")).toBeNull();
     expect(screen.queryByTestId("esign-action-resend")).toBeNull();
     expect(screen.queryByTestId("esign-action-sync")).toBeNull();
     expect(screen.getByTestId("esign-timeline")).toHaveTextContent("status signed");
+    click.mockRestore();
   });
 
   it("signed without stored copy shows the held/pending state honestly", async () => {
@@ -310,6 +350,16 @@ describe("EsignStatusPanel + send dialog", () => {
     fireEvent.click(screen.getByTestId("esign-send-submit"));
     expect(await screen.findByTestId("esign-send-error")).toHaveTextContent(
       /must contain exactly one @/,
+    );
+    fireEvent.change(emailInput, { target: { value: "a..b@example.com" } });
+    fireEvent.click(screen.getByTestId("esign-send-submit"));
+    expect(await screen.findByTestId("esign-send-error")).toHaveTextContent(
+      /not valid/,
+    );
+    fireEvent.change(emailInput, { target: { value: "ana@-example.com" } });
+    fireEvent.click(screen.getByTestId("esign-send-submit"));
+    expect(await screen.findByTestId("esign-send-error")).toHaveTextContent(
+      /not valid/,
     );
     expect(mock.callsTo("POST", "/api/v1/esign/requests")).toHaveLength(0);
   });
@@ -449,5 +499,41 @@ describe("EsignStatusPanel + send dialog", () => {
     expect(screen.queryByTestId("esign-action-sync")).toBeNull();
     expect(screen.queryByTestId("esign-action-resend")).toBeNull();
     expect(screen.queryByTestId("esign-action-void")).toBeNull();
+  });
+
+  it("keeps the source selectable when attachments change while the dialog is open", async () => {
+    mock = new MockApi();
+    mock
+      .on("GET", "/api/v1/me", () => ({ json: OWNER_ME }))
+      .on("GET", "/api/v1/esign/requests", () => ({ json: { requests: [] } }))
+      .on("GET", "/api/v1/esign/providers", () => ({ json: PROVIDERS }))
+      .on("GET", "/api/v1/esign/connections", () => ({ json: [connection()] }))
+      .install();
+    const { rerender } = render(
+      <AuthProvider>
+        <EsignStatusPanel
+          documentId="doc-1"
+          documentAttachments={[
+            { id: "att-1", filename: "sow.pdf", content_type: "application/pdf", size_bytes: 1024 },
+          ]}
+        />
+      </AuthProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("esign-open-send"));
+    await screen.findByTestId("esign-send-submit");
+    fireEvent.change(screen.getByTestId("esign-send-subject"), {
+      target: { value: "Keep me" },
+    });
+    rerender(
+      <AuthProvider>
+        <EsignStatusPanel documentId="doc-1" documentAttachments={[]} />
+      </AuthProvider>,
+    );
+    expect(await screen.findByLabelText("Choose a PDF to upload")).toBeInTheDocument();
+    expect(screen.getByTestId("esign-send-subject")).toHaveValue("Keep me");
+    fireEvent.click(screen.getByTestId("esign-send-submit"));
+    expect(await screen.findByTestId("esign-send-error")).toHaveTextContent(
+      /Upload a PDF to send for signature/,
+    );
   });
 });
