@@ -528,8 +528,13 @@ export async function listApplicableWorkflows(subjectKind: string, subjectId: st
 
 export async function runWorkflowDocument(
   id: string,
-  input: { subject_kind: string; subject_id?: string; inputs?: Record<string, unknown> },
-): Promise<{ workflow_id: string; status: string }> {
+  input: {
+    subject_kind: string;
+    subject_id?: string;
+    inputs?: Record<string, unknown>;
+    idempotency_key?: string;
+  },
+): Promise<{ workflow_id: string; status: string; subject_id?: string | null }> {
   const { data, error } = await client.POST("/api/v1/workflows/documents/{id}/run", {
     params: { path: { id } },
     body: input,
@@ -537,7 +542,7 @@ export async function runWorkflowDocument(
   if (error !== undefined || data === undefined) {
     throw new CanvasApiError(messageOf(error, "Could not start the workflow."), 0, reasonOf(error));
   }
-  return data as { workflow_id: string; status: string };
+  return data as { workflow_id: string; status: string; subject_id?: string | null };
 }
 
 /** The simple-tier dry-run, the only test path the canvas reuses. */

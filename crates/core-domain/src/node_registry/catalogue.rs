@@ -1182,6 +1182,20 @@ declare_nodes! {
 // Tier A actions — assets and stock
 // ---------------------------------------------------------------------------
 
+    ACTION_ASSET_CREATE: NodeType::new(
+        "asset.create",
+        "Register asset",
+        "Creates a device asset on a client through the normal asset validation path, or links and confirms an existing asset when one is named or the run subject is that asset. Duplicate tags and serials are refused with a typed conflict instead of creating a second row.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::AssetCreate),
+    )
+    .executable()
+    .idempotent(DomainOp::AssetCreate.idempotent())
+    .emits(&["asset.created"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"assetId":{"type":"string","format":"uuid","description":"Existing asset to link and confirm. Omit with no client subject to create one from the supplied fields."},"clientId":{"type":"string","format":"uuid","description":"Client that owns the asset; omit to use the client subject."},"siteId":{"type":"string","format":"uuid"},"tag":{"type":"string","minLength":1,"maxLength":120},"name":{"type":"string","minLength":1,"maxLength":200},"kind":{"type":"string","maxLength":80},"status":{"type":"string","maxLength":40},"layoutId":{"type":"string","format":"uuid"},"serial":{"type":"string","maxLength":200},"fields":{"type":"object"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"assetId":{"type":"string","format":"uuid"},"clientId":{"type":["string","null"],"format":"uuid"},"siteId":{"type":["string","null"],"format":"uuid"},"tag":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"created":{"type":"boolean"}}}"#),
+
     ACTION_STOCK_ITEM_CREATE: NodeType::new(
         "stockItem.create",
         "Create stock item",

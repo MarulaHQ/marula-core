@@ -83,8 +83,8 @@ fn the_catalogue_is_narrow() {
     // declaration per domain operation, and Tier C is the plugin slots. If
     // the count grows past the recorded shape, the catalogue is drifting
     // toward the 200-node list the reference document rejects.
-    assert_eq!(all().len(), 137, "catalogue size changed — record why");
-    assert_eq!(tier_a().len(), 133);
+    assert_eq!(all().len(), 138, "catalogue size changed — record why");
+    assert_eq!(tier_a().len(), 134);
 }
 
 #[test]
@@ -106,6 +106,7 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "ticket.applySla",
         "ticket.verifyFirstResponse",
         "client.create",
+        "asset.create",
         "contact.create",
         "site.create",
         "email.send",
@@ -267,6 +268,7 @@ fn every_node_declares_idempotence_explicitly() {
 fn creates_sends_and_ledger_moves_are_not_idempotent() {
     for id in [
         "ticket.create",
+        "asset.create",
         "ticket.comment",
         "stockItem.move",
         "email.send",
@@ -328,7 +330,7 @@ fn every_tier_a_action_emits_the_event_its_operation_produces() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 80, "every closed operation must have a wrapper");
+    assert_eq!(checked, 81, "every closed operation must have a wrapper");
 }
 
 #[test]

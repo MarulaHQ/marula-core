@@ -2615,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 33] = [
+const SEAM_NODE_IDS: [&str; 34] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2634,6 +2634,7 @@ const SEAM_NODE_IDS: [&str; 33] = [
     "ai.completion",
     "ai.transcription",
     "client.create",
+    "asset.create",
     "contact.create",
     "site.create",
     "email.send",
@@ -2696,13 +2697,15 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             permission: tickets_edit,
             board_op: Some(BoardOp::WorkTicket),
         },
-        "client.create" | "contact.create" | "site.create" => NodeAuthority::Matrix {
-            permission: Permission::Matrix {
-                module: Module::Clients,
-                action: Action::Create,
-            },
-            board_op: None,
-        },
+        "client.create" | "contact.create" | "site.create" | "asset.create" => {
+            NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Clients,
+                    action: Action::Create,
+                },
+                board_op: None,
+            }
+        }
         "project.create" | "projectTask.create" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Projects,

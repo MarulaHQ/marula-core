@@ -324,6 +324,12 @@
           "title": "How to use the new-client onboarding workflow"
         },
         {
+          "path": "how-to/admin-workflow-new-device-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to use the new-device onboarding workflow"
+        },
+        {
           "path": "how-to/admin-workflow-offboarding",
           "audience": "admin",
           "updated": "2026-12-31",

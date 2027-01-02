@@ -71,6 +71,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Build a workflow with AI](admin-workflow-ai-authoring.md) — Describe a workflow in plain language, review the draft and understand AI-assisted authoring.
 - [Complete workflow tasks and read runs](admin-workflow-tasks-runs.md) — Complete tasks with evidence, inspect the run ledger and start manual workflows from records.
 - [Use the new-client onboarding workflow](admin-workflow-new-client-onboarding.md) — Start onboarding for an existing client or a new one, track checklist steps and handover, and see honest email delivery state.
+- [Use the new-device onboarding workflow](admin-workflow-new-device-onboarding.md) — Register a client device or link an existing asset, record honest monitoring, labelling and access evidence, and materialise follow-up tasks.
 - [Use the offboarding workflow](admin-workflow-offboarding.md) — Run staff and client-contact offboarding with access revocation, custody and open-work handover.
 - [Use the ticket triage and routing workflow](admin-workflow-ticket-triage.md) — Classify, prioritise, route and record a real first response for a new or existing ticket.
 - [Use the backup verification workflow](admin-workflow-backup-verification.md) — Schedule per-client verification, capture typed results and follow up failures and missed checks.

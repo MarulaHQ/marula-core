@@ -71,7 +71,7 @@ fn visibility_of(
 /// aborts that query and every page that reads it, for the whole organisation.
 /// A typed layout already validates a declared `date` field; this guards the
 /// layout-less write, which stores the object verbatim.
-fn validate_warranty_end(fields: &Value) -> ApiResult<()> {
+pub(crate) fn validate_warranty_end(fields: &Value) -> ApiResult<()> {
     let Some(raw) = fields.get("warranty_end") else {
         return Ok(());
     };
