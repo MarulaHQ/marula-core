@@ -1230,6 +1230,7 @@ pub async fn approve_staged(
                 manifest
                     .validate()
                     .map_err(|e| ApiError::Validation(e.to_string()))?;
+                super::payroll_plugin::reject_reserved_payroll_provider_keys(&manifest)?;
                 // The pin must be loadable BEFORE it becomes an install's
                 // digest. The bytes were written at staging and verified then;
                 // this re-reads them, so an object deleted or corrupted between

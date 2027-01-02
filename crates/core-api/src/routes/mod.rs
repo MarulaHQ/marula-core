@@ -123,8 +123,6 @@ pub mod org_usage;
 pub mod org_users;
 pub mod passwords;
 pub mod payroll;
-pub mod payroll_adp;
-pub mod payroll_deel;
 pub mod payroll_plugin;
 pub mod pipeline;
 pub mod plugin_credentials;

@@ -3450,8 +3450,8 @@ async fn payroll_adp_paydata_file_export_end_to_end() {
     assert_eq!(conn["secrets_unreadable"], json!(false));
     assert_eq!(
         count_audit(&state, org_id, "plugin.catalog_entry_created").await,
-        0,
-        "built-in ADP connection must not provision the bundled Gusto plugin"
+        1,
+        "bundled ADP plugin is provisioned on the first ADP connection"
     );
 
     let test_conn = send(
@@ -3968,8 +3968,8 @@ async fn payroll_deel_api_export_with_dev_stub_end_to_end() {
     );
     assert_eq!(
         count_audit(&state, org_id, "plugin.catalog_entry_created").await,
-        0,
-        "built-in Deel connection must not provision the bundled Gusto plugin"
+        1,
+        "bundled Deel plugin is provisioned on the first Deel connection"
     );
 
     let test_conn = send(

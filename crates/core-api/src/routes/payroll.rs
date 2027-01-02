@@ -106,10 +106,6 @@ pub fn fixture_provider() -> Arc<FixturePayrollProvider> {
 fn builtin_provider(state: &AppState, key: &str) -> Option<Arc<dyn PayrollProvider>> {
     match key {
         "generic_csv" => Some(Arc::new(GenericCsvProvider::new())),
-        "adp" => Some(crate::routes::payroll_adp::provider()),
-        "deel" => Some(crate::routes::payroll_deel::provider_with_dev_tools(
-            state.config.dev_tools,
-        )),
         "stub_api" if state.config.dev_tools => Some(fixture_provider()),
         _ => None,
     }
@@ -191,7 +187,7 @@ fn validate_secret_fields_for_descriptor(
     descriptor: &payroll_plugin::ProviderDescriptor,
     secrets: &BTreeMap<String, String>,
 ) -> ApiResult<()> {
-    for field in secrets.keys() {
+    for (field, value) in secrets {
         if !descriptor.secret_fields.contains(field) {
             let detail = if descriptor.secret_fields.is_empty() {
                 format!(
@@ -206,6 +202,36 @@ fn validate_secret_fields_for_descriptor(
                 )
             };
             return Err(ApiError::Validation(detail));
+        }
+        for binding in descriptor
+            .credential_bindings
+            .iter()
+            .filter(|binding| binding.field == *field)
+        {
+            match binding.value_format {
+                core_domain::entities::plugins::SurfacePayrollCredentialFormat::HeaderValue => {
+                    if value.contains(['\r', '\n', '\0']) {
+                        return Err(ApiError::Validation(format!(
+                            "credential field {field:?} cannot contain control characters"
+                        )));
+                    }
+                    if binding.prefix.len() + value.len() > 4096 {
+                        return Err(ApiError::Validation(format!(
+                            "credential field {field:?} is too long to send as an HTTP header"
+                        )));
+                    }
+                }
+                core_domain::entities::plugins::SurfacePayrollCredentialFormat::Token => {
+                    if value.is_empty()
+                        || value.len() > 4096 - binding.prefix.len()
+                        || !value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                    {
+                        return Err(ApiError::Validation(format!(
+                            "credential field {field:?} must be a printable ASCII token without spaces or control characters"
+                        )));
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -1247,12 +1273,18 @@ pub async fn create_connection(
             };
         let settings = payroll_plugin::validate_provider_settings(&descriptor, &settings)?;
         validate_secret_fields_for_descriptor(&descriptor, &secrets)?;
-        // Only the bundled Gusto plugin needs its install provisioned. Built-in
-        // Core providers such as ADP and Deel run in-process and must stay
-        // usable even when the Gusto plugin install is disabled or revoked.
+        // Bundled Core plugins are provisioned per provider on first connection.
+        // One provider's bundled install stays independent of every other's.
         if descriptor.bundled && descriptor.plugin_entry_key.is_some() {
+            let bundled = payroll_plugin::bundled_plugin_for_provider_key(&descriptor.key)
+                .ok_or_else(|| {
+                    ApiError::Conflict(format!(
+                        "bundled payroll provider {:?} has no Core plugin pin",
+                        descriptor.key
+                    ))
+                })?;
             payroll_plugin::ensure_bundled_provider_install(
-                state_ref, &mut ctx, org_id, &actor, staff_id,
+                state_ref, &mut ctx, org_id, &actor, staff_id, bundled,
             )
             .await?;
         }
