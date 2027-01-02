@@ -238,7 +238,7 @@ async fn prepare_start(
                     None => None,
                 };
                 let asset = crate::services::asset_onboarding::link_existing_asset(
-                    &mut *ctx.tx,
+                    &mut ctx.tx,
                     org_id,
                     principal,
                     existing_id,
@@ -275,11 +275,11 @@ async fn prepare_start(
                 let spec =
                     crate::services::asset_onboarding::spec_from_inputs(&inputs_value, None)?;
                 let asset = crate::services::asset_onboarding::create_asset(
-                    &mut *ctx.tx, org_id, principal, &spec,
+                    &mut ctx.tx, org_id, principal, &spec,
                 )
                 .await?;
                 core_db::outbox::insert_with_conn(
-                    &mut *ctx.tx,
+                    &mut ctx.tx,
                     Uuid::now_v7(),
                     org_id,
                     types::ASSET_CREATED,
@@ -316,7 +316,7 @@ async fn prepare_start(
                 subject_id = Some(asset.id);
             }
             let resolved = core_db::workflow_subjects::resolve_subject(
-                &mut *ctx.tx,
+                &mut ctx.tx,
                 org_id,
                 subject_kind,
                 subject_id,

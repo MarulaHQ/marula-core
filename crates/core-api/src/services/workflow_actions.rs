@@ -2441,7 +2441,7 @@ async fn backup_verification_record(
 }
 
 fn split_tokens(raw: &str) -> Vec<String> {
-    raw.split(|c: char| c == ',' || c == ';' || c == '\n' || c == '\r')
+    raw.split([',', ';', '\n', '\r'])
         .flat_map(|part| part.split_whitespace())
         .map(str::trim)
         .filter(|part| !part.is_empty())
@@ -2642,7 +2642,9 @@ async fn incident_audience(
         if let Some(client_id) = member.client_id {
             let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
             member_out["clientName"] = json!(client.name);
-            if !clients.contains_key(&client_id) {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                clients.entry(client_id)
+            {
                 let mut client_contacts = Vec::new();
                 for contact in
                     core_db::clients::list_contacts(&mut *ctx.tx, org_id, client_id).await?
@@ -2689,14 +2691,11 @@ async fn incident_audience(
                         }
                     }
                 }
-                clients.insert(
-                    client_id,
-                    json!({
-                        "clientId": client_id,
-                        "clientName": client.name,
-                        "contacts": client_contacts,
-                    }),
-                );
+                slot.insert(json!({
+                    "clientId": client_id,
+                    "clientName": client.name,
+                    "contacts": client_contacts,
+                }));
             }
         }
         members.push(member_out);
@@ -2736,7 +2735,7 @@ async fn incident_audience(
                 core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, &email).await?;
             if let Some(contact) = contact {
                 crate::routes::clients::require_client_visible(
-                    &mut *ctx.tx,
+                    &mut ctx.tx,
                     org_id,
                     contact.client_id,
                     principal,
@@ -2948,7 +2947,7 @@ async fn incident_record_update(
             core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, recipient).await?
         {
             crate::routes::clients::require_client_visible(
-                &mut *ctx.tx,
+                &mut ctx.tx,
                 org_id,
                 contact.client_id,
                 principal,

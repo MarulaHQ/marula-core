@@ -47,6 +47,7 @@ fn required_text(value: Option<&Value>, label: &str) -> ApiResult<String> {
     text(value).ok_or_else(|| ApiError::Validation(format!("{label} is required")))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_spec(
     client_id: Uuid,
     site_id: Option<Uuid>,

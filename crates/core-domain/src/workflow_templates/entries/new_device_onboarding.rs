@@ -102,6 +102,7 @@ fn node_ref(node: &str, path: &str) -> Value {
     json!({ "$ref": { "node": node, "path": path } })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn human_task(
     id: &str,
     title: &str,

@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(parsed.nodes[0].id, "open_window");
         assert_eq!(parsed.nodes[0].node_type, "patchWindow.open");
         assert!(parsed.incoming("open_window").is_empty());
-        assert!(parsed.incoming("stop").is_empty() == false);
+        assert!(!parsed.incoming("stop").is_empty());
         assert!(parsed.outgoing("stop").is_empty());
         for node in &parsed.nodes {
             let declared = node_registry::get(&node.node_type).expect("node kind exists");

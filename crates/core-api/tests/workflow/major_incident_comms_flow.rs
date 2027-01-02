@@ -185,6 +185,7 @@ async fn workflow_id_for(app: &Router, token: &str, key: &str) -> Uuid {
         .expect("workflow id")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seam_node(
     app: &Router,
     org_id: Uuid,
