@@ -149,6 +149,26 @@ pub const ENTRIES: &[KeyEntry] = &[
               ticket-side delete must count this table before reclaiming bytes",
     },
     KeyEntry {
+        table: "esign_request_files",
+        column: "storage_key",
+        shape: KeyShape::Stored,
+        role: KeyRole::Owner,
+        scope: KeyScope::Org,
+        why: "0343 — immutable signature-request snapshots, signed PDFs and audit \
+              certificates on the shared content-addressed attachment key space, so \
+              deleting a source document attachment must count them before reclaiming \
+              bytes",
+    },
+    KeyEntry {
+        table: "esign_temp_uploads",
+        column: "storage_key",
+        shape: KeyShape::Stored,
+        role: KeyRole::Owner,
+        scope: KeyScope::Org,
+        why: "0343 — scanned PDF uploads waiting to be snapshotted into a signature \
+              request, on the shared content-addressed attachment key space",
+    },
+    KeyEntry {
         table: "attachment_scans",
         column: "storage_key",
         shape: KeyShape::Stored,

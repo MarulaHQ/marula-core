@@ -75,8 +75,11 @@ it does not.
 | `host::http_request(profile, request)` | `Result<Vec<u8>, Refusal>` | the request is a JSON `HttpRequest` |
 | `host::emit_event(event_type, payload)` | `Result<(), Refusal>` | refuses `plugin_not_implemented` today |
 | `host::read_model_query(query_id, params)` | `Result<Vec<u8>, Refusal>` | refuses `plugin_not_implemented` today |
+| `host::hmac_verify(profile, message, signature)` | `Result<Vec<u8>, Refusal>` | data-frame reply; verifies an e-signature webhook signature |
+| `host::http_upload(profile, request, slot)` | `Result<Vec<u8>, Refusal>` | streams an invocation-bound input slot as multipart |
+| `host::http_download(profile, request, slot)` | `Result<Vec<u8>, Refusal>` | streams a response into a minted output slot; returns metadata |
 
-`Refusal` is an enum over the twenty-five codes in the ABI, with the same strings the audit row
+`Refusal` is an enum over the twenty-seven codes in the ABI, with the same strings the audit row
 carries. `Refusal::parse` and `Refusal::from_code` exist so a plugin can log what it caught without
 guessing.
 

@@ -13,7 +13,8 @@
 //! A guest is a core WASM module with no WASI. It exports three functions —
 //! `marula_alloc(i32) -> i32`, `marula_entry(i32, i32) -> i64` and
 //! `marula_free(i32, i32)` — and imports one namespace, `marula`, listing the
-//! nine entries in [`crate::host_fns::register_all`]. Buffers cross as
+//! twelve entries in [`crate::host_fns::register_all`] (the nine original
+//! entries plus the additive e-signature entries). Buffers cross as
 //! `(pointer, length)` pairs into guest linear memory. A function returning
 //! `i64` returns a **packed** pointer/length ([`pack`]); the payload it points
 //! at is a tagged reply frame ([`ok_frame`] / [`err_frame`]). A function
@@ -70,6 +71,22 @@ pub const HTTP_RESPONSE_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const HTTP_TIMEOUT_MS: u64 = 5000;
 /// Redirects followed. Zero: a redirect is an unconsented host.
 pub const HTTP_MAX_REDIRECTS: u32 = 0;
+/// Largest payload one invocation-bound slot may hold, in bytes. Used both for
+/// an input slot (a document snapshot the parent bound to the invocation) and
+/// for an output slot (a downloaded signed copy). Bytes travel inside the
+/// parent and never cross the guest or worker boundary.
+pub const SLOT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Connect + read timeout for one `http_upload` / `http_download`, in
+/// milliseconds. Larger than an ordinary `http_request` because a document is
+/// streamed rather than held in guest memory; still bounded so a stalled
+/// provider cannot pin a worker forever.
+pub const SLOT_HTTP_TIMEOUT_MS: u64 = 15_000;
+/// Largest message `hmac_verify` accepts, in bytes.
+pub const HMAC_MESSAGE_MAX_BYTES: usize = 256 * 1024;
+/// Largest signature `hmac_verify` accepts, in bytes (hex or base64).
+pub const HMAC_SIGNATURE_MAX_BYTES: usize = 512;
+/// Longest slot identifier a guest may name.
+pub const SLOT_ID_MAX_BYTES: usize = 32;
 
 /// Fuel per invocation (W53-3 enforces).
 pub const FUEL_PER_INVOCATION: u64 = 200_000_000;
@@ -177,11 +194,19 @@ pub enum Refusal {
     /// One code for all three causes so a guest cannot probe the shape of an
     /// org's vault; the cause belongs in a log line, not in the frame.
     CredentialRefused,
+    /// A host entry named an invocation-bound slot this invocation does not
+    /// hold. Slots are minted by the parent and live only for the invocation;
+    /// a guest cannot open an arbitrary object or name another invocation's
+    /// slot.
+    SlotUnavailable,
+    /// Writing a downloaded response into an output slot would exceed
+    /// [`SLOT_MAX_BYTES`].
+    SlotTooLarge,
 }
 
 impl Refusal {
     /// Every refusal, in code order.
-    pub const ALL: [Refusal; 25] = [
+    pub const ALL: [Refusal; 27] = [
         Refusal::CapabilityNotGranted,
         Refusal::LogBudgetExceeded,
         Refusal::KvNamespaceDenied,
@@ -207,6 +232,8 @@ impl Refusal {
         Refusal::ConcurrencyLimited,
         Refusal::RuntimeDisabled,
         Refusal::CredentialRefused,
+        Refusal::SlotUnavailable,
+        Refusal::SlotTooLarge,
     ];
 
     /// The static string an audit row and an API envelope carry. Never prose
@@ -238,6 +265,8 @@ impl Refusal {
             Refusal::ConcurrencyLimited => "plugin_concurrency_limited",
             Refusal::RuntimeDisabled => "plugin_runtime_disabled",
             Refusal::CredentialRefused => "plugin_credential_refused",
+            Refusal::SlotUnavailable => "plugin_slot_unavailable",
+            Refusal::SlotTooLarge => "plugin_slot_too_large",
         }
     }
 
@@ -270,6 +299,8 @@ impl Refusal {
             Refusal::ConcurrencyLimited => 23,
             Refusal::RuntimeDisabled => 24,
             Refusal::CredentialRefused => 25,
+            Refusal::SlotUnavailable => 26,
+            Refusal::SlotTooLarge => 27,
         }
     }
 
@@ -575,6 +606,99 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+/// One `http_upload` payload, as JSON in guest memory. The parent streams the
+/// named INPUT slot as multipart form data; the bytes never enter guest or
+/// worker memory. Headers are the guest's extra headers; the parent still
+/// judges them and injects the profile's credential itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpUploadRequest {
+    #[serde(default = "default_upload_method")]
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Plain form fields sent before the file part.
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+    /// Multipart field name carrying the file bytes.
+    #[serde(default = "default_file_field")]
+    pub file_field: String,
+    pub filename: String,
+    #[serde(default = "default_content_type")]
+    pub content_type: String,
+    /// Invocation-bound input slot holding the bytes to upload. Passed as the
+    /// host entry's own argument; an optional JSON copy must agree with it.
+    #[serde(default)]
+    pub slot: String,
+}
+
+fn default_upload_method() -> String {
+    "POST".to_string()
+}
+
+fn default_file_field() -> String {
+    "file".to_string()
+}
+
+fn default_content_type() -> String {
+    "application/pdf".to_string()
+}
+
+impl HttpUploadRequest {
+    pub fn is_write(&self) -> bool {
+        !matches!(
+            self.method.to_ascii_uppercase().as_str(),
+            "GET" | "HEAD" | "OPTIONS"
+        )
+    }
+}
+
+/// One `http_download` payload, as JSON in guest memory. The parent streams the
+/// response body into the named invocation-bound OUTPUT slot and returns only
+/// metadata; the bytes never cross the worker pipe or guest memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpDownloadRequest {
+    #[serde(default = "default_download_method")]
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Invocation-bound output slot the response body is written to. Passed as
+    /// the host entry's own argument; an optional JSON copy must agree with it.
+    #[serde(default)]
+    pub slot: String,
+}
+
+fn default_download_method() -> String {
+    "GET".to_string()
+}
+
+impl HttpDownloadRequest {
+    /// Only safe methods may write to an output slot.
+    pub fn is_read(&self) -> bool {
+        matches!(self.method.to_ascii_uppercase().as_str(), "GET" | "HEAD")
+    }
+}
+
+/// The metadata `http_download` hands back to the guest. Never the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotDownloadReply {
+    pub status: u16,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    pub slot: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// One `hmac_verify` request. The parent resolves the profile's verify-only
+/// sealed secret, computes HMAC-SHA256 over `message` and compares in constant
+/// time. The secret never reaches the guest or worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HmacVerifyResult {
+    pub valid: bool,
+}
+
 /// Authorizes one outbound request against a consented profile.
 ///
 /// The decision itself lives in [`core_domain::egress`], shared with the
@@ -694,7 +818,7 @@ mod tests {
             assert_eq!(Refusal::parse(refusal.as_str()), Some(refusal));
             assert_eq!(Refusal::from_code(refusal.code()), Some(refusal));
         }
-        assert_eq!(Refusal::ALL.len(), 25);
+        assert_eq!(Refusal::ALL.len(), 27);
         assert_eq!(Refusal::from_code(0), None);
         assert_eq!(Refusal::from_code(99), None);
     }

@@ -71,6 +71,11 @@ pub enum LinkKind {
     KbArticle,
     Asset,
     Secret,
+    /// A quote target (migration 0343, issue #406): an esigned document can
+    /// link to the quote it was sent from.
+    Quote,
+    /// A contract target (migration 0343, issue #406).
+    Contract,
 }
 
 impl LinkKind {
@@ -83,6 +88,8 @@ impl LinkKind {
             LinkKind::KbArticle => "kb_article",
             LinkKind::Asset => "asset",
             LinkKind::Secret => "secret",
+            LinkKind::Quote => "quote",
+            LinkKind::Contract => "contract",
         }
     }
 
@@ -95,6 +102,8 @@ impl LinkKind {
             "kb_article" => LinkKind::KbArticle,
             "asset" => LinkKind::Asset,
             "secret" => LinkKind::Secret,
+            "quote" => LinkKind::Quote,
+            "contract" => LinkKind::Contract,
             _ => return None,
         })
     }

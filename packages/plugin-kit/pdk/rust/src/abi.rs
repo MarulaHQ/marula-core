@@ -20,6 +20,12 @@ pub const KV_NAMESPACE_MAX_BYTES: usize = 64;
 pub const KV_KEY_MAX_BYTES: usize = 512;
 /// One KV value, in bytes.
 pub const KV_VALUE_MAX_BYTES: usize = 1024 * 1024;
+/// One invocation-bound slot payload, in bytes.
+pub const SLOT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Largest message `hmac_verify` accepts, in bytes.
+pub const HMAC_MESSAGE_MAX_BYTES: usize = 256 * 1024;
+/// Largest signature `hmac_verify` accepts, in bytes.
+pub const HMAC_SIGNATURE_MAX_BYTES: usize = 512;
 
 /// The numbers an author checks against before a call, so an oversized value is
 /// a local error rather than a refusal round trip.
@@ -81,10 +87,15 @@ pub enum Refusal {
     /// a withdrawn category grant, or a record with no material field. One code
     /// for all three, so a plugin cannot probe the shape of an org's vault.
     CredentialRefused,
+    /// The named invocation-bound slot does not exist for this invocation, or
+    /// an output slot was not minted for writing.
+    SlotUnavailable,
+    /// A slot payload exceeded the host's slot size cap.
+    SlotTooLarge,
 }
 
 impl Refusal {
-    pub const ALL: [Refusal; 25] = [
+    pub const ALL: [Refusal; 27] = [
         Refusal::CapabilityNotGranted,
         Refusal::LogBudgetExceeded,
         Refusal::KvNamespaceDenied,
@@ -110,6 +121,8 @@ impl Refusal {
         Refusal::ConcurrencyLimited,
         Refusal::RuntimeDisabled,
         Refusal::CredentialRefused,
+        Refusal::SlotUnavailable,
+        Refusal::SlotTooLarge,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -139,6 +152,8 @@ impl Refusal {
             Refusal::ConcurrencyLimited => "plugin_concurrency_limited",
             Refusal::RuntimeDisabled => "plugin_runtime_disabled",
             Refusal::CredentialRefused => "plugin_credential_refused",
+            Refusal::SlotUnavailable => "plugin_slot_unavailable",
+            Refusal::SlotTooLarge => "plugin_slot_too_large",
         }
     }
 
@@ -169,6 +184,8 @@ impl Refusal {
             Refusal::ConcurrencyLimited => 23,
             Refusal::RuntimeDisabled => 24,
             Refusal::CredentialRefused => 25,
+            Refusal::SlotUnavailable => 26,
+            Refusal::SlotTooLarge => 27,
         }
     }
 

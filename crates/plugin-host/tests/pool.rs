@@ -522,7 +522,10 @@ impl plugin_host::runtime::HostCallService for MemoryKvService {
                 // This service is a KV store, so the network is not something
                 // it can answer. The composed HTTP path lives in
                 // `tests/http_egress.rs`.
-                wire::HostCallOp::HttpRequest { .. } => {
+                wire::HostCallOp::HttpRequest { .. }
+                | wire::HostCallOp::HmacVerify { .. }
+                | wire::HostCallOp::HttpUpload { .. }
+                | wire::HostCallOp::HttpDownload { .. } => {
                     return wire::HostCallOutcome::Refused(wire::HostCallRefusal::Unavailable)
                 }
                 wire::HostCallOp::KvList {

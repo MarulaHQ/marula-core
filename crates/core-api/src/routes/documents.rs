@@ -1147,6 +1147,7 @@ fn mount_view_gate(kind: LinkKind) -> Permission {
         LinkKind::KbArticle => Module::Kb,
         LinkKind::Asset => Module::Clients,
         LinkKind::Secret => Module::Secrets,
+        LinkKind::Quote | LinkKind::Contract => Module::Commercial,
     };
     Permission::Matrix {
         module,
@@ -1202,6 +1203,30 @@ pub(crate) async fn links_for(
         }
         LinkKind::KbArticle => {
             core_db::kb::get_article(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::Quote => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)",
+            )
+            .bind(org_id)
+            .bind(from_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !exists {
+                return Err(ApiError::NotFound);
+            }
+        }
+        LinkKind::Contract => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
+            )
+            .bind(org_id)
+            .bind(from_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !exists {
+                return Err(ApiError::NotFound);
+            }
         }
     }
     let links =
@@ -1395,6 +1420,22 @@ pub(crate) async fn link_target_exists(
                            OR (sr.org_id IS NULL AND sr.client_id IN (
                                SELECT c.id FROM clients c
                                WHERE c.org_id = $1))))",
+            )
+            .bind(org_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?,
+        ),
+        LinkKind::Quote => Some(
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)")
+                .bind(org_id)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?,
+        ),
+        LinkKind::Contract => Some(
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
             )
             .bind(org_id)
             .bind(id)

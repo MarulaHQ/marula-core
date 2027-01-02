@@ -60,6 +60,7 @@ pub mod embedding_space;
 pub mod entitlements;
 pub mod entity_dedupe;
 pub mod erasure;
+pub mod esign;
 pub mod event_types;
 pub mod ewaste;
 pub mod export;

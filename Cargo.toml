@@ -12,6 +12,7 @@ members = [
     "crates/perf-harness",
     "crates/core-documents",
     "crates/core-domain",
+    "crates/core-esign",
     "crates/core-events",
     "crates/core-kb",
     "crates/core-mail",

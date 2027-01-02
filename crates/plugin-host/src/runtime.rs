@@ -184,12 +184,22 @@ pub const MAX_HOST_CALLS_PER_INVOCATION: u64 = 64;
 /// it.
 pub const TRANSPORT_BUDGET: Duration = Duration::from_millis(abi::HTTP_TIMEOUT_MS);
 
+/// The wall clock e-signature slot uploads/downloads may consume in total, added
+/// only for an install holding `esign.providers` (issue #406). Slot traffic
+/// streams a document rather than holding it in guest memory and has its own
+/// [`abi::SLOT_HTTP_TIMEOUT_MS`] bound; an install without the grant gets no
+/// extra window.
+pub const SLOT_TRANSPORT_BUDGET: Duration = Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS);
+
 /// The window one invocation's exchange is allowed: the guest's own budget plus,
 /// only for an install whose manifest declares an egress profile, the transport
-/// budget. `load` adds the compile window on top when the frame carries a module.
+/// budget (and the slot budget when the install holds `esign.providers`).
+/// `load` adds the compile window on top when the frame carries a module.
 fn invocation_window(request: &InvocationRequest, base: Duration) -> Duration {
     if request.egress.is_empty() {
         base
+    } else if request.granted.iter().any(|cap| cap == "esign.providers") {
+        base + TRANSPORT_BUDGET + SLOT_TRANSPORT_BUDGET
     } else {
         base + TRANSPORT_BUDGET
     }

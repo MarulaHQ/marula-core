@@ -43,11 +43,11 @@ const KNOWN_CAPABILITIES = new Set([
   "service_accounts.manage", "org_usage.read",
   // Wave 45 RAG namespace, the Wave 47 A8 domain surface, the Wave 47 A7
   // suspension notice, the Wave 52 R12 observability read scope, the
-  // Wave 52 R16 directory pair, and the payroll provider surface. All 36 wire
-  // strings must be here.
+  // Wave 52 R16 directory pair, the payroll provider surface, and the
+  // e-signature provider surface. All 37 wire strings must be here.
   "rag.read", "rag.write", "org_custom_domain.manage", "org_suspension.read",
   "observability.read", "directory_groups.read", "directory_groups.write",
-  "payroll.providers",
+  "payroll.providers", "esign.providers",
 ]);
 const SLOTS = new Set(["dashboard", "ticket_pane"]);
 const WIDGET_KINDS = new Set(["stat", "metric", "list"]);
@@ -315,6 +315,112 @@ if (providers !== undefined) {
         fail(`payroll provider ${p.id}/${t.code}: column must be 1..120 printable characters`);
       if (seenColumns.has(column)) fail(`payroll provider ${p.id}: pay type column ${JSON.stringify(column)} declared twice`);
       seenColumns.add(column);
+    }
+  }
+}
+
+// E-signature provider surfaces (issue #406): the closed declaration the core
+// validates in `PluginSurfaceProfile::validate_esign_providers` and derives
+// into `plugin_surface_entries` under the `esign.providers` grant. An injected
+// secret names an egress profile from `connector_profile.outbound_scopes`; the
+// parent injects the decrypted value as that profile's header and the guest
+// never sees it.
+const INJECTIONS = new Set(["raw", "bearer", "basic"]);
+const ESIGN_PROVIDERS_MAX = 8;
+const ESIGN_SECRETS_MAX = 8;
+const ESIGN_PROFILE_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const ESIGN_HEADER_RE = /^[a-z0-9-]{1,64}$/;
+const HOST_OWNED_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+  "proxy-connection",
+  "te",
+  "trailer",
+]);
+const esignProviders = profile.esign_providers;
+if (esignProviders !== undefined) {
+  if (!Array.isArray(esignProviders)) fail("surface_profile.esign_providers must be an array");
+  if (esignProviders.length > ESIGN_PROVIDERS_MAX)
+    fail(`surface_profile.esign_providers: max ${ESIGN_PROVIDERS_MAX} entries`);
+  if (esignProviders.length > 0 && kind !== "wasm")
+    fail("http_connector manifests may not declare esign_providers (wasm-only surface)");
+  const consentProfiles = new Set(
+    Object.keys(m.connector_profile?.outbound_scopes ?? {}),
+  );
+  const providerIds = new Set();
+  for (const p of esignProviders) {
+    if (typeof p !== "object" || p === null || Array.isArray(p))
+      fail("esign provider declaration must be an object");
+    if (!idOk(p.id) || p.id.length < 2 || p.id.length > 48)
+      fail(`esign provider id ${JSON.stringify(p.id)} must be 2..48 characters matching [a-z][a-z0-9_]{0,63}`);
+    if (providerIds.has(p.id)) fail(`esign provider id ${p.id} declared twice`);
+    providerIds.add(p.id);
+    if (!labelOk(p.display_name)) fail(`esign provider ${p.id}: display_name must be 1..120 bytes`);
+    if (typeof p.description !== "string" || p.description.trim() === "" || Buffer.byteLength(p.description) > 400)
+      fail(`esign provider ${p.id}: description must be 1..400 bytes`);
+    if (p.setup_guidance !== undefined && (typeof p.setup_guidance !== "string" || Buffer.byteLength(p.setup_guidance) > 2000))
+      fail(`esign provider ${p.id}: setup_guidance must be a string of at most 2000 bytes`);
+    if (p.provider_boundary !== undefined) {
+      if (
+        typeof p.provider_boundary !== "string" ||
+        Buffer.byteLength(p.provider_boundary) > 400 ||
+        /[\u0000-\u001f\u007f-\u009f]/.test(p.provider_boundary)
+      )
+        fail(`esign provider ${p.id}: provider_boundary must be a string of at most 400 bytes without control characters`);
+    }
+    for (const field of ["supports_connection_test", "supports_webhook"]) {
+      if (p[field] !== undefined && typeof p[field] !== "boolean")
+        fail(`esign provider ${p.id}: ${field} must be a boolean`);
+    }
+    const secrets = p.secret_fields;
+    if (!Array.isArray(secrets) || secrets.length === 0)
+      fail(`esign provider ${p.id}: secret_fields must be a non-empty array`);
+    if (secrets.length > ESIGN_SECRETS_MAX)
+      fail(`esign provider ${p.id}: secret_fields max ${ESIGN_SECRETS_MAX} entries`);
+    const names = new Set();
+    const profiles = new Set();
+    for (const s of secrets) {
+      if (typeof s !== "object" || s === null || Array.isArray(s))
+        fail(`esign provider ${p.id}: secret field declaration must be an object`);
+      if (typeof s.name !== "string" || !SECRET_FIELD_RE.test(s.name))
+        fail(`esign provider ${p.id}: secret field ${JSON.stringify(s.name)} must match [A-Za-z0-9_-]{1,64}`);
+      if (names.has(s.name)) fail(`esign provider ${p.id}: secret field ${s.name} declared twice`);
+      names.add(s.name);
+      if (!labelOk(s.label)) fail(`esign provider ${p.id}/${s.name}: label must be 1..120 bytes`);
+      if (s.required !== undefined && typeof s.required !== "boolean")
+        fail(`esign provider ${p.id}/${s.name}: required must be a boolean`);
+      if (typeof s.profile !== "string" || !ESIGN_PROFILE_RE.test(s.profile))
+        fail(`esign provider ${p.id}/${s.name}: profile must match [a-z][a-z0-9_-]{0,63}`);
+      if (profiles.has(s.profile))
+        fail(`esign provider ${p.id}: profile ${s.profile} declared twice — one secret per profile`);
+      profiles.add(s.profile);
+      if (s.injection === undefined || s.injection === null) {
+        if (s.header_name !== undefined && s.header_name !== null)
+          fail(`esign provider ${p.id}/${s.name}: header_name is only allowed with raw injection`);
+      } else {
+        if (!INJECTIONS.has(s.injection))
+          fail(`esign provider ${p.id}/${s.name}: injection must be raw, bearer or basic`);
+        if (!consentProfiles.has(s.profile))
+          fail(`esign provider ${p.id}/${s.name}: profile ${s.profile} is not declared in connector_profile.outbound_scopes`);
+        if (s.injection === "raw") {
+          if (typeof s.header_name !== "string" || !ESIGN_HEADER_RE.test(s.header_name) || HOST_OWNED_HEADERS.has(s.header_name))
+            fail(`esign provider ${p.id}/${s.name}: raw injection requires a lowercase header_name of 1-64 characters that is not transport-owned`);
+        } else if (s.header_name !== undefined && s.header_name !== null) {
+          fail(`esign provider ${p.id}/${s.name}: bearer and basic injection fix Authorization; header_name must be omitted`);
+        }
+      }
+    }
+    if (p.webhook_secret_field !== undefined && p.webhook_secret_field !== null) {
+      if (typeof p.webhook_secret_field !== "string" || !names.has(p.webhook_secret_field))
+        fail(`esign provider ${p.id}: webhook_secret_field is not a declared secret field`);
+      if (!p.supports_webhook)
+        fail(`esign provider ${p.id}: webhook_secret_field requires supports_webhook`);
+      const webhook = secrets.find((s) => s.name === p.webhook_secret_field);
+      if (webhook.injection !== undefined && webhook.injection !== null)
+        fail(`esign provider ${p.id}: webhook_secret_field must be verify-only (no header injection)`);
     }
   }
 }

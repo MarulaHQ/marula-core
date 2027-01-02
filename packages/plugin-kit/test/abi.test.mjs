@@ -127,7 +127,7 @@ test("the catalogue is the v1 ABI the ADR fixes", () => {
   assert.equal(ABI_VERSION, 1);
   assert.equal(ABI_NAMESPACE, "marula");
   assert.deepEqual(requiredExports().toSorted(), ["marula_alloc", "marula_entry", "marula_free"]);
-  assert.equal(HOST_FUNCTIONS.length, 9);
+  assert.equal(HOST_FUNCTIONS.length, 12);
   assert.deepEqual(
     HOST_FUNCTIONS.map((fn) => fn.name),
     [
@@ -140,18 +140,21 @@ test("the catalogue is the v1 ABI the ADR fixes", () => {
       "emit_event",
       "read_model_query",
       "now",
+      "hmac_verify",
+      "http_upload",
+      "http_download",
     ],
   );
 });
 
 test("refusal codes are dense from 1 and every reason is unique", () => {
-  assert.equal(REFUSALS.length, 25);
+  assert.equal(REFUSALS.length, 27);
   const codes = REFUSALS.map((row) => row.code).toSorted((a, b) => a - b);
   assert.deepEqual(
     codes,
-    Array.from({ length: 25 }, (_, index) => index + 1),
+    Array.from({ length: 27 }, (_, index) => index + 1),
   );
-  assert.equal(new Set(REFUSALS.map((row) => row.reason)).size, 25);
+  assert.equal(new Set(REFUSALS.map((row) => row.reason)).size, 27);
 });
 
 test("refusalCode resolves the strings an author will actually see", () => {
@@ -217,7 +220,7 @@ test("a WASI import is refused by namespace", () => {
 test("secret_get and ai_complete are not in the ABI", () => {
   for (const name of ["secret_get", "ai_complete"]) {
     const errors = errorsOf(buildModule({ imports: [{ module: "marula", name, typeIndex: T0 }] }));
-    assert.match(errors, /not one of the nine v1 host functions/, name);
+    assert.match(errors, /not one of the twelve v1 host functions/, name);
   }
 });
 

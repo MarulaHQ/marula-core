@@ -27,6 +27,19 @@ pub async fn upsert_org_setting(
     value: &serde_json::Value,
     updated_by: Uuid,
 ) -> DbResult<()> {
+    upsert_org_setting_by(tx, org_id, key, value, Some(updated_by)).await
+}
+
+/// Org-scope upsert where the writer may be a machine actor with no `users`
+/// row (a client-certificate service account): `updated_by` stays NULL rather
+/// than violating the FK.
+pub async fn upsert_org_setting_by(
+    tx: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    key: &str,
+    value: &serde_json::Value,
+    updated_by: Option<Uuid>,
+) -> DbResult<()> {
     sqlx::query!(
         r#"INSERT INTO settings (id, org_id, scope, key, owner_id, value, updated_by)
            VALUES ($1, $2, 'org', $3, $2, $4, $5)

@@ -110,6 +110,11 @@ pub fn permission_from_key(key: &str) -> Option<Permission> {
         // service-account grant.
         "payroll:read" => return Some(Permission::ViewPayrollExports),
         "payroll:manage" => return Some(Permission::ManagePayrollExports),
+        // E-signature read/manage (issue #406): module-namespaced like
+        // payroll, so custom roles and explicitly-delegated service accounts
+        // can carry the pair. No API-key scope grants either key.
+        "esign:read" => return Some(Permission::ViewEsign),
+        "esign:manage" => return Some(Permission::ManageEsign),
         // Wave 45 lane 1 (ADR 0020): RAG capability aliases resolve onto the
         // Kb matrix (`kb:view` / `kb:edit`), matching `PluginCapability::RagRead`
         // and `PluginCapability::RagWrite`.

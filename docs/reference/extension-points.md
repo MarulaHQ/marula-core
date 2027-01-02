@@ -34,7 +34,7 @@ pack that cannot ship.
 ## Plugin
 
 The declarative half is shipped: manifest v2, the closed capability vocabulary
-(`PluginCapability`, thirty-five keys), per-install grants, digest-pinned
+(`PluginCapability`, thirty-seven keys), per-install grants, digest-pinned
 distribution, consent diffing, and surface profiles for widgets, automation
 actions, report render kinds, field validators, trigger sources, read nodes and
 event emission. `crates/plugin-host/src/lib.rs` authorises an invocation;

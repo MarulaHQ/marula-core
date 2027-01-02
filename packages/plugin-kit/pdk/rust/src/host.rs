@@ -45,6 +45,33 @@ extern "C" {
     fn raw_read_model_query(query_id: u32, params_ptr: i32, params_len: i32) -> i64;
     #[link_name = "now"]
     fn raw_now() -> i64;
+    #[link_name = "hmac_verify"]
+    fn raw_hmac_verify(
+        profile_ptr: i32,
+        profile_len: i32,
+        message_ptr: i32,
+        message_len: i32,
+        signature_ptr: i32,
+        signature_len: i32,
+    ) -> i64;
+    #[link_name = "http_upload"]
+    fn raw_http_upload(
+        profile_ptr: i32,
+        profile_len: i32,
+        request_ptr: i32,
+        request_len: i32,
+        slot_ptr: i32,
+        slot_len: i32,
+    ) -> i64;
+    #[link_name = "http_download"]
+    fn raw_http_download(
+        profile_ptr: i32,
+        profile_len: i32,
+        request_ptr: i32,
+        request_len: i32,
+        slot_ptr: i32,
+        slot_len: i32,
+    ) -> i64;
 }
 
 /// `log` levels. The host accepts 1..=4 and refuses anything else.
@@ -183,4 +210,61 @@ pub fn read_model_query(query_id: u32, params: &str) -> Result<Vec<u8>, Refusal>
 /// Milliseconds since the Unix epoch, with no capability and no WASI.
 pub fn now() -> i64 {
     unsafe { raw_now() }
+}
+
+/// Verifies an HMAC-SHA256 signature against the verify-only secret bound to
+/// `profile`, parent-side and constant-time. `message` and `signature` are
+/// UTF-8; the reply is JSON `{"valid": bool}`. Needs `esign.providers`.
+pub fn hmac_verify(profile: &str, message: &str, signature: &str) -> Result<Vec<u8>, Refusal> {
+    let (profile_ptr, profile_len) = parts(profile.as_bytes());
+    let (msg_ptr, msg_len) = parts(message.as_bytes());
+    let (sig_ptr, sig_len) = parts(signature.as_bytes());
+    reply(unsafe {
+        raw_hmac_verify(
+            profile_ptr,
+            profile_len,
+            msg_ptr,
+            msg_len,
+            sig_ptr,
+            sig_len,
+        )
+    })
+}
+
+/// Streams an invocation-bound input slot as a multipart upload. `request` is
+/// JSON (`url`, `method`, `headers`, `fields`, `file_field`, `filename`,
+/// `content_type`); `slot` names the parent-bound input. Returns the JSON
+/// response; the file bytes never enter guest memory.
+pub fn http_upload(profile: &str, request: &str, slot: &str) -> Result<Vec<u8>, Refusal> {
+    let (profile_ptr, profile_len) = parts(profile.as_bytes());
+    let (req_ptr, req_len) = parts(request.as_bytes());
+    let (slot_ptr, slot_len) = parts(slot.as_bytes());
+    reply(unsafe {
+        raw_http_upload(
+            profile_ptr,
+            profile_len,
+            req_ptr,
+            req_len,
+            slot_ptr,
+            slot_len,
+        )
+    })
+}
+
+/// Streams a response body into an invocation-bound output slot and returns
+/// metadata only (JSON: `status`, `headers`, `slot`, `bytes`, `sha256`).
+pub fn http_download(profile: &str, request: &str, slot: &str) -> Result<Vec<u8>, Refusal> {
+    let (profile_ptr, profile_len) = parts(profile.as_bytes());
+    let (req_ptr, req_len) = parts(request.as_bytes());
+    let (slot_ptr, slot_len) = parts(slot.as_bytes());
+    reply(unsafe {
+        raw_http_download(
+            profile_ptr,
+            profile_len,
+            req_ptr,
+            req_len,
+            slot_ptr,
+            slot_len,
+        )
+    })
 }

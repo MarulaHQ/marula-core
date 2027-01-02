@@ -73,6 +73,9 @@ enum AadKind {
     None,
     SecretField,
     KnowledgeTotp,
+    /// E-signature provider connection secrets sealed against
+    /// `esign_connection:{org_id}:{connection_id}:{provider_key}`.
+    EsignConnection,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -157,6 +160,11 @@ const ENCRYPTED_COLUMNS: &[ColumnSpec] = &[
         table: "knowledge_secret_totp",
         column: "seed_enc",
         aad: AadKind::KnowledgeTotp,
+    },
+    ColumnSpec {
+        table: "esign_provider_connections",
+        column: "sealed_secrets",
+        aad: AadKind::EsignConnection,
     },
 ];
 
@@ -342,6 +350,27 @@ async fn scan_column(
                     })
                     .collect()
             }
+            AadKind::EsignConnection => {
+                let sql = "SELECT id, sealed_secrets, org_id, provider_key \
+                           FROM esign_provider_connections \
+                           WHERE sealed_secrets IS NOT NULL \
+                             AND ($1::uuid IS NULL OR id > $1) \
+                           ORDER BY id LIMIT $2";
+                let rows: Vec<(Uuid, Vec<u8>, Uuid, String)> = sqlx::query_as(sql)
+                    .bind(cursor)
+                    .bind(batch_size)
+                    .fetch_all(pool)
+                    .await?;
+                rows.into_iter()
+                    .map(|(id, ciphertext, org_id, provider_key)| {
+                        (
+                            id,
+                            ciphertext,
+                            core_api::routes::esign::connection_aad(org_id, id, &provider_key),
+                        )
+                    })
+                    .collect()
+            }
         };
 
         let fetched = rows.len();
@@ -350,7 +379,7 @@ async fn scan_column(
             report.scanned += 1;
             let outcome = match spec.aad {
                 AadKind::None => crypto::rewrap(key, &ciphertext, &aad),
-                AadKind::SecretField | AadKind::KnowledgeTotp => {
+                AadKind::SecretField | AadKind::KnowledgeTotp | AadKind::EsignConnection => {
                     crypto::rewrap_to_aad(key, &ciphertext, &aad)
                 }
             };

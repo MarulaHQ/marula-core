@@ -39,6 +39,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 
 - [Portal client-side tasks](client-portal-tasks.md) — Sign in to the client portal to follow requests and projects, answer a change order, read invoices and quotes, search help, open shared documentation, and book an appointment.
 - [Approve or decline a quote](client-quote-approval.md) — Review line items and expiration dates on a sent quote and record your approval or decline reason.
+- [See the signature status of your quote](client-portal-e-signature.md) — Check whether a quote is out for signature and download the signed copy once every signer has finished.
 
 ## Billing and purchasing guides (office managers and bookkeepers)
 
@@ -52,6 +53,8 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Hand your accountant a period](admin-accounting-package.md) — One period of money rows, each mapped to an account and traceable to its Marula record.
 - [Export approved time to payroll](admin-payroll-exports.md) — Connect a payroll provider, map workers and pay codes, preview the approved-time period, and generate, submit or download an export run with held and failed states explained.
 - [Export approved time to Gusto](admin-gusto-payroll-export.md) — Connect the bundled Gusto provider, map workers and pay codes, and download a Smart Import hours CSV for approved time.
+- [Set up e-signature with Dropbox Sign](admin-esignature.md) — Connect Dropbox Sign, test and enable it, install the webhook URL, grant the e-signature permissions and choose the signed-copy export policy.
+- [Send a document for signature](staff-send-for-signature.md) — Send a PDF snapshot from a document, quote, contract or client record and read status, timeline, downloads and retry rules.
 
 ## Workspace setup and administration guides (admins and service desk leads)
 

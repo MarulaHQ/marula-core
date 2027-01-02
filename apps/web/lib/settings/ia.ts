@@ -216,6 +216,7 @@ export const SETTINGS_RAIL: Record<string, SettingsPage[]> = {
   platform: [
     { label: "API and webhooks", description: "Keys, events and endpoints", href: "/settings/integrations" },
     { label: "Plugins", description: "Installed and available", href: "/settings/plugins" },
+    { label: "E-signature", description: "Providers, webhook and exports", href: "/settings/esign" },
     { label: "Label templates", description: "What a scan means", href: "/settings/labels" },
     { label: "Toolboxes", description: "The day pack", href: "/settings/toolboxes" },
     { label: "Self-host services", description: "The ops stack", href: "/settings/self-host" },

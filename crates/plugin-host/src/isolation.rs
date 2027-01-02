@@ -670,6 +670,86 @@ fn build_linker(engine: &Engine, registry: Arc<Registry>) -> wasmtime::Result<Li
         },
     )?;
 
+    let returns = entry_returns(&registry, "hmac_verify")?;
+    let host = Arc::clone(&registry);
+    linker.func_wrap(
+        namespace,
+        "hmac_verify",
+        move |mut caller: Caller<'_, StoreData>,
+              profile_ptr: i32,
+              profile_len: i32,
+              msg_ptr: i32,
+              msg_len: i32,
+              sig_ptr: i32,
+              sig_len: i32| {
+            as_int(dispatch(
+                &host,
+                "hmac_verify",
+                returns,
+                &mut caller,
+                &[profile_ptr, profile_len, msg_ptr, msg_len, sig_ptr, sig_len],
+            )?)
+        },
+    )?;
+
+    let returns = entry_returns(&registry, "http_upload")?;
+    let host = Arc::clone(&registry);
+    linker.func_wrap(
+        namespace,
+        "http_upload",
+        move |mut caller: Caller<'_, StoreData>,
+              profile_ptr: i32,
+              profile_len: i32,
+              req_ptr: i32,
+              req_len: i32,
+              slot_ptr: i32,
+              slot_len: i32| {
+            as_int(dispatch(
+                &host,
+                "http_upload",
+                returns,
+                &mut caller,
+                &[
+                    profile_ptr,
+                    profile_len,
+                    req_ptr,
+                    req_len,
+                    slot_ptr,
+                    slot_len,
+                ],
+            )?)
+        },
+    )?;
+
+    let returns = entry_returns(&registry, "http_download")?;
+    let host = Arc::clone(&registry);
+    linker.func_wrap(
+        namespace,
+        "http_download",
+        move |mut caller: Caller<'_, StoreData>,
+              profile_ptr: i32,
+              profile_len: i32,
+              req_ptr: i32,
+              req_len: i32,
+              slot_ptr: i32,
+              slot_len: i32| {
+            as_int(dispatch(
+                &host,
+                "http_download",
+                returns,
+                &mut caller,
+                &[
+                    profile_ptr,
+                    profile_len,
+                    req_ptr,
+                    req_len,
+                    slot_ptr,
+                    slot_len,
+                ],
+            )?)
+        },
+    )?;
+
     let returns = entry_returns(&registry, "emit_event")?;
     let host = Arc::clone(&registry);
     linker.func_wrap(

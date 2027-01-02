@@ -156,6 +156,20 @@ pub mod types {
     pub const PAYROLL_EXPORT_CREATED: &str = "payroll.export_created";
     pub const PAYROLL_EXPORT_STATE_CHANGED: &str = "payroll.export_state_changed";
     pub const PAYROLL_EXPORT_DOWNLOADED: &str = "payroll.export_downloaded";
+    // E-signature provider foundation (issue #406): connection, request and
+    // signed-copy events. Payloads carry ids, status and hashes only — never a
+    // credential, signed PDF bytes or provider secret.
+    pub const ESIGN_CONNECTION_CREATED: &str = "esign.connection_created";
+    pub const ESIGN_CONNECTION_UPDATED: &str = "esign.connection_updated";
+    pub const ESIGN_CONNECTION_DELETED: &str = "esign.connection_deleted";
+    pub const ESIGN_CONNECTION_TESTED: &str = "esign.connection_tested";
+    pub const ESIGN_WEBHOOK_TOKEN_ROTATED: &str = "esign.webhook_token_rotated";
+    pub const ESIGN_REQUEST_CREATED: &str = "esign.request_created";
+    pub const ESIGN_REQUEST_STATE_CHANGED: &str = "esign.request_state_changed";
+    pub const ESIGN_REQUEST_VOIDED: &str = "esign.request_voided";
+    pub const ESIGN_REQUEST_RESENT: &str = "esign.request_resent";
+    pub const ESIGN_SIGNED_COPY_STORED: &str = "esign.signed_copy_stored";
+    pub const ESIGN_SIGNED_COPY_DOWNLOADED: &str = "esign.signed_copy_downloaded";
     // Tax foundation (issue #426): configuration and exemption lifecycle
     // events carry ids/status only — never a raw tax ID or certificate number.
     pub const TAX_PROFILE_UPDATED: &str = "tax.profile_updated";
@@ -954,6 +968,83 @@ pub struct PayrollExportDownloaded {
     pub run_id: Uuid,
     pub connection_id: Uuid,
     pub content_sha256: String,
+}
+
+/// An e-signature provider connection was created, updated, deleted or had
+/// its webhook token rotated. Never carries credential values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignConnectionChanged {
+    pub connection_id: Uuid,
+    pub provider_key: String,
+    /// Whether a credential document is configured (presence only).
+    pub secrets_configured: bool,
+    pub enabled: bool,
+}
+
+/// An e-signature connection test completed (payload for
+/// `esign.connection_tested`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignConnectionTested {
+    pub connection_id: Uuid,
+    pub provider_key: String,
+    pub ok: bool,
+    pub config_version: i32,
+}
+
+/// A signature request was created or moved to a new status (payload for
+/// `esign.request_created` and `esign.request_state_changed`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignRequestChanged {
+    pub request_id: Uuid,
+    pub connection_id: Uuid,
+    pub provider_key: String,
+    /// `created` | `sent` | `viewed` | `signed` | `declined` | `voided` |
+    /// `expired` | `error` | `submission_uncertain`.
+    pub status: String,
+    pub source_kind: String,
+    pub document_id: Option<Uuid>,
+    pub quote_id: Option<Uuid>,
+    pub contract_id: Option<Uuid>,
+    pub client_id: Option<Uuid>,
+}
+
+/// A signature request was voided (payload for `esign.request_voided`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignRequestVoided {
+    pub request_id: Uuid,
+    pub connection_id: Uuid,
+    pub reason: Option<String>,
+}
+
+/// The provider was asked to resend a signature request (payload for
+/// `esign.request_resent`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignRequestResent {
+    pub request_id: Uuid,
+    pub connection_id: Uuid,
+    pub resend_count: i32,
+}
+
+/// A signed copy or audit certificate was stored immutably (payload for
+/// `esign.signed_copy_stored`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignSignedCopyStored {
+    pub request_id: Uuid,
+    pub connection_id: Uuid,
+    /// `signed_pdf` | `certificate`.
+    pub kind: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+}
+
+/// An authenticated caller downloaded a stored signature-request file
+/// (payload for `esign.signed_copy_downloaded`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsignSignedCopyDownloaded {
+    pub request_id: Uuid,
+    /// `snapshot` | `signed_pdf` | `certificate`.
+    pub kind: String,
+    pub sha256: String,
 }
 
 /// A client lifecycle event was recorded (payload for `client.churned` and

@@ -1,0 +1,124 @@
+---
+description: "E-signature reference: request lifecycle, webhook contract, signed copies, export policy and permissions, with error codes and API endpoints."
+---
+
+# E-signature reference
+
+> **Boundary:** Marula snapshots a PDF, asks an e-signature provider plugin to send it and records provider status. The provider captures signatures, sends signer mail and owns the legal envelope. Marula never renders a signature pad and never changes a quote or contract status from a provider callback.
+
+This page defines the lifecycle, webhook contract, storage and security posture behind **Settings → E-signature** and the record status panel. For the task walkthroughs see [Set up e-signature with Dropbox Sign](../how-to/admin-esignature.md), [Send a document for signature](../how-to/staff-send-for-signature.md) and [See the signature status of your quote](../how-to/client-portal-e-signature.md).
+
+## Request lifecycle
+
+Statuses are monotonic. A provider callback or manual sync may advance a request. An older or duplicate event never regresses it, and a conflicting terminal status is recorded on the timeline as a conflict instead of overwriting history.
+
+| Status | Meaning |
+|---|---|
+| `created` | The immutable snapshot and recipients exist. The send job has not reached the provider. |
+| `sent` | The provider accepted the envelope and sent its signer email. |
+| `viewed` | At least one signer opened the document. |
+| `signed` | Every signer completed. The signed copy and certificate are fetched and stored after this point. |
+| `declined` | A signer declined. |
+| `voided` | Staff or the provider cancelled the envelope. |
+| `expired` | The provider expired the envelope. |
+| `error` | A confirmed configuration or provider failure for this request. |
+| `submission_uncertain` | A timeout or ambiguous network failure left the provider's answer unknown. Never retried automatically. |
+
+Per-recipient statuses advance `pending → sent → viewed → signed`, with `declined` terminal for that recipient.
+
+### Send job behaviour
+
+Creating a request enqueues one `esign.send` job (or leaves the request `created` when `send_now` is false). The worker claims the request with a conditional update and commits before calling the provider, so no row lock is held across the network. The provider idempotency key is derived from the request id.
+
+- A confirmed success moves the request to `sent`.
+- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically.
+- A non-ambiguous retryable failure (rate limit or provider unavailable) releases the claim and the queue retries with the same key.
+- A definitive refusal moves the request to `error` with a typed code and detail.
+
+A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) by polling provider status and deletes expired temporary PDF uploads. Staff can request a sync for one request or retry a `created` request whose send job never completed.
+
+## Webhook contract
+
+The public endpoint is `POST /api/v1/webhooks/esign/{token}`. The unversioned `/api/webhooks/esign/{token}` alias is mounted for compatibility and is not part of the documented contract.
+
+- **Token lookup.** The token is 64 hexadecimal characters. Marula stores only its SHA-256 hash and selects one connection through a narrow `SECURITY DEFINER` function that returns only what verification needs. An unknown token is `404`.
+- **Limits.** Bodies above 200 KiB are rejected. More than 120 deliveries per minute for one connection return `429` before signature work runs.
+- **Verification.** The provider plugin verifies the signature with `hmac_verify` against the connection's sealed event hash key in constant time. The secret never leaves the parent process and the plugin sees only a boolean. An invalid signature is `401`.
+- **Replay fence.** An event id is claimed once per connection (`esign_webhook_events`). A repeated delivery is recorded as a duplicate and changes nothing.
+- **Application.** The plugin returns zero or more events. An unknown event type is accepted with no events. Each known event is matched to a request by provider envelope id. An unmatched envelope is recorded as `unmatched`. Status application is monotonic, and conflicting terminal states are recorded as `conflict`.
+- **No side effects on commercial records.** A callback never changes a quote or contract status and never touches the ticket `sign_offs` witness feature.
+
+Webhook responses are `200` for accepted, duplicate, stale, ignored or conflict-recorded deliveries. `400` means a malformed body, `401` a failed signature, `404` an unknown token, `422` a body over the cap and `429` the rate limit.
+
+## Snapshot and signed-copy storage
+
+- Only PDFs are admitted in v1, at most 16 MiB. The source is either an admitted document attachment or a temporary upload that passed the scan gate. Temporary uploads expire after one day and a cleanup sweep deletes expired rows.
+- Creating a request copies the PDF into the request's immutable snapshot (`snapshot_sha256`, `snapshot_size_bytes`) and registers the file in the object inventory under the shared content-addressed attachment key space. Editing or deleting the source never changes the snapshot.
+- After `signed`, Marula downloads the signed PDF and optional audit certificate through invocation output slots, runs both through the scan gate, stores them under the same content-addressed key space and links them to the request. A scan hold leaves the `signed` status intact, records a timeline event and hides the download until resolved.
+- Downloads are authenticated streams with no presigned links. Staff downloads require `esign:read` plus the permissions for the source document (`documents:view`) and related quote/contract (`commercial:view`), and write an audit row and a `esign.signed_copy_downloaded` event.
+- Request history survives deletion of the source document, attachment, quote or contract: those references are set null, not cascaded. A connection with request history cannot be deleted. Disable it instead. Tenant erasure cascades the request tables and object inventory reclaims unreferenced bytes.
+
+## Permissions
+
+| Permission | What it allows |
+|---|---|
+| `esign:read` | Read connections (presence only), providers, requests, recipients, timeline and files. Download stored files (with the related record permissions). |
+| `esign:manage` | Create or update a connection, test it, and enable or disable it. Delete a connection with no history. Rotate webhook tokens. Upload temporary PDFs. Create a request. Void, resend or sync an existing request. Change the export policy. |
+
+The Owner and Admin presets carry both keys. Neither key is an API-key scope, so an API key cannot reach the surface. A service account needs an explicit grant and acts as a machine actor. The `esign.providers` plugin capability resolves to `esign:manage`.
+
+## Export policy
+
+`esign.export_signed_copies` is an org setting, off by default. When enabled by a caller with `esign:manage` (audited), a new org export bundle includes `esign_requests`: request metadata (ids, provider key, status, subject, source kind, related record ids, `signed_at`) and file metadata (`kind`, `filename`, `content_type`, `size_bytes`, `sha256`, `created_at`). It never includes credentials, webhook tokens, recipient emails or PDF bytes. With the setting off the section is omitted from the JSON bundle.
+
+## Provider errors
+
+The provider bridge maps failures onto a stable vocabulary:
+
+| Code | Retryable | Meaning |
+|---|---|---|
+| `configuration_error` | No | Unusable connection configuration or unavailable plugin. |
+| `auth_failed` | No | Provider rejected the credential. |
+| `document_rejected` | No | Provider refused the PDF. |
+| `recipient_rejected` | No | Provider refused a recipient. |
+| `rate_limited` | Yes | Provider rate limit. The send job retries with the same key. |
+| `provider_unavailable` | Yes | Provider temporarily unavailable. The send job retries with the same key. |
+| `timeout` / `network_error` | Never automatically when ambiguous | Outcome unknown. The request moves to `submission_uncertain`. |
+| `invalid_response` | No | Provider reply was malformed or missing required fields. |
+| `webhook_signature_invalid` | — | Webhook signature did not verify (`401`). |
+| `webhook_malformed` | — | Webhook body could not be parsed (`400`). |
+| `secrets_unreadable` | No | Stored credentials cannot be opened. Re-enter them. |
+| `unsupported_operation` | No | Provider does not support the requested operation. |
+
+## API endpoints
+
+All staff routes require a bearer session. The webhook route is public by token. The OpenAPI document carries the full request and response schemas.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/esign/providers` | Provider catalogue from enabled plugin declarations and the bundled Dropbox Sign descriptor. |
+| `GET`, `POST` | `/api/v1/esign/connections` | List connections (presence-only credentials) or create one. |
+| `PATCH`, `DELETE` | `/api/v1/esign/connections/{id}` | Update settings/credentials (bumps config version) or delete a connection with no history. |
+| `POST` | `/api/v1/esign/connections/{id}/test` | Test the stored credentials and stamp the tested config version. |
+| `POST` | `/api/v1/esign/connections/{id}/enable`, `/disable` | Enable sending (requires a passing test for the current version) or disable it. |
+| `POST` | `/api/v1/esign/connections/{id}/rotate-webhook-token` | Issue a new webhook token. The token is returned once. |
+| `GET`, `PUT` | `/api/v1/esign/export-settings` | Read or change the signed-copy export policy. |
+| `POST` | `/api/v1/esign/uploads` | Upload and scan a temporary PDF (`x-filename`, `application/pdf` octet stream). |
+| `GET`, `POST` | `/api/v1/esign/requests` | List requests by document/quote/contract/client or create one idempotently. |
+| `GET` | `/api/v1/esign/requests/{id}` | Request detail with recipients, files and timeline. |
+| `POST` | `/api/v1/esign/requests/{id}/void`, `/resend`, `/sync` | Void, resend or sync one request (sync also requeues a `created` request). |
+| `GET` | `/api/v1/esign/requests/{id}/files/{kind}` | Authenticated stream of `snapshot`, `signed_pdf` or `certificate`. |
+| `POST` | `/api/v1/webhooks/esign/{token}` | Public provider webhook. |
+| `GET` | `/api/v1/portal/quotes/{id}/esign/signed-copy` | Portal authenticated stream of the signed PDF for the caller's own quote. |
+
+## Plugin surface
+
+The provider surface is `esign_provider`, derived from a manifest's `surface_profile.esign_providers` under the `esign.providers` capability. Declared secret fields name an egress profile and an optional injection style (`raw`, `bearer`, `basic`) for headers. A field without an injection is verify-only and is usable only by `hmac_verify`. The bundled Dropbox Sign plugin declares `api_key` (Basic auth) and `webhook_secret` (verify-only, event hash key). The guest receives no credentials and no PDF bytes: the snapshot travels through an invocation-bound input slot, and downloads write into minted output slots. Plugin host entries and limits are documented in [plugin-host-functions.md](../../reference/plugin-host-functions.md).
+
+## Related
+
+- [Set up e-signature with Dropbox Sign](../how-to/admin-esignature.md)
+- [Send a document for signature](../how-to/staff-send-for-signature.md)
+- [See the signature status of your quote](../how-to/client-portal-e-signature.md)
+- [Plugin capability catalogue](../../reference/plugin-capabilities.md)
+- [Data lifecycle](../../reference/data-lifecycle.md)

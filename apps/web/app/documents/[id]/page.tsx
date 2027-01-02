@@ -58,6 +58,7 @@ import { FieldsEditor, parseFieldInputs } from "../fields-editor";
 import { EntityPicker } from "../../../components/entities/entity-picker";
 import type { LinkTarget } from "../../../lib/entity-links";
 import { getClients } from "../../../lib/directory-cache";
+import { EsignStatusPanel } from "../../../components/esign/status-panel";
 
 type Document = components["schemas"]["Document"];
 type DocumentView = components["schemas"]["DocumentView"];
@@ -739,6 +740,16 @@ export default function DocumentDetailPage() {
               </div>
             )}
           </Card>
+
+          <EsignStatusPanel
+            documentId={id}
+            documentAttachments={(attachments ?? []).map((a) => ({
+              id: a.id,
+              filename: a.filename,
+              content_type: a.content_type,
+              size_bytes: a.size_bytes,
+            }))}
+          />
 
           <Card className="m-entity-rise" style={{ "--stagger-i": 4 } as React.CSSProperties}>
             <h2 className="p-4 pb-2 text-sm font-semibold">Related items</h2>

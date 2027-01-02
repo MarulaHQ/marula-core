@@ -192,10 +192,18 @@ pub enum PluginCapability {
     /// capability resolves onto the existing `payroll:manage` permission;
     /// holding it never grants payroll calculation, tax filing or payments.
     PayrollProviders,
+    /// E-signature provider surface (issue #406): a plugin declares an
+    /// e-signature provider connection — API credential injection, webhook
+    /// signature profile and setup guidance — and runs connection tests,
+    /// envelope create/void/status/download and webhook verification through
+    /// the plugin host executor. The capability resolves onto the new
+    /// `esign:manage` permission. Signature capture and the legal envelope
+    /// stay with the provider; Marula never runs an in-app signing engine.
+    EsignProviders,
 }
 
 impl PluginCapability {
-    pub const ALL: [PluginCapability; 36] = [
+    pub const ALL: [PluginCapability; 37] = [
         PluginCapability::TicketsRead,
         PluginCapability::TicketsWrite,
         PluginCapability::ClientsRead,
@@ -232,6 +240,7 @@ impl PluginCapability {
         PluginCapability::DirectoryGroupsRead,
         PluginCapability::DirectoryGroupsWrite,
         PluginCapability::PayrollProviders,
+        PluginCapability::EsignProviders,
     ];
 
     /// The capability key as declared in a manifest / grant list.
@@ -277,6 +286,7 @@ impl PluginCapability {
             PluginCapability::DirectoryGroupsRead => "directory_groups.read",
             PluginCapability::DirectoryGroupsWrite => "directory_groups.write",
             PluginCapability::PayrollProviders => "payroll.providers",
+            PluginCapability::EsignProviders => "esign.providers",
         }
     }
 
@@ -464,6 +474,11 @@ impl PluginCapability {
             // system, and the plugin never acquires tax, deposit or payroll
             // execution rights).
             PluginCapability::PayrollProviders => Permission::ManagePayrollExports,
+            // E-signature provider plugins run inside the e-signature surface;
+            // the capability resolves onto the new `esign:manage` permission
+            // (no parallel auth system, and the plugin never signs a document
+            // itself or reaches quote/contract lifecycle transitions).
+            PluginCapability::EsignProviders => Permission::ManageEsign,
         }
     }
 }
@@ -1223,6 +1238,14 @@ pub struct PluginSurfaceProfile {
     /// export on the payroll export foundation seam.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payroll_providers: Vec<SurfacePayrollProvider>,
+    /// E-signature provider surfaces (issue #406): each declaration
+    /// contributes one e-signature provider under the `esign.providers`
+    /// grant. The declaration pins the secret fields and their parent-side
+    /// header injection; the plugin is invoked through the plugin host to
+    /// test the connection, create/void envelopes, fetch status and download
+    /// signed copies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub esign_providers: Vec<SurfaceEsignProvider>,
 }
 
 /// Where a declared widget may render. Closed vocabulary.
@@ -1640,6 +1663,118 @@ pub struct SurfacePayrollProvider {
     pub worker_identifier_format: SurfacePayrollWorkerIdFormat,
 }
 
+/// How the parent injects a declared e-signature secret into the provider's
+/// HTTP request. The value never reaches the guest or the worker; the parent
+/// decrypts the AAD-bound sealed field and adds the header itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceCredentialInjection {
+    /// The header value is the secret verbatim (the header name is declared).
+    Raw,
+    /// `Authorization: Bearer <secret>`.
+    Bearer,
+    /// `Authorization: Basic base64(<secret>:)` — the API-key-as-username
+    /// pattern Dropbox Sign documents.
+    Basic,
+}
+
+impl SurfaceCredentialInjection {
+    pub const ALL: [SurfaceCredentialInjection; 3] = [
+        SurfaceCredentialInjection::Raw,
+        SurfaceCredentialInjection::Bearer,
+        SurfaceCredentialInjection::Basic,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Bearer => "bearer",
+            Self::Basic => "basic",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|i| i.as_str() == value)
+    }
+}
+
+/// One secret field an e-signature provider connection stores write-only,
+/// the egress profile the parent presents it on, and how it is injected.
+/// A secret with no injection is verify-only: it is used by `hmac_verify` and
+/// never sent in an HTTP header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfaceEsignSecret {
+    /// Stable field name stored in the connection's sealed secret document.
+    pub name: String,
+    /// Human label shown in settings and on consent.
+    pub label: String,
+    /// Whether a connection must store this field before it can be tested.
+    /// Defaults to true so an omitted flag never weakens the requirement.
+    #[serde(default = "default_surface_secret_required")]
+    pub required: bool,
+    /// Egress profile the parent resolves this secret for. HTTP secrets name a
+    /// profile declared in `connector_profile.outbound_scopes`; verify-only
+    /// secrets name their own profile for `hmac_verify`.
+    pub profile: String,
+    /// Parent-side header injection. Absent for a verify-only secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injection: Option<SurfaceCredentialInjection>,
+    /// Header name for `raw` injection. Required for `raw`, refused for the
+    /// fixed `Authorization` schemes and for verify-only secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_name: Option<String>,
+}
+
+fn default_surface_secret_required() -> bool {
+    true
+}
+
+/// One declared e-signature provider a plugin contributes under
+/// `esign.providers`. The declaration is DATA: it renders on consent, the
+/// settings page surfaces its setup guidance, and every operation runs through
+/// the plugin host executor. Signature capture and the legal envelope stay
+/// with the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfaceEsignProvider {
+    /// Provider key stored on the connection (`dropbox_sign`, ...).
+    pub id: String,
+    pub display_name: String,
+    pub description: String,
+    #[serde(default)]
+    pub setup_guidance: String,
+    /// What stays with the provider (legal envelope, signature capture,
+    /// retention) — rendered on consent and the settings page so the boundary
+    /// is explicit rather than inferred.
+    #[serde(default)]
+    pub provider_boundary: String,
+    /// The secret fields a connection stores. At least one.
+    pub secret_fields: Vec<SurfaceEsignSecret>,
+    #[serde(default)]
+    pub supports_connection_test: bool,
+    #[serde(default)]
+    pub supports_webhook: bool,
+    /// The verify-only secret field used for webhook HMAC verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_secret_field: Option<String>,
+}
+
+const MAX_ESIGN_PROVIDERS_PER_SECTION: usize = 8;
+const MAX_ESIGN_SECRET_FIELDS: usize = 8;
+const MAX_PROVIDER_KEY_BYTES: usize = 48;
+const HOST_OWNED_CREDENTIAL_HEADERS: [&str; 8] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "proxy-connection",
+    "te",
+    "trailer",
+];
+
 const MAX_SURFACE_PROVIDERS_PER_SECTION: usize = 8;
 /// Provider keys owned by Core's built-in adapters; a plugin declaration may
 /// not shadow them.
@@ -1775,6 +1910,171 @@ impl PluginSurfaceProfile {
         }
         Ok(())
     }
+
+    /// Validates every declared e-signature provider: provider key shape and
+    /// uniqueness, prose caps, unique egress profiles, header injection rules
+    /// and the webhook secret reference. The manifest-level check additionally
+    /// requires every injected secret's profile to exist in the manifest's
+    /// `connector_profile.outbound_scopes`.
+    fn validate_esign_providers(&self) -> Result<(), crate::error::DomainError> {
+        let err = |m: String| Err(crate::error::DomainError::Validation(m));
+        if self.esign_providers.len() > MAX_ESIGN_PROVIDERS_PER_SECTION {
+            return err(format!(
+                "surface profile declares {} esign providers (max {MAX_ESIGN_PROVIDERS_PER_SECTION})",
+                self.esign_providers.len()
+            ));
+        }
+        let mut seen_providers = std::collections::HashSet::new();
+        for p in &self.esign_providers {
+            Self::validate_id(&p.id, "esign provider")?;
+            if p.id.len() < 2 || p.id.len() > MAX_PROVIDER_KEY_BYTES {
+                return err(format!(
+                    "esign provider id {:?} must be 2..={MAX_PROVIDER_KEY_BYTES} characters",
+                    p.id
+                ));
+            }
+            if !seen_providers.insert(&p.id) {
+                return err(format!("esign provider id {:?} is declared twice", p.id));
+            }
+            Self::validate_label(&p.display_name, "esign provider")?;
+            Self::validate_description(&p.description, "esign provider description")?;
+            if p.setup_guidance.len() > MAX_SURFACE_SETUP_GUIDANCE_BYTES {
+                return err(format!(
+                    "esign provider {:?} setup_guidance exceeds {MAX_SURFACE_SETUP_GUIDANCE_BYTES} bytes",
+                    p.id
+                ));
+            }
+            if p.provider_boundary.len() > MAX_SURFACE_HINT_BYTES
+                || p.provider_boundary.chars().any(char::is_control)
+            {
+                return err(format!(
+                    "esign provider {:?} provider_boundary exceeds {MAX_SURFACE_HINT_BYTES} bytes or contains control characters",
+                    p.id
+                ));
+            }
+            if p.webhook_secret_field.is_some() && !p.supports_webhook {
+                return err(format!(
+                    "esign provider {:?} names a webhook_secret_field without supports_webhook",
+                    p.id
+                ));
+            }
+            if p.secret_fields.is_empty() {
+                return err(format!(
+                    "esign provider {:?} declares no secret_fields",
+                    p.id
+                ));
+            }
+            if p.secret_fields.len() > MAX_ESIGN_SECRET_FIELDS {
+                return err(format!(
+                    "esign provider {:?} declares {} secret_fields (max {MAX_ESIGN_SECRET_FIELDS})",
+                    p.id,
+                    p.secret_fields.len()
+                ));
+            }
+            let mut seen_names = std::collections::HashSet::new();
+            let mut seen_profiles = std::collections::HashSet::new();
+            for field in &p.secret_fields {
+                let name_ok = !field.name.is_empty()
+                    && field.name.len() <= 64
+                    && field
+                        .name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !name_ok {
+                    return err(format!(
+                        "esign provider {:?} secret field {:?} must be 1-64 ASCII letters, digits, `_` or `-`",
+                        p.id, field.name
+                    ));
+                }
+                if !seen_names.insert(field.name.as_str()) {
+                    return err(format!(
+                        "esign provider {:?} declares secret field {:?} twice",
+                        p.id, field.name
+                    ));
+                }
+                Self::validate_label(&field.label, "esign secret field")?;
+                let profile_ok = !field.profile.is_empty()
+                    && field.profile.len() <= 64
+                    && field.profile.starts_with(|c: char| c.is_ascii_lowercase())
+                    && field.profile.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')
+                    });
+                if !profile_ok {
+                    return err(format!(
+                        "esign provider {:?} secret field {:?} profile {:?} must match [a-z][a-z0-9_-]{{0,63}}",
+                        p.id, field.name, field.profile
+                    ));
+                }
+                if !seen_profiles.insert(field.profile.as_str()) {
+                    return err(format!(
+                        "esign provider {:?} declares profile {:?} twice — one secret per profile",
+                        p.id, field.profile
+                    ));
+                }
+                match field.injection {
+                    Some(SurfaceCredentialInjection::Raw) => {
+                        let header = field.header_name.as_deref().unwrap_or("");
+                        let header_ok = !header.is_empty()
+                            && header.len() <= 64
+                            && header
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                            && !HOST_OWNED_CREDENTIAL_HEADERS.contains(&header);
+                        if !header_ok {
+                            return err(format!(
+                                "esign provider {:?} secret field {:?}: raw injection requires a lowercase header_name of 1-64 characters that is not transport-owned",
+                                p.id, field.name
+                            ));
+                        }
+                    }
+                    Some(
+                        SurfaceCredentialInjection::Bearer | SurfaceCredentialInjection::Basic,
+                    ) => {
+                        if field.header_name.is_some() {
+                            return err(format!(
+                                "esign provider {:?} secret field {:?}: bearer and basic injection fix the header to Authorization; header_name must be omitted",
+                                p.id, field.name
+                            ));
+                        }
+                    }
+                    None => {
+                        if field.header_name.is_some() {
+                            return err(format!(
+                                "esign provider {:?} secret field {:?}: header_name is only allowed with raw injection",
+                                p.id, field.name
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(field_name) = &p.webhook_secret_field {
+                let Some(field) = p.secret_fields.iter().find(|f| f.name == *field_name) else {
+                    return err(format!(
+                        "esign provider {:?} webhook_secret_field {:?} is not a declared secret field",
+                        p.id, field_name
+                    ));
+                };
+                if field.injection.is_some() {
+                    return err(format!(
+                        "esign provider {:?} webhook_secret_field {:?} must be verify-only (no header injection)",
+                        p.id, field_name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The egress profiles the declared e-signature secrets inject onto. The
+    /// manifest gate requires each one to exist in `outbound_scopes`.
+    pub fn esign_injection_profiles(&self) -> Vec<&str> {
+        self.esign_providers
+            .iter()
+            .flat_map(|p| p.secret_fields.iter())
+            .filter(|f| f.injection.is_some())
+            .map(|f| f.profile.as_str())
+            .collect()
+    }
 }
 
 const MAX_SURFACE_ENTRIES_PER_SECTION: usize = 8;
@@ -1792,6 +2092,7 @@ impl PluginSurfaceProfile {
             && self.triggers.is_empty()
             && self.reads.is_empty()
             && self.payroll_providers.is_empty()
+            && self.esign_providers.is_empty()
     }
 
     /// The EXECUTOR sections a connector may contribute (ADR 0017 §3):
@@ -1867,6 +2168,7 @@ impl PluginSurfaceProfile {
     pub fn validate(&self) -> Result<(), crate::error::DomainError> {
         let err = |m: String| Err(crate::error::DomainError::Validation(m));
         self.validate_payroll_providers()?;
+        self.validate_esign_providers()?;
         if self.widgets.len() > MAX_SURFACE_ENTRIES_PER_SECTION {
             return err(format!(
                 "surface profile declares {} widgets (max {MAX_SURFACE_ENTRIES_PER_SECTION})",
@@ -2245,6 +2547,24 @@ impl PluginManifestV2 {
             PluginRuntimeKind::Wasm => {
                 if let Some(profile) = &self.surface_profile {
                     profile.validate()?;
+                    // Every injected e-signature secret must inject onto an
+                    // egress profile the manifest actually consented to in
+                    // `connector_profile.outbound_scopes`. A secret profile
+                    // with no matching allowlist could never send a request;
+                    // worse, accepting it would leave the consent screen
+                    // showing a header injection the egress gate refuses.
+                    let scopes = self
+                        .connector_profile
+                        .as_ref()
+                        .map(|cp| &cp.outbound_scopes);
+                    for needed in profile.esign_injection_profiles() {
+                        let declared = scopes.is_some_and(|map| map.contains_key(needed));
+                        if !declared {
+                            return Err(crate::error::DomainError::Validation(format!(
+                                "esign provider secret profile {needed:?} is not declared in connector_profile.outbound_scopes"
+                            )));
+                        }
+                    }
                 }
             }
             PluginRuntimeKind::HttpConnector => {
@@ -2263,6 +2583,14 @@ impl PluginManifestV2 {
                             "http_connector manifests may not declare payroll_providers: a \
                              payroll provider is a sandboxed WASM module invoked through the \
                              plugin host executor"
+                                .into(),
+                        ));
+                    }
+                    if !profile.esign_providers.is_empty() {
+                        return Err(crate::error::DomainError::Validation(
+                            "http_connector manifests may not declare esign_providers: an \
+                             e-signature provider is a sandboxed WASM module invoked through \
+                             the plugin host executor"
                                 .into(),
                         ));
                     }
@@ -3925,6 +4253,7 @@ mod tests {
             triggers: vec![trigger("offline", "rmm.device_offline")],
             reads: vec![read("devices")],
             payroll_providers: Vec::new(),
+            esign_providers: Vec::new(),
         };
         assert!(good.validate().is_ok());
 
@@ -5002,6 +5331,66 @@ mod tests {
              in the file but not the enum: {unknown_to_host:?}",
             path.display()
         );
+    }
+
+    #[test]
+    fn esign_provider_declaration_requires_declared_egress_and_valid_injection() {
+        let manifest = |secret_profile: &str, injection: &str, header: Option<&str>| {
+            let mut field = serde_json::json!({
+                "name": "api_key",
+                "label": "API key",
+                "profile": secret_profile,
+                "injection": injection,
+            });
+            if let Some(header) = header {
+                field["header_name"] = serde_json::json!(header);
+            }
+            serde_json::json!({
+                "name": "E-sign Provider",
+                "version": "1.0.0",
+                "interface_version": PLUGIN_RUNTIME_INTERFACE_VERSION,
+                "description": "E-signature provider.",
+                "capabilities": ["esign.providers"],
+                "artifact_kind": "wasm",
+                "connector_profile": {
+                    "outbound_scopes": {
+                        "dropbox_sign": ["https://api.hellosign.com/v1"]
+                    }
+                },
+                "surface_profile": {
+                    "esign_providers": [{
+                        "id": "dropbox_sign",
+                        "display_name": "Dropbox Sign",
+                        "description": "Send envelopes through Dropbox Sign.",
+                        "secret_fields": [field]
+                    }]
+                }
+            })
+        };
+        let parse = |value: serde_json::Value| -> PluginManifestV2 {
+            serde_json::from_value(value).expect("manifest shape deserializes")
+        };
+        parse(manifest("dropbox_sign", "basic", None))
+            .validate()
+            .expect("basic injection on a consented egress profile validates");
+        parse(manifest("dropbox_sign", "raw", Some("x-api-key")))
+            .validate()
+            .expect("raw injection with an explicit header validates");
+
+        let undeclared = parse(manifest("other_profile", "basic", None))
+            .validate()
+            .expect_err("secret profile must be consented in outbound_scopes");
+        assert!(undeclared.to_string().contains("outbound_scopes"));
+
+        let host_header = parse(manifest("dropbox_sign", "raw", Some("host")))
+            .validate()
+            .expect_err("transport-owned headers are refused");
+        assert!(host_header.to_string().contains("header_name"));
+
+        let fixed_header = parse(manifest("dropbox_sign", "bearer", Some("authorization")))
+            .validate()
+            .expect_err("bearer fixes Authorization; header_name is refused");
+        assert!(fixed_header.to_string().contains("header_name"));
     }
 
     #[test]

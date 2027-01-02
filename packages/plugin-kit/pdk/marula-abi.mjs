@@ -1,8 +1,9 @@
 // @marula-core/plugin-kit — the v1 ABI a plugin author writes against.
 //
 // ADR 0023 fixes the guest ABI: three exports (`marula_alloc`,
-// `marula_entry`, `marula_free`), one import namespace (`marula`), nine host
-// entries and no WASI. This module is the authoring surface for that
+// `marula_entry`, `marula_free`), one import namespace (`marula`), twelve host
+// entries (the nine original entries plus the additive e-signature entries
+// `hmac_verify`, `http_upload`, `http_download`) and no WASI. This module is the authoring surface for that
 // contract, and the build step (`bin/build.mjs`) refuses a `plugin.wasm` whose
 // imports or exports do not match it.
 //
@@ -250,7 +251,7 @@ export function validateModuleAbi(bytes) {
     const declared = hostFunction(imported.name);
     if (!declared) {
       errors.push(
-        `imports ${ABI_NAMESPACE}.${imported.name}: not one of the nine v1 host functions`,
+        `imports ${ABI_NAMESPACE}.${imported.name}: not one of the twelve v1 host functions`,
       );
       continue;
     }

@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**893 paths · 1176 operations · 1898 schemas.**
+**910 paths · 1197 operations · 1928 schemas.**
 
 ## accounting
 
@@ -623,6 +623,30 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/entity-dedupe/candidates/batch` <a id="entity_dedupe_batch_candidates"></a> | POST /api/entity-dedupe/candidates/batch — accept/reject/defer N. | `200`, `400`, `401`, `415`, `422` | [EntityBatchRequest](#schema-entitybatchrequest) |
 | `POST` | `/api/v1/entity-dedupe/merges/{id}/split` <a id="entity_dedupe_split_merge"></a> | POST /api/entity-dedupe/merges/{id}/split — undo a contact merge (IF7). | `200`, `400`, `401`, `404`, `409`, `422` | — |
 
+## esign
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/esign/connections` <a id="esign_connections_list"></a> | esign_connections_list | `200`, `401` | — |
+| `POST` | `/api/v1/esign/connections` <a id="esign_connections_create"></a> | esign_connections_create | `200`, `400`, `401`, `403`, `409`, `415`, `422` | [EsignCreateConnectionRequest](#schema-esigncreateconnectionrequest) |
+| `DELETE` | `/api/v1/esign/connections/{id}` <a id="esign_connections_delete"></a> | esign_connections_delete | `200`, `400`, `401`, `404`, `409`, `422` | — |
+| `PATCH` | `/api/v1/esign/connections/{id}` <a id="esign_connections_update"></a> | esign_connections_update | `200`, `400`, `401`, `404`, `415`, `422` | [EsignUpdateConnectionRequest](#schema-esignupdateconnectionrequest) |
+| `POST` | `/api/v1/esign/connections/{id}/disable` <a id="esign_connections_disable"></a> | esign_connections_disable | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/esign/connections/{id}/enable` <a id="esign_connections_enable"></a> | esign_connections_enable | `200`, `400`, `401`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/connections/{id}/rotate-webhook-token` <a id="esign_connections_rotate_webhook_token"></a> | esign_connections_rotate_webhook_token | `200`, `400`, `401`, `404`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/connections/{id}/test` <a id="esign_connections_test"></a> | esign_connections_test | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/esign/export-settings` <a id="esign_export_setting_get"></a> | GET /api/v1/esign/export-settings — whether the org export bundle includes signature-request metadata and sha256 file references (default off). | `200`, `401` | — |
+| `PUT` | `/api/v1/esign/export-settings` <a id="esign_export_setting_update"></a> | PUT /api/v1/esign/export-settings — owner/admin (esign:manage) opts the org in or out of signed-copy metadata in export bundles. Audited; the bundle only ever carries metadata and sha256 references, never secrets or PDF bytes. | `200`, `400`, `401`, `415`, `422` | [EsignExportSettingUpdate](#schema-esignexportsettingupdate) |
+| `GET` | `/api/v1/esign/providers` <a id="esign_providers_list"></a> | esign_providers_list | `200`, `401` | — |
+| `GET` | `/api/v1/esign/requests` <a id="esign_requests_list"></a> | esign_requests_list | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/esign/requests` <a id="esign_requests_create"></a> | esign_requests_create | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [EsignCreateRequest](#schema-esigncreaterequest) |
+| `GET` | `/api/v1/esign/requests/{id}` <a id="esign_requests_get"></a> | esign_requests_get | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/esign/requests/{id}/files/{kind}` <a id="esign_requests_file_download"></a> | esign_requests_file_download | `200`, `400`, `401`, `404`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/requests/{id}/resend` <a id="esign_requests_resend"></a> | esign_requests_resend | `200`, `400`, `401`, `409`, `422` | — |
+| `POST` | `/api/v1/esign/requests/{id}/sync` <a id="esign_requests_sync"></a> | esign_requests_sync | `200`, `400`, `401`, `404`, `422`, `503` | — |
+| `POST` | `/api/v1/esign/requests/{id}/void` <a id="esign_requests_void"></a> | esign_requests_void | `200`, `400`, `401`, `409`, `415`, `422` | [EsignVoidRequest](#schema-esignvoidrequest) |
+| `POST` | `/api/v1/esign/uploads` <a id="esign_temp_upload"></a> | esign_temp_upload | `200`, `400`, `401`, `422` | — |
+
 ## event-types
 
 | Method | Path | Operation | Statuses | Request body |
@@ -1081,6 +1105,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/portal/quotes/{id}` <a id="portal_get_quote"></a> | GET /api/portal/quotes/{id} — one quote of the caller's client with its lines. A foreign quote or a draft is a bare 404 (no existence leak). | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/portal/quotes/{id}/approve` <a id="portal_approve_quote"></a> | POST /api/portal/quotes/{id}/approve — the client accepts a sent quote. Same `sent → accepted` leg as the staff flow; the provider can then run the conversion-to-invoice seam. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [PortalQuoteDecisionRequest](#schema-portalquotedecisionrequest) |
 | `POST` | `/api/v1/portal/quotes/{id}/decline` <a id="portal_decline_quote"></a> | POST /api/portal/quotes/{id}/decline — the client declines a sent quote. Same `sent → declined` leg as the staff flow; the optional reason is audit-only, never shown back as validation. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [PortalQuoteDecisionRequest](#schema-portalquotedecisionrequest) |
+| `GET` | `/api/v1/portal/quotes/{id}/esign/signed-copy` <a id="portal_quote_signed_copy"></a> | GET /api/portal/quotes/{id}/esign/signed-copy — the client streams the fully signed PDF for its own quote. Authenticated and streamed from the object store; never a presigned URL. A foreign or draft quote is 404. | `200`, `400`, `401`, `404`, `409`, `422`, `503` | — |
 | `POST` | `/api/v1/portal/refresh` <a id="portal_refresh"></a> | POST /api/portal/refresh — rotation within the portal session family. A presented token resolves ONLY via its live session row; rotation revokes that row, so replaying an old refresh token fails. | `200`, `400`, `401`, `403`, `415`, `422` | [PortalRefreshRequest](#schema-portalrefreshrequest) |
 | `GET` | `/api/v1/portal/schedule/slots` <a id="portal_schedule_slots"></a> | GET /api/portal/schedule/slots — published availability as FREE intervals per staff member: weekly windows minus time-off minus already-booked time (appointments + on-call). Slots that already started are dropped; anything shorter than 30 minutes is noise. | `200`, `400`, `401`, `422` | — |
 | `GET` | `/api/v1/portal/tickets` <a id="portal_list_tickets"></a> | GET /api/portal/tickets — the caller's client's tickets across EXPOSED boards only. Unexposed boards are invisible, not empty-filtered. | `200`, `400`, `401`, `422` | — |
@@ -1790,6 +1815,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `PATCH` | `/api/v1/webhooks/{id}` <a id="webhooks_update"></a> | PATCH /api/webhooks/{id} — mutate URL / filter / enabled flag. | `200`, `400`, `401`, `404`, `415`, `422` | [UpdateWebhookRequest](#schema-updatewebhookrequest) |
 | `GET` | `/api/v1/webhooks/{id}/deliveries` <a id="webhooks_deliveries_list"></a> | GET /api/webhooks/{id}/deliveries — the in-app delivery log, newest first, keyset-cursor paged. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/webhooks/{id}/test` <a id="webhooks_test_fire"></a> | POST /api/webhooks/{id}/test — fires one `webhook.test` envelope into the real pipeline (outbox → relay → stream → signed delivery), then returns 202; poll the deliveries endpoint to watch attempts land. | `202`, `400`, `401`, `404`, `409`, `422` | — |
+| `POST` | `/api/v1/webhooks/esign/{token}` <a id="esign_webhook"></a> | esign_webhook | `200`, `400`, `401`, `404`, `415`, `422`, `429` | array |
 | `POST` | `/api/v1/webhooks/stripe` <a id="stripe_webhook_receive"></a> | stripe_webhook_receive | `200`, `400`, `403`, `409`, `422` | array |
 
 ## workflow-overrides
@@ -2515,6 +2541,30 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-entrysuggestionsresponse"></a>`EntrySuggestionsResponse` | object |  |
 | <a id="schema-escalationstep"></a>`EscalationStep` | object | One escalation ladder step as stored (`sla_escalation_steps`). |
 | <a id="schema-escalatorspec"></a>`EscalatorSpec` | object | Scheduled escalator spec (E): uplift bps per billing-annual anniversary. |
+| <a id="schema-esignconnectiontestresponse"></a>`EsignConnectionTestResponse` | object |  |
+| <a id="schema-esignconnectiontestresultview"></a>`EsignConnectionTestResultView` | object |  |
+| <a id="schema-esignconnectionview"></a>`EsignConnectionView` | object |  |
+| <a id="schema-esigncreateconnectionrequest"></a>`EsignCreateConnectionRequest` | object |  |
+| <a id="schema-esigncreaterequest"></a>`EsignCreateRequest` | object |  |
+| <a id="schema-esigneventview"></a>`EsignEventView` | object |  |
+| <a id="schema-esignexportsettingupdate"></a>`EsignExportSettingUpdate` | object |  |
+| <a id="schema-esignexportsettingview"></a>`EsignExportSettingView` | object |  |
+| <a id="schema-esignfileview"></a>`EsignFileView` | object |  |
+| <a id="schema-esignlistrequestsquery"></a>`EsignListRequestsQuery` | object |  |
+| <a id="schema-esignprovidercatalogresponse"></a>`EsignProviderCatalogResponse` | object |  |
+| <a id="schema-esignproviderview"></a>`EsignProviderView` | object |  |
+| <a id="schema-esignrecipientinput"></a>`EsignRecipientInput` | object |  |
+| <a id="schema-esignrecipientview"></a>`EsignRecipientView` | object |  |
+| <a id="schema-esignrequestdetail"></a>`EsignRequestDetail` | composite |  |
+| <a id="schema-esignrequestlist"></a>`EsignRequestList` | object |  |
+| <a id="schema-esignrequestsummary"></a>`EsignRequestSummary` | object |  |
+| <a id="schema-esignsecretfieldinput"></a>`EsignSecretFieldInput` | object |  |
+| <a id="schema-esignsecretfieldview"></a>`EsignSecretFieldView` | object |  |
+| <a id="schema-esignsourceinput"></a>`EsignSourceInput` | object |  |
+| <a id="schema-esigntempuploadview"></a>`EsignTempUploadView` | object |  |
+| <a id="schema-esignupdateconnectionrequest"></a>`EsignUpdateConnectionRequest` | object |  |
+| <a id="schema-esignvoidrequest"></a>`EsignVoidRequest` | object |  |
+| <a id="schema-esignwebhooktokenresponse"></a>`EsignWebhookTokenResponse` | object |  |
 | <a id="schema-eventregistryview"></a>`EventRegistryView` | object | The registry as one read. |
 | <a id="schema-eventslistresponse"></a>`EventsListResponse` | object |  |
 | <a id="schema-eventtypeentryview"></a>`EventTypeEntryView` | object | One catalogue type. |
@@ -2549,6 +2599,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-exportdocument"></a>`ExportDocument` | object | One document with every stored version. The body is text, not bytes. |
 | <a id="schema-exportdocumentlink"></a>`ExportDocumentLink` | object | One document↔record edge (document, password, asset → document, client, ticket, kb_article, asset). |
 | <a id="schema-exportdocumentversion"></a>`ExportDocumentVersion` | object | One stored document version — the document's change history. |
+| <a id="schema-exportesignfile"></a>`ExportEsignFile` | object | One file reference owned by an e-signature request (metadata + sha256 only; the bytes stay in the object store). |
+| <a id="schema-exportesignrequest"></a>`ExportEsignRequest` | object | Metadata for one e-signature request included in the export bundle ONLY when the org enabled `esign.export_signed_copies`. Never carries credential material, webhook tokens, recipient emails or PDF bytes — only the request metadata and the content-addressed file references. |
 | <a id="schema-exportexternalref"></a>`ExportExternalRef` | object | One vendor identity of a Core record. |
 | <a id="schema-exportfieldvalue"></a>`ExportFieldValue` | object | One typed custom-field value attached to any entity row. |
 | <a id="schema-exporthistorylist"></a>`ExportHistoryList` | object |  |
@@ -2957,7 +3009,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-portalquote"></a>`PortalQuote` | object | The client-facing quote view. Deliberately NOT the staff entity: the creator provenance and conversion seam ids stay staff-internal — the portal sees the document, its validity, and its lifecycle state. |
 | <a id="schema-portalquotedecisionrequest"></a>`PortalQuoteDecisionRequest` | composite | A quote decision body (approve/decline): envelope params only; the target status is the URL. The SAME instant-first envelope the staff lifecycle legs use. |
 | <a id="schema-portalquotedecisionresponse"></a>`PortalQuoteDecisionResponse` | composite | Instant-first mutation response (IF2) for a portal quote decision. |
-| <a id="schema-portalquotedetail"></a>`PortalQuoteDetail` | composite | The quote aggregate as the portal sees it: document + lines. |
+| <a id="schema-portalquotedetail"></a>`PortalQuoteDetail` | composite | The quote aggregate as the portal sees it: document + lines, plus the additive e-signature summary when a request exists for this quote. |
+| <a id="schema-portalquoteesign"></a>`PortalQuoteEsign` | object | The e-signature state a client may see for its own quote. Only the status and download availability leave core; provider ids, envelope ids, recipient emails and internal notes never appear here. |
 | <a id="schema-portalquoteline"></a>`PortalQuoteLine` | object | A client-facing quote line: description/qty/price/amount only. |
 | <a id="schema-portalrefreshrequest"></a>`PortalRefreshRequest` | object |  |
 | <a id="schema-portalreplyrequest"></a>`PortalReplyRequest` | object |  |
@@ -3412,8 +3465,11 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-suggestionsurface"></a>`SuggestionSurface` | object |  |
 | <a id="schema-surfaceaction"></a>`SurfaceAction` | object | One declared automation action kind. |
 | <a id="schema-surfaceactioneffect"></a>`SurfaceActionEffect` | string | The built-in EFFECT a declared automation action maps onto. Closed vocabulary: the rule engine executes the effect with the action's validated params — the plugin contributes the kind, never custom execution. |
+| <a id="schema-surfacecredentialinjection"></a>`SurfaceCredentialInjection` | string | How the parent injects a declared e-signature secret into the provider's HTTP request. The value never reaches the guest or the worker; the parent decrypts the AAD-bound sealed field and adds the header itself. |
 | <a id="schema-surfaceentrylist"></a>`SurfaceEntryList` | object |  |
 | <a id="schema-surfaceentryview"></a>`SurfaceEntryView` | object | One registered entry as the web consumes it. |
+| <a id="schema-surfaceesignprovider"></a>`SurfaceEsignProvider` | object | One declared e-signature provider a plugin contributes under `esign.providers`. The declaration is DATA: it renders on consent, the settings page surfaces its setup guidance, and every operation runs through the plugin host executor. Signature capture and the legal envelope stay with the provider. |
+| <a id="schema-surfaceesignsecret"></a>`SurfaceEsignSecret` | object | One secret field an e-signature provider connection stores write-only, the egress profile the parent presents it on, and how it is injected. A secret with no injection is verify-only: it is used by `hmac_verify` and never sent in an HTTP header. |
 | <a id="schema-surfacefieldvalidator"></a>`SurfaceFieldValidator` | object | One declared custom-field validator. |
 | <a id="schema-surfacepayrollhandoff"></a>`SurfacePayrollHandoff` | string | How a declared payroll provider hands off generated export artifacts. |
 | <a id="schema-surfacepayrollpaytype"></a>`SurfacePayrollPayType` | object | One allowed provider pay type (a Gusto earning/hours column, for example). |
@@ -3758,4 +3814,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1898 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1928 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

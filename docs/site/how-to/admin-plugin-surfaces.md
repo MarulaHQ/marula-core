@@ -21,7 +21,7 @@ description: "The \"Connector?\" column is ADR 0017 decision 3, and the split is
 
 ## 1. What a plugin may contribute
 
-A plugin's manifest can declare six kinds of surface registration:
+A plugin's manifest can declare eight kinds of surface registration:
 
 | Surface | What it adds | Capability gate | Connector? |
 | --- | --- | --- | --- |
@@ -31,6 +31,8 @@ A plugin's manifest can declare six kinds of surface registration:
 | Read nodes | A **fetch** from an external system | `automation.reads` | Yes |
 | Report render kinds | Entries in the report builder's chart list | `reports.render` | No — UI coherence |
 | Field validators | JSON-Schema checks on board custom fields | `fields.validate` | No — UI coherence |
+| Payroll providers | Provider adapters for approved-time exports | `payroll.providers` | No — wasm-only |
+| E-signature providers | Provider adapters for sending PDFs and receiving signed-copy status | `esign.providers` | No — wasm-only |
 
 The "Connector?" column is [ADR 0017](../../adr/0017-plugin-node-surface.md)
 decision 3, and the split is by KIND, not by who wrote the plugin. A

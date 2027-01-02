@@ -1,0 +1,46 @@
+{
+  "name": "Dropbox Sign",
+  "version": "1.0.0",
+  "interface_version": 1,
+  "description": "Send PDF documents for signature through Dropbox Sign, track envelope status from signed webhooks, and download the completed signed copy and audit certificate.",
+  "artifact_kind": "wasm",
+  "capabilities": [
+    "esign.providers"
+  ],
+  "connector_profile": {
+    "outbound_scopes": {
+      "dropbox_sign": [
+        "https://api.hellosign.com/v1"
+      ]
+    }
+  },
+  "surface_profile": {
+    "esign_providers": [
+      {
+        "id": "dropbox_sign",
+        "display_name": "Dropbox Sign",
+        "description": "Send a PDF snapshot for signature through Dropbox Sign. Dropbox Sign captures signatures and owns the legal envelope; Marula stores the snapshot it sent, records status, and keeps the completed signed copy.",
+        "setup_guidance": "In Dropbox Sign open Settings, API and copy the API key and the event hash key. Create the connection here with both values (they are stored write-only), optionally enable test mode, test the connection, rotate the webhook token, and paste the shown webhook URL into Dropbox Sign's callback settings. Testing creates no live envelope when test mode is on.",
+        "provider_boundary": "Dropbox Sign captures signatures, sends signer email, holds the legal envelope and applies its own retention. Marula never renders a signature pad and never changes a quote or contract status from a Dropbox Sign callback.",
+        "secret_fields": [
+          {
+            "name": "api_key",
+            "label": "API key",
+            "required": true,
+            "profile": "dropbox_sign",
+            "injection": "basic"
+          },
+          {
+            "name": "webhook_secret",
+            "label": "Event hash key",
+            "required": true,
+            "profile": "dropbox_sign_webhook"
+          }
+        ],
+        "supports_connection_test": true,
+        "supports_webhook": true,
+        "webhook_secret_field": "webhook_secret"
+      }
+    ]
+  }
+}

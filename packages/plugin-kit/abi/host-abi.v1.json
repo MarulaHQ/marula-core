@@ -111,6 +111,58 @@
       "gate": "install_scope",
       "status": "shipped",
       "refusals": []
+    },
+    {
+      "name": "hmac_verify",
+      "params": ["i32", "i32", "i32", "i32", "i32", "i32"],
+      "returns": "data",
+      "gate": "hmac",
+      "status": "shipped",
+      "refusals": [
+        "plugin_capability_not_granted",
+        "plugin_egress_profile_missing",
+        "plugin_credential_refused",
+        "plugin_not_implemented",
+        "plugin_abi_frame_invalid"
+      ]
+    },
+    {
+      "name": "http_upload",
+      "params": ["i32", "i32", "i32", "i32", "i32", "i32"],
+      "returns": "data",
+      "gate": "egress_upload",
+      "status": "shipped",
+      "refusals": [
+        "plugin_capability_not_granted",
+        "plugin_egress_profile_missing",
+        "plugin_egress_host_denied",
+        "plugin_egress_scheme_denied",
+        "plugin_credential_refused",
+        "plugin_slot_unavailable",
+        "plugin_slot_too_large",
+        "plugin_fuel_exhausted",
+        "plugin_not_implemented",
+        "plugin_abi_frame_invalid"
+      ]
+    },
+    {
+      "name": "http_download",
+      "params": ["i32", "i32", "i32", "i32", "i32", "i32"],
+      "returns": "data",
+      "gate": "egress_download",
+      "status": "shipped",
+      "refusals": [
+        "plugin_capability_not_granted",
+        "plugin_egress_profile_missing",
+        "plugin_egress_host_denied",
+        "plugin_egress_scheme_denied",
+        "plugin_credential_refused",
+        "plugin_slot_unavailable",
+        "plugin_slot_too_large",
+        "plugin_fuel_exhausted",
+        "plugin_not_implemented",
+        "plugin_abi_frame_invalid"
+      ]
     }
   ],
   "query_ids": [
@@ -131,6 +183,11 @@
     "http_response_bytes": 2097152,
     "http_timeout_ms": 5000,
     "http_redirects": 0,
+    "slot_bytes": 16777216,
+    "slot_http_timeout_ms": 15000,
+    "hmac_message_bytes": 262144,
+    "hmac_signature_bytes": 512,
+    "slot_id_bytes": 32,
     "fuel": 200000000,
     "wall_clock_ms": 250,
     "epoch_tick_ms": 50,
@@ -162,6 +219,8 @@
     { "code": 22, "reason": "plugin_rate_limited", "scope": "executor" },
     { "code": 23, "reason": "plugin_concurrency_limited", "scope": "executor" },
     { "code": 24, "reason": "plugin_runtime_disabled", "scope": "executor" },
-    { "code": 25, "reason": "plugin_credential_refused" }
+    { "code": 25, "reason": "plugin_credential_refused" },
+    { "code": 26, "reason": "plugin_slot_unavailable" },
+    { "code": 27, "reason": "plugin_slot_too_large" }
   ]
 }

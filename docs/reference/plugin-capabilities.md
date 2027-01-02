@@ -29,7 +29,7 @@ runtime declare a service-account surface, while minting the key stays a human a
 
 ## The catalogue
 
-Thirty-six keys, in declaration order.
+Thirty-seven keys, in declaration order.
 
 | Key | Resolves to | What it licenses |
 | --- | --- | --- |
@@ -69,6 +69,7 @@ Thirty-six keys, in declaration order.
 | `directory_groups.read` | `ViewDirectoryGroups` | read groups and their members |
 | `directory_groups.write` | `ManageDirectoryGroups` | write groups and their members |
 | `payroll.providers` | `ManagePayrollExports` | declare a payroll provider surface and run mapping validation/artifact generation through the payroll export foundation (no payroll execution, taxes or payments) |
+| `esign.providers` | `ManageEsign` | declare an e-signature provider surface and invoke it through the e-signature bridge with parent-side credentials and invocation-bound document slots |
 
 The `vault:ingress` key keeps the ADR's literal spelling with a colon rather than a dot, because
 ADR 0006 names the scope that way and the vocabulary is a wire contract.
@@ -88,6 +89,7 @@ invocation path checks the install holds that exact key.
 | `automation_trigger` | `automation.triggers` |
 | `read` | `automation.reads` |
 | `payroll_provider` | `payroll.providers` |
+| `esign_provider` | `esign.providers` |
 
 A plugin whose manifest declares `ui.widgets` but whose install was granted nothing registers no
 surface: entries exist only while the install is enabled and the grant stands.
@@ -97,8 +99,10 @@ surface: entries exist only while the install is enabled and the grant stands.
 | Entry | Capability |
 | --- | --- |
 | `log`, `now`, `kv_get`, `kv_put`, `kv_delete`, `kv_list` | none; the install's own scope is the grant |
-| `http_request` with `GET`, `HEAD` or `OPTIONS` | `automation.reads` |
-| `http_request` with any other method | `automation.actions` |
+| `http_request` with `GET`, `HEAD` or `OPTIONS` | `automation.reads` (or `esign.providers` on an e-signature surface) |
+| `http_request` with any other method | `automation.actions` (or `esign.providers` on an e-signature surface) |
+| `hmac_verify` | `esign.providers`, against an invocation-bound verify-only secret |
+| `http_upload`, `http_download` | `esign.providers`, with an invocation-bound input/output slot |
 | `emit_event` | `events.emit`, plus the type must be declared in the manifest |
 | `read_model_query` | the capability the query id names, below |
 

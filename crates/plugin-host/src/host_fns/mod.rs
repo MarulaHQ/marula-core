@@ -37,6 +37,7 @@
 //! stub cannot hide a missing grant.
 
 pub mod clock;
+pub mod esign;
 pub mod events;
 pub mod http;
 pub mod kv;
@@ -123,6 +124,17 @@ pub enum HostGate {
     Egress,
     /// `emit_event`: the capability plus the manifest's declared event type.
     Event,
+    /// `http_upload`: an e-signature provider streams a bound input slot as a
+    /// multipart upload. Requires `esign.providers` and a consented profile.
+    EgressUpload,
+    /// `http_download`: an e-signature provider streams a response into a
+    /// minted output slot. Requires `esign.providers` and a consented profile;
+    /// only safe methods are accepted.
+    EgressDownload,
+    /// `hmac_verify`: an e-signature provider asks the parent to check a
+    /// webhook signature against a verify-only sealed secret. Requires
+    /// `esign.providers` and a consented verify profile.
+    Hmac,
 }
 
 impl HostGate {
@@ -151,7 +163,13 @@ impl HostGate {
                 let raw = memory.read(args[2] as u32, args[3] as u32)?;
                 let request: abi::HttpRequest =
                     serde_json::from_slice(&raw).map_err(|_| Refusal::FrameInvalid)?;
-                let capability = if request.is_write() {
+                // An e-signature provider holds `esign.providers` (and not the
+                // automation capabilities); its HTTP calls are still bounded
+                // by the same consented egress allowlist. Anything else keeps
+                // the original read/write split.
+                let capability = if state.allows(PluginCapability::EsignProviders) {
+                    PluginCapability::EsignProviders
+                } else if request.is_write() {
                     PluginCapability::AutomationActions
                 } else {
                     PluginCapability::AutomationReads
@@ -167,6 +185,40 @@ impl HostGate {
                     return Err(Refusal::EventTypeNotDeclared);
                 }
                 Ok(Some(PluginCapability::EventsEmit))
+            }
+            HostGate::EgressUpload => {
+                let profile = memory.read_str(args[0] as u32, args[1] as u32)?;
+                let raw = memory.read(args[2] as u32, args[3] as u32)?;
+                let request: abi::HttpUploadRequest =
+                    serde_json::from_slice(&raw).map_err(|_| Refusal::FrameInvalid)?;
+                state.require(PluginCapability::EsignProviders)?;
+                if !request.is_write() {
+                    return Err(Refusal::FrameInvalid);
+                }
+                abi::authorize_egress(state.egress(), &profile, &request.url)?;
+                Ok(Some(PluginCapability::EsignProviders))
+            }
+            HostGate::EgressDownload => {
+                let profile = memory.read_str(args[0] as u32, args[1] as u32)?;
+                let raw = memory.read(args[2] as u32, args[3] as u32)?;
+                let request: abi::HttpDownloadRequest =
+                    serde_json::from_slice(&raw).map_err(|_| Refusal::FrameInvalid)?;
+                state.require(PluginCapability::EsignProviders)?;
+                if !request.is_read() {
+                    return Err(Refusal::FrameInvalid);
+                }
+                abi::authorize_egress(state.egress(), &profile, &request.url)?;
+                Ok(Some(PluginCapability::EsignProviders))
+            }
+            HostGate::Hmac => {
+                // The profile names a verify-only sealed secret bound by the
+                // parent for this invocation, not an egress allowlist entry:
+                // `hmac_verify` makes no network call. The parent refuses a
+                // profile it did not bind, so the guest learns only "valid" or
+                // "refused".
+                let _profile = memory.read_str(args[0] as u32, args[1] as u32)?;
+                state.require(PluginCapability::EsignProviders)?;
+                Ok(Some(PluginCapability::EsignProviders))
             }
         }
     }
@@ -336,6 +388,7 @@ pub fn register_all() -> Registry {
     events::register(&mut registry);
     model::register(&mut registry);
     clock::register(&mut registry);
+    esign::register(&mut registry);
     registry
 }
 
@@ -596,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn the_namespace_has_exactly_the_nine_abi_entries() {
+    fn the_namespace_has_exactly_the_twelve_abi_entries() {
         let registry = register_all();
         let names: Vec<&str> = registry.names().collect();
         assert_eq!(
@@ -611,15 +664,18 @@ mod tests {
                 "emit_event",
                 "read_model_query",
                 "now",
+                "hmac_verify",
+                "http_upload",
+                "http_download",
             ]
         );
-        assert_eq!(registry.len(), 9);
+        assert_eq!(registry.len(), 12);
     }
 
     #[test]
     fn every_entry_declares_the_arity_and_return_the_guest_sees() {
         let registry = register_all();
-        let expected: [(&str, usize, AbiReturn); 9] = [
+        let expected: [(&str, usize, AbiReturn); 12] = [
             ("log", 3, AbiReturn::None),
             ("kv_get", 4, AbiReturn::Data),
             ("kv_put", 6, AbiReturn::Status),
@@ -629,6 +685,9 @@ mod tests {
             ("emit_event", 4, AbiReturn::Status),
             ("read_model_query", 3, AbiReturn::Data),
             ("now", 0, AbiReturn::Int),
+            ("hmac_verify", 6, AbiReturn::Data),
+            ("http_upload", 6, AbiReturn::Data),
+            ("http_download", 6, AbiReturn::Data),
         ];
         for (name, arity, returns) in expected {
             let entry = registry.get(name).expect(name);

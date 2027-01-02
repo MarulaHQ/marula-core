@@ -43,6 +43,9 @@ fn gate_name(gate: HostGate) -> &'static str {
         HostGate::Query => "query",
         HostGate::Egress => "egress",
         HostGate::Event => "event",
+        HostGate::EgressUpload => "egress_upload",
+        HostGate::EgressDownload => "egress_download",
+        HostGate::Hmac => "hmac",
     }
 }
 
@@ -179,14 +182,14 @@ fn refusal_strings_and_codes_match_the_rust_enum() {
         // removed, which breaks every already-compiled guest switching on it.
         assert_eq!(u32::try_from(index).unwrap() + 1, refusal.code());
     }
-    assert_eq!(Refusal::ALL.len(), 25);
+    assert_eq!(Refusal::ALL.len(), 27);
 }
 
 #[test]
 fn limits_match_the_rust_constants() {
     let json = catalogue();
     let limits = &json["limits"];
-    let cases: [(&str, serde_json::Value); 16] = [
+    let cases: [(&str, serde_json::Value); 21] = [
         (
             "input_bytes",
             serde_json::json!(abi_consts::MAX_INPUT_BYTES),
@@ -241,6 +244,23 @@ fn limits_match_the_rust_constants() {
         (
             "worker_resident_bytes",
             serde_json::json!(abi_consts::WORKER_RESIDENT_MAX_BYTES),
+        ),
+        ("slot_bytes", serde_json::json!(abi_consts::SLOT_MAX_BYTES)),
+        (
+            "slot_http_timeout_ms",
+            serde_json::json!(abi_consts::SLOT_HTTP_TIMEOUT_MS),
+        ),
+        (
+            "hmac_message_bytes",
+            serde_json::json!(abi_consts::HMAC_MESSAGE_MAX_BYTES),
+        ),
+        (
+            "hmac_signature_bytes",
+            serde_json::json!(abi_consts::HMAC_SIGNATURE_MAX_BYTES),
+        ),
+        (
+            "slot_id_bytes",
+            serde_json::json!(abi_consts::SLOT_ID_MAX_BYTES),
         ),
     ];
     for (key, expected) in &cases {

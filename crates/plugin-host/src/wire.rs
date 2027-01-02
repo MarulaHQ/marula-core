@@ -145,6 +145,13 @@ pub const MAX_HOST_CALL_HEADER_BYTES: usize = 4096;
 /// (`abi::HTTP_RESPONSE_MAX_BYTES`), restated so the decoder refuses before it
 /// allocates.
 pub const MAX_HOST_CALL_HTTP_BODY_BYTES: usize = abi::HTTP_RESPONSE_MAX_BYTES;
+/// Metadata `http_download` returns for a slot: status, headers, slot id, byte
+/// count and sha256 — never the body bytes.
+pub const MAX_HOST_CALL_SLOT_REPLY_BYTES: usize = 16 * 1024;
+/// A JSON-encoded upload/download request carried by a host call. The file
+/// bytes live in a parent-side slot and are not part of this frame; the JSON
+/// is the request description (URL, headers, form fields, filenames).
+pub const MAX_HOST_CALL_SLOT_REQUEST_BYTES: usize = 64 * 1024;
 
 /// A framing failure. Every variant is the parent's or a test's problem, never
 /// a guest's: the parent turns all of them into
@@ -218,11 +225,12 @@ pub struct ReplyFrame {
 ///
 /// ```text
 /// 1 kv_get   2 kv_put   3 kv_delete   4 kv_list   5 http_request
+/// 6 hmac_verify   7 http_upload   8 http_download
 /// ```
 ///
-/// `6` and `7` stay reserved for `emit_event` and `read_model_query`. A code no
-/// verb has is refused with [`WireError::Malformed`] instead of guessed, which
-/// is what lets a later lane add one without changing what today's frames mean.
+/// A code no verb has is refused with [`WireError::Malformed`] instead of
+/// guessed. Codes are append-only: the three esign verbs (issue #406) take
+/// the next free numbers and leave every earlier frame's meaning unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostVerb {
     KvGet,
@@ -233,6 +241,15 @@ pub enum HostVerb {
     /// has no client and no credential: it forwards the guest's request and
     /// hands back the answer.
     HttpRequest,
+    /// The parent verifies an HMAC signature against a sealed verify-only
+    /// credential and answers whether it matched, in constant time.
+    HmacVerify,
+    /// The parent streams an invocation-bound input slot as a multipart upload
+    /// to an allowlisted profile and returns the response metadata.
+    HttpUpload,
+    /// The parent streams a response body into an invocation-bound output slot
+    /// and returns metadata; the bytes never enter guest or worker memory.
+    HttpDownload,
 }
 
 impl HostVerb {
@@ -243,6 +260,9 @@ impl HostVerb {
             HostVerb::KvDelete => 3,
             HostVerb::KvList => 4,
             HostVerb::HttpRequest => 5,
+            HostVerb::HmacVerify => 6,
+            HostVerb::HttpUpload => 7,
+            HostVerb::HttpDownload => 8,
         }
     }
 
@@ -253,6 +273,9 @@ impl HostVerb {
             HostVerb::KvDelete => "kv_delete",
             HostVerb::KvList => "kv_list",
             HostVerb::HttpRequest => "http_request",
+            HostVerb::HmacVerify => "hmac_verify",
+            HostVerb::HttpUpload => "http_upload",
+            HostVerb::HttpDownload => "http_download",
         }
     }
 
@@ -265,6 +288,9 @@ impl HostVerb {
             3 => Some(HostVerb::KvDelete),
             4 => Some(HostVerb::KvList),
             5 => Some(HostVerb::HttpRequest),
+            6 => Some(HostVerb::HmacVerify),
+            7 => Some(HostVerb::HttpUpload),
+            8 => Some(HostVerb::HttpDownload),
             _ => None,
         }
     }
@@ -315,6 +341,22 @@ pub enum HostCallOp {
         /// The guest's request, parsed from the ABI frame.
         request: abi::HttpRequest,
     },
+    /// Verify a signature against the profile's verify-only sealed secret.
+    HmacVerify {
+        profile: String,
+        message: String,
+        signature: String,
+    },
+    /// Stream an invocation-bound input slot as a multipart upload.
+    HttpUpload {
+        profile: String,
+        request: abi::HttpUploadRequest,
+    },
+    /// Stream a response body into an invocation-bound output slot.
+    HttpDownload {
+        profile: String,
+        request: abi::HttpDownloadRequest,
+    },
 }
 
 impl HostCallOp {
@@ -325,6 +367,9 @@ impl HostCallOp {
             HostCallOp::KvDelete { .. } => HostVerb::KvDelete,
             HostCallOp::KvList { .. } => HostVerb::KvList,
             HostCallOp::HttpRequest { .. } => HostVerb::HttpRequest,
+            HostCallOp::HmacVerify { .. } => HostVerb::HmacVerify,
+            HostCallOp::HttpUpload { .. } => HostVerb::HttpUpload,
+            HostCallOp::HttpDownload { .. } => HostVerb::HttpDownload,
         }
     }
 }
@@ -353,6 +398,12 @@ pub enum HostCallValue {
     /// added it to the request it sent, and nothing about the request comes
     /// back (W53-12).
     Http(abi::HttpResponse),
+    /// One `hmac_verify` answer: whether the signature matched, computed
+    /// parent-side in constant time.
+    Verified(bool),
+    /// One `http_download` answer: status, headers, slot id, byte count and
+    /// sha256 — metadata only. The body lives in the parent-side output slot.
+    Slot(abi::SlotDownloadReply),
 }
 
 /// Why the parent refused a host call.
@@ -403,6 +454,11 @@ pub enum HostCallRefusal {
     /// or a record with no material field. One code for all three, so a guest
     /// cannot probe the shape of an org's vault.
     CredentialRefused,
+    /// The named invocation-bound slot does not exist for this invocation, or
+    /// an output slot name is not minted for writing.
+    SlotUnavailable,
+    /// A slot payload exceeded [`abi::SLOT_MAX_BYTES`].
+    SlotTooLarge,
 }
 
 impl HostCallRefusal {
@@ -419,6 +475,8 @@ impl HostCallRefusal {
             HostCallRefusal::EgressResponseTooLarge => 9,
             HostCallRefusal::FrameInvalid => 10,
             HostCallRefusal::CredentialRefused => 11,
+            HostCallRefusal::SlotUnavailable => 12,
+            HostCallRefusal::SlotTooLarge => 13,
         }
     }
 
@@ -435,6 +493,8 @@ impl HostCallRefusal {
             9 => Some(HostCallRefusal::EgressResponseTooLarge),
             10 => Some(HostCallRefusal::FrameInvalid),
             11 => Some(HostCallRefusal::CredentialRefused),
+            12 => Some(HostCallRefusal::SlotUnavailable),
+            13 => Some(HostCallRefusal::SlotTooLarge),
             _ => None,
         }
     }
@@ -454,6 +514,8 @@ impl HostCallRefusal {
             HostCallRefusal::EgressResponseTooLarge => abi::Refusal::EgressResponseTooLarge,
             HostCallRefusal::FrameInvalid => abi::Refusal::FrameInvalid,
             HostCallRefusal::CredentialRefused => abi::Refusal::CredentialRefused,
+            HostCallRefusal::SlotUnavailable => abi::Refusal::SlotUnavailable,
+            HostCallRefusal::SlotTooLarge => abi::Refusal::SlotTooLarge,
         }
     }
 }
@@ -951,6 +1013,45 @@ pub fn encode_host_call(frame: &HostCallFrame) -> Result<Vec<u8>, WireError> {
             writer.str(profile)?;
             encode_http_request(&mut writer, request)?;
         }
+        HostCallOp::HmacVerify {
+            profile,
+            message,
+            signature,
+        } => {
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            if message.len() > abi::HMAC_MESSAGE_MAX_BYTES
+                || signature.len() > abi::HMAC_SIGNATURE_MAX_BYTES
+            {
+                return Err(WireError::TooLarge);
+            }
+            writer.str(profile)?;
+            writer.str(message)?;
+            writer.str(signature)?;
+        }
+        HostCallOp::HttpUpload { profile, request } => {
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            let payload = serde_json::to_vec(request).map_err(|_| WireError::Malformed)?;
+            if payload.len() > MAX_HOST_CALL_SLOT_REQUEST_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            writer.str(profile)?;
+            writer.bytes(&payload)?;
+        }
+        HostCallOp::HttpDownload { profile, request } => {
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            let payload = serde_json::to_vec(request).map_err(|_| WireError::Malformed)?;
+            if payload.len() > MAX_HOST_CALL_SLOT_REQUEST_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            writer.str(profile)?;
+            writer.bytes(&payload)?;
+        }
     }
     writer.finish()
 }
@@ -1068,6 +1169,18 @@ pub fn encode_host_reply(frame: &HostReplyFrame) -> Result<Vec<u8>, WireError> {
                     writer.u8(5);
                     encode_http_response(&mut writer, response)?;
                 }
+                HostCallValue::Verified(valid) => {
+                    writer.u8(6);
+                    writer.u8(u8::from(*valid));
+                }
+                HostCallValue::Slot(slot) => {
+                    let payload = serde_json::to_vec(slot).map_err(|_| WireError::Malformed)?;
+                    if payload.len() > MAX_HOST_CALL_SLOT_REPLY_BYTES {
+                        return Err(WireError::TooLarge);
+                    }
+                    writer.u8(7);
+                    writer.bytes(&payload)?;
+                }
             }
         }
     }
@@ -1134,6 +1247,44 @@ pub fn decode_host_call(body: &[u8]) -> Result<HostCallFrame, WireError> {
                 request: decode_http_request(&mut reader)?,
             }
         }
+        HostVerb::HmacVerify => {
+            let profile = reader.str()?;
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            let message = reader.str()?;
+            let signature = reader.str()?;
+            if message.len() > abi::HMAC_MESSAGE_MAX_BYTES
+                || signature.len() > abi::HMAC_SIGNATURE_MAX_BYTES
+            {
+                return Err(WireError::TooLarge);
+            }
+            HostCallOp::HmacVerify {
+                profile,
+                message,
+                signature,
+            }
+        }
+        HostVerb::HttpUpload => {
+            let profile = reader.str()?;
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            let raw = reader.bytes(MAX_HOST_CALL_SLOT_REQUEST_BYTES)?;
+            let request: abi::HttpUploadRequest =
+                serde_json::from_slice(&raw).map_err(|_| WireError::Malformed)?;
+            HostCallOp::HttpUpload { profile, request }
+        }
+        HostVerb::HttpDownload => {
+            let profile = reader.str()?;
+            if profile.len() > MAX_HOST_CALL_PROFILE_BYTES {
+                return Err(WireError::TooLarge);
+            }
+            let raw = reader.bytes(MAX_HOST_CALL_SLOT_REQUEST_BYTES)?;
+            let request: abi::HttpDownloadRequest =
+                serde_json::from_slice(&raw).map_err(|_| WireError::Malformed)?;
+            HostCallOp::HttpDownload { profile, request }
+        }
     };
     reader.done()?;
     Ok(HostCallFrame {
@@ -1176,6 +1327,13 @@ pub fn decode_host_reply(body: &[u8]) -> Result<HostReplyFrame, WireError> {
             }
             4 => HostCallValue::Existed(reader.bool()?),
             5 => HostCallValue::Http(decode_http_response(&mut reader)?),
+            6 => HostCallValue::Verified(reader.bool()?),
+            7 => {
+                let raw = reader.bytes(MAX_HOST_CALL_SLOT_REPLY_BYTES)?;
+                let slot: abi::SlotDownloadReply =
+                    serde_json::from_slice(&raw).map_err(|_| WireError::Malformed)?;
+                HostCallValue::Slot(slot)
+            }
             _ => return Err(WireError::Malformed),
         };
         HostCallOutcome::Ok(value)
@@ -1736,9 +1894,9 @@ mod tests {
         let framed = encode_host_call(&frame).expect("encode");
         let mut body = framed[4..].to_vec();
         // header(6) + invocation uuid(16) + call_id(8) -> the verb byte.
-        // 5 is `http_request` since W53-12; 6 stays reserved for
-        // `emit_event`, so an unknown code still refuses rather than guesses.
-        body[30] = 6;
+        // Verbs 1..=8 are defined; an unused code still refuses rather than
+        // guessing a frame.
+        body[30] = 9;
         assert_eq!(decode_host_call(&body), Err(WireError::Malformed));
         body[30] = 0;
         assert_eq!(decode_host_call(&body), Err(WireError::Malformed));
@@ -1750,11 +1908,14 @@ mod tests {
             (3, HostVerb::KvDelete),
             (4, HostVerb::KvList),
             (5, HostVerb::HttpRequest),
+            (6, HostVerb::HmacVerify),
+            (7, HostVerb::HttpUpload),
+            (8, HostVerb::HttpDownload),
         ] {
             assert_eq!(HostVerb::parse(code), Some(verb));
             assert_eq!(verb.code(), code);
         }
-        for reserved in 6..=7 {
+        for reserved in 9..=10 {
             assert_eq!(
                 HostVerb::parse(reserved),
                 None,

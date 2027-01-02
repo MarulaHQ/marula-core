@@ -209,6 +209,14 @@ export default function ExportSettingsPage() {
             into one signed download. This runs server-wide for the org and
             appears in the audit log.
           </p>
+          <p className="text-[12px]" style={{ color: "var(--m-text-muted)" }} data-testid="export-esign-policy">
+            Signed e-signature copies follow the org policy in{" "}
+            <a href="/settings/esign" className="underline">
+              Settings → E-signature
+            </a>
+            : off by default. When enabled, bundles include signature-request metadata and sha256
+            file references only — never secrets or PDF bytes.
+          </p>
           {canCreate ? (
             <div>
               <Button

@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use core_domain::egress::{self, EgressTarget};
 use plugin_host::abi::{self, HttpRequest, HttpResponse, Refusal};
-use plugin_host::egress::{HttpEgress, SealedCredential};
+use plugin_host::egress::{CredentialAad, CredentialInjection, HttpEgress, SealedCredential};
 use reqwest::redirect::Policy;
 use reqwest::Method;
 
@@ -157,6 +157,51 @@ impl HttpEgress for ParentEgress {
     > {
         Box::pin(async move { self.perform(target, request, credential, timeout).await })
     }
+
+    fn upload<'a>(
+        &'a mut self,
+        target: &'a EgressTarget,
+        request: &'a abi::HttpUploadRequest,
+        bytes: &'a [u8],
+        credential: Option<&'a SealedCredential>,
+        timeout: Duration,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<HttpResponse, Refusal>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.perform_upload(target, request, bytes, credential, timeout)
+                .await
+        })
+    }
+
+    fn download<'a>(
+        &'a mut self,
+        target: &'a EgressTarget,
+        request: &'a abi::HttpDownloadRequest,
+        credential: Option<&'a SealedCredential>,
+        timeout: Duration,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(abi::SlotDownloadReply, Vec<u8>), Refusal>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            self.perform_download(target, request, credential, timeout)
+                .await
+        })
+    }
+
+    fn verify_hmac<'a>(
+        &'a mut self,
+        credential: &'a SealedCredential,
+        message: &'a str,
+        signature: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Refusal>> + Send + 'a>>
+    {
+        Box::pin(async move { self.verify_hmac_now(credential, message, signature) })
+    }
 }
 
 impl ParentEgress {
@@ -209,55 +254,197 @@ impl ParentEgress {
         Ok((headers, credentials))
     }
 
-    /// Decrypts one sealed credential into the header it is injected as.
+    /// Decrypts one sealed credential and formats the header it is injected as.
     ///
-    /// The AAD is rebuilt from the row the resolve read
+    /// Vault credentials rebuild the AAD from the row the resolve read
     /// (`secret_field:{org}:{record}:{field}`), with the legacy no-AAD open as
-    /// the fallback for importer-forwarded rows — the same dance the reveal
-    /// endpoint does. On any failure the refusal is
-    /// [`Refusal::CredentialRefused`] and the cause goes to a log line, never to
-    /// the guest and never to the audit row's seven frozen keys.
+    /// the fallback for importer-forwarded rows. E-signature invocation
+    /// credentials carry their explicit AAD and FAIL CLOSED: a re-keyed or
+    /// malformed ciphertext is refused rather than retried under a different
+    /// AAD. In both cases the cause goes to a log line, never to the guest and
+    /// never to the audit row's seven frozen keys.
     fn present(&self, credential: &SealedCredential) -> Result<(String, String), Refusal> {
-        let aad = crate::routes::secrets::field_aad(
-            credential.org_id,
-            credential.record_id,
-            &credential.field_key,
-        );
-        let plaintext = match crypto::open_with_aad(&self.key, &credential.sealed, &aad) {
-            Ok(value) => value,
-            Err(_) => match crypto::open(&self.key, &credential.sealed) {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(
-                        record_id = %credential.record_id,
-                        error = %error,
-                        cause = "unseal_failed",
-                        "a bound credential could not be decrypted"
-                    );
-                    return Err(Refusal::CredentialRefused);
-                }
-            },
-        };
+        let plaintext = self.unseal(credential)?;
         let Ok(value) = String::from_utf8(plaintext) else {
-            tracing::warn!(
-                record_id = %credential.record_id,
-                cause = "not_utf8",
-                "a bound credential is not a UTF-8 header value"
-            );
+            tracing::warn!(cause = "not_utf8", "a bound credential is not UTF-8");
             return Err(Refusal::CredentialRefused);
         };
-        if !is_header_name(&credential.header_name) || !is_header_value(&value) {
-            // A newline in the value, or a header name the transport could not
-            // send: the record is unusable as a credential, which is not the
-            // guest's doing.
+        let (name, presented) = match credential.injection {
+            CredentialInjection::Raw => (credential.header_name.to_ascii_lowercase(), value),
+            CredentialInjection::Bearer => {
+                if value.is_empty() {
+                    return Err(Refusal::CredentialRefused);
+                }
+                ("authorization".to_string(), format!("Bearer {value}"))
+            }
+            CredentialInjection::Basic => {
+                if value.is_empty() {
+                    return Err(Refusal::CredentialRefused);
+                }
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{value}:"));
+                ("authorization".to_string(), format!("Basic {encoded}"))
+            }
+        };
+        if !is_header_name(&name) || !is_header_value(&presented) {
             tracing::warn!(
-                record_id = %credential.record_id,
                 cause = "header_shape",
                 "a bound credential is not a valid header"
             );
             return Err(Refusal::CredentialRefused);
         }
-        Ok((credential.header_name.to_ascii_lowercase(), value))
+        Ok((name, presented))
+    }
+
+    /// Opens one sealed credential under the key it was sealed with.
+    fn unseal(&self, credential: &SealedCredential) -> Result<Vec<u8>, Refusal> {
+        match &credential.aad {
+            CredentialAad::VaultSecretField {
+                org_id,
+                record_id,
+                field_key,
+            } => {
+                let aad = crate::routes::secrets::field_aad(*org_id, *record_id, field_key);
+                match crypto::open_with_aad(&self.key, &credential.sealed, &aad) {
+                    Ok(value) => Ok(value),
+                    Err(_) => match crypto::open(&self.key, &credential.sealed) {
+                        Ok(value) => Ok(value),
+                        Err(error) => {
+                            tracing::warn!(
+                                record_id = %record_id,
+                                error = %error,
+                                cause = "unseal_failed",
+                                "a bound credential could not be decrypted"
+                            );
+                            Err(Refusal::CredentialRefused)
+                        }
+                    },
+                }
+            }
+            CredentialAad::Explicit(aad) => {
+                crypto::open_with_aad(&self.key, &credential.sealed, aad).map_err(|error| {
+                    tracing::warn!(
+                        error = %error,
+                        cause = "unseal_failed",
+                        "an invocation credential could not be decrypted"
+                    );
+                    Refusal::CredentialRefused
+                })
+            }
+        }
+    }
+
+    /// Streams one multipart upload parent-side: the slot bytes become the file
+    /// part, the declared profile's credential becomes the header, and the
+    /// response is bounded like any other HTTP call.
+    async fn perform_upload(
+        &self,
+        target: &EgressTarget,
+        request: &abi::HttpUploadRequest,
+        bytes: &[u8],
+        credential: Option<&SealedCredential>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, Refusal> {
+        if bytes.len() > abi::SLOT_MAX_BYTES {
+            return Err(Refusal::SlotTooLarge);
+        }
+        let headers = judge_guest_headers(&request.headers, credential)?;
+        let credentials = match credential {
+            Some(credential) => {
+                let (name, value) = self.present(credential)?;
+                Some(HostCredentials::header(&name, &value)?)
+            }
+            None => None,
+        };
+        let addrs = resolve(target).await?;
+        let client = client_for(target.host(), &addrs)?;
+        let method = parse_method(&request.method)?;
+        let mut form = reqwest::multipart::Form::new();
+        for (name, value) in &request.fields {
+            form = form.text(name.clone(), value.clone());
+        }
+        let part = reqwest::multipart::Part::bytes(bytes.to_vec())
+            .file_name(request.filename.clone())
+            .mime_str(&request.content_type)
+            .map_err(|_| Refusal::FrameInvalid)?;
+        form = form.part(request.file_field.clone(), part);
+        let mut builder = client.request(method, target.as_str()).multipart(form);
+        for (name, value) in &headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(credentials) = &credentials {
+            for (name, value) in &credentials.headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+        }
+        let bound_header = credential.map(|credential| credential.header_name.as_str());
+        upload_once(builder, bound_header, timeout).await
+    }
+
+    /// Streams one download into a bounded parent-side buffer. The caller
+    /// stores it in a minted invocation slot; the bytes never cross into the
+    /// worker or guest.
+    async fn perform_download(
+        &self,
+        target: &EgressTarget,
+        request: &abi::HttpDownloadRequest,
+        credential: Option<&SealedCredential>,
+        timeout: Duration,
+    ) -> Result<(abi::SlotDownloadReply, Vec<u8>), Refusal> {
+        let headers = judge_guest_headers(&request.headers, credential)?;
+        let credentials = match credential {
+            Some(credential) => {
+                let (name, value) = self.present(credential)?;
+                Some(HostCredentials::header(&name, &value)?)
+            }
+            None => None,
+        };
+        let addrs = resolve(target).await?;
+        let client = client_for(target.host(), &addrs)?;
+        let method = parse_method(&request.method)?;
+        let mut builder = client.request(method, target.as_str());
+        for (name, value) in &headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(credentials) = &credentials {
+            for (name, value) in &credentials.headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+        }
+        let bound_header = credential.map(|credential| credential.header_name.as_str());
+        let (reply, body) =
+            download_once(builder, request.slot.clone(), bound_header, timeout).await?;
+        Ok((reply, body))
+    }
+
+    /// Constant-time HMAC-SHA256 verification of a webhook signature against a
+    /// verify-only sealed secret. Accepts a hex signature (Dropbox Sign's hex
+    /// form, case-insensitive) or a base64 signature.
+    fn verify_hmac_now(
+        &self,
+        credential: &SealedCredential,
+        message: &str,
+        signature: &str,
+    ) -> Result<bool, Refusal> {
+        let secret = self.unseal(credential)?;
+        let presented = signature.trim();
+        if presented.is_empty() {
+            return Ok(false);
+        }
+        let hex_sig = if presented.len() == 64 && presented.chars().all(|c| c.is_ascii_hexdigit()) {
+            presented.to_ascii_lowercase()
+        } else {
+            use base64::Engine as _;
+            match base64::engine::general_purpose::STANDARD.decode(presented) {
+                Ok(bytes) => hex::encode(bytes),
+                Err(_) => return Ok(false),
+            }
+        };
+        Ok(core_mail::hmac::verify(
+            &secret,
+            message.as_bytes(),
+            &hex_sig,
+        ))
     }
 }
 
@@ -386,6 +573,107 @@ async fn send_with(
     })
 }
 
+async fn upload_once(
+    builder: reqwest::RequestBuilder,
+    bound_header: Option<&str>,
+    timeout: Duration,
+) -> Result<HttpResponse, Refusal> {
+    let exchange = async {
+        let mut response = builder
+            .send()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?;
+        let status = response.status().as_u16();
+        if egress::is_redirect(status) {
+            return Err(Refusal::EgressHostDenied);
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > abi::HTTP_RESPONSE_MAX_BYTES as u64)
+        {
+            return Err(Refusal::EgressResponseTooLarge);
+        }
+        let mut response_headers = response_headers(&response);
+        if let Some(bound) = bound_header {
+            if !bound.is_empty() {
+                response_headers.remove(bound);
+            }
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
+                return Err(Refusal::EgressResponseTooLarge);
+            }
+        }
+        Ok(HttpResponse {
+            status,
+            headers: response_headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| Refusal::EgressHostDenied)?
+}
+
+async fn download_once(
+    builder: reqwest::RequestBuilder,
+    slot: String,
+    bound_header: Option<&str>,
+    timeout: Duration,
+) -> Result<(abi::SlotDownloadReply, Vec<u8>), Refusal> {
+    let exchange = async {
+        let mut response = builder
+            .send()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?;
+        let status = response.status().as_u16();
+        if egress::is_redirect(status) {
+            return Err(Refusal::EgressHostDenied);
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > abi::SLOT_MAX_BYTES as u64)
+        {
+            return Err(Refusal::SlotTooLarge);
+        }
+        let mut response_headers = response_headers(&response);
+        if let Some(bound) = bound_header {
+            if !bound.is_empty() {
+                response_headers.remove(bound);
+            }
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > abi::SLOT_MAX_BYTES {
+                return Err(Refusal::SlotTooLarge);
+            }
+        }
+        let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+        let reply = abi::SlotDownloadReply {
+            status,
+            headers: response_headers,
+            slot,
+            bytes: body.len() as u64,
+            sha256,
+        };
+        Ok((reply, body))
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| Refusal::EgressHostDenied)?
+}
+
 fn build_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, Refusal> {
     let mut builder = reqwest::Client::builder()
         // The per-call bound is the caller's `timeout`; this is the ceiling a
@@ -415,12 +703,19 @@ fn guest_headers(
     request: &HttpRequest,
     credential: Option<&SealedCredential>,
 ) -> Result<Vec<(String, String)>, Refusal> {
-    if request.headers.len() > MAX_GUEST_HEADERS {
+    judge_guest_headers(&request.headers, credential)
+}
+
+fn judge_guest_headers(
+    headers_map: &BTreeMap<String, String>,
+    credential: Option<&SealedCredential>,
+) -> Result<Vec<(String, String)>, Refusal> {
+    if headers_map.len() > MAX_GUEST_HEADERS {
         return Err(Refusal::FrameInvalid);
     }
     let mut total = 0usize;
-    let mut headers = Vec::with_capacity(request.headers.len());
-    for (name, value) in &request.headers {
+    let mut headers = Vec::with_capacity(headers_map.len());
+    for (name, value) in headers_map {
         let name = name.to_ascii_lowercase();
         if !is_header_name(&name) || !is_header_value(value) {
             return Err(Refusal::FrameInvalid);
@@ -550,18 +845,18 @@ mod tests {
     }
 
     fn sealed_for(org: uuid::Uuid, record: uuid::Uuid, value: &str) -> SealedCredential {
-        SealedCredential {
-            org_id: org,
-            record_id: record,
-            field_key: "secret".into(),
-            header_name: "x-api-key".into(),
-            sealed: crypto::seal_with_aad(
+        SealedCredential::vault(
+            org,
+            record,
+            "secret".into(),
+            "x-api-key".into(),
+            crypto::seal_with_aad(
                 &key(),
                 value.as_bytes(),
                 &crate::routes::secrets::field_aad(org, record, "secret"),
             )
             .expect("seal"),
-        }
+        )
     }
 
     /// THE PROPERTY: the credential reaches the wire, and the reply carries
@@ -623,13 +918,13 @@ mod tests {
     /// because `prepare` is called first.
     #[test]
     fn a_guest_header_that_collides_is_refused_before_the_socket() {
-        let credential = SealedCredential {
-            org_id: uuid::Uuid::now_v7(),
-            record_id: uuid::Uuid::now_v7(),
-            field_key: "secret".into(),
-            header_name: "authorization".into(),
-            sealed: vec![0u8; 16],
-        };
+        let credential = SealedCredential::vault(
+            uuid::Uuid::now_v7(),
+            uuid::Uuid::now_v7(),
+            "secret".into(),
+            "authorization".into(),
+            vec![0u8; 16],
+        );
         let egress = ParentEgress::new(key());
         let mut extra = request("https://api.acme.test/v1");
         extra
@@ -662,13 +957,13 @@ mod tests {
     /// request never leaves: there is no socket in this test to leave from.
     #[test]
     fn an_unopenable_credential_refuses() {
-        let credential = SealedCredential {
-            org_id: uuid::Uuid::now_v7(),
-            record_id: uuid::Uuid::now_v7(),
-            field_key: "secret".into(),
-            header_name: "x-api-key".into(),
-            sealed: b"not ciphertext".to_vec(),
-        };
+        let credential = SealedCredential::vault(
+            uuid::Uuid::now_v7(),
+            uuid::Uuid::now_v7(),
+            "secret".into(),
+            "x-api-key".into(),
+            b"not ciphertext".to_vec(),
+        );
         let egress = ParentEgress::new(key());
         assert_eq!(
             egress.prepare(&request("https://api.acme.test/v1"), Some(&credential)),
@@ -868,5 +1163,169 @@ mod tests {
                 "{denial:?}"
             );
         }
+    }
+    fn loopback_redirect() -> (SocketAddr, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn upload_and_download_refuse_redirects_rather_than_following_them() {
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("test client");
+        let (addr, handle) = loopback_redirect();
+        let upload_builder = client.post(format!("http://{addr}/upload"));
+        assert_eq!(
+            upload_once(
+                upload_builder,
+                None,
+                Duration::from_millis(abi::HTTP_TIMEOUT_MS)
+            )
+            .await,
+            Err(Refusal::EgressHostDenied),
+            "an upload redirect is refused, not followed"
+        );
+        handle.join().expect("listener");
+
+        let (addr, handle) = loopback_redirect();
+        let download_builder = client.get(format!("http://{addr}/download"));
+        assert_eq!(
+            download_once(
+                download_builder,
+                "signed_pdf".into(),
+                None,
+                Duration::from_millis(abi::HTTP_TIMEOUT_MS)
+            )
+            .await,
+            Err(Refusal::EgressHostDenied),
+            "a download redirect is refused, not followed"
+        );
+        handle.join().expect("listener");
+    }
+
+    #[tokio::test]
+    async fn download_over_the_slot_cap_is_refused_before_buffering_the_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    abi::SLOT_MAX_BYTES + 1
+                )
+                .as_bytes(),
+            );
+        });
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()
+            .expect("test client");
+        assert_eq!(
+            download_once(
+                client.get(format!("http://{addr}/big")),
+                "signed_pdf".into(),
+                None,
+                Duration::from_millis(abi::HTTP_TIMEOUT_MS)
+            )
+            .await,
+            Err(Refusal::SlotTooLarge)
+        );
+        handle.join().expect("listener");
+    }
+
+    #[tokio::test]
+    async fn upload_over_the_slot_cap_is_refused_before_any_socket() {
+        let target = egress::screen("https://api.acme.test/v1/upload").expect("public target");
+        let egress = ParentEgress::new(key());
+        let request = abi::HttpUploadRequest {
+            method: "POST".into(),
+            url: target.as_str().to_string(),
+            headers: BTreeMap::new(),
+            fields: BTreeMap::new(),
+            file_field: "file[0]".into(),
+            filename: "doc.pdf".into(),
+            content_type: "application/pdf".into(),
+            slot: "document".into(),
+        };
+        assert_eq!(
+            egress
+                .perform_upload(
+                    &target,
+                    &request,
+                    &vec![b'a'; abi::SLOT_MAX_BYTES + 1],
+                    None,
+                    Duration::from_millis(abi::HTTP_TIMEOUT_MS),
+                )
+                .await,
+            Err(Refusal::SlotTooLarge)
+        );
+    }
+
+    #[test]
+    fn hmac_verify_accepts_hex_and_base64_and_rejects_forgery_and_unreadable_secrets() {
+        let secret = b"whsec-test-value";
+        let message = "1700000000signature_request_signed";
+        let hex_signature = core_mail::hmac::sign(secret, message.as_bytes());
+        let raw = hex::decode(&hex_signature).expect("hex digest");
+        let base64_signature = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        };
+        let aad = b"esign_invocation:org:conn:profile:webhook_secret".to_vec();
+        let credential = SealedCredential {
+            aad: CredentialAad::Explicit(aad.clone()),
+            header_name: String::new(),
+            injection: CredentialInjection::Raw,
+            sealed: crypto::seal_with_aad(&key(), secret, &aad).expect("seal"),
+        };
+        let egress = ParentEgress::new(key());
+        assert_eq!(
+            egress.verify_hmac_now(&credential, message, &hex_signature),
+            Ok(true)
+        );
+        assert_eq!(
+            egress.verify_hmac_now(&credential, message, &hex_signature.to_ascii_uppercase()),
+            Ok(true),
+            "hex signatures are case-insensitive"
+        );
+        assert_eq!(
+            egress.verify_hmac_now(&credential, message, &base64_signature),
+            Ok(true),
+            "base64 signatures are accepted"
+        );
+        assert_eq!(
+            egress.verify_hmac_now(&credential, message, &"0".repeat(64)),
+            Ok(false),
+            "a forged signature is false, not an error"
+        );
+        assert_eq!(egress.verify_hmac_now(&credential, message, ""), Ok(false));
+        assert_eq!(
+            egress.verify_hmac_now(&credential, "another message", &hex_signature),
+            Ok(false),
+            "the message is covered, not only the secret"
+        );
+        let wrong_aad = SealedCredential {
+            aad: CredentialAad::Explicit(b"another:invocation".to_vec()),
+            ..credential
+        };
+        assert_eq!(
+            egress.verify_hmac_now(&wrong_aad, message, &hex_signature),
+            Err(Refusal::CredentialRefused),
+            "a credential re-keyed under another AAD fails closed"
+        );
     }
 }

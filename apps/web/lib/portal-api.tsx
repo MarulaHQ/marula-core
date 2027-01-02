@@ -502,6 +502,36 @@ export const portalApi = {
     if (!response.ok) throw new PortalError("document unavailable", response.status);
     return URL.createObjectURL(await response.blob());
   },
+
+  /** Streams the fully signed PDF for this client's quote (bearer-fetched;
+   * the server enforces client scope and scan admission). No presigned URL. */
+  async downloadQuoteSignedCopy(id: string, fallbackFilename: string): Promise<void> {
+    const response = await fetch(
+      `${API_BASE}/api/v1/portal/quotes/${encodeURIComponent(id)}/esign/signed-copy`,
+      { headers: { authorization: `Bearer ${loadTokens()?.access_token ?? ""}` } },
+    );
+    if (!response.ok) {
+      let message = "The signed copy is not available yet.";
+      try {
+        const body = (await response.json()) as { error?: { message?: string } };
+        if (typeof body?.error?.message === "string" && body.error.message.length > 0) {
+          message = body.error.message;
+        }
+      } catch {
+        // keep generic
+      }
+      throw new PortalError(message, response.status);
+    }
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    const filename = match?.[1] ?? fallbackFilename;
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 /** The client-facing invoice row (issued | paid; void/draft never leave
@@ -743,8 +773,25 @@ export interface PortalQuoteLine {
   position: number;
 }
 
+export interface PortalQuoteEsign {
+  status:
+    | "created"
+    | "sent"
+    | "viewed"
+    | "signed"
+    | "declined"
+    | "voided"
+    | "expired"
+    | "error"
+    | "submission_uncertain";
+  signed_copy_available: boolean;
+  certificate_available: boolean;
+  signed_at: string | null;
+}
+
 export interface PortalQuoteDetail extends PortalQuote {
   lines: PortalQuoteLine[];
+  esign?: PortalQuoteEsign | null;
 }
 
 /** Decision response: the refreshed quote (flattened) plus instant-first

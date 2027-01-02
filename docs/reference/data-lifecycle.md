@@ -378,3 +378,36 @@ SELECT pass_id, count(*), sum(size_bytes)
   profile raised (`extended`, or an override) before the pass reaches it.
 * **No `audit_events` partition yet.** §2 has the trigger.
 * **No erasure of the event stream or of written backups.** §4 says why.
+
+
+## E-signature data and signed copies
+
+E-signature data follows the same rules as documents and attachments. The
+request tables (`esign_requests`, `esign_request_recipients`,
+`esign_request_files`, `esign_request_events`, `esign_webhook_events` and
+`esign_provider_connections`) are organization-scoped with row-level security
+and cascade when the organization is erased.
+
+- **Temporary uploads** (`esign_temp_uploads`) are scanned PDFs waiting to be
+  snapshotted. Rows expire after one day and the worker sweep calls the
+  internal cleanup route, which deletes expired rows per org. The object
+  inventory treats the table as an owner, so deleting the row lets the object
+  integrity pass reclaim the bytes once nothing else references them.
+- **Snapshots and stored copies** (`esign_request_files`) are immutable rows on
+  the shared content-addressed attachment key space. Deleting a source
+  document attachment never loses the snapshot while the request owns it, and
+  deleting the request releases the reference. The object inventory's refcount
+  and erasure projections include this table.
+- **The timeline** (`esign_request_events`) is append-only: an update is always
+  refused and a standalone delete is refused while the request exists; the
+  request cascade and the dev reset bypass are the only deletes.
+- **Callbacks** (`esign_webhook_events`) are a replay fence and audit ledger.
+  They follow the request's retention; no separate purge window is defined.
+- **Connections** store a sealed credential document that `marula data
+  rewrap-secrets` migrates with the other AAD-bound columns. Deleting a
+  connection with request history is refused; disable it instead. Erasing the
+  org cascades both tables.
+- **Org export bundles** include signature-request metadata and file sha256
+  references only when the org enabled `esign.export_signed_copies` (default
+  off). Credentials, webhook tokens, recipient emails and PDF bytes are never
+  included.

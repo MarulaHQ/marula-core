@@ -359,6 +359,8 @@ fn shape_mismatch(verb: &str, value: &wire::HostCallValue) -> KvError {
             wire::HostCallValue::Existed(_) => "an existence flag",
             wire::HostCallValue::Page { .. } => "a page",
             wire::HostCallValue::Http(_) => "an http response",
+            wire::HostCallValue::Verified(_) => "a verification result",
+            wire::HostCallValue::Slot(_) => "a slot reply",
         }
     ))
 }
@@ -1202,7 +1204,10 @@ mod tests {
             // This canned parent answers KV only; a KV unit test never sends
             // this verb, and `Unavailable` is what a parent with no transport
             // would say.
-            wire::HostCallOp::HttpRequest { .. } => {
+            wire::HostCallOp::HttpRequest { .. }
+            | wire::HostCallOp::HmacVerify { .. }
+            | wire::HostCallOp::HttpUpload { .. }
+            | wire::HostCallOp::HttpDownload { .. } => {
                 wire::HostCallOutcome::Refused(wire::HostCallRefusal::Unavailable)
             }
             wire::HostCallOp::KvList { cursor, .. } => wire::HostCallValue::Page {

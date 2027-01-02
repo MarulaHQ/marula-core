@@ -41,6 +41,7 @@ pub mod digest;
 pub mod effects;
 pub mod email;
 pub mod embedding_reindex;
+pub mod esign_sweep;
 pub mod health;
 pub mod internal_http;
 pub mod mail_config;
@@ -1014,6 +1015,29 @@ pub async fn run(
                     dedupe_shutdown,
                 )
                 .await;
+            });
+        }
+
+        // E-signature reconciliation + temp-upload cleanup (issue #406):
+        // posts the internal seams per org and once for cleanup; core-api
+        // owns every provider call and domain write.
+        {
+            let effects = std::sync::Arc::new(effects::ReqwestEffectApi::new(
+                config.internal_api_url.clone(),
+                config.internal_token.clone(),
+            ));
+            let esign_pool = pool.clone();
+            let esign_shutdown = shutdown.clone();
+            let seen = esign_shutdown.clone();
+            tokio::spawn(async move {
+                esign_sweep::run_esign_sweep(
+                    esign_pool,
+                    effects,
+                    config.eval_interval_secs,
+                    esign_shutdown,
+                )
+                .await;
+                report_loop_exit(&seen, "e-sign sweep");
             });
         }
     }

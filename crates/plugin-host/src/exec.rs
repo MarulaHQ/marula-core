@@ -318,6 +318,23 @@ pub async fn invoke_surface_with(
     http: &mut dyn crate::egress::HttpEgress,
     call: &SurfaceCall<'_>,
 ) -> core_db::DbResult<SurfaceOutcome> {
+    let mut context = crate::invocation::InvocationContext::new();
+    invoke_surface_with_context(tx, db, store, plugins, http, &mut context, call).await
+}
+
+/// [`invoke_surface_with`] with a parent-side invocation context carrying the
+/// invocation-bound slots and sealed credentials an e-signature surface needs
+/// (issue #406). The context is borrowed for the call only; a downloaded signed
+/// copy is read from its output slot after this returns.
+pub async fn invoke_surface_with_context(
+    tx: &mut PgConnection,
+    db: &sqlx::PgPool,
+    store: &dyn ObjectStore,
+    plugins: &PoolSlot,
+    http: &mut dyn crate::egress::HttpEgress,
+    context: &mut crate::invocation::InvocationContext,
+    call: &SurfaceCall<'_>,
+) -> core_db::DbResult<SurfaceOutcome> {
     let started = Instant::now();
 
     let entry = match plugin_surface::get_entry_by_key(
@@ -496,6 +513,16 @@ pub async fn invoke_surface_with(
         // its own record because the worker is what it isolates.
         granted: install.granted_permissions(),
         transport_budget: crate::runtime::TRANSPORT_BUDGET,
+        slot_budget: if install
+            .granted_capabilities
+            .iter()
+            .any(|c| c == core_domain::entities::PluginCapability::EsignProviders.as_str())
+        {
+            crate::runtime::SLOT_TRANSPORT_BUDGET
+        } else {
+            Duration::ZERO
+        },
+        context,
     };
     let result = plugins
         .invoke_with(&request, &artifact, &mut host_calls)
@@ -720,6 +747,12 @@ struct TransactionHostCalls<'a> {
     /// HTTP call is clamped to what is left, so 64 calls cannot each take the
     /// full budget.
     transport_budget: Duration,
+    /// How much wall clock slot uploads/downloads may still spend. Zero for an
+    /// install without the e-signature grant, so a non-esign plugin cannot
+    /// spend the larger slot window.
+    slot_budget: Duration,
+    /// Invocation-bound slots and sealed invocation credentials (issue #406).
+    context: &'a mut crate::invocation::InvocationContext,
 }
 
 impl HostCallService for TransactionHostCalls<'_> {
@@ -800,6 +833,20 @@ impl HostCallService for TransactionHostCalls<'_> {
                 HostCallOp::HttpRequest { profile, request } => {
                     self.exchange_http(&profile, &request).await
                 }
+                HostCallOp::HmacVerify {
+                    profile,
+                    message,
+                    signature,
+                } => {
+                    self.exchange_hmac_verify(&profile, &message, &signature)
+                        .await
+                }
+                HostCallOp::HttpUpload { profile, request } => {
+                    self.exchange_http_upload(&profile, &request).await
+                }
+                HostCallOp::HttpDownload { profile, request } => {
+                    self.exchange_http_download(&profile, &request).await
+                }
                 HostCallOp::KvList {
                     namespace,
                     prefix,
@@ -865,7 +912,13 @@ impl TransactionHostCalls<'_> {
         profile: &str,
         request: &abi::HttpRequest,
     ) -> HostCallOutcome {
-        let needed = if request.is_write() {
+        // An e-signature provider holds `esign.providers` rather than the
+        // automation capabilities; its ordinary HTTP calls (connection tests,
+        // status reads, void/resend) are still bounded by the same consented
+        // egress allowlist. Other surfaces keep the read/write split.
+        let needed = if self.esign_granted() {
+            core_domain::entities::PluginCapability::EsignProviders
+        } else if request.is_write() {
             core_domain::entities::PluginCapability::AutomationActions
         } else {
             core_domain::entities::PluginCapability::AutomationReads
@@ -882,7 +935,43 @@ impl TransactionHostCalls<'_> {
             return refused_host(HostCallRefusal::BudgetExhausted);
         }
 
-        let credential = match core_db::plugin_credentials::resolve(
+        let credential = match self.resolve_profile_credential(profile).await {
+            Ok(credential) => credential,
+            Err(refusal) => return refused_host(refusal),
+        };
+
+        let started = Instant::now();
+        let sent = self
+            .http
+            .send(&target, request, credential.as_ref(), self.transport_budget)
+            .await;
+        self.transport_budget = self.transport_budget.saturating_sub(started.elapsed());
+        match sent {
+            Ok(response) => HostCallOutcome::Ok(HostCallValue::Http(response)),
+            Err(refusal) => refused_host(host_refusal(refusal)),
+        }
+    }
+
+    /// The credential for one profile: an invocation credential bound by
+    /// core-api (e-signature sealed secret, parent-resolved) wins, and
+    /// otherwise the install's vault binding is consulted (W53-12).
+    ///
+    /// NO BINDING IS NOT A REFUSAL on the vault path: the profile is consented
+    /// (the gate checked it against the manifest), and an uncredentialed
+    /// request to an allowlisted host is what Wave 53 shipped. A profile whose
+    /// binding exists but cannot be used refuses, because sending it anyway
+    /// would downgrade an authenticated connector to an anonymous one.
+    async fn resolve_profile_credential(
+        &mut self,
+        profile: &str,
+    ) -> Result<Option<crate::egress::SealedCredential>, HostCallRefusal> {
+        if let Some(credential) = self.context.credential_for(profile) {
+            return match credential.as_sealed_credential() {
+                Ok(sealed) => Ok(Some(sealed)),
+                Err(_) => Err(HostCallRefusal::CredentialRefused),
+            };
+        }
+        match core_db::plugin_credentials::resolve(
             &mut *self.tx,
             self.org_id,
             self.install_id,
@@ -902,22 +991,15 @@ impl TransactionHostCalls<'_> {
                     sealed,
                     ..
                 } = *credential;
-                Some(crate::egress::SealedCredential {
+                Ok(Some(crate::egress::SealedCredential::vault(
                     org_id,
                     record_id,
                     field_key,
                     header_name,
                     sealed,
-                })
+                )))
             }
-            // NO BINDING IS NOT A REFUSAL. The profile is consented (the gate
-            // checked it against the manifest), and an uncredentialed request
-            // to an allowlisted host is exactly what Wave 53 shipped. The
-            // binding's EXISTENCE is what makes a credential required: a
-            // profile nobody bound sends anonymously, and a profile whose
-            // binding cannot be used refuses below rather than silently
-            // downgrading an authenticated connector to an anonymous one.
-            Ok(core_db::plugin_credentials::ResolveOutcome::NotBound) => None,
+            Ok(core_db::plugin_credentials::ResolveOutcome::NotBound) => Ok(None),
             Ok(core_db::plugin_credentials::ResolveOutcome::GrantRevoked) => {
                 tracing::info!(
                     install_id = %self.install_id,
@@ -925,7 +1007,7 @@ impl TransactionHostCalls<'_> {
                     cause = "grant_revoked",
                     "the vault category grant no longer covers this binding"
                 );
-                return refused_host(HostCallRefusal::CredentialRefused);
+                Err(HostCallRefusal::CredentialRefused)
             }
             Ok(core_db::plugin_credentials::ResolveOutcome::FieldMissing) => {
                 tracing::info!(
@@ -934,26 +1016,153 @@ impl TransactionHostCalls<'_> {
                     cause = "field_missing",
                     "the bound record has no material field"
                 );
-                return refused_host(HostCallRefusal::CredentialRefused);
+                Err(HostCallRefusal::CredentialRefused)
             }
             Err(error) => {
                 // The store is the parent's own, so a failure here is the
                 // mechanism breaking, not a decision about the plugin.
                 tracing::warn!(error = %error, "credential resolve failed");
-                return refused_host(HostCallRefusal::Failed);
+                Err(HostCallRefusal::Failed)
             }
-        };
+        }
+    }
 
+    /// Re-derives the e-signature capability from the install's own grant set.
+    fn esign_granted(&self) -> bool {
+        core_domain::policy::check(
+            &self.granted,
+            core_domain::entities::PluginCapability::EsignProviders.permission(),
+        )
+        .is_allowed()
+    }
+
+    /// `hmac_verify`: verify a webhook signature against the profile's
+    /// verify-only sealed secret, parent-side and constant-time.
+    async fn exchange_hmac_verify(
+        &mut self,
+        profile: &str,
+        message: &str,
+        signature: &str,
+    ) -> HostCallOutcome {
+        if !self.esign_granted() {
+            return refused_host(HostCallRefusal::CapabilityNotGranted);
+        }
+        // Verify-only profiles name a sealed secret the parent bound for this
+        // invocation; they are not egress allowlist entries.
+        let Some(credential) = self.context.credential_for(profile) else {
+            return refused_host(HostCallRefusal::CredentialRefused);
+        };
+        if credential.injection.is_some() {
+            // A header-injected secret is not also a webhook verifier; the
+            // manifest declares verify-only secrets for that.
+            return refused_host(HostCallRefusal::CredentialRefused);
+        }
+        let sealed = crate::egress::SealedCredential {
+            aad: crate::egress::CredentialAad::Explicit(credential.aad.clone()),
+            header_name: String::new(),
+            injection: crate::egress::CredentialInjection::Raw,
+            sealed: credential.sealed.clone(),
+        };
+        match self.http.verify_hmac(&sealed, message, signature).await {
+            Ok(valid) => HostCallOutcome::Ok(HostCallValue::Verified(valid)),
+            Err(refusal) => refused_host(host_refusal(refusal)),
+        }
+    }
+
+    /// `http_upload`: stream a bound input slot as a multipart upload.
+    async fn exchange_http_upload(
+        &mut self,
+        profile: &str,
+        request: &abi::HttpUploadRequest,
+    ) -> HostCallOutcome {
+        if !self.esign_granted() {
+            return refused_host(HostCallRefusal::CapabilityNotGranted);
+        }
+        if !request.is_write() {
+            return refused_host(HostCallRefusal::FrameInvalid);
+        }
+        let target = match abi::authorize_egress_target(&self.scopes, profile, &request.url) {
+            Ok(target) => target,
+            Err(refusal) => return refused_host(host_refusal(refusal)),
+        };
+        if self.slot_budget.is_zero() {
+            return refused_host(HostCallRefusal::BudgetExhausted);
+        }
+        let credential = match self.resolve_profile_credential(profile).await {
+            Ok(credential) => credential,
+            Err(refusal) => return refused_host(refusal),
+        };
+        let Some(bytes) = self.context.slots.input(&request.slot) else {
+            return refused_host(HostCallRefusal::SlotUnavailable);
+        };
+        let timeout = self
+            .slot_budget
+            .min(Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS));
         let started = Instant::now();
         let sent = self
             .http
-            .send(&target, request, credential.as_ref(), self.transport_budget)
+            .upload(&target, request, bytes, credential.as_ref(), timeout)
             .await;
-        self.transport_budget = self.transport_budget.saturating_sub(started.elapsed());
+        self.slot_budget = self.slot_budget.saturating_sub(started.elapsed());
         match sent {
             Ok(response) => HostCallOutcome::Ok(HostCallValue::Http(response)),
             Err(refusal) => refused_host(host_refusal(refusal)),
         }
+    }
+
+    /// `http_download`: stream a response body into a minted output slot and
+    /// return metadata only.
+    async fn exchange_http_download(
+        &mut self,
+        profile: &str,
+        request: &abi::HttpDownloadRequest,
+    ) -> HostCallOutcome {
+        if !self.esign_granted() {
+            return refused_host(HostCallRefusal::CapabilityNotGranted);
+        }
+        if !request.is_read() {
+            return refused_host(HostCallRefusal::FrameInvalid);
+        }
+        let target = match abi::authorize_egress_target(&self.scopes, profile, &request.url) {
+            Ok(target) => target,
+            Err(refusal) => return refused_host(host_refusal(refusal)),
+        };
+        if self.slot_budget.is_zero() {
+            return refused_host(HostCallRefusal::BudgetExhausted);
+        }
+        if !self.context.slots.is_output(&request.slot) {
+            return refused_host(HostCallRefusal::SlotUnavailable);
+        }
+        let credential = match self.resolve_profile_credential(profile).await {
+            Ok(credential) => credential,
+            Err(refusal) => return refused_host(refusal),
+        };
+        let timeout = self
+            .slot_budget
+            .min(Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS));
+        let started = Instant::now();
+        let downloaded = self
+            .http
+            .download(&target, request, credential.as_ref(), timeout)
+            .await;
+        self.slot_budget = self.slot_budget.saturating_sub(started.elapsed());
+        let (mut reply, body) = match downloaded {
+            Ok(downloaded) => downloaded,
+            Err(refusal) => return refused_host(host_refusal(refusal)),
+        };
+        if body.len() > abi::SLOT_MAX_BYTES {
+            return refused_host(HostCallRefusal::SlotTooLarge);
+        }
+        reply.slot = request.slot.clone();
+        reply.bytes = body.len() as u64;
+        reply.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
+        if let Err(refusal) = self.context.slots.write_output(&request.slot, body) {
+            return refused_host(match refusal {
+                abi::Refusal::SlotTooLarge => HostCallRefusal::SlotTooLarge,
+                _ => HostCallRefusal::SlotUnavailable,
+            });
+        }
+        HostCallOutcome::Ok(HostCallValue::Slot(reply))
     }
 }
 
@@ -979,6 +1188,8 @@ fn host_refusal(refusal: abi::Refusal) -> HostCallRefusal {
         Refusal::EgressResponseTooLarge => HostCallRefusal::EgressResponseTooLarge,
         Refusal::FrameInvalid => HostCallRefusal::FrameInvalid,
         Refusal::CredentialRefused => HostCallRefusal::CredentialRefused,
+        Refusal::SlotUnavailable => HostCallRefusal::SlotUnavailable,
+        Refusal::SlotTooLarge => HostCallRefusal::SlotTooLarge,
         Refusal::NotImplemented => HostCallRefusal::Unavailable,
         _ => HostCallRefusal::Failed,
     }

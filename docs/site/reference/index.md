@@ -21,6 +21,7 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
 - [Tax foundation reference](tax-schemas.md) — Tables, assessments, offline tax IDs, endpoints and the provider contract for tax configuration and calculation.
 - [Payroll export reference](payroll-exports.md) — Dataset fields, period boundary and timezone rules, statuses, mapping rules, provider adapter contract, and the approved-time-only security posture.
+- [E-signature reference](esignature.md) — Request lifecycle, webhook contract, signed copies, export policy, permissions, errors and API endpoints.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.
 - [Release and plugin signing with ML-DSA-65](release-signing.md) — Generate and verify post-quantum sidecars and plugin statement signatures alongside the Ed25519 trust anchor.

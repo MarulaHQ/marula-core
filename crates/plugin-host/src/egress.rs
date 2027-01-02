@@ -39,23 +39,71 @@ use crate::abi::{self, Refusal};
 use crate::bridge::{CallError, HostCallClient};
 use crate::wire::{HostCallOp, HostCallValue};
 
-/// What the parent needs decrypted, and where.
+/// What the parent needs decrypted, where the AAD comes from, and how the
+/// plaintext is presented.
 ///
 /// `sealed` is ciphertext: `core_db::plugin_credentials::resolve` never returns
 /// anything else, and this type deliberately has no field a plaintext could ride
-/// in on. The three coordinate fields are the AAD the ciphertext was sealed
-/// against (`secret_field:{org}:{record}:{field}`), so the caller rebuilds the
-/// AAD from the row it read instead of re-deriving a format that lives in
-/// core-api.
+/// in on. The two AAD shapes cover the two sealed-secret stores: vault fields
+/// (AAD rebuilt from `secret_field:{org}:{record}:{field}`) and e-signature
+/// provider connections (AAD bound explicitly by the parent from
+/// org + connection + provider).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialAad {
+    /// A vault `secret_fields` row.
+    VaultSecretField {
+        org_id: uuid::Uuid,
+        record_id: uuid::Uuid,
+        field_key: String,
+    },
+    /// An explicit AAD the caller already derived and sealed under.
+    Explicit(Vec<u8>),
+}
+
+/// How the parent turns a decrypted credential into an HTTP header. The value
+/// itself never reaches the guest or the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialInjection {
+    /// Header value is the secret verbatim, under `header_name`.
+    Raw,
+    /// `Authorization: Bearer <secret>`.
+    Bearer,
+    /// `Authorization: Basic base64(<secret>:)`.
+    Basic,
+}
+
 #[derive(Clone)]
 pub struct SealedCredential {
-    pub org_id: uuid::Uuid,
-    pub record_id: uuid::Uuid,
-    pub field_key: String,
-    /// The header the value is injected as, lowercased when it was bound.
+    pub aad: CredentialAad,
+    /// The header the value is injected as, lowercased when bound. Used for
+    /// [`CredentialInjection::Raw`]; bearer/basic fix `Authorization`.
     pub header_name: String,
+    pub injection: CredentialInjection,
     /// Ciphertext. Never plaintext.
     pub sealed: Vec<u8>,
+}
+
+impl SealedCredential {
+    /// A vault-bound credential presented as a raw header value (the W53-12
+    /// shape, kept as a constructor so existing callers do not change).
+    pub fn vault(
+        org_id: uuid::Uuid,
+        record_id: uuid::Uuid,
+        field_key: String,
+        header_name: String,
+        sealed: Vec<u8>,
+    ) -> Self {
+        SealedCredential {
+            aad: CredentialAad::VaultSecretField {
+                org_id,
+                record_id,
+                field_key,
+            },
+            header_name,
+            injection: CredentialInjection::Raw,
+            sealed,
+        }
+    }
 }
 
 /// Hand-written so a log line that formats this prints a length and a header
@@ -64,10 +112,9 @@ pub struct SealedCredential {
 impl std::fmt::Debug for SealedCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SealedCredential")
-            .field("org_id", &self.org_id)
-            .field("record_id", &self.record_id)
-            .field("field_key", &self.field_key)
+            .field("aad", &self.aad)
             .field("header_name", &self.header_name)
+            .field("injection", &self.injection)
             .field(
                 "sealed",
                 &format_args!("<{} sealed bytes>", self.sealed.len()),
@@ -95,6 +142,53 @@ pub trait HttpEgress: Send {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<abi::HttpResponse, Refusal>> + Send + 'a>,
     >;
+
+    /// Stream an invocation-bound input slot as a multipart upload to
+    /// `target`. The bytes never enter guest or worker memory; a transport
+    /// that does not implement uploads answers [`Refusal::NotImplemented`].
+    fn upload<'a>(
+        &'a mut self,
+        _target: &'a EgressTarget,
+        _request: &'a abi::HttpUploadRequest,
+        _bytes: &'a [u8],
+        _credential: Option<&'a SealedCredential>,
+        _timeout: std::time::Duration,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<abi::HttpResponse, Refusal>> + Send + 'a>,
+    > {
+        Box::pin(async move { Err(Refusal::NotImplemented) })
+    }
+
+    /// Stream a response body into a bounded buffer the caller stores in an
+    /// invocation-bound output slot, returning metadata plus bytes. The
+    /// caller enforces the slot cap.
+    fn download<'a>(
+        &'a mut self,
+        _target: &'a EgressTarget,
+        _request: &'a abi::HttpDownloadRequest,
+        _credential: Option<&'a SealedCredential>,
+        _timeout: std::time::Duration,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(abi::SlotDownloadReply, Vec<u8>), Refusal>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move { Err(Refusal::NotImplemented) })
+    }
+
+    /// Verify an HMAC-SHA256 signature against the credential's decrypted
+    /// value in constant time. The value is never returned.
+    fn verify_hmac<'a>(
+        &'a mut self,
+        _credential: &'a SealedCredential,
+        _message: &'a str,
+        _signature: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Refusal>> + Send + 'a>>
+    {
+        Box::pin(async move { Err(Refusal::NotImplemented) })
+    }
 }
 
 /// The transport a caller that has none is handed.
@@ -124,6 +218,36 @@ pub trait HttpTransport: Send + Sync {
     /// record, no credential.
     fn send(&self, profile: &str, request: &abi::HttpRequest)
         -> Result<abi::HttpResponse, Refusal>;
+
+    /// Verify an HMAC signature against the profile's verify-only secret.
+    /// Default refuses, so a transport with nowhere to verify is honest.
+    fn verify_hmac(
+        &self,
+        _profile: &str,
+        _message: &str,
+        _signature: &str,
+    ) -> Result<bool, Refusal> {
+        Err(Refusal::NotImplemented)
+    }
+
+    /// Upload an invocation-bound input slot as multipart form data.
+    fn upload(
+        &self,
+        _profile: &str,
+        _request: &abi::HttpUploadRequest,
+    ) -> Result<abi::HttpResponse, Refusal> {
+        Err(Refusal::NotImplemented)
+    }
+
+    /// Download a response body into an invocation-bound output slot and
+    /// return metadata only.
+    fn download(
+        &self,
+        _profile: &str,
+        _request: &abi::HttpDownloadRequest,
+    ) -> Result<abi::SlotDownloadReply, Refusal> {
+        Err(Refusal::NotImplemented)
+    }
 }
 
 /// The transport both isolation modes install: it is a frame on the parent
@@ -161,6 +285,57 @@ impl HttpTransport for BridgeHttp {
             // A reply that is not an HTTP answer means the parent answered the
             // wrong verb for this call. That is a broken bridge, not a refusal
             // the guest caused.
+            Ok(_) => Err(Refusal::WorkerFailed),
+            Err(CallError::Refused(refusal)) => Err(refusal.as_refusal()),
+            Err(CallError::NotBound) => Err(Refusal::NotImplemented),
+            Err(CallError::Transport(_)) => Err(Refusal::WorkerFailed),
+        }
+    }
+
+    fn verify_hmac(&self, profile: &str, message: &str, signature: &str) -> Result<bool, Refusal> {
+        let op = HostCallOp::HmacVerify {
+            profile: profile.to_string(),
+            message: message.to_string(),
+            signature: signature.to_string(),
+        };
+        match self.client.ask(op) {
+            Ok(HostCallValue::Verified(valid)) => Ok(valid),
+            Ok(_) => Err(Refusal::WorkerFailed),
+            Err(CallError::Refused(refusal)) => Err(refusal.as_refusal()),
+            Err(CallError::NotBound) => Err(Refusal::NotImplemented),
+            Err(CallError::Transport(_)) => Err(Refusal::WorkerFailed),
+        }
+    }
+
+    fn upload(
+        &self,
+        profile: &str,
+        request: &abi::HttpUploadRequest,
+    ) -> Result<abi::HttpResponse, Refusal> {
+        let op = HostCallOp::HttpUpload {
+            profile: profile.to_string(),
+            request: request.clone(),
+        };
+        match self.client.ask(op) {
+            Ok(HostCallValue::Http(response)) => Ok(response),
+            Ok(_) => Err(Refusal::WorkerFailed),
+            Err(CallError::Refused(refusal)) => Err(refusal.as_refusal()),
+            Err(CallError::NotBound) => Err(Refusal::NotImplemented),
+            Err(CallError::Transport(_)) => Err(Refusal::WorkerFailed),
+        }
+    }
+
+    fn download(
+        &self,
+        profile: &str,
+        request: &abi::HttpDownloadRequest,
+    ) -> Result<abi::SlotDownloadReply, Refusal> {
+        let op = HostCallOp::HttpDownload {
+            profile: profile.to_string(),
+            request: request.clone(),
+        };
+        match self.client.ask(op) {
+            Ok(HostCallValue::Slot(reply)) => Ok(reply),
             Ok(_) => Err(Refusal::WorkerFailed),
             Err(CallError::Refused(refusal)) => Err(refusal.as_refusal()),
             Err(CallError::NotBound) => Err(Refusal::NotImplemented),

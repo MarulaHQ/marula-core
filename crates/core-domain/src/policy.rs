@@ -252,6 +252,19 @@ pub enum Permission {
     ViewTax,
     /// Configure tax profiles, codes, releases, exemptions and attachments.
     ManageTax,
+    /// Read the org's e-signature surface: provider connections (never
+    /// credentials), signature requests, recipient status, timeline events
+    /// and signed copies the caller is scoped to see. E-signature carries
+    /// legal evidence, so the pair has its own keys rather than riding a
+    /// generic document or commercial grant; Owner/Admin hold both by default
+    /// and no API-key scope reaches either.
+    ViewEsign,
+    /// Configure e-signature provider connections, send/void/resync
+    /// requests, download signed copies, rotate webhook tokens and choose
+    /// whether signed copies are included in an org export. Separate from
+    /// [`Permission::ViewEsign`] because reading status is not the same
+    /// authority as sending a document out for signature.
+    ManageEsign,
 }
 
 impl Permission {
@@ -326,6 +339,8 @@ impl Permission {
                 Permission::ManagePayrollExports => "payroll:manage".into(),
                 Permission::ViewTax => "tax:read".into(),
                 Permission::ManageTax => "tax:manage".into(),
+                Permission::ViewEsign => "esign:read".into(),
+                Permission::ManageEsign => "esign:manage".into(),
                 Permission::Matrix { .. } => unreachable!(),
             },
         }
@@ -447,6 +462,8 @@ impl BuiltinRole {
                     Permission::ManagePayrollExports,
                     Permission::ViewTax,
                     Permission::ManageTax,
+                    Permission::ViewEsign,
+                    Permission::ManageEsign,
                 ]));
                 p
             }
@@ -864,6 +881,9 @@ pub struct LinkViewScope {
     pub kb_articles: bool,
     pub assets: bool,
     pub secrets: bool,
+    /// Quotes and contracts ride the Commercial view gate (issue #406).
+    pub quotes: bool,
+    pub contracts: bool,
     pub user_id: Uuid,
     pub role_ids: Vec<Uuid>,
 }
@@ -903,6 +923,8 @@ impl LinkViewScope {
             // asset kind answers to the same gate the asset route asks.
             assets: may_view(Module::Clients),
             secrets: may_view(Module::Secrets),
+            quotes: may_view(Module::Commercial),
+            contracts: may_view(Module::Commercial),
             user_id,
             role_ids,
         }
@@ -920,6 +942,8 @@ impl LinkViewScope {
             LinkKind::KbArticle => self.kb_articles,
             LinkKind::Asset => self.assets,
             LinkKind::Secret => self.secrets,
+            LinkKind::Quote => self.quotes,
+            LinkKind::Contract => self.contracts,
         }
     }
 }
@@ -1442,6 +1466,38 @@ mod tests {
         ] {
             assert!(!check(&role.permissions(), Permission::ViewTax).is_allowed());
             assert!(!check(&role.permissions(), Permission::ManageTax).is_allowed());
+        }
+    }
+
+    #[test]
+    fn esign_permissions_are_explicit_and_not_widened_across_presets() {
+        assert_eq!(Permission::ViewEsign.key(), "esign:read");
+        assert_eq!(Permission::ManageEsign.key(), "esign:manage");
+        assert_ne!(Permission::ViewEsign, Permission::ManageEsign);
+        for role in [BuiltinRole::Owner, BuiltinRole::Admin] {
+            for perm in [Permission::ViewEsign, Permission::ManageEsign] {
+                assert!(
+                    check(&role.permissions(), perm).is_allowed(),
+                    "{role:?} must hold {} by default",
+                    perm.key()
+                );
+            }
+        }
+        for role in [
+            BuiltinRole::Dispatcher,
+            BuiltinRole::SeniorTech,
+            BuiltinRole::Technician,
+            BuiltinRole::Bookkeeper,
+            BuiltinRole::Auditor,
+            BuiltinRole::ReadOnly,
+        ] {
+            for perm in [Permission::ViewEsign, Permission::ManageEsign] {
+                assert!(
+                    !check(&role.permissions(), perm).is_allowed(),
+                    "{role:?} must not carry {} by default",
+                    perm.key()
+                );
+            }
         }
     }
 

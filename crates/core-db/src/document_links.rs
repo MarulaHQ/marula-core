@@ -51,6 +51,8 @@ pub async fn list_links(
                     WHEN 'ticket'   THEN (SELECT t.number || ' ' || t.title FROM tickets t WHERE t.org_id = l.org_id AND t.id = l.to_id)
                     WHEN 'kb_article' THEN (SELECT title FROM kb_articles k WHERE k.org_id = l.org_id AND k.id = l.to_id)
                     WHEN 'asset' THEN (SELECT a.tag || ' ' || a.name FROM device_assets a WHERE a.org_id = l.org_id AND a.id = l.to_id)
+                    WHEN 'quote' THEN (SELECT q.number FROM quotes q WHERE q.org_id = l.org_id AND q.id = l.to_id)
+                    WHEN 'contract' THEN (SELECT ct.number || ' ' || ct.name FROM contracts ct WHERE ct.org_id = l.org_id AND ct.id = l.to_id)
                     WHEN 'secret' THEN (SELECT sr.title FROM secret_records sr
                         WHERE sr.id = l.to_id
                           AND (sr.org_id = l.org_id
@@ -64,6 +66,8 @@ pub async fn list_links(
                     WHEN 'ticket'   THEN (SELECT client_id FROM tickets t WHERE t.org_id = l.org_id AND t.id = l.to_id)
                     WHEN 'client'   THEN l.to_id
                     WHEN 'asset'    THEN (SELECT a.client_id FROM device_assets a WHERE a.org_id = l.org_id AND a.id = l.to_id)
+                    WHEN 'quote'    THEN (SELECT q.client_id FROM quotes q WHERE q.org_id = l.org_id AND q.id = l.to_id)
+                    WHEN 'contract' THEN (SELECT ct.client_id FROM contracts ct WHERE ct.org_id = l.org_id AND ct.id = l.to_id)
                     WHEN 'secret'   THEN (SELECT sr.client_id FROM secret_records sr
                         WHERE sr.id = l.to_id
                           AND (sr.org_id = l.org_id
@@ -354,6 +358,40 @@ where
         created_by: r.get("created_by"),
         created_at: r.get("created_at"),
     })
+}
+
+/// Creates a link if it does not already exist (idempotent; returns nothing).
+/// Used by server-side flows that attach a record link without a client link
+/// panel action.
+#[allow(clippy::too_many_arguments)]
+pub async fn ensure_link<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    id: Uuid,
+    from_kind: LinkKind,
+    from_id: Uuid,
+    to_kind: LinkKind,
+    to_id: Uuid,
+    created_by: Uuid,
+) -> DbResult<()>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    sqlx::query(
+        r#"INSERT INTO document_links (id, org_id, from_kind, from_id, to_kind, to_id, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (from_kind, from_id, to_kind, to_id) DO NOTHING"#,
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(from_kind.as_str())
+    .bind(from_id)
+    .bind(to_kind.as_str())
+    .bind(to_id)
+    .bind(created_by)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Removes one link, or both directions when `bidirectional` (the UI's

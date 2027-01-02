@@ -4,7 +4,7 @@
 **Catalogue as data:** `packages/plugin-kit/abi/host-abi.v1.json`
 **Source of truth:** `crates/plugin-host/src/host_fns/`
 
-Nine entries over six host functions. Every one is declared in the registry
+Twelve entries across seven host-function modules. Every one is declared in the registry
 (`crates/plugin-host/src/host_fns/mod.rs:331`), published as data for the PDK and the TypeScript
 kit, and compared against that data by a test that fails when they disagree
 (`crates/plugin-host/tests/abi_catalogue.rs`).
@@ -25,6 +25,9 @@ entry, or an entry with the wrong signature is refused at load, before it can ru
 | `emit_event` | `(type_ptr, type_len, payload_ptr, payload_len)` | `u32` status | event | **refuses** |
 | `read_model_query` | `(query_id: u32, params_ptr, params_len)` | `i64` data frame | query | **refuses** |
 | `now` | `()` | `i64` | install scope | yes |
+| `hmac_verify` | `(profile_ptr, profile_len, msg_ptr, msg_len, sig_ptr, sig_len)` | `i64` data frame `{"valid": bool}` | egress | yes |
+| `http_upload` | `(profile, profile_len, req_ptr, req_len, slot_ptr, slot_len)` | `i64` data frame | egress | yes |
+| `http_download` | `(profile, profile_len, req_ptr, req_len, slot_ptr, slot_len)` | `i64` data frame | egress | yes |
 
 "Install scope" means the install's own record is the grant: the call addresses the invocation's
 own `(org_id, install_id)` and can reach nothing else. The three gated entries resolve a
@@ -60,6 +63,10 @@ on a refusal, because a refusal is an answer.
 | `http_request` response | 2 MiB | `HTTP_RESPONSE_MAX_BYTES` |
 | `http_request` redirects | 0 | `HTTP_MAX_REDIRECTS` |
 | Host calls per invocation | 64 | `MAX_HOST_CALLS_PER_INVOCATION` |
+| Slot payload (input/output) | 16 MiB | `SLOT_MAX_BYTES` |
+| Slot transport timeout per call | 15 s (shared invocation budget) | `SLOT_HTTP_TIMEOUT_MS` |
+| `hmac_verify` message / signature | 8 KiB / 512 bytes | `HMAC_MESSAGE_MAX_BYTES`, `HMAC_SIGNATURE_MAX_BYTES` |
+| Slots per invocation | 8 | `MAX_SLOTS_PER_INVOCATION` |
 
 The host-call cap is the one that matters for a guest that loops on KV. Once an invocation has
 spent its 64 calls, every later call answers `plugin_fuel_exhausted` with no store work behind it.
@@ -71,25 +78,47 @@ invocation.
 The namespace a guest names is a label inside the install's own slot. The store derives the tenant
 from the invocation, `(org_id, install_id)`, so two installs of the same plugin cannot read each
 other's keys, and a guest cannot name another org. An illegal label is
-`plugin_kv_namespace_denied`; a key the store would not accept is `plugin_abi_frame_invalid`,
+`plugin_kv_namespace_denied`. A key the store would not accept is `plugin_abi_frame_invalid`,
 because the ABI has no key-specific refusal and inventing one would make the audit trail say the
 wrong thing.
 
 Quota is enforced inside the write transaction, so a refused write did not happen. Export and
 erase are operator actions, documented in the data-lifecycle reference.
 
-## `http_request` sends nothing the manifest did not declare
+## ## The e-signature entries: credentials and document slots
+
+`hmac_verify`, `http_upload` and `http_download` are gated by `esign.providers` (which resolves to
+`esign:manage`) and exist so an e-signature provider never holds a secret or a PDF.
+
+- **`hmac_verify(profile, message, signature)`** checks a hex (64-char) or base64 HMAC-SHA256
+  signature against the invocation-bound verify-only secret for `profile`, constant-time, and
+  returns `{"valid": true|false}`. A header-injected secret cannot be used with this entry. A
+  verify-only secret named by `http_request`/`http_upload` is refused as `plugin_credential_refused`.
+- **`http_upload(profile, request, slot)`** sends the bytes of an invocation-bound INPUT slot as a
+  multipart upload. The request JSON carries method, URL, headers and form fields, plus
+  the file field name, the file name and the MIME type. If it also names a slot that differs from the argument the call is
+  refused as `plugin_abi_frame_invalid`. The guest never sees the bytes.
+- **`http_download(profile, request, slot)`** streams a GET/HEAD response into a minted OUTPUT slot
+  (max 16 MiB) and returns `{status, headers, slot, bytes, sha256}` metadata only. A slot not minted
+  for this invocation is `plugin_slot_unavailable`. A body over the cap is
+  `plugin_slot_too_large`. A redirect is never followed.
+
+Both streamed entries share `SLOT_TRANSPORT_BUDGET` and still obey the per-call slot timeout and the
+invocation's fuel/wall-clock bounds. The parent re-screens the URL against the consented egress
+scope and presents the credential itself.
+
+`http_request` sends nothing the manifest did not declare
 
 The gate has three questions, asked in this order:
 
-1. **The capability.** A `GET`, `HEAD` or `OPTIONS` needs `automation.reads`; anything else needs
+1. **The capability.** A `GET`, `HEAD` or `OPTIONS` needs `automation.reads`. Anything else needs
    `automation.actions`. Absent grant, `plugin_capability_not_granted` before the profile is read.
 2. **The profile.** The name must appear in the install's consented egress scopes. Absent,
    `plugin_egress_profile_missing`.
 3. **The URL.** Scheme must be `https` and the host must match the profile's allowlist, matched by
-   the parent again before the request goes out. Wrong scheme is `plugin_egress_scheme_denied`;
-   a host outside the list is `plugin_egress_host_denied`; a response over 2 MiB is
-   `plugin_egress_response_too_large`; a redirect is never followed.
+   the parent again before the request goes out. Wrong scheme is `plugin_egress_scheme_denied`.
+   a host outside the list is `plugin_egress_host_denied`. A response over 2 MiB is
+   `plugin_egress_response_too_large`. A redirect is never followed.
 
 The worker holds no HTTP client. The request crosses a pipe to the parent, which performs it
 (`crates/core-api/src/plugin_http.rs`), so `nm` on the worker binary finds no `reqwest`, `rustls`
@@ -114,8 +143,8 @@ The four query ids the gate recognises, and the capability each needs, are in
 
 ## The refusal vocabulary
 
-Twenty-five values, stable strings and append-only numeric codes. The string is what the audit row
-and the API envelope carry; the code is what a `u32`-returning entry hands the guest.
+Twenty-seven values, stable strings and append-only numeric codes. The string is what the audit row
+and the API envelope carry. The code is what a `u32`-returning entry hands the guest.
 
 | Code | String | Raised by |
 | --- | --- | --- |
@@ -144,6 +173,8 @@ and the API envelope carry; the code is what a `u32`-returning entry hands the g
 | 23 | `plugin_concurrency_limited` | no org, install or worker slot inside the wait budget |
 | 24 | `plugin_runtime_disabled` | plugin execution is admin-disabled on the deployment |
 | 25 | `plugin_credential_refused` | a profile needs a credential the parent could not present |
+| 26 | `plugin_slot_unavailable` | an e-signature download named a slot this invocation did not mint, or uploaded from an unbound slot |
+| 27 | `plugin_slot_too_large` | a slot payload would exceed the 16 MiB slot cap |
 
 Codes 18 to 25 are decided by the sandbox, the pool or the executor around the guest, so a guest
 sees them only through the audit row — except 18, which also arrives in band when the host-call

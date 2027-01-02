@@ -93,6 +93,8 @@ pub mod edge;
 pub mod email_admin;
 pub mod entitlements;
 pub mod entity_dedupe;
+pub mod esign;
+pub mod esign_bridge;
 pub mod event_registry;
 pub mod events;
 pub mod ewaste;
@@ -525,6 +527,17 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(
             &rp("/internal/imports/batch/run"),
             post(internal::run_import_batch),
+        )
+        // E-signature worker seams (issue #406): send job, reconciliation poll
+        // and temp-upload cleanup. Bearer-token gated inside the handlers.
+        .route(&rp("/internal/esign/send"), post(internal::esign_send))
+        .route(
+            &rp("/internal/esign/reconcile"),
+            post(internal::esign_reconcile),
+        )
+        .route(
+            &rp("/internal/esign/cleanup"),
+            post(internal::esign_cleanup),
         );
 
     // Client-portal v1: public auth endpoints + a DEDICATED middleware for
@@ -594,6 +607,10 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
             &rp("/portal/quotes/{id}/decline"),
             post(portal_v2::decline_quote),
         )
+        .route(
+            &rp("/portal/quotes/{id}/esign/signed-copy"),
+            get(portal_v2::quote_signed_copy),
+        )
         // Surface-pack portal views: project status and the document list.
         // The document endpoint reads `PortalAuthed`, which only this
         // middleware inserts, so it must not sit on the staff router.
@@ -633,6 +650,7 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // ref resolves org + secret inside the handler (no JWT middleware).
         .merge(alerts::public_routes(gen))
         .merge(webhook_receiver::public_routes(gen))
+        .merge(esign::public_routes(gen))
         // Scheduling links (Wave 11 lane 4): unauthenticated, token-
         // scoped public booking surface; the handler resolves the org
         // scope itself (alerts pattern).
@@ -2793,6 +2811,7 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .merge(labels::routes(gen))
         .merge(scan::routes(gen))
         .merge(quotes::routes(gen))
+        .merge(esign::routes(gen))
         .merge(money_authoring::routes(gen))
         .merge(pipeline::routes(gen))
         // currency & FX (ADR 0002, Wave 12 lane 10, migration 0066): the

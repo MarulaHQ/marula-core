@@ -2,7 +2,8 @@
 //!
 //! A plugin is a core WASM module with no WASI. It exports `marula_alloc`,
 //! `marula_entry` and `marula_free`, and it imports one namespace, `marula`,
-//! with nine entries. This crate supplies both halves so an author writes a
+//! with twelve entries (nine original plus the additive e-signature helpers).
+//! This crate supplies both halves so an author writes a
 //! handler and nothing else:
 //!
 //! ```ignore

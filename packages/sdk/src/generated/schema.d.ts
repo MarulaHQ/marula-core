@@ -6151,6 +6151,256 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/esign/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["esign_connections_list"];
+        put?: never;
+        post: operations["esign_connections_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/connections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["esign_connections_delete"];
+        options?: never;
+        head?: never;
+        patch: operations["esign_connections_update"];
+        trace?: never;
+    };
+    "/api/v1/esign/connections/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_connections_disable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/connections/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_connections_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/connections/{id}/rotate-webhook-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_connections_rotate_webhook_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/connections/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_connections_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/export-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/v1/esign/export-settings — whether the org export bundle includes
+         *     signature-request metadata and sha256 file references (default off).
+         */
+        get: operations["esign_export_setting_get"];
+        /**
+         * PUT /api/v1/esign/export-settings — owner/admin (esign:manage) opts the
+         *     org in or out of signed-copy metadata in export bundles. Audited; the
+         *     bundle only ever carries metadata and sha256 references, never secrets
+         *     or PDF bytes.
+         */
+        put: operations["esign_export_setting_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["esign_providers_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["esign_requests_list"];
+        put?: never;
+        post: operations["esign_requests_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["esign_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests/{id}/files/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["esign_requests_file_download"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests/{id}/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_requests_resend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_requests_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/requests/{id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_requests_void"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/esign/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_temp_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/event-types": {
         parameters: {
             query?: never;
@@ -10869,6 +11119,27 @@ export interface paths {
          *     reason is audit-only, never shown back as validation.
          */
         post: operations["portal_decline_quote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/portal/quotes/{id}/esign/signed-copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/portal/quotes/{id}/esign/signed-copy — the client streams the
+         *     fully signed PDF for its own quote. Authenticated and streamed from the
+         *     object store; never a presigned URL. A foreign or draft quote is 404.
+         */
+        get: operations["portal_quote_signed_copy"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -17509,6 +17780,22 @@ export interface paths {
          *     secret once. Emits an audit record in the same transaction.
          */
         post: operations["webhooks_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/esign/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["esign_webhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -27418,6 +27705,280 @@ export interface components {
             /** Format: int32 */
             uplift_bps: number;
         };
+        EsignConnectionTestResponse: {
+            connection: components["schemas"]["EsignConnectionView"];
+            result: components["schemas"]["EsignConnectionTestResultView"];
+        };
+        EsignConnectionTestResultView: {
+            account_label?: string | null;
+            detail?: string | null;
+            error_code?: string | null;
+            ok: boolean;
+        };
+        EsignConnectionView: {
+            base_url?: string | null;
+            /** Format: int32 */
+            config_version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by?: string | null;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /** Format: date-time */
+            last_tested_at?: string | null;
+            provider_entry_key: string;
+            provider_key: string;
+            provider_name: string;
+            /** @description True until the current config version has passed a connection test. */
+            retest_required: boolean;
+            secrets_configured: boolean;
+            /** @description Names only — credential values are write-only. */
+            secrets_set: string[];
+            /**
+             * @description True when a sealed document exists but cannot be opened under the
+             *     active key (fail closed).
+             */
+            secrets_unreadable: boolean;
+            settings: unknown;
+            status: string;
+            status_detail?: string | null;
+            /** Format: int32 */
+            tested_config_version?: number | null;
+            /** Format: date-time */
+            updated_at: string;
+            webhook_token_configured: boolean;
+            /** Format: date-time */
+            webhook_token_rotated_at?: string | null;
+        };
+        EsignCreateConnectionRequest: {
+            base_url?: string | null;
+            label: string;
+            provider_key: string;
+            /** @description Field name -> value. Write-only. */
+            secrets?: components["schemas"]["EsignSecretFieldInput"][] | null;
+            settings?: unknown;
+        };
+        EsignCreateRequest: {
+            client_id?: string | null;
+            /** Format: uuid */
+            connection_id: string;
+            contract_id?: string | null;
+            idempotency_key?: string | null;
+            message?: string;
+            quote_id?: string | null;
+            recipients: components["schemas"]["EsignRecipientInput"][];
+            /** @description Default true: enqueue the worker send immediately after creation. */
+            send_now?: boolean;
+            source: components["schemas"]["EsignSourceInput"];
+            subject: string;
+        };
+        EsignEventView: {
+            /** Format: uuid */
+            actor_user_id?: string | null;
+            conflict: boolean;
+            detail: unknown;
+            event_type: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            occurred_at: string;
+            source: string;
+            status?: string | null;
+        };
+        EsignExportSettingUpdate: {
+            enabled: boolean;
+        };
+        EsignExportSettingView: {
+            /** @description Whether org exports include signed-copy metadata and sha256 refs. */
+            enabled: boolean;
+            /** @description Stored setting key (`esign.export_signed_copies`). */
+            key: string;
+        };
+        EsignFileView: {
+            content_type: string;
+            /** Format: date-time */
+            created_at: string;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            sha256: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        EsignListRequestsQuery: {
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: uuid */
+            contract_id?: string | null;
+            /** Format: uuid */
+            document_id?: string | null;
+            /** Format: int64 */
+            limit?: number | null;
+            /** Format: uuid */
+            quote_id?: string | null;
+        };
+        EsignProviderCatalogResponse: {
+            providers: components["schemas"]["EsignProviderView"][];
+        };
+        EsignProviderView: {
+            bundled: boolean;
+            description: string;
+            display_name: string;
+            key: string;
+            provider_boundary: string;
+            secret_fields: components["schemas"]["EsignSecretFieldView"][];
+            setup_guidance: string;
+            supports_connection_test: boolean;
+            supports_webhook: boolean;
+            webhook_secret_field?: string | null;
+        };
+        EsignRecipientInput: {
+            email: string;
+            name: string;
+            /** @description `signer` | `cc`. */
+            role: string;
+            /** Format: int32 */
+            routing_order?: number;
+        };
+        EsignRecipientView: {
+            /** Format: date-time */
+            declined_at?: string | null;
+            email: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            role: string;
+            /** Format: int32 */
+            routing_order: number;
+            /** Format: date-time */
+            sent_at?: string | null;
+            /** Format: date-time */
+            signed_at?: string | null;
+            status: string;
+            /** Format: date-time */
+            viewed_at?: string | null;
+        };
+        EsignRequestDetail: components["schemas"]["EsignRequestSummary"] & {
+            events: components["schemas"]["EsignEventView"][];
+            files: components["schemas"]["EsignFileView"][];
+            message: string;
+            recipients: components["schemas"]["EsignRecipientView"][];
+        };
+        EsignRequestList: {
+            requests: components["schemas"]["EsignRequestSummary"][];
+        };
+        EsignRequestSummary: {
+            certificate_available: boolean;
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: uuid */
+            contract_id?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            created_by?: string | null;
+            /** Format: date-time */
+            declined_at?: string | null;
+            /** Format: date-time */
+            error_at?: string | null;
+            error_code?: string | null;
+            error_detail?: string | null;
+            /** Format: date-time */
+            expired_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            provider_envelope_id?: string | null;
+            provider_key: string;
+            /** Format: uuid */
+            quote_id?: string | null;
+            /** Format: int32 */
+            resend_count: number;
+            /** Format: date-time */
+            sent_at?: string | null;
+            /** Format: date-time */
+            signed_at?: string | null;
+            signed_copy_available: boolean;
+            snapshot_filename: string;
+            snapshot_sha256: string;
+            /** Format: int64 */
+            snapshot_size_bytes: number;
+            /** Format: uuid */
+            source_document_attachment_id?: string | null;
+            /** Format: uuid */
+            source_document_id?: string | null;
+            source_kind: string;
+            status: string;
+            subject: string;
+            /** Format: date-time */
+            submission_uncertain_at?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            viewed_at?: string | null;
+            void_reason?: string | null;
+            /** Format: date-time */
+            voided_at?: string | null;
+        };
+        EsignSecretFieldInput: {
+            name: string;
+            value: string;
+        };
+        EsignSecretFieldView: {
+            header_name?: string | null;
+            /** @description `raw` | `bearer` | `basic`; None for a verify-only field. */
+            injection?: string | null;
+            label: string;
+            name: string;
+            profile: string;
+            required: boolean;
+        };
+        EsignSourceInput: {
+            attachment_id?: string | null;
+            document_id?: string | null;
+            /** @description `document_attachment` | `temp_upload`. */
+            kind: string;
+            temp_upload_id?: string | null;
+        };
+        EsignTempUploadView: {
+            /** Format: date-time */
+            expires_at: string;
+            filename: string;
+            /** Format: uuid */
+            id: string;
+            scan_status: string;
+            sha256: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        EsignUpdateConnectionRequest: {
+            base_url?: string | null;
+            label?: string | null;
+            /** @description Replace the whole credential map. `Some(vec![])` clears it. */
+            secrets?: components["schemas"]["EsignSecretFieldInput"][] | null;
+            settings?: unknown;
+        };
+        EsignVoidRequest: {
+            reason?: string | null;
+        };
+        EsignWebhookTokenResponse: {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: date-time */
+            rotated_at: string;
+            /** @description The token, returned once at rotation time. */
+            token: string;
+            /**
+             * @description Public webhook path relative to the API origin. Shown once with the
+             *     token; the database stores only its SHA-256 hash.
+             */
+            webhook_path: string;
+        };
         /** @description The registry as one read. */
         EventRegistryView: {
             /** @description The org's grants, including those for types outside the catalogue. */
@@ -28099,6 +28660,47 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description One file reference owned by an e-signature request (metadata + sha256
+         *     only; the bytes stay in the object store).
+         */
+        ExportEsignFile: {
+            content_type: string;
+            /** Format: date-time */
+            created_at: string;
+            filename: string;
+            kind: string;
+            sha256: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        /**
+         * @description Metadata for one e-signature request included in the export bundle
+         *     ONLY when the org enabled `esign.export_signed_copies`. Never carries
+         *     credential material, webhook tokens, recipient emails or PDF bytes —
+         *     only the request metadata and the content-addressed file references.
+         */
+        ExportEsignRequest: {
+            /** Format: uuid */
+            client_id?: string | null;
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: uuid */
+            contract_id?: string | null;
+            /** Format: uuid */
+            document_id?: string | null;
+            files: components["schemas"]["ExportEsignFile"][];
+            provider_key: string;
+            /** Format: uuid */
+            quote_id?: string | null;
+            /** Format: uuid */
+            request_id: string;
+            /** Format: date-time */
+            signed_at?: string | null;
+            source_kind: string;
+            status: string;
+            subject: string;
+        };
         /** @description One vendor identity of a Core record. */
         ExportExternalRef: {
             /**
@@ -28584,6 +29186,12 @@ export interface components {
              *     payloads are out of scope (see `attachments`).
              */
             documents: components["schemas"]["ExportDocument"][];
+            /**
+             * @description E-signature request metadata and sha256 file references. Present
+             *     ONLY when the org enabled `esign.export_signed_copies`; omitted from
+             *     the JSON document otherwise so a default export stays byte-identical.
+             */
+            esign_requests?: components["schemas"]["ExportEsignRequest"][];
             /**
              * @description "This record IS that vendor object" — the vendor identity a
              *     migrated record needs so a connector resumes instead of minting a
@@ -30471,7 +31079,7 @@ export interface components {
          *     native vault joins the cross-entity RecordLink seam, ADR 0006).
          * @enum {string}
          */
-        LinkKind: "document" | "password" | "client" | "ticket" | "kb_article" | "asset" | "secret";
+        LinkKind: "document" | "password" | "client" | "ticket" | "kb_article" | "asset" | "secret" | "quote" | "contract";
         LinkMutationResponse: {
             link: components["schemas"]["ExternalLink"];
             mutation: components["schemas"]["MutationMeta"];
@@ -33176,7 +33784,7 @@ export interface components {
          *     no key for them).
          * @enum {string}
          */
-        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite" | "PayrollProviders";
+        PluginCapability: "TicketsRead" | "TicketsWrite" | "ClientsRead" | "ClientsWrite" | "TimeRead" | "TimeWrite" | "ProjectsRead" | "ProjectsWrite" | "KbRead" | "KbWrite" | "DocumentsRead" | "DocumentsWrite" | "ReportingRead" | "FinancialRead" | "VaultIngress" | "RoutingMatrix" | "RoutingRoute" | "RoutingGeocode" | "RoutingIsochrone" | "UiWidgets" | "AutomationActions" | "ReportsRender" | "FieldsValidate" | "AutomationTriggers" | "AutomationReads" | "EventsEmit" | "ServiceAccountManage" | "OrgUsageRead" | "RagRead" | "RagWrite" | "OrgCustomDomainManage" | "OrgSuspensionRead" | "ObservabilityRead" | "DirectoryGroupsRead" | "DirectoryGroupsWrite" | "PayrollProviders" | "EsignProviders";
         /**
          * @description Install lifecycle. Deny-by-default: `Disabled` until an explicit
          *     admin enable; `Revoked` is terminal (registry revocation or explicit
@@ -33489,6 +34097,15 @@ export interface components {
         PluginSurfaceProfile: {
             /** @description Automation action kinds registered alongside the built-ins. */
             actions?: components["schemas"]["SurfaceAction"][];
+            /**
+             * @description E-signature provider surfaces (issue #406): each declaration
+             *     contributes one e-signature provider under the `esign.providers`
+             *     grant. The declaration pins the secret fields and their parent-side
+             *     header injection; the plugin is invoked through the plugin host to
+             *     test the connection, create/void envelopes, fetch status and download
+             *     signed copies.
+             */
+            esign_providers?: components["schemas"]["SurfaceEsignProvider"][];
             /** @description JSON-Schema validators for board custom fields. */
             field_validators?: components["schemas"]["SurfaceFieldValidator"][];
             /**
@@ -34013,9 +34630,29 @@ export interface components {
         PortalQuoteDecisionResponse: components["schemas"]["PortalQuote"] & {
             mutation: components["schemas"]["MutationMeta"];
         };
-        /** @description The quote aggregate as the portal sees it: document + lines. */
+        /**
+         * @description The quote aggregate as the portal sees it: document + lines, plus the
+         *     additive e-signature summary when a request exists for this quote.
+         */
         PortalQuoteDetail: components["schemas"]["PortalQuote"] & {
+            esign?: components["schemas"]["PortalQuoteEsign"] | null;
             lines: components["schemas"]["PortalQuoteLine"][];
+        };
+        /**
+         * @description The e-signature state a client may see for its own quote. Only the
+         *     status and download availability leave core; provider ids, envelope ids,
+         *     recipient emails and internal notes never appear here.
+         */
+        PortalQuoteEsign: {
+            certificate_available: boolean;
+            /** Format: date-time */
+            signed_at?: string | null;
+            signed_copy_available: boolean;
+            /**
+             * @description `created | sent | viewed | signed | declined | voided | expired |
+             *     error | submission_uncertain`.
+             */
+            status: string;
         };
         /** @description A client-facing quote line: description/qty/price/amount only. */
         PortalQuoteLine: {
@@ -40320,6 +40957,13 @@ export interface components {
          * @enum {string}
          */
         SurfaceActionEffect: "add_internal_comment";
+        /**
+         * @description How the parent injects a declared e-signature secret into the provider's
+         *     HTTP request. The value never reaches the guest or the worker; the parent
+         *     decrypts the AAD-bound sealed field and adds the header itself.
+         * @enum {string}
+         */
+        SurfaceCredentialInjection: "raw" | "bearer" | "basic";
         SurfaceEntryList: {
             entries: components["schemas"]["SurfaceEntryView"][];
         };
@@ -40330,6 +40974,61 @@ export interface components {
             /** Format: uuid */
             install_id: string;
             label: string;
+        };
+        /**
+         * @description One declared e-signature provider a plugin contributes under
+         *     `esign.providers`. The declaration is DATA: it renders on consent, the
+         *     settings page surfaces its setup guidance, and every operation runs through
+         *     the plugin host executor. Signature capture and the legal envelope stay
+         *     with the provider.
+         */
+        SurfaceEsignProvider: {
+            description: string;
+            display_name: string;
+            /** @description Provider key stored on the connection (`dropbox_sign`, ...). */
+            id: string;
+            /**
+             * @description What stays with the provider (legal envelope, signature capture,
+             *     retention) — rendered on consent and the settings page so the boundary
+             *     is explicit rather than inferred.
+             */
+            provider_boundary?: string;
+            /** @description The secret fields a connection stores. At least one. */
+            secret_fields: components["schemas"]["SurfaceEsignSecret"][];
+            setup_guidance?: string;
+            supports_connection_test?: boolean;
+            supports_webhook?: boolean;
+            /** @description The verify-only secret field used for webhook HMAC verification. */
+            webhook_secret_field?: string | null;
+        };
+        /**
+         * @description One secret field an e-signature provider connection stores write-only,
+         *     the egress profile the parent presents it on, and how it is injected.
+         *     A secret with no injection is verify-only: it is used by `hmac_verify` and
+         *     never sent in an HTTP header.
+         */
+        SurfaceEsignSecret: {
+            /**
+             * @description Header name for `raw` injection. Required for `raw`, refused for the
+             *     fixed `Authorization` schemes and for verify-only secrets.
+             */
+            header_name?: string | null;
+            injection?: components["schemas"]["SurfaceCredentialInjection"] | null;
+            /** @description Human label shown in settings and on consent. */
+            label: string;
+            /** @description Stable field name stored in the connection's sealed secret document. */
+            name: string;
+            /**
+             * @description Egress profile the parent resolves this secret for. HTTP secrets name a
+             *     profile declared in `connector_profile.outbound_scopes`; verify-only
+             *     secrets name their own profile for `hmac_verify`.
+             */
+            profile: string;
+            /**
+             * @description Whether a connection must store this field before it can be tested.
+             *     Defaults to true so an omitted flag never weakens the requirement.
+             */
+            required?: boolean;
         };
         /** @description One declared custom-field validator. */
         SurfaceFieldValidator: {
@@ -57543,6 +58242,615 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    esign_connections_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionView"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    esign_connections_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EsignCreateConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    esign_connections_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_connections_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EsignUpdateConnectionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    esign_connections_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_connections_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_connections_rotate_webhook_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignWebhookTokenResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_connections_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignConnectionTestResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_export_setting_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignExportSettingView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    esign_export_setting_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EsignExportSettingUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignExportSettingView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_providers_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignProviderCatalogResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    esign_requests_list: {
+        parameters: {
+            query?: {
+                document_id?: string;
+                quote_id?: string;
+                contract_id?: string;
+                client_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestList"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_requests_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EsignCreateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestDetail"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    esign_requests_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestDetail"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_requests_file_download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_requests_resend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestDetail"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_requests_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestDetail"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    esign_requests_void: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EsignVoidRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignRequestDetail"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_temp_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EsignTempUploadView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     event_type_registry: {
         parameters: {
             query?: never;
@@ -67980,6 +69288,51 @@ export interface operations {
             };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    portal_quote_signed_copy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description quote or signed copy not visible to this client */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the signed copy is not available yet or is held for review */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+            /** @description scan admission unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     portal_refresh: {
@@ -84099,6 +85452,66 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    esign_webhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": number[];
+            };
+        };
+        responses: {
+            /** @description accepted (applied, duplicate, stale, ignored or conflict recorded) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description malformed webhook */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description signature did not verify */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unknown token */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description body too large or malformed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     stripe_webhook_receive: {

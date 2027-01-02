@@ -13,7 +13,7 @@ is planned. Every row is checked against the code, not against a plan.
 **Surfaces:** Web, Native, Desktop, Portal, API, CLI.
 
 Last checked against `main` on 2026-12-30. The API column counts the documented
-surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
+surface: 910 paths in 135 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 
 ## 1. Service desk
 
@@ -73,6 +73,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Contracts | Types, billing preview, change orders and SLA credits | Web, API | Shipped | `crates/core-api/src/routes/billing.rs` |
 | FX | Versioned ISO 4217 table, append-only rate book, resolution, reconciliation | Web, API | Shipped | `crates/core-api/src/routes/fx.rs` |
 | Tax foundation | Legal profiles, registrations and nexus, client/vendor tax profiles, exemption certificates, tax codes, versioned effective-dated releases and a deterministic offline calculation engine with preview | Web, API | Built | `crates/core-api/src/routes/tax.rs`, `crates/core-domain/src/tax/` |
+| E-signature | Provider plugin surface (bundled Dropbox Sign), sealed connections with retest gate, immutable PDF snapshots, monotonic request lifecycle, signed webhooks, signed-copy storage and authenticated streaming download, portal quote status and copy | Web, Portal, API | Built | `crates/core-api/src/routes/esign.rs`, `crates/core-api/src/routes/esign_bridge.rs`, `crates/core-esign/`, `plugins/wasm/dropbox-sign/` |
 | Payments | A payment provider seam, a Stripe adapter and typed declines | Web, API | Shipped | `crates/core-api/src/routes/billing_provider.rs` |
 | Accountant package | One period of money rows with their references, mapped to accounts, as JSON or CSV; holds when a class has no account | API | Shipped | `crates/core-api/src/routes/accounting_export.rs` |
 | Project billing | Phase and milestone releases with cost rollup | Web, API | Shipped | `crates/core-api/src/routes/projects.rs` |
@@ -290,7 +291,7 @@ surface: 865 paths in 133 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Plugin credentials | Secrets handed to a plugin without exposing them | API | Shipped | `crates/core-api/src/routes/plugin_credentials.rs` |
 | Install health | Pins, lifecycle state, last-good digest and quarantine | Web, API | Shipped | `crates/plugin-host/src/lifecycle.rs` |
 | Themes | Three presets, per-person override and theme packs | Web, API | Shipped | `packages/ui/src/theme.ts` |
-| API contract | 865 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
+| API contract | 910 documented paths, a canonical v1 mount and golden pins | API, CLI | Shipped | `fixtures/openapi/v1/openapi.json` |
 | SDK | A typed client generated from the OpenAPI pin | CLI | Shipped | `packages/sdk` |
 | API reference | An interactive reference served by the API | API | Shipped | `crates/core-api/src/routes/openapi.rs` |
 | Entitlement artifact | A signed file is verified and its revision reported | API | Shipped | `crates/core-api/src/routes/entitlements.rs` |

@@ -100,6 +100,48 @@ pub struct ExportBundle {
     pub sections: ExportSections,
 }
 
+/// Metadata for one e-signature request included in the export bundle
+/// ONLY when the org enabled `esign.export_signed_copies`. Never carries
+/// credential material, webhook tokens, recipient emails or PDF bytes —
+/// only the request metadata and the content-addressed file references.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExportEsignRequest {
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub request_id: uuid::Uuid,
+    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
+    pub connection_id: uuid::Uuid,
+    pub provider_key: String,
+    pub status: String,
+    pub subject: String,
+    pub source_kind: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub document_id: Option<uuid::Uuid>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub quote_id: Option<uuid::Uuid>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub contract_id: Option<uuid::Uuid>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub client_id: Option<uuid::Uuid>,
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, format = "date-time"))]
+    pub signed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub files: Vec<ExportEsignFile>,
+}
+
+/// One file reference owned by an e-signature request (metadata + sha256
+/// only; the bytes stay in the object store).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExportEsignFile {
+    pub kind: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "date-time"))]
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Section container — all fields always present; empty org state is an
 /// empty array, never an absent key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +218,11 @@ pub struct ExportSections {
     /// content address; they are not in the bundle, and `sha256` is the
     /// identity an import re-uploads against.
     pub attachments: Vec<ExportAttachment>,
+    /// E-signature request metadata and sha256 file references. Present
+    /// ONLY when the org enabled `esign.export_signed_copies`; omitted from
+    /// the JSON document otherwise so a default export stays byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub esign_requests: Vec<ExportEsignRequest>,
 }
 
 /// Org profile identity.

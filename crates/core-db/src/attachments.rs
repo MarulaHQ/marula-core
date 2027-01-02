@@ -335,6 +335,20 @@ pub const ATTACHMENT_REF_TABLES: &[AttachmentRefTable] = &[
         uploaded_by: "t.uploaded_by",
         uploaded_by_portal_user: "NULL::uuid",
     },
+    AttachmentRefTable {
+        table: "esign_request_files",
+        why: "0343 — signature-request snapshots, signed PDFs and certificates",
+        ticket_id: "NULL::uuid",
+        uploaded_by: "t.uploaded_by",
+        uploaded_by_portal_user: "NULL::uuid",
+    },
+    AttachmentRefTable {
+        table: "esign_temp_uploads",
+        why: "0343 — scanned PDF uploads awaiting snapshot",
+        ticket_id: "NULL::uuid",
+        uploaded_by: "t.uploaded_by",
+        uploaded_by_portal_user: "NULL::uuid",
+    },
 ];
 
 /// One table in [`ATTACHMENT_REF_TABLES`], with the columns the unverdict view

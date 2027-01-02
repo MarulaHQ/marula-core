@@ -1490,3 +1490,288 @@ async fn portal_quotes_scoped_view_and_decide_lifecycle() {
     assert!(types.contains(&"quote.accepted"), "missing quote.accepted");
     assert!(types.contains(&"quote.declined"), "missing quote.declined");
 }
+
+// --- portal quote e-signature summary and signed-copy download ----------------
+
+#[tokio::test]
+async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
+    let (state, app) = test_state().await;
+    let slug = format!("portal-esign-{}", Uuid::now_v7().simple());
+    let org = register_org(&app, slug).await;
+    let client_a = create_client(&app, &org, "Esign Client A").await;
+    let client_b = create_client(&app, &org, "Esign Client B").await;
+
+    // One sent quote for A and one sent quote for A with no signature request.
+    let mut quote_ids: Vec<Uuid> = Vec::new();
+    for notes in ["Signed scope", "Plain quote"] {
+        let created: Value = body_json(
+            send(
+                &app,
+                axum::http::Method::POST,
+                "/api/quotes",
+                Some(&org.token),
+                Some(json!({
+                    "client_id": client_a,
+                    "currency": "USD",
+                    "valid_until": tomorrow().to_string(),
+                    "notes": notes,
+                    "lines": [{
+                        "description": "Service",
+                        "quantity_milli": 1000,
+                        "unit_amount_minor": 10000,
+                        "taxable": false,
+                    }],
+                    "idempotency_key": Uuid::now_v7().to_string(),
+                })),
+            )
+            .await,
+        )
+        .await;
+        let created_id: Uuid = created["id"]
+            .as_str()
+            .expect("quote id")
+            .parse()
+            .expect("uuid");
+        let sent = send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/quotes/{created_id}/send"),
+            Some(&org.token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(sent.status(), 200, "send quote");
+        quote_ids.push(created_id);
+    }
+    let quote_with = quote_ids[0];
+    let quote_without = quote_ids[1];
+
+    // Seed one signed signature request attached to the first quote, with a
+    // stored signed PDF admitted through the scan gate.
+    let pdf = b"%PDF-1.7\n% signed copy bytes\n%%EOF\n".to_vec();
+    let sha = {
+        use sha2::{Digest as _, Sha256};
+        hex::encode(Sha256::digest(&pdf))
+    };
+    let storage_key = core_store::attachment_key(org.org_id, &sha);
+    state
+        .store
+        .put(
+            &storage_key,
+            "application/pdf",
+            bytes::Bytes::from(pdf.clone()),
+        )
+        .await
+        .expect("store signed copy");
+
+    let connection_id = Uuid::now_v7();
+    let request_id = Uuid::now_v7();
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org(&mut tx, org.org_id).await.expect("scope");
+    let connection = core_db::esign::create_connection(
+        &mut tx,
+        core_db::esign::NewEsignConnection {
+            id: connection_id,
+            org_id: org.org_id,
+            provider_key: "dropbox_sign",
+            provider_entry_key: "plugin.dropbox-sign.dropbox_sign",
+            display_label: "Dropbox Sign",
+            base_url: None,
+            settings: &json!({}),
+            sealed_secrets: None,
+            created_by: None,
+        },
+    )
+    .await
+    .expect("seed esign connection");
+    let _ = connection;
+    let request = core_db::esign::create_request(
+        &mut tx,
+        core_db::esign::NewEsignRequest {
+            id: request_id,
+            org_id: org.org_id,
+            connection_id,
+            provider_key: "dropbox_sign",
+            provider_entry_key: "plugin.dropbox-sign.dropbox_sign",
+            idempotency_key: "portal-esign-test",
+            snapshot_filename: "scope.pdf",
+            snapshot_sha256: &sha,
+            snapshot_size_bytes: pdf.len() as i64,
+            snapshot_storage_key: &storage_key,
+            source_kind: "temp_upload",
+            source_document_id: None,
+            source_document_attachment_id: None,
+            source_temp_upload_id: None,
+            client_id: Some(client_a),
+            quote_id: Some(quote_with),
+            contract_id: None,
+            subject: "Please sign the quote",
+            message: "",
+            created_by: None,
+        },
+    )
+    .await
+    .expect("seed esign request");
+    core_db::esign::apply_request_status(&mut tx, org.org_id, request_id, "signed")
+        .await
+        .expect("mark signed");
+    sqlx::query(
+        "UPDATE esign_requests SET signed_at = now(), provider_envelope_id = 'env-portal-1'
+          WHERE id = $1",
+    )
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await
+    .expect("stamp signed request");
+    core_db::esign::insert_file(
+        &mut tx,
+        core_db::esign::NewEsignFile {
+            id: Uuid::now_v7(),
+            org_id: org.org_id,
+            request_id,
+            kind: "signed_pdf",
+            filename: "quote-signed.pdf",
+            content_type: "application/pdf",
+            size_bytes: pdf.len() as i64,
+            sha256: &sha,
+            storage_key: &storage_key,
+            uploaded_by: None,
+        },
+    )
+    .await
+    .expect("seed signed file");
+    core_db::attachment_scans::admit(
+        &mut tx,
+        core_db::attachment_scans::NewScan {
+            org_id: org.org_id,
+            sha256: &sha,
+            status: core_domain::entities::ScanStatus::Clean,
+            detail: None,
+            scanner: "none",
+            size_bytes: pdf.len() as i64,
+            content_type: "application/pdf",
+            filename: "quote-signed.pdf",
+            storage_key: &storage_key,
+            ticket_id: None,
+            uploaded_by_user_id: None,
+            uploaded_by_portal_user_id: None,
+        },
+    )
+    .await
+    .expect("admit signed file");
+    tx.commit().await.expect("commit seed");
+    let _ = request;
+
+    let email_a = format!("esign-a-{}@portal.test", Uuid::now_v7().simple());
+    let email_b = format!("esign-b-{}@portal.test", Uuid::now_v7().simple());
+    invite_portal_user(&app, &org.token, client_a, &email_a, "contact").await;
+    invite_portal_user(&app, &org.token, client_b, &email_b, "contact").await;
+    let token_a = portal_login(&app, &email_a).await["access_token"]
+        .as_str()
+        .expect("token a")
+        .to_string();
+    let token_b = portal_login(&app, &email_b).await["access_token"]
+        .as_str()
+        .expect("token b")
+        .to_string();
+
+    // Client A sees the summary for its own quote; no provider internals.
+    let detail = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/portal/quotes/{quote_with}"),
+            Some(&token_a),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(detail["esign"]["status"], json!("signed"));
+    assert_eq!(detail["esign"]["signed_copy_available"], json!(true));
+    assert_eq!(detail["esign"]["certificate_available"], json!(false));
+    assert!(detail["esign"]["signed_at"].is_string());
+    assert!(
+        detail.get("provider_envelope_id").is_none()
+            && detail["esign"].get("provider_envelope_id").is_none()
+            && detail["esign"].get("connection_id").is_none(),
+        "portal summary carries no provider internals: {detail}"
+    );
+
+    // A quote with no request has no esign summary.
+    let plain = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/portal/quotes/{quote_without}"),
+            Some(&token_a),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        plain.get("esign").is_none() || plain["esign"].is_null(),
+        "a quote without a signature request has no esign summary: {plain}"
+    );
+
+    // Client A downloads the signed copy through the authenticated stream.
+    let download = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/portal/quotes/{quote_with}/esign/signed-copy"),
+        Some(&token_a),
+        None,
+    )
+    .await;
+    assert_eq!(download.status(), 200, "client A downloads its signed copy");
+    assert_eq!(
+        download
+            .headers()
+            .get("x-marula-sha256")
+            .and_then(|v| v.to_str().ok()),
+        Some(sha.as_str())
+    );
+    let body = axum::body::to_bytes(download.into_body(), usize::MAX)
+        .await
+        .expect("download bytes");
+    assert_eq!(
+        &body[..],
+        &pdf[..],
+        "streamed bytes are the stored signed PDF"
+    );
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events
+          WHERE org_id = $1 AND action = 'portal.esign_signed_copy_downloaded'",
+    )
+    .bind(org.org_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("portal download audit");
+    assert_eq!(audit_count, 1, "portal download is audited");
+
+    // Client B cannot see A's quote or download its signed copy.
+    let foreign_detail = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/portal/quotes/{quote_with}"),
+        Some(&token_b),
+        None,
+    )
+    .await;
+    assert_eq!(foreign_detail.status(), 404, "foreign quote is hidden");
+    let foreign_download = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/portal/quotes/{quote_with}/esign/signed-copy"),
+        Some(&token_b),
+        None,
+    )
+    .await;
+    assert_eq!(
+        foreign_download.status(),
+        404,
+        "foreign signed copy is hidden"
+    );
+    let _ = quote_without;
+}

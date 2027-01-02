@@ -2,7 +2,7 @@
 
 **Decision of record:** [ADR 0023](../adr/0023-plugin-runtime-isolation.md)
 **Code:** `crates/plugin-host/` (sandbox, pool, ABI, executor), `packages/plugin-kit/` (PDK),
-`plugins/wasm/` (three reference plugins)
+`plugins/wasm/` (the reference plugins, including bundled Gusto payroll and Dropbox Sign)
 
 A plugin is a signed WebAssembly module with no WASI, three exports, and one import namespace.
 It runs in a supervised worker process, under limits fixed in the ABI, and every invocation
@@ -22,7 +22,7 @@ answers the next question.
 
 ## What a plugin may be
 
-Seven surface kinds, each registering under exactly one capability (`crates/plugin-host/src/surface.rs:289`).
+Eight surface kinds, each registering under exactly one capability (`crates/plugin-host/src/surface.rs:289`).
 
 | Surface | Registers as | Capability |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ Seven surface kinds, each registering under exactly one capability (`crates/plug
 | Automation trigger source | `automation_trigger` | `automation.triggers` |
 | Read node returning external data | `read` | `automation.reads` |
 | Payroll provider (wasm-only) | `payroll_provider` | `payroll.providers` |
+| E-signature provider (wasm-only) | `esign_provider` | `esign.providers` |
 
 Only `automation_action` applies a domain effect, and the effect is `add_internal_comment`. The
 guest decides whether the call is accepted. It does not choose the effect
@@ -42,9 +43,10 @@ guest decides whether the call is accepted. It does not choose the effect
 
 The execution path is live. Three call sites reach it:
 
-- the `plugin.action` workflow node (`crates/core-api/src/routes/internal.rs:3195`);
-- the automation runner's plugin action arm (`crates/core-api/src/routes/internal.rs:1274`);
+- the `plugin.action` workflow node (`crates/core-api/src/routes/internal.rs:3195`).
+- the automation runner's plugin action arm (`crates/core-api/src/routes/internal.rs:1274`).
 - the payroll provider bridge (`crates/core-api/src/routes/payroll_plugin.rs`) for declared `payroll_provider` surfaces under the `payroll.providers` capability.
+- the e-signature provider bridge (`crates/core-api/src/routes/esign_bridge.rs`) for declared `esign_provider` surfaces under the `esign.providers` capability. It passes an invocation context carrying sealed credentials and document slots.
 
 Each calls `exec::invoke_surface_with`, which resolves the registry row, the install, the pinned
 manifest and the pinned module bytes, authorises the capability, runs the guest, applies the
@@ -56,10 +58,11 @@ consented effect in the caller's transaction, and writes one audit row whatever 
 | signed distribution, digest pinning, staging and approval | shipped (W53-4) |
 | sandbox: fuel, wall clock, memory, output, log budgets | shipped (W53-3) |
 | supervised worker pool, crash containment, quarantine | shipped (W53-3) |
-| seven surface kinds registered from a manifest (including `payroll_provider`) | shipped (W53-5; payroll provider in #486) |
+| eight surface kinds registered from a manifest (including `payroll_provider` and `esign_provider`) | shipped (W53-5, payroll provider in #486, e-signature provider in #406) |
 | KV namespace per org and install, with quota, export and erase | shipped (W53-6) |
 | `http_request` through a consented egress profile, credentials bound per install | shipped (W53-7) |
 | `log`, `now`, `kv_get`, `kv_put`, `kv_delete`, `kv_list`, `http_request` | shipped |
+| `hmac_verify`, `http_upload`, `http_download` (e-signature surfaces) | shipped (#406) |
 | `emit_event` | refuses `plugin_not_implemented` after its gate passes |
 | `read_model_query` | refuses `plugin_not_implemented` after its gate passes |
 | an admin route to clear a quarantine | not built, see the operator runbook |
@@ -71,7 +74,7 @@ code, and is pinned by the conformance corpus so a page cannot claim it works.
 
 ## The one-paragraph contract
 
-The parent authorises; the worker executes. `authorize_invocation` resolves the capability
+The parent authorises, and the worker executes. `authorize_invocation` resolves the capability
 against the install's own grant set and the existing permission matrix, and the frame the worker
 receives carries the grants already resolved. The worker performs no authorization of its own: it
 re-validates the frame, refuses one that does not validate whole, and can run only the module whose
@@ -90,7 +93,7 @@ one. The consent screen renders this column as **manifest signed** or **manifest
 | --- | --- | --- |
 | Marketplace registry, v2 statement, trusted key configured | `true` | The signature names the artifact digest and the manifest digest, and the statement is verified against both before the row is staged. |
 | Marketplace registry, legacy v1 statement | `false` | The signature covers the artifact digest alone. The entry is still accepted, because refusing it would strand plugins already published, and the staged row carries the weaker claim. |
-| GitHub repository pull | `false` | A repository carries no publisher signature. The pinned tag and the artifact digest say which bytes were fetched and that they have not changed since; they say nothing about who published them. |
+| GitHub repository pull | `false` | A repository carries no publisher signature. The pinned tag and the artifact digest say which bytes were fetched and that they have not changed since. They say nothing about who published them. |
 | Local zip or manual upload | `false` | There is no publisher claim to verify. |
 | Declarative publish (`POST /api/plugins/catalog`) | `false` | The manifest arrives as a JSON body on an authenticated admin call. No artifact bytes and no publisher statement pass through that route, so there is nothing to verify and the row records the weaker claim. |
 

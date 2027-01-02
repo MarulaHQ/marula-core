@@ -59,6 +59,7 @@ adapters-core = { path = "../../plugins/connectors/adapters-core" }
 hickory-resolver = "0.26"
 core-billing = { path = "../core-billing" }
 core-payroll = { path = "../core-payroll" }
+core-esign = { path = "../core-esign" }
 core-documents = { path = "../core-documents" }
 core-kb = { path = "../core-kb" }
 core-projects = { path = "../core-projects" }

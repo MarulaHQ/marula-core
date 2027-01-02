@@ -34,8 +34,10 @@ use crate::org_tx;
 use crate::routes::invoices::render_invoice_html;
 use crate::state::AppState;
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
-    http::Extensions,
+    http::{header, Extensions, StatusCode},
+    response::Response,
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -1372,12 +1374,29 @@ impl From<core_domain::entities::QuoteLine> for PortalQuoteLine {
     }
 }
 
-/// The quote aggregate as the portal sees it: document + lines.
+/// The e-signature state a client may see for its own quote. Only the
+/// status and download availability leave core; provider ids, envelope ids,
+/// recipient emails and internal notes never appear here.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PortalQuoteEsign {
+    /// `created | sent | viewed | signed | declined | voided | expired |
+    /// error | submission_uncertain`.
+    pub status: String,
+    pub signed_copy_available: bool,
+    pub certificate_available: bool,
+    #[schema(value_type = Option<String>, format = "date-time")]
+    pub signed_at: Option<DateTime<Utc>>,
+}
+
+/// The quote aggregate as the portal sees it: document + lines, plus the
+/// additive e-signature summary when a request exists for this quote.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PortalQuoteDetail {
     #[serde(flatten)]
     pub quote: PortalQuote,
     pub lines: Vec<PortalQuoteLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esign: Option<PortalQuoteEsign>,
 }
 
 /// A quote decision body (approve/decline): envelope params only; the
@@ -1458,11 +1477,132 @@ pub async fn get_quote(
         core_db::quotes::get_client_quote(&mut *tx, authed.user.org_id, authed.user.client_id, id)
             .await?;
     let lines = core_db::quotes::list_lines(&mut *tx, authed.user.org_id, id).await?;
+    let esign = match core_db::esign::latest_request_for_quote_client(
+        &mut tx,
+        authed.user.org_id,
+        authed.user.client_id,
+        id,
+    )
+    .await?
+    {
+        Some(request) => {
+            let signed_pdf =
+                core_db::esign::get_file(&mut *tx, authed.user.org_id, request.id, "signed_pdf")
+                    .await?;
+            let certificate =
+                core_db::esign::get_file(&mut *tx, authed.user.org_id, request.id, "certificate")
+                    .await?;
+            let signed = request.status == "signed";
+            Some(PortalQuoteEsign {
+                status: request.status,
+                signed_copy_available: signed && signed_pdf.is_some(),
+                certificate_available: signed && certificate.is_some(),
+                signed_at: request.signed_at,
+            })
+        }
+        None => None,
+    };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(PortalQuoteDetail {
         quote: quote.into(),
         lines: lines.into_iter().map(Into::into).collect(),
+        esign,
     }))
+}
+
+/// GET /api/portal/quotes/{id}/esign/signed-copy — the client streams the
+/// fully signed PDF for its own quote. Authenticated and streamed from the
+/// object store; never a presigned URL. A foreign or draft quote is 404.
+#[utoipa::path(operation_id = "portal_quote_signed_copy", get,
+    path = "/api/portal/quotes/{id}/esign/signed-copy", tag = "portal",
+    security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 200, content((Vec<u8> = "application/octet-stream"))),
+              (status = 404, description = "quote or signed copy not visible to this client"),
+              (status = 409, description = "the signed copy is not available yet or is held for review"),
+              (status = 503, description = "scan admission unavailable")))]
+pub async fn quote_signed_copy(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let authed = portal_authed(&extensions)?;
+    check_portal(authed.user.role, PortalAction::ViewQuotes)
+        .expect()
+        .map_err(ApiError::Forbidden)?;
+    let org_id = authed.user.org_id;
+    let client_id = authed.user.client_id;
+    let actor = portal_actor(authed.user.role, authed.user.id);
+    let scanner_installed = crate::routes::attachments::scanner_installed(&state);
+    let file = org_tx::with_org_tx(&state, org_id, authed.user.id, |mut ctx| async move {
+        // Client-scoped read: a foreign or draft quote is a bare 404.
+        let _quote = core_db::quotes::get_client_quote(&mut *ctx.tx, org_id, client_id, id).await?;
+        let request =
+            core_db::esign::latest_request_for_quote_client(&mut *ctx.tx, org_id, client_id, id)
+                .await?
+                .ok_or(ApiError::NotFound)?;
+        if request.status != "signed" {
+            return Err(ApiError::Conflict(
+                "the signed copy is only available after every signer completes".into(),
+            ));
+        }
+        let file = core_db::esign::get_file(&mut ctx.tx, org_id, request.id, "signed_pdf")
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        let admission =
+            crate::routes::attachments::verdict_for(&mut ctx.tx, org_id, &file.sha256).await?;
+        crate::routes::attachments::check_admission(admission, scanner_installed)?;
+        core_db::audit::insert(
+            &mut *ctx.tx,
+            &core_domain::entities::AuditEvent {
+                id: Uuid::now_v7(),
+                org_id,
+                actor,
+                action: "portal.esign_signed_copy_downloaded".into(),
+                entity_type: Some("esign_request".into()),
+                entity_id: Some(request.id.to_string()),
+                detail: serde_json::json!({
+                    "request_id": request.id,
+                    "quote_id": id,
+                    "kind": "signed_pdf",
+                    "sha256": file.sha256,
+                }),
+                ip: None,
+                occurred_at: Utc::now(),
+            },
+        )
+        .await?;
+        ctx.emit(
+            types::ESIGN_SIGNED_COPY_DOWNLOADED,
+            "esign_request",
+            Some(request.id.to_string().as_str()),
+            &serde_json::to_value(core_domain::events::EsignSignedCopyDownloaded {
+                request_id: request.id,
+                kind: "signed_pdf".into(),
+                sha256: file.sha256.clone(),
+            })
+            .unwrap_or(Value::Null),
+        )
+        .await?;
+        Ok((ctx, file))
+    })
+    .await?;
+    let obj = state
+        .store
+        .get(&file.storage_key)
+        .await
+        .map_err(crate::routes::attachments::store_error)?;
+    let filename = file.filename.replace(['"', '\\'], "");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, file.content_type.clone())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .header("x-marula-sha256", file.sha256.clone())
+        .header(header::CONTENT_LENGTH, obj.size_bytes)
+        .body(Body::from_stream(obj.stream))
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("file response build: {e}")))
 }
 
 /// The shared portal decision engine. Binds the SAME lifecycle legs as

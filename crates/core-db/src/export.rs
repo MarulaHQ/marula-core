@@ -111,6 +111,13 @@ pub async fn load_export_bundle(
     let tags = load_tags(&mut *conn, org_id).await?;
     let ticket_tags = load_ticket_tags(&mut *conn, org_id).await?;
     let attachments = load_attachments(&mut *conn, org_id).await?;
+    // Signed-copy export metadata is opt-in per org (default off). When off
+    // the section stays empty and is omitted from the JSON document.
+    let esign_requests = if crate::esign::signed_copy_export_enabled(&mut *conn, org_id).await? {
+        crate::esign::export_esign_requests(&mut *conn, org_id).await?
+    } else {
+        Vec::new()
+    };
 
     Ok(ExportBundle {
         bundle_version: EXPORT_BUNDLE_VERSION,
@@ -144,6 +151,7 @@ pub async fn load_export_bundle(
             tags,
             ticket_tags,
             attachments,
+            esign_requests,
         },
     })
 }

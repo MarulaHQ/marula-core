@@ -722,6 +722,12 @@
     "portal": {
       "docs": [
         {
+          "path": "how-to/client-portal-e-signature",
+          "audience": "both",
+          "updated": "2027-01-02",
+          "title": "How to see the signature status of your quote"
+        },
+        {
           "path": "tutorials/portal-onboarding",
           "audience": "both",
           "updated": "2026-09-22",
@@ -906,6 +912,28 @@
           "audience": "admin",
           "updated": "2026-12-31",
           "title": "Tax foundation reference"
+        }
+      ]
+    },
+    "settings-esign": {
+      "docs": [
+        {
+          "path": "how-to/admin-esignature",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to set up e-signature with Dropbox Sign"
+        },
+        {
+          "path": "reference/esignature",
+          "audience": "all",
+          "updated": "2027-01-02",
+          "title": "E-signature reference"
+        },
+        {
+          "path": "how-to/staff-send-for-signature",
+          "audience": "staff",
+          "updated": "2027-01-02",
+          "title": "How to send a document for signature"
         }
       ]
     }

@@ -4353,3 +4353,88 @@ mod plugin_fault_tests {
         assert!(!ok.is_fault());
     }
 }
+
+// --- e-signature worker seams (issue #406) ------------------------------------
+
+#[derive(Debug, serde::Deserialize)]
+pub struct EsignSendJobRequest {
+    pub org_id: Uuid,
+    pub request_id: Uuid,
+}
+
+/// POST /api/internal/esign/send — process one queued signature request send.
+/// The request is claimed with a conditional UPDATE and the transaction commits
+/// before any provider call, so no row lock is held across the network.
+pub async fn esign_send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<EsignSendJobRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_internal_token(&state, &headers)?;
+    match crate::routes::esign::process_send_job(&state, req.org_id, req.request_id).await? {
+        crate::routes::esign::SendJobOutcome::Done => {
+            Ok(Json(serde_json::json!({ "applied": true })))
+        }
+        // Retryable, non-ambiguous provider failure: 503 classifies transient
+        // in the worker effects policy and the queue retries the same
+        // idempotency key with backoff.
+        crate::routes::esign::SendJobOutcome::Retry => Err(ApiError::Unavailable(
+            "e-signature provider is temporarily unavailable".into(),
+        )),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct EsignReconcileRequest {
+    pub org_id: Uuid,
+    #[serde(default)]
+    pub request_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// POST /api/internal/esign/reconcile — poll provider status for one org's
+/// unsettled requests (or the listed ones) and apply it monotonically. Each
+/// status application is audited by the shared e-sign transition path.
+pub async fn esign_reconcile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<EsignReconcileRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_internal_token(&state, &headers)?;
+    let ids: Vec<Uuid> = if !req.request_ids.is_empty() {
+        req.request_ids.into_iter().take(200).collect()
+    } else {
+        let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+        core_db::set_org(&mut tx, req.org_id)
+            .await
+            .map_err(ApiError::from)?;
+        let rows = core_db::esign::requests_for_reconcile(&mut tx, req.limit.unwrap_or(50)).await?;
+        tx.commit().await.map_err(ApiError::from)?;
+        rows.into_iter().map(|row| row.id).collect()
+    };
+    let mut checked = 0usize;
+    for request_id in ids {
+        if crate::routes::esign::process_reconcile_request(&state, req.org_id, request_id)
+            .await
+            .unwrap_or(false)
+        {
+            checked += 1;
+        }
+    }
+    Ok(Json(
+        serde_json::json!({ "applied": true, "checked": checked }),
+    ))
+}
+
+/// POST /api/internal/esign/cleanup — delete expired temporary PDF uploads.
+pub async fn esign_cleanup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_internal_token(&state, &headers)?;
+    let removed = crate::routes::esign::process_temp_cleanup(&state).await?;
+    Ok(Json(
+        serde_json::json!({ "applied": true, "removed": removed }),
+    ))
+}

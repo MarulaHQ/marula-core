@@ -62,6 +62,8 @@ export default function PortalQuotePage() {
   const [busy, setBusy] = useState(false);
   const [declineReason, setDeclineReason] = useState("");
   const [declining, setDeclining] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<boolean> => {
     const token = requestId.current;
@@ -252,6 +254,77 @@ export default function PortalQuotePage() {
           <span>{money(quote.total_minor, quote.currency)}</span>
         </div>
       </PortalCard>
+
+      {quote.esign !== undefined && quote.esign !== null ? (
+        <PortalCard title="Signing" testId="portal-quote-esign">
+          <div className="portal-card__body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <p style={{ margin: 0 }}>
+              {quote.esign.status === "created"
+                ? "Your service desk is preparing this quote for signature."
+                : quote.esign.status === "sent" || quote.esign.status === "viewed"
+                  ? quote.esign.status === "viewed"
+                    ? "You have opened the signing document. Waiting for every signer to finish."
+                    : "This quote is out for signature. Check your email for the signing link."
+                  : quote.esign.status === "signed"
+                    ? quote.esign.signed_at !== null
+                      ? `Signed on ${longDate(quote.esign.signed_at, timeZone)}.`
+                      : "Every signer has finished."
+                    : quote.esign.status === "declined"
+                      ? "A signer declined the signature request. Your service desk will follow up."
+                      : quote.esign.status === "voided"
+                        ? "The signature request was cancelled. Your service desk will follow up."
+                        : quote.esign.status === "expired"
+                          ? "The signature request expired. Your service desk can send a new one."
+                          : "The signature request needs attention from your service desk."}
+            </p>
+            {quote.esign.status === "signed" && quote.esign.signed_copy_available ? (
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+                <button
+                  type="button"
+                  className="portal-btn portal-btn--secondary"
+                  disabled={copyBusy}
+                  data-testid="portal-quote-signed-copy"
+                  onClick={() => {
+                    setCopyBusy(true);
+                    setCopyError(null);
+                    void portalApi
+                      .downloadQuoteSignedCopy(
+                        quote.id,
+                        `quote-${quote.number}-signed.pdf`,
+                      )
+                      .catch((err) => {
+                        setCopyError(
+                          friendlyMutationText(
+                            err,
+                            "The signed copy couldn't be downloaded. Try again in a moment.",
+                          ),
+                        );
+                      })
+                      .finally(() => setCopyBusy(false));
+                  }}
+                >
+                  {copyBusy ? "Downloading…" : "Download signed copy"}
+                </button>
+                {!quote.esign.certificate_available ? (
+                  <span className="portal-hint">
+                    The audit certificate is still being prepared.
+                  </span>
+                ) : null}
+              </div>
+            ) : quote.esign.status === "signed" ? (
+              <p className="portal-hint" style={{ margin: 0 }}>
+                Your signed copy is being prepared. Refresh in a moment or check back later.
+              </p>
+            ) : null}
+            {copyError !== null ? (
+              <p className="portal-field__error" role="alert" data-testid="portal-quote-signed-copy-error">
+                <PortalIcon name="alert" size={14} />
+                <span>{copyError}</span>
+              </p>
+            ) : null}
+          </div>
+        </PortalCard>
+      ) : null}
 
       <p className="portal-hint" style={{ fontSize: 14, margin: 0 }}>
         {quote.terms !== null && quote.terms !== "" ? `${quote.terms} ` : ""}

@@ -1,0 +1,17 @@
+{
+  "account": {
+    "account_id": "fixture-account-1",
+    "email_address": "ops@example.com",
+    "callback_url": "https://marula.example.com/api/v1/webhooks/esign/fixture-token",
+    "is_paid_hs": true,
+    "is_paid_hf": false,
+    "quotas": {
+      "templates_left": 0,
+      "api_signature_requests_left": 100
+    },
+    "settings": {
+      "sign_requests_left": 100
+    }
+  },
+  "warning": null
+}

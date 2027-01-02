@@ -88,6 +88,8 @@ fn all_views(user: Uuid) -> LinkViewScope {
         kb_articles: true,
         assets: true,
         secrets: true,
+        quotes: true,
+        contracts: true,
         user_id: user,
         role_ids: Vec::new(),
     }

@@ -49,6 +49,8 @@ pub struct DerivedSurface {
     pub reads: Vec<DerivedEntry>,
     /// Payroll provider declarations (issue #486).
     pub payroll_providers: Vec<DerivedEntry>,
+    /// E-signature provider declarations (issue #406).
+    pub esign_providers: Vec<DerivedEntry>,
 }
 
 impl DerivedSurface {
@@ -60,6 +62,7 @@ impl DerivedSurface {
             && self.triggers.is_empty()
             && self.reads.is_empty()
             && self.payroll_providers.is_empty()
+            && self.esign_providers.is_empty()
     }
 }
 
@@ -204,6 +207,15 @@ pub fn derive_profile(
             ));
         }
     }
+    if granted_of(PluginCapability::EsignProviders) {
+        for p in &profile.esign_providers {
+            out.esign_providers.push((
+                PluginSurfaceProfile::entry_key(slug, &p.id),
+                p.display_name.clone(),
+                serde_json::to_value(p).unwrap_or(Value::Null),
+            ));
+        }
+    }
     out
 }
 
@@ -274,13 +286,22 @@ pub async fn sync_derived(
         &derived.payroll_providers,
     )
     .await?;
+    plugin_surface::sync_surface_section(
+        tx,
+        org_id,
+        install_id,
+        "esign_provider",
+        &derived.esign_providers,
+    )
+    .await?;
     Ok(())
 }
 
-/// The seven surface sections a manifest can declare, as the INVOCATION path
-/// names them (W53-5; `payroll_provider` added in #486).
+/// The eight surface sections a manifest can declare, as the INVOCATION path
+/// names them (W53-5; `payroll_provider` added in #486, `esign_provider` in
+/// #406).
 ///
-/// [`derive_profile`] writes these seven into `plugin_surface_entries` and
+/// [`derive_profile`] writes these eight into `plugin_surface_entries` and
 /// [`SurfaceKind::as_str`] is the `surface` column value it uses, so the
 /// derivation and the invocation read one vocabulary. The capability is the
 /// same one the section gate above already applied — an invocation cannot ask
@@ -294,11 +315,12 @@ pub enum SurfaceKind {
     Trigger,
     Read,
     PayrollProvider,
+    EsignProvider,
 }
 
 impl SurfaceKind {
     /// Every kind, in the order the derivation writes them.
-    pub const ALL: [SurfaceKind; 7] = [
+    pub const ALL: [SurfaceKind; 8] = [
         SurfaceKind::Widget,
         SurfaceKind::Action,
         SurfaceKind::ReportRender,
@@ -306,6 +328,7 @@ impl SurfaceKind {
         SurfaceKind::Trigger,
         SurfaceKind::Read,
         SurfaceKind::PayrollProvider,
+        SurfaceKind::EsignProvider,
     ];
 
     /// The `plugin_surface_entries.surface` value (and the `surface` a caller
@@ -319,6 +342,7 @@ impl SurfaceKind {
             SurfaceKind::Trigger => "automation_trigger",
             SurfaceKind::Read => "read",
             SurfaceKind::PayrollProvider => "payroll_provider",
+            SurfaceKind::EsignProvider => "esign_provider",
         }
     }
 
@@ -331,6 +355,7 @@ impl SurfaceKind {
             "automation_trigger" => Some(SurfaceKind::Trigger),
             "read" => Some(SurfaceKind::Read),
             "payroll_provider" => Some(SurfaceKind::PayrollProvider),
+            "esign_provider" => Some(SurfaceKind::EsignProvider),
             _ => None,
         }
     }
@@ -347,6 +372,7 @@ impl SurfaceKind {
             SurfaceKind::Trigger => PluginCapability::AutomationTriggers,
             SurfaceKind::Read => PluginCapability::AutomationReads,
             SurfaceKind::PayrollProvider => PluginCapability::PayrollProviders,
+            SurfaceKind::EsignProvider => PluginCapability::EsignProviders,
         }
     }
 
@@ -531,6 +557,27 @@ mod tests {
                 worker_identifier_format:
                     core_domain::entities::plugins::SurfacePayrollWorkerIdFormat::Text,
             }],
+            esign_providers: vec![core_domain::entities::plugins::SurfaceEsignProvider {
+                id: "dropbox_sign".into(),
+                display_name: "Dropbox Sign".into(),
+                description: "Send envelopes through Dropbox Sign.".into(),
+                setup_guidance: "Add your API key and webhook signing secret.".into(),
+                provider_boundary: "Dropbox Sign captures signatures and holds the legal envelope."
+                    .into(),
+                secret_fields: vec![core_domain::entities::plugins::SurfaceEsignSecret {
+                    name: "api_key".into(),
+                    label: "API key".into(),
+                    required: true,
+                    profile: "dropbox_sign".into(),
+                    injection: Some(
+                        core_domain::entities::plugins::SurfaceCredentialInjection::Basic,
+                    ),
+                    header_name: None,
+                }],
+                supports_connection_test: true,
+                supports_webhook: true,
+                webhook_secret_field: None,
+            }],
         }
     }
 
@@ -544,6 +591,7 @@ mod tests {
                 | PluginCapability::AutomationTriggers
                 | PluginCapability::AutomationReads
                 | PluginCapability::PayrollProviders
+                | PluginCapability::EsignProviders
         )
     }
 
@@ -710,7 +758,17 @@ mod tests {
             artifact_kind: None,
             product_kinds: Vec::new(),
             connector_surfaces: None,
-            connector_profile: None,
+            connector_profile: Some(core_domain::entities::plugins::ConnectorProfile {
+                webhook_endpoints: Vec::new(),
+                scopes: Vec::new(),
+                routing: None,
+                outbound_scopes: [(
+                    "dropbox_sign".to_string(),
+                    vec!["https://api.hellosign.com/v1".to_string()],
+                )]
+                .into_iter()
+                .collect(),
+            }),
             surface_profile: Some(profile()),
         };
         m.validate().expect("manifest validates");
@@ -721,7 +779,7 @@ mod tests {
 
     #[test]
     fn every_surface_kind_reads_and_writes_the_sections_own_string() {
-        // The seven kinds are the seven sections `sync_derived` persists; a drift
+        // The eight kinds are the eight sections `sync_derived` persists; a drift
         // here would make an invocation look up a surface the sync never wrote.
         let persisted = [
             "widget",
@@ -731,6 +789,7 @@ mod tests {
             "automation_trigger",
             "read",
             "payroll_provider",
+            "esign_provider",
         ];
         for (kind, surface) in SurfaceKind::ALL.into_iter().zip(persisted) {
             assert_eq!(kind.as_str(), surface);
@@ -754,6 +813,7 @@ mod tests {
                 SurfaceKind::Trigger => derived.triggers,
                 SurfaceKind::Read => derived.reads,
                 SurfaceKind::PayrollProvider => derived.payroll_providers,
+                SurfaceKind::EsignProvider => derived.esign_providers,
             };
             assert_eq!(section.len(), 1, "{:?} registered nothing", kind);
         }

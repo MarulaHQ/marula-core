@@ -57,6 +57,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, useRequireAuth } from "../../../lib/api";
+import { EsignStatusPanel } from "../../../components/esign/status-panel";
 import {
   currencyStep,
   minorToMajorString,
@@ -1153,6 +1154,8 @@ export default function ContractDetailPage(): ReactNode {
                 {childError}
               </p>
             ) : null}
+
+      <EsignStatusPanel contractId={contract.id} clientId={contract.client_id} />
 
       <Card data-testid="contract-change-orders">
         <h2 className="p-4 pb-0 text-sm font-semibold">Change orders</h2>

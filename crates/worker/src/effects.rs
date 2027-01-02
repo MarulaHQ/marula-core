@@ -22,6 +22,22 @@ const ORDINARY_TIMEOUT: Duration = Duration::from_secs(15);
 /// completion window; give the API call bounded room above that window
 /// without exceeding the worker's stale-job reclaim threshold.
 const AI_NODE_TIMEOUT: Duration = Duration::from_secs(75);
+/// E-signature internal seams cross core-api to a provider plugin; a send
+/// may wait on an upload plus a create call (each slot bounded at 15 s) and
+/// reconciliation polls a batch sequentially. Give those calls bounded room
+/// above the plugin slot timeout without exceeding the stale-job reclaim
+/// threshold.
+const ESIGN_EFFECT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// True when this seam call is an e-signature internal seam.
+fn is_esign_call(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/internal/esign/send"
+            | "/api/internal/esign/reconcile"
+            | "/api/internal/esign/cleanup"
+    )
+}
 
 /// Outcome classes the queue runner maps to done/retry/dead decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +105,9 @@ fn is_ai_node_call(path: &str, body: &Value) -> bool {
 }
 
 fn request_timeout(path: &str, body: &Value) -> Duration {
-    if is_ai_node_call(path, body) {
+    if is_esign_call(path) {
+        ESIGN_EFFECT_TIMEOUT
+    } else if is_ai_node_call(path, body) {
         AI_NODE_TIMEOUT
     } else {
         ORDINARY_TIMEOUT
@@ -110,17 +128,20 @@ pub struct ReqwestEffectApi {
     token: Option<String>,
     http: reqwest::Client,
     ai_http: reqwest::Client,
+    esign_http: reqwest::Client,
 }
 
 impl ReqwestEffectApi {
     pub fn new(base_url: String, token: Option<String>) -> Self {
         let http = build_http(&base_url, ORDINARY_TIMEOUT);
         let ai_http = build_http(&base_url, AI_NODE_TIMEOUT);
+        let esign_http = build_http(&base_url, ESIGN_EFFECT_TIMEOUT);
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
             http,
             ai_http,
+            esign_http,
         }
     }
 
@@ -135,7 +156,10 @@ impl ReqwestEffectApi {
             return (EffectOutcome::Rejected, Value::Null);
         };
         let url = format!("{}{path}", self.base_url);
-        let client = if request_timeout(path, &body) == AI_NODE_TIMEOUT {
+        let timeout = request_timeout(path, &body);
+        let client = if timeout == ESIGN_EFFECT_TIMEOUT {
+            &self.esign_http
+        } else if timeout == AI_NODE_TIMEOUT {
             &self.ai_http
         } else {
             &self.http
@@ -273,6 +297,13 @@ mod tests {
         );
         assert!(AI_NODE_TIMEOUT >= Duration::from_secs(60));
         assert!(AI_NODE_TIMEOUT < Duration::from_secs(300));
+        assert_eq!(
+            request_timeout("/api/internal/esign/send", &json!({})),
+            ESIGN_EFFECT_TIMEOUT,
+            "e-sign send must outlast the plugin slot transport budget"
+        );
+        assert!(ESIGN_EFFECT_TIMEOUT >= Duration::from_secs(75));
+        assert!(ESIGN_EFFECT_TIMEOUT < Duration::from_secs(300));
     }
 
     #[tokio::test]

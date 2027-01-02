@@ -364,6 +364,9 @@ async fn settle_job<S: DeliverySink, E: EffectApi>(
         // Staged import batches (the private build tracker D2 remainder): the runner replays
         // the batch's ObjectStore chunks through core-api's commit path.
         "import.batch.run" => "/api/internal/imports/batch/run",
+        // E-signature sends (issue #406): core-api snapshots, calls the
+        // provider through the plugin host and applies the monotonic result.
+        "esign.send" => "/api/internal/esign/send",
         other => {
             tracing::error!(kind = %other, job_id = %job.id, "unknown job kind");
             core_db::queue::mark_dead(pool, job.id, "unknown job kind").await?;

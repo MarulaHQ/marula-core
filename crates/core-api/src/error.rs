@@ -836,6 +836,42 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "payroll_provider_key_taken",
             "another plugin install in this workspace already declares that payroll provider key",
         )),
+        // Migration 0342: an e-signature provider key is likewise an
+        // organization-wide namespace across plugin installs.
+        "uq_plugin_surface_entries_esign_provider_key" => Some((
+            "esign_provider_key_taken",
+            "another plugin install in this workspace already declares that e-signature provider key",
+        )),
+        // Migration 0343: e-signature connections, requests, recipients, files
+        // and webhook replay rows each surface a typed conflict.
+        "uq_esign_provider_connections_org_provider" => Some((
+            "esign_connection_exists",
+            "this workspace already has a connection for that e-signature provider",
+        )),
+        "uq_esign_provider_connections_webhook_token_hash" => Some((
+            "esign_webhook_token_taken",
+            "that webhook token is already in use; rotate the token to get a new one",
+        )),
+        "uq_esign_requests_idempotency" => Some((
+            "esign_request_idempotency",
+            "an e-signature request with this idempotency key already exists",
+        )),
+        "uq_esign_requests_provider_envelope" => Some((
+            "esign_provider_envelope_exists",
+            "this provider envelope is already linked to an e-signature request",
+        )),
+        "uq_esign_request_recipients_email" => Some((
+            "esign_recipient_exists",
+            "that email address is already a recipient on this request",
+        )),
+        "uq_esign_request_files_kind" => Some((
+            "esign_file_kind_exists",
+            "this request already has a stored file of that kind",
+        )),
+        "uq_esign_webhook_events_event" => Some((
+            "esign_webhook_event_exists",
+            "this provider webhook event was already recorded",
+        )),
         _ => None,
     }
 }
@@ -1653,6 +1689,16 @@ mod tests {
             "uq_tax_exemptions_attachment",
             "uq_tax_rules_org_id",
             "uq_plugin_surface_entries_payroll_provider_key",
+            // Migration 0342/0343: e-signature surface key and foundation
+            // constraints.
+            "uq_plugin_surface_entries_esign_provider_key",
+            "uq_esign_provider_connections_org_provider",
+            "uq_esign_provider_connections_webhook_token_hash",
+            "uq_esign_requests_idempotency",
+            "uq_esign_requests_provider_envelope",
+            "uq_esign_request_recipients_email",
+            "uq_esign_request_files_kind",
+            "uq_esign_webhook_events_event",
         ];
         let mut seen = std::collections::HashSet::new();
         for constraint in known {
@@ -1672,7 +1718,7 @@ mod tests {
         // constraints and the payroll provider key each answer their own kind,
         // and the two tax-code constraints share one promise (one code per
         // workspace). So 50 constraints map to 45 distinct codes.
-        assert_eq!(seen.len(), 45, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 53, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

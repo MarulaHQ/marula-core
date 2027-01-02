@@ -113,7 +113,10 @@ Two rules the validator enforces, because the host enforces them too:
 
 - **`capabilities` is a closed list.** A grant outside it is rejected at write time, so an admin
   cannot widen your plugin past what you declared.
-- **Each surface kind registers under exactly one capability.** A widget needs `ui.widgets`, an
+- **Each surface kind registers under exactly one capability.** An e-signature provider declares
+  `surface_profile.esign_providers` and needs `esign.providers`; its secret fields name an egress
+  profile and an injection style, and its PDFs travel through `http_upload`/`http_download` slots
+  rather than guest memory. A widget needs `ui.widgets`, an
   action needs `automation.actions`, and a validator needs `fields.validate`. The mapping is in
   [the capability catalogue](../../reference/plugin-capabilities.md#which-capability-a-surface-needs).
 

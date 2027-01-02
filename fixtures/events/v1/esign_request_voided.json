@@ -1,0 +1,12 @@
+{
+  "event_type": "esign.request_voided",
+  "entity": "esign_request",
+  "variant": "default",
+  "payload_schema_ref": "core-domain/v1",
+  "pinned_in": "0.9.0",
+  "payload": {
+    "connection_id": "00000000-0000-0000-0000-000000000009",
+    "reason": "sent in error",
+    "request_id": "00000000-0000-0000-0000-00000000000c"
+  }
+}

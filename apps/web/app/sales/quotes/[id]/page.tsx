@@ -50,6 +50,7 @@ import { DecimalInput } from "../../../../components/money/decimal-field";
 import type { QuoteDetailRecord, QuoteLineDraft, QuoteRecord } from "../../../../components/money/quote-types";
 import { isOptionalLine } from "../../../../components/money/quote-types";
 import { getClients } from "../../../../lib/directory-cache";
+import { EsignStatusPanel } from "../../../../components/esign/status-panel";
 
 type Quote = QuoteRecord;
 type QuoteStatus = components["schemas"]["QuoteStatus"];
@@ -649,6 +650,11 @@ export default function QuoteDetailPage(): ReactNode {
               </>
             ) : null}
           </MoneyCard>
+
+          <EsignStatusPanel
+            quoteId={quote.id}
+            clientId={quote.client_id ?? undefined}
+          />
 
           {quote.terms != null && quote.terms !== "" ? (
             <MoneyCard title="Terms">

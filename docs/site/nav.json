@@ -67,7 +67,8 @@
         "how-to/operator-dead-work",
         "how-to/operator-object-integrity",
         "how-to/admin-payroll-exports",
-        "how-to/admin-gusto-payroll-export"
+        "how-to/admin-gusto-payroll-export",
+        "how-to/admin-esignature"
       ]
     },
     {
@@ -87,6 +88,7 @@
         "how-to/staff-keyboard-shortcuts",
         "how-to/staff-accessibility",
         "how-to/staff-email-signature",
+        "how-to/staff-send-for-signature",
         "how-to/staff-scanning",
         "how-to/staff-stock-and-parts",
         "how-to/staff-tools-and-loans",
@@ -116,7 +118,8 @@
       "items": [
         "how-to/admin-portal-setup",
         "how-to/client-portal-tasks",
-        "how-to/client-quote-approval"
+        "how-to/client-quote-approval",
+        "how-to/client-portal-e-signature"
       ]
     },
     {
@@ -165,6 +168,7 @@
         "reference/billing-schemas",
         "reference/tax-schemas",
         "reference/payroll-exports",
+        "reference/esignature",
         "reference/read-model",
         "reference/analytics-metrics",
         "reference/analytics-datasets",

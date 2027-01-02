@@ -57,7 +57,7 @@ pub const BUNDLED_GUSTO_MODULE_SHA256: &str =
 /// Catalog slugs reserved for plugins compiled into the Core release. Tenant
 /// publish and staged-import paths must not create or append these entries.
 pub fn is_reserved_catalog_slug(slug: &str) -> bool {
-    slug == BUNDLED_GUSTO_SLUG
+    slug == BUNDLED_GUSTO_SLUG || super::esign_bridge::is_reserved_bundled_slug(slug)
 }
 
 fn ensure_bundled_catalog_owned(entry: &PluginCatalogEntry) -> ApiResult<()> {

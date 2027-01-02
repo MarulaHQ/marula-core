@@ -161,6 +161,8 @@ pub fn sources() -> Vec<&'static object_inventory::KeyEntry> {
 pub const MISSING_TABLES: &[(&str, &str)] = &[
     ("attachments", "storage_key"),
     ("documents_attachments", "storage_key"),
+    ("esign_request_files", "storage_key"),
+    ("esign_temp_uploads", "storage_key"),
     ("secret_records", "object_key"),
 ];
 

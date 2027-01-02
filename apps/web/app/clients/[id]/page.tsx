@@ -67,6 +67,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
+import { EsignStatusPanel } from "../../../components/esign/status-panel";
 import { rejectionText } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { scoreTone } from "../../../lib/docs-completeness";
@@ -1089,6 +1090,7 @@ export default function ClientDetailPage() {
                   ) : null}
 
                   <OpenWorkCard work={openWork} />
+                  <EsignStatusPanel clientId={clientId} />
                   <RecordWorkflowPanel subjectKind="client" subjectId={clientId} />
                   <BackupVerificationPanel clientId={clientId} />
                   <RecentActivityCard entries={recentActivity} />

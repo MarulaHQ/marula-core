@@ -549,30 +549,31 @@ use core_domain::events::{
     DirectoryGroupMemberRemoved, DirectoryGroupRoleMapped, DirectoryGroupRoleUnmapped,
     DirectoryGroupUpdated, DispatchQueueUpdated, DispatchStatusUpdated, DocumentAttachmentAdded,
     DocumentAttachmentDeleted, EmailSenderBindingDecided, EntitlementAdopted,
-    FxBaseCurrencyChanged, FxRateRecorded, IdentityBundleInstalled, IdentityBundleRevoked,
-    IdentityBundleUpdated, ImportBatchFinished, ImportBatchStarted, InvoiceCreated,
-    InvoiceDunningChanged, InvoiceIssued, InvoicePaymentRecorded, InvoiceRunCompleted,
-    InvoiceVoided, LabelTemplateCreated, LabelTemplateUpdated, LoanIssued, LoanReturned,
-    MeetingTypeDeleted, MigrationPushSessionFinished, MigrationPushSessionStarted,
-    NotificationCreated, OnCallChanged, PayrollConnectionChanged, PayrollExportChanged,
-    PayrollExportDownloaded, PayrollMappingChanged, PipelineDealCreated, PipelineDealStageChanged,
-    PipelineDealUpdated, PipelineStageCreated, PipelineStageUpdated, PluginCatalogEntryCreated,
-    PluginInstallRevoked, PluginInstallUpdated, PluginInstalled, PluginPublisherRevoked,
-    PluginPublisherVerified, PluginRatingRecorded, PluginSettingsUpdated,
-    PluginStagedImportApproved, PluginStagedImportCreated, PluginStagedImportRefused,
-    PluginUpdatePending, PmScheduleChanged, PmScheduleDeleted, PodVisibilityUpdated,
-    ProjectCreated, ProjectMilestoneCompleted, ProjectPhaseCompleted, ProjectPhaseCreated,
-    ProjectPhaseUpdated, ProjectTaskCompleted, ProjectTaskCreated, ProjectTaskUpdated,
-    ProjectTemplateRemoved, ProjectTemplateUpdated, ProjectUpdated, ProjectViewRemoved,
-    ProjectViewUpdated, PurchaseBillPosted, PurchaseOrderCreated, PurchaseOrderStatusChanged,
-    PurchaseOrderUpdated, PurchaseReceiptRecorded, QuoteAccepted, QuoteConverted, QuoteCreated,
-    QuoteDeclined, QuoteExpired, QuoteSent, QuoteUpdated, RoleForked, RoleRestored,
-    SchedulingLinkCreated, SchedulingLinkRevoked, SchedulingLinkScheduled, SchedulingLinkViewed,
-    ScorecardSettingsUpdated, SecretFolderCreated, SecretFolderDeleted, SecretFolderForked,
-    SecretFolderUpdated, SecretGrantDeleted, SecretGrantUpdated, SecretRecordCreated,
-    SecretRecordDeleted, SecretRecordUpdated, SecretRevealed, SecretRotationDue,
-    SecretShareLinkClaimed, SecretShareLinkCreated, SignOffConsentCreated, SignOffCreated,
-    SignOffRevoked, SignOffSuperseded, SiteCreated, SiteUpdated, StockItemArchived,
+    EsignConnectionChanged, EsignConnectionTested, EsignRequestChanged, EsignRequestResent,
+    EsignRequestVoided, EsignSignedCopyDownloaded, EsignSignedCopyStored, FxBaseCurrencyChanged,
+    FxRateRecorded, IdentityBundleInstalled, IdentityBundleRevoked, IdentityBundleUpdated,
+    ImportBatchFinished, ImportBatchStarted, InvoiceCreated, InvoiceDunningChanged, InvoiceIssued,
+    InvoicePaymentRecorded, InvoiceRunCompleted, InvoiceVoided, LabelTemplateCreated,
+    LabelTemplateUpdated, LoanIssued, LoanReturned, MeetingTypeDeleted,
+    MigrationPushSessionFinished, MigrationPushSessionStarted, NotificationCreated, OnCallChanged,
+    PayrollConnectionChanged, PayrollExportChanged, PayrollExportDownloaded, PayrollMappingChanged,
+    PipelineDealCreated, PipelineDealStageChanged, PipelineDealUpdated, PipelineStageCreated,
+    PipelineStageUpdated, PluginCatalogEntryCreated, PluginInstallRevoked, PluginInstallUpdated,
+    PluginInstalled, PluginPublisherRevoked, PluginPublisherVerified, PluginRatingRecorded,
+    PluginSettingsUpdated, PluginStagedImportApproved, PluginStagedImportCreated,
+    PluginStagedImportRefused, PluginUpdatePending, PmScheduleChanged, PmScheduleDeleted,
+    PodVisibilityUpdated, ProjectCreated, ProjectMilestoneCompleted, ProjectPhaseCompleted,
+    ProjectPhaseCreated, ProjectPhaseUpdated, ProjectTaskCompleted, ProjectTaskCreated,
+    ProjectTaskUpdated, ProjectTemplateRemoved, ProjectTemplateUpdated, ProjectUpdated,
+    ProjectViewRemoved, ProjectViewUpdated, PurchaseBillPosted, PurchaseOrderCreated,
+    PurchaseOrderStatusChanged, PurchaseOrderUpdated, PurchaseReceiptRecorded, QuoteAccepted,
+    QuoteConverted, QuoteCreated, QuoteDeclined, QuoteExpired, QuoteSent, QuoteUpdated, RoleForked,
+    RoleRestored, SchedulingLinkCreated, SchedulingLinkRevoked, SchedulingLinkScheduled,
+    SchedulingLinkViewed, ScorecardSettingsUpdated, SecretFolderCreated, SecretFolderDeleted,
+    SecretFolderForked, SecretFolderUpdated, SecretGrantDeleted, SecretGrantUpdated,
+    SecretRecordCreated, SecretRecordDeleted, SecretRecordUpdated, SecretRevealed,
+    SecretRotationDue, SecretShareLinkClaimed, SecretShareLinkCreated, SignOffConsentCreated,
+    SignOffCreated, SignOffRevoked, SignOffSuperseded, SiteCreated, SiteUpdated, StockItemArchived,
     StockItemCreated, StockItemUpdated, StockLevelLow, StockMovementRecorded, TagCreated,
     TagDeleted, TagUpdated, TaxCodeChanged, TaxExemptionChanged, TaxProfileChanged,
     TaxReleaseChanged, TemplateCreated, TemplateRemoved, TemplateUpdated, TicketAssigned,
@@ -5215,6 +5216,167 @@ pub static PUBLISHED_EVENTS: &[PublishedEvent] = &[
                 run_id: su(12),
                 connection_id: su(9),
                 content_sha256: "a".repeat(64),
+            }
+        ),
+    },
+    // -- e-signature provider adapter (issue #406) -------------------------
+    PublishedEvent {
+        event_type: types::ESIGN_CONNECTION_CREATED,
+        entity: "esign_connection",
+        variant: "default",
+        shape: typed_shape!(
+            EsignConnectionChanged,
+            EsignConnectionChanged {
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                secrets_configured: false,
+                enabled: false,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_CONNECTION_UPDATED,
+        entity: "esign_connection",
+        variant: "default",
+        shape: typed_shape!(
+            EsignConnectionChanged,
+            EsignConnectionChanged {
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                secrets_configured: true,
+                enabled: true,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_CONNECTION_DELETED,
+        entity: "esign_connection",
+        variant: "default",
+        shape: typed_shape!(
+            EsignConnectionChanged,
+            EsignConnectionChanged {
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                secrets_configured: true,
+                enabled: false,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_CONNECTION_TESTED,
+        entity: "esign_connection",
+        variant: "default",
+        shape: typed_shape!(
+            EsignConnectionTested,
+            EsignConnectionTested {
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                ok: true,
+                config_version: 1,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_WEBHOOK_TOKEN_ROTATED,
+        entity: "esign_connection",
+        variant: "default",
+        shape: untyped_shape!(
+            ["connection_id", "provider_key"],
+            serde_json::json!({
+                "connection_id": su(9).to_string(),
+                "provider_key": "dropbox_sign",
+            })
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_REQUEST_CREATED,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignRequestChanged,
+            EsignRequestChanged {
+                request_id: su(12),
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                status: "created".into(),
+                source_kind: "document_attachment".into(),
+                document_id: Some(su(7)),
+                quote_id: None,
+                contract_id: None,
+                client_id: Some(su(3)),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_REQUEST_STATE_CHANGED,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignRequestChanged,
+            EsignRequestChanged {
+                request_id: su(12),
+                connection_id: su(9),
+                provider_key: "dropbox_sign".into(),
+                status: "sent".into(),
+                source_kind: "document_attachment".into(),
+                document_id: Some(su(7)),
+                quote_id: None,
+                contract_id: None,
+                client_id: Some(su(3)),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_REQUEST_VOIDED,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignRequestVoided,
+            EsignRequestVoided {
+                request_id: su(12),
+                connection_id: su(9),
+                reason: Some("sent in error".into()),
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_REQUEST_RESENT,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignRequestResent,
+            EsignRequestResent {
+                request_id: su(12),
+                connection_id: su(9),
+                resend_count: 1,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_SIGNED_COPY_STORED,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignSignedCopyStored,
+            EsignSignedCopyStored {
+                request_id: su(12),
+                connection_id: su(9),
+                kind: "signed_pdf".into(),
+                sha256: "b".repeat(64),
+                size_bytes: 51_200,
+            }
+        ),
+    },
+    PublishedEvent {
+        event_type: types::ESIGN_SIGNED_COPY_DOWNLOADED,
+        entity: "esign_request",
+        variant: "default",
+        shape: typed_shape!(
+            EsignSignedCopyDownloaded,
+            EsignSignedCopyDownloaded {
+                request_id: su(12),
+                kind: "signed_pdf".into(),
+                sha256: "b".repeat(64),
             }
         ),
     },

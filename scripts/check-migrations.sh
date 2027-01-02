@@ -79,6 +79,15 @@ for f in "$migrations_dir"/*.sql; do
     # rows touched.
     '0290_plugin_payroll_provider_surface.sql:DROP CONSTRAINT IF EXISTS plugin_surface_entries_surface_check;'
 
+    # 0342: same drop-and-re-add when the plugin surface vocabulary gains the
+    # wasm-only esign_provider kind. Every existing value stays admitted; no
+    # rows touched.
+    '0342_esign_permissions_and_plugin_surface.sql:DROP CONSTRAINT IF EXISTS plugin_surface_entries_surface_check;'
+
+    # 0343: widen document_links.to_kind additively to admit quote and contract
+    # targets for esigned documents. Every existing kind stays admitted.
+    '0343_esign_foundation.sql:ALTER TABLE document_links DROP CONSTRAINT document_links_to_kind_check;'
+
     # 0224: narrowing contract_clauses_read from an implicit ALL policy to
     # SELECT. PG has no ALTER POLICY for the command, so the policy is dropped
     # and recreated in the same file; it discards a rule, never rows.
