@@ -378,7 +378,7 @@ async fn template_seeds_paused_and_manual_start_dedupes_with_trigger_payload() {
     core_db::set_org(&mut tx, org_id).await.expect("set_org");
     let payload: Value = sqlx::query_scalar(
         "SELECT payload FROM outbox_events WHERE org_id = $1 AND event_type = 'ticket.linked' \
-         ORDER BY created_at DESC LIMIT 1",
+         ORDER BY occurred_at DESC LIMIT 1",
     )
     .bind(org_id)
     .fetch_one(&mut *tx)
@@ -1017,7 +1017,7 @@ async fn shipped_tasks_require_evidence_and_record_waiver_reason_and_actor() {
             resumed_from: None,
             resume_cursor: None,
         },
-        core_domain::workflow_runs::RunStatus::Waiting,
+        core_domain::workflow_runs::RunStatus::Running,
     )
     .await
     .expect("insert run");

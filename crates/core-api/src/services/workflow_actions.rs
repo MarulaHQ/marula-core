@@ -2543,9 +2543,6 @@ async fn incident_audience(
         .collect();
     let mut linked_new = 0usize;
     for member_id in &requested {
-        if existing_members.contains(member_id) {
-            continue;
-        }
         let member = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, *member_id)
             .await
             .map_err(|_| {
@@ -2567,6 +2564,9 @@ async fn incident_audience(
             BoardOp::WorkTicket,
         )
         .await?;
+        if existing_members.contains(member_id) {
+            continue;
+        }
         let link = TicketLink {
             id: Uuid::now_v7(),
             org_id,

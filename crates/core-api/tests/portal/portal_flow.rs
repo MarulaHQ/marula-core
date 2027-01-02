@@ -1670,7 +1670,7 @@ async fn incident_comms_updates_keep_portal_audience_honest() {
     })
     .await;
     let app = core_api::routes::build_router(state.clone());
-    let tag = Uuid::now_v7().simple().to_string()[..8].to_string();
+    let tag = Uuid::now_v7().simple().to_string();
     let org = seed_org(&app, &format!("ic-{tag}")).await;
     let me = body_json(
         send(
@@ -1686,6 +1686,20 @@ async fn incident_comms_updates_keep_portal_audience_honest() {
     let org_id: Uuid = me["org_id"].as_str().unwrap().parse().unwrap();
     let user_id: Uuid = me["user_id"].as_str().unwrap().parse().unwrap();
     let ticket_id: Uuid = org.ticket_a.parse().unwrap();
+
+    let exposure = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/clients/{}/board-exposures", org.client_a),
+        Some(&org.token),
+        Some(json!({
+            "board_id": org.board_id,
+            "exposed": true,
+            "visible_status_ids": []
+        })),
+    )
+    .await;
+    assert_eq!(exposure.status(), 200, "expose the board to the client");
 
     let contact_email = format!("incident-contact-{tag}@portal.test");
     let it_email = format!("incident-it-{tag}@portal.test");
