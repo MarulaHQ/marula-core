@@ -15,13 +15,15 @@ use core_db::DbError;
 use core_domain::entities::templates::TemplateKind;
 use core_domain::entities::{
     Actor, AuditEvent, BillingMethod, EmailDirection, PortalRole, PortalUserStatus, Principal,
+    TicketLink, TicketLinkType,
 };
 use core_domain::events::{
     types, ClientCreated, ContactCreated, ProjectTaskCreated, ProjectTaskUpdated, SiteCreated,
-    TicketAssigned, UserDeactivated,
+    TicketAssigned, TicketCommentAdded, UserDeactivated,
 };
 use core_domain::node_registry::DomainOp;
 use core_domain::policy::{Action, BoardOp, Module, Permission};
+use core_domain::status::NoteKind;
 use core_domain::templates as tmpl;
 use core_mail::outbound::OutboundKind;
 use serde_json::{json, Value};
@@ -237,6 +239,12 @@ pub async fn execute(
         }
         DomainOp::BackupVerificationRecord => {
             backup_verification_record(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::IncidentAudience => {
+            incident_audience(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::IncidentRecordUpdate => {
+            incident_record_update(ctx, state, org_id, actor_id, principal, params, context).await
         }
         other => Err(ApiError::Validation(format!(
             "workflow action {other:?} has no seam handler"
@@ -2411,6 +2419,693 @@ async fn backup_verification_record(
         "followUpId": followup_id,
         "ticketId": ticket_id,
         "resolvedFollowUps": outcome.resolved_followups,
+    }))
+}
+
+fn split_tokens(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c == ';' || c == '\n' || c == '\r')
+        .flat_map(|part| part.split_whitespace())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_recipients(raw: &str) -> ApiResult<Vec<String>> {
+    let mut out = Vec::new();
+    for token in split_tokens(raw) {
+        let lower = token.to_ascii_lowercase();
+        if matches!(lower.as_str(), "none" | "no" | "no-email" | "no_email") {
+            continue;
+        }
+        if token.len() > 320 || !token.contains('@') || token.contains(char::is_whitespace) {
+            return Err(ApiError::Validation(format!(
+                "incident.recordUpdate: {token:?} is not a valid recipient email address"
+            )));
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&token))
+        {
+            out.push(token);
+        }
+    }
+    Ok(out)
+}
+
+fn incident_message_id(org_id: Uuid, context: &Value, recipient: &str) -> String {
+    let call_scope = context
+        .get("call_scope")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let node_key = context
+        .get("node_key")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !call_scope.is_empty() && !node_key.is_empty() {
+        let digest = Sha256::digest(
+            format!(
+                "{org_id}:{call_scope}:{node_key}:{}",
+                recipient.to_ascii_lowercase()
+            )
+            .as_bytes(),
+        );
+        format!(
+            "wf-{}@{}",
+            hex::encode(&digest[..16]),
+            core_db::emails::OUTBOUND_ID_SUFFIX
+        )
+    } else {
+        core_db::emails::new_outbound_message_id()
+    }
+}
+
+fn incident_invocation_key(context: &Value) -> Option<String> {
+    let call_scope = context.get("call_scope").and_then(Value::as_str)?;
+    let node_key = context.get("node_key").and_then(Value::as_str)?;
+    if call_scope.is_empty() || node_key.is_empty() {
+        return None;
+    }
+    Some(format!("{call_scope}:{node_key}"))
+}
+
+async fn incident_audience(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let member_input = param_str(params, "memberTicketIds")
+        .or_else(|| context_input(context, "member_ticket_ids").and_then(Value::as_str))
+        .unwrap_or("");
+    let mut requested: Vec<Uuid> = Vec::new();
+    for token in split_tokens(member_input) {
+        if matches!(token.to_ascii_lowercase().as_str(), "none" | "no") {
+            continue;
+        }
+        let id = Uuid::parse_str(&token).map_err(|_| {
+            ApiError::Validation(format!(
+                "incident.audience: member_ticket_ids entry {token:?} is not a ticket UUID"
+            ))
+        })?;
+        if id != ticket.id && !requested.contains(&id) {
+            requested.push(id);
+        }
+    }
+
+    let mut existing =
+        core_db::ticket_links::list_links_to(&mut *ctx.tx, org_id, ticket.id).await?;
+    let mut existing_members: Vec<Uuid> = existing
+        .iter()
+        .filter(|link| link.link_type == TicketLinkType::MajorIncident)
+        .map(|link| link.from_ticket_id)
+        .collect();
+    let mut linked_new = 0usize;
+    for member_id in &requested {
+        if existing_members.contains(member_id) {
+            continue;
+        }
+        let member = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, *member_id)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.audience: member ticket {member_id} is not in this organisation"
+                ))
+            })?;
+        crate::routes::tickets::require_ticket_visible(&mut ctx.tx, org_id, &member, principal)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.audience: member ticket {member_id} is outside your client scope"
+                ))
+            })?;
+        crate::routes::board_access::authorize_board_op(
+            &mut ctx.tx,
+            principal,
+            member.board_id,
+            BoardOp::WorkTicket,
+        )
+        .await?;
+        let link = TicketLink {
+            id: Uuid::now_v7(),
+            org_id,
+            from_ticket_id: *member_id,
+            to_ticket_id: ticket.id,
+            link_type: TicketLinkType::MajorIncident,
+            created_by: Some(actor_id),
+            created_at: Utc::now(),
+        };
+        core_db::ticket_links::insert_link(&mut *ctx.tx, &link).await?;
+        let payload = json!({
+            "from_ticket_id": link.from_ticket_id,
+            "to_ticket_id": link.to_ticket_id,
+            "link_type": link.link_type.as_str(),
+            "linked": true,
+            "changed_by": actor_id,
+            "ticket_id": ticket.id,
+            "member_ticket_id": member_id,
+        });
+        ctx.emit(
+            types::TICKET_LINKED,
+            "ticket",
+            Some(ticket.id.to_string().as_str()),
+            &payload,
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "ticket.link_created",
+            "ticket",
+            &ticket.id.to_string(),
+            json!({
+                "from_ticket_id": member_id,
+                "to_ticket_id": ticket.id,
+                "link_type": "major_incident",
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+        existing_members.push(*member_id);
+        linked_new += 1;
+    }
+    if linked_new > 0 {
+        existing = core_db::ticket_links::list_links_to(&mut *ctx.tx, org_id, ticket.id).await?;
+        existing_members = existing
+            .iter()
+            .filter(|link| link.link_type == TicketLinkType::MajorIncident)
+            .map(|link| link.from_ticket_id)
+            .collect();
+    }
+
+    let mut members: Vec<Value> = Vec::new();
+    let mut visible_members: Vec<Uuid> = Vec::new();
+    let mut clients: std::collections::BTreeMap<Uuid, Value> = std::collections::BTreeMap::new();
+    let mut contacts: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    for member_id in &existing_members {
+        let Ok(member) = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, *member_id).await
+        else {
+            continue;
+        };
+        if !client_visible(ctx, org_id, principal, member.client_id).await {
+            continue;
+        }
+        visible_members.push(member.id);
+        let mut member_out = json!({
+            "ticketId": member.id,
+            "number": member.number.0,
+            "title": member.title,
+            "clientId": member.client_id,
+        });
+        if let Some(client_id) = member.client_id {
+            let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
+            member_out["clientName"] = json!(client.name);
+            if !clients.contains_key(&client_id) {
+                let mut client_contacts = Vec::new();
+                for contact in
+                    core_db::clients::list_contacts(&mut *ctx.tx, org_id, client_id).await?
+                {
+                    client_contacts.push(json!({
+                        "contactId": contact.id,
+                        "name": contact.name,
+                        "email": contact.email,
+                        "isPrimary": contact.is_primary,
+                    }));
+                    if let Some(email) = contact.email.as_deref().map(str::trim) {
+                        if !email.is_empty() {
+                            let key = email.to_ascii_lowercase();
+                            contacts.entry(key).or_insert_with(|| {
+                                json!({
+                                    "contactId": contact.id,
+                                    "clientId": client_id,
+                                    "clientName": client.name,
+                                    "name": contact.name,
+                                    "email": email,
+                                })
+                            });
+                        }
+                    }
+                }
+                if let Some(contact_id) = member.contact_id {
+                    if let Ok(contact) =
+                        core_db::clients::get_contact(&mut *ctx.tx, org_id, contact_id).await
+                    {
+                        if let Some(email) = contact.email.as_deref().map(str::trim) {
+                            if !email.is_empty() {
+                                contacts
+                                    .entry(email.to_ascii_lowercase())
+                                    .or_insert_with(|| {
+                                        json!({
+                                            "contactId": contact.id,
+                                            "clientId": client_id,
+                                            "clientName": client.name,
+                                            "name": contact.name,
+                                            "email": email,
+                                        })
+                                    });
+                            }
+                        }
+                    }
+                }
+                clients.insert(
+                    client_id,
+                    json!({
+                        "clientId": client_id,
+                        "clientName": client.name,
+                        "contacts": client_contacts,
+                    }),
+                );
+            }
+        }
+        members.push(member_out);
+    }
+
+    let text_input = |key: &str| -> Option<String> {
+        context_input(context, key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let affected_clients: Vec<String> = match text_input("affected_clients") {
+        Some(raw) if !matches!(raw.to_ascii_lowercase().as_str(), "none" | "no") => {
+            split_tokens(&raw)
+        }
+        _ => {
+            let mut names: Vec<String> = clients
+                .values()
+                .filter_map(|c| {
+                    c.get("clientName")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
+            names.sort();
+            names
+        }
+    };
+    let override_contacts = text_input("client_contacts")
+        .filter(|raw| !matches!(raw.to_ascii_lowercase().as_str(), "none" | "no"));
+    let final_contacts: Vec<Value> = if let Some(raw) = override_contacts {
+        let mut list = Vec::new();
+        for email in parse_recipients(&raw)? {
+            let contact =
+                core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, &email).await?;
+            if let Some(contact) = contact {
+                crate::routes::clients::require_client_visible(
+                    &mut *ctx.tx,
+                    org_id,
+                    contact.client_id,
+                    principal,
+                )
+                .await
+                .map_err(|_| {
+                    ApiError::Validation(format!(
+                        "incident.audience: contact {email} is outside your client scope"
+                    ))
+                })?;
+                let client =
+                    core_db::clients::get_client(&mut *ctx.tx, org_id, contact.client_id).await?;
+                list.push(json!({
+                    "contactId": contact.id,
+                    "clientId": contact.client_id,
+                    "clientName": client.name,
+                    "name": contact.name,
+                    "email": email,
+                }));
+            } else {
+                list.push(json!({
+                    "contactId": Value::Null,
+                    "clientId": Value::Null,
+                    "clientName": Value::Null,
+                    "name": email,
+                    "email": email,
+                }));
+            }
+        }
+        list
+    } else {
+        contacts.values().cloned().collect()
+    };
+    let contact_emails: Vec<String> = final_contacts
+        .iter()
+        .filter_map(|c| c.get("email").and_then(Value::as_str).map(str::to_string))
+        .collect();
+
+    let incident_summary = text_input("incident_summary")
+        .unwrap_or_else(|| "No incident summary was supplied at start.".into());
+    let impact_summary = text_input("impact_summary")
+        .unwrap_or_else(|| "No impact summary was supplied at start.".into());
+    let affected_services = text_input("affected_services").unwrap_or_default();
+    let internal_responders = text_input("internal_responders").unwrap_or_default();
+    let update_cadence = text_input("update_cadence").unwrap_or_else(|| "Not set at start.".into());
+    let next_update_at = text_input("next_update_at").unwrap_or_default();
+    let incident_lead = text_input("incident_lead").unwrap_or_default();
+    let mut summary = String::new();
+    summary.push_str(&format!(
+        "Incident #{}: {}\n",
+        ticket.number.0, ticket.title
+    ));
+    summary.push_str(&format!("Summary: {incident_summary}\n"));
+    summary.push_str(&format!("Impact: {impact_summary}\n"));
+    if members.is_empty() {
+        summary.push_str(
+            "Member tickets: none linked yet. Add members through the ticket Links panel or member_ticket_ids and rerun this step if the incident has linked work.\n",
+        );
+    } else {
+        let list: Vec<String> = members
+            .iter()
+            .map(|m| {
+                let client = m
+                    .get("clientName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no client");
+                format!(
+                    "{} {} ({client})",
+                    m["number"].as_str().unwrap_or(""),
+                    m["title"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        summary.push_str(&format!(
+            "Member tickets ({}): {}\n",
+            members.len(),
+            list.join("; ")
+        ));
+    }
+    if affected_clients.is_empty() {
+        summary.push_str("Affected clients: none derived from linked members.\n");
+    } else {
+        summary.push_str(&format!(
+            "Affected clients: {}\n",
+            affected_clients.join(", ")
+        ));
+    }
+    if contact_emails.is_empty() {
+        summary.push_str("Client contacts: none derived from linked members.\n");
+    } else {
+        let list: Vec<String> = final_contacts
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} <{}>",
+                    c["name"].as_str().unwrap_or(""),
+                    c["email"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        summary.push_str(&format!("Client contacts: {}\n", list.join("; ")));
+    }
+    if !affected_services.is_empty() {
+        summary.push_str(&format!("Affected services: {affected_services}\n"));
+    }
+    if !internal_responders.is_empty() {
+        summary.push_str(&format!("Internal responders: {internal_responders}\n"));
+    }
+    summary.push_str(&format!("Update cadence: {update_cadence}\n"));
+    if !next_update_at.is_empty() {
+        summary.push_str(&format!("Next update due: {next_update_at}\n"));
+    }
+    if !incident_lead.is_empty() {
+        summary.push_str(&format!(
+            "Incident lead from start inputs: {incident_lead}\n"
+        ));
+    }
+    summary.push_str(
+        "Restricted member tickets or clients outside your scope are omitted. Confirm or edit the audience before any notice is sent.",
+    );
+
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "incident.audience_derived",
+        "ticket",
+        &ticket.id.to_string(),
+        json!({
+            "member_count": members.len(),
+            "client_count": clients.len(),
+            "contact_count": contact_emails.len(),
+            "linked_new_members": linked_new,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+
+    Ok(json!({
+        "ticketId": ticket.id,
+        "memberTicketIds": visible_members,
+        "memberCount": members.len(),
+        "members": members,
+        "clients": clients.values().cloned().collect::<Vec<_>>(),
+        "contacts": final_contacts,
+        "contactEmails": contact_emails,
+        "affectedClients": affected_clients,
+        "affectedServices": affected_services,
+        "summary": summary,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn incident_record_update(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let audience_raw = param_str(params, "audience").ok_or_else(|| {
+        ApiError::Validation("incident.recordUpdate: audience is required".into())
+    })?;
+    let kind = match audience_raw {
+        "internal" => NoteKind::Internal,
+        "in_house_update" => NoteKind::InHouseUpdate,
+        "client_visible" => NoteKind::ClientVisible,
+        other => {
+            return Err(ApiError::Validation(format!(
+                "incident.recordUpdate: unknown audience {other:?}"
+            )))
+        }
+    };
+    let phase = param_str(params, "phase")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("status");
+    if !matches!(
+        phase,
+        "initial" | "status" | "handoff" | "resolution" | "review"
+    ) {
+        return Err(ApiError::Validation(format!(
+            "incident.recordUpdate: unknown phase {phase:?}"
+        )));
+    }
+    let body = param_str(params, "body")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("incident.recordUpdate: body is required".into()))?;
+    if body.chars().count() > 20_000 {
+        return Err(ApiError::Validation(
+            "incident.recordUpdate: body is at most 20000 characters".into(),
+        ));
+    }
+    let author_id = param_uuid(params, "authorId").unwrap_or(actor_id);
+    require_user_active(ctx, org_id, author_id, "incident.recordUpdate author").await?;
+    let recipients = parse_recipients(param_str(params, "emailTo").unwrap_or(""))?;
+    if !recipients.is_empty() && kind != NoteKind::ClientVisible {
+        return Err(ApiError::Validation(
+            "incident.recordUpdate: only client_visible updates may notify contacts; internal and in-house updates stay on the staff/portal note path"
+                .into(),
+        ));
+    }
+    for recipient in &recipients {
+        if let Some(contact) =
+            core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, recipient).await?
+        {
+            crate::routes::clients::require_client_visible(
+                &mut *ctx.tx,
+                org_id,
+                contact.client_id,
+                principal,
+            )
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.recordUpdate: recipient {recipient} is outside your client scope"
+                ))
+            })?;
+        }
+    }
+    let invocation_key = incident_invocation_key(context);
+    if let Some(key) = invocation_key.as_deref() {
+        let existing =
+            core_db::tickets::list_comments(&mut *ctx.tx, org_id, ticket.id, None).await?;
+        if let Some(comment) = existing.into_iter().find(|comment| {
+            comment.workflow_meta.as_ref().is_some_and(|meta| {
+                meta.get("kind").and_then(Value::as_str) == Some("incident_comms")
+                    && meta.get("invocation_key").and_then(Value::as_str) == Some(key)
+            })
+        }) {
+            let meta = comment.workflow_meta.clone().unwrap_or_else(|| json!({}));
+            return Ok(json!({
+                "ticketId": ticket.id,
+                "commentId": comment.id,
+                "audience": meta.get("audience").cloned().unwrap_or(json!(kind.as_str())),
+                "kind": comment.kind.as_str(),
+                "phase": meta.get("phase").cloned().unwrap_or(json!(phase)),
+                "deliveryState": meta.get("delivery_state").cloned().unwrap_or(json!("not_requested")),
+                "recipients": meta.get("recipients").cloned().unwrap_or(json!([])),
+                "messageIds": meta.get("message_ids").cloned().unwrap_or(json!([])),
+                "duplicate": true,
+            }));
+        }
+    }
+
+    let mut delivery_state = "not_requested".to_string();
+    let mut message_ids: Vec<Uuid> = Vec::new();
+    if !recipients.is_empty() {
+        let caps =
+            crate::routes::workflow_templates::org_capability_map(&mut ctx.tx, org_id).await?;
+        if caps.get("email_transport").and_then(Value::as_bool) != Some(true) {
+            delivery_state = "not_configured".to_string();
+        } else {
+            let render_ctx = core_db::templates::ticket_render_context(
+                &mut *ctx.tx,
+                org_id,
+                ticket.id,
+                author_id,
+            )
+            .await?
+            .to_map();
+            let subject_template = param_str(params, "emailSubject")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Incident update");
+            let rendered_subject = tmpl::render(TemplateKind::Email, subject_template, &render_ctx)
+                .map_err(|e| {
+                    ApiError::Validation(format!("incident.recordUpdate email subject: {e}"))
+                })?;
+            let email_body = param_str(params, "emailBody")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(body);
+            for recipient in &recipients {
+                let rfc_message_id = incident_message_id(org_id, context, recipient);
+                let (message_id, created) = crate::email::enqueue_rendered_outbound_with_id(
+                    &mut ctx.tx,
+                    &state.mail,
+                    org_id,
+                    recipient,
+                    &rendered_subject,
+                    email_body,
+                    Some(ticket.id),
+                    crate::email::RenderedSources::unrecorded(),
+                    rfc_message_id,
+                )
+                .await?;
+                let _ = created;
+                message_ids.push(message_id);
+            }
+            delivery_state = "queued".to_string();
+        }
+    }
+    let meta = json!({
+        "kind": "incident_comms",
+        "auto": true,
+        "workflow": "major-incident-comms",
+        "phase": phase,
+        "audience": kind.as_str(),
+        "invocation_key": invocation_key,
+        "delivery_state": delivery_state,
+        "recipients": recipients,
+        "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+    });
+    let comment = core_db::tickets::insert_comment(
+        &mut *ctx.tx,
+        core_db::tickets::NewTicketComment {
+            id: Uuid::now_v7(),
+            org_id,
+            ticket_id: ticket.id,
+            author_id: Some(author_id),
+            kind,
+            body,
+            workflow_meta: Some(&meta),
+        },
+    )
+    .await?;
+    let mut payload = serde_json::to_value(TicketCommentAdded {
+        comment: comment.clone(),
+        mentioned_user_ids: vec![],
+    })
+    .unwrap_or_default();
+    payload["via_automation"] = json!(true);
+    ctx.emit(
+        types::TICKET_COMMENT_ADDED,
+        "ticket_comment",
+        Some(comment.id.to_string().as_str()),
+        &payload,
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "incident.comms_update_recorded",
+        "ticket_comment",
+        &comment.id.to_string(),
+        json!({
+            "ticket_id": ticket.id,
+            "audience": kind.as_str(),
+            "phase": phase,
+            "author_id": author_id,
+            "delivery_state": delivery_state,
+            "recipient_count": recipients.len(),
+            "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    if !recipients.is_empty() {
+        let action = if delivery_state == "queued" {
+            "workflow.incident_email_queued"
+        } else {
+            "workflow.incident_email_not_configured"
+        };
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            action,
+            "ticket",
+            &ticket.id.to_string(),
+            json!({
+                "ticket_id": ticket.id,
+                "phase": phase,
+                "recipient_count": recipients.len(),
+                "delivery_state": delivery_state,
+                "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+    }
+    Ok(json!({
+        "ticketId": ticket.id,
+        "commentId": comment.id,
+        "audience": kind.as_str(),
+        "kind": comment.kind.as_str(),
+        "phase": phase,
+        "deliveryState": delivery_state,
+        "recipients": recipients,
+        "messageIds": message_ids,
+        "duplicate": false,
     }))
 }
 

@@ -126,7 +126,7 @@ proposed cut, and the reasoning:
 
 | Trigger | Events |
 |---|---|
-| Ticket lifecycle | `ticket.created`, `ticket.status_changed`, `ticket.assigned`, `ticket.closed`, `ticket.reverted`, `ticket.board_moved`, `ticket.priority` (derived), `ticket.tags_changed`, `ticket.comment_added`, `ticket.field_set` |
+| Ticket lifecycle | `ticket.created`, `ticket.status_changed`, `ticket.assigned`, `ticket.closed`, `ticket.reverted`, `ticket.board_moved`, `ticket.priority` (derived), `ticket.tags_changed`, `ticket.comment_added`, `ticket.field_set`, `ticket.linked` |
 | Client and site | `client.created`, `client.updated`, `site.created`, `contact.created` |
 | Time and attendance | `timer.started`, `timer.stopped`, `time_entry.created`, `time_entry.approval_submitted`, `time_entry.approval_approved`, `time_entry.approval_rejected` |
 | Money | `quote.accepted`, `quote.converted`, `quote.declined`, `invoice.created`, `invoice.issued`, `invoice.payment_recorded`, `invoice.voided`, `invoice.dunning_changed`, `invoice_run.completed`, `credit_note.issued`, `contract.created` |
@@ -372,8 +372,9 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
 | People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `user.onboardingStatus`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
+| Major-incident comms | `incident.audience`, `incident.recordUpdate` |
 
-`csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. Both are code-backed: a document parameterises the policy and copy, never code.
+`csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. `incident.audience` derives major-incident members, clients and contacts from the existing `ticket_links` rows and may link named member tickets through that same path; `incident.recordUpdate` records one explicit-audience ticket update, deduplicates the step by invocation and allows email only for `client_visible` updates. All are code-backed: a document parameterises the policy and copy, never code.
 
 ### Tier B actions, all reached through one generic node
 

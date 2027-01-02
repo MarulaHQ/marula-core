@@ -2615,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 34] = [
+const SEAM_NODE_IDS: [&str; 37] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2628,6 +2628,8 @@ const SEAM_NODE_IDS: [&str; 34] = [
     "ticket.moveToBoard",
     "ticket.applySla",
     "ticket.verifyFirstResponse",
+    "incident.audience",
+    "incident.recordUpdate",
     "notification.send",
     "plugin.action",
     "decision.ask",
@@ -2694,7 +2696,9 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
         | "ticket.moveToBoard"
         | "ticket.applySla"
         | "ticket.verifyFirstResponse"
-        | "ticket.sendConfirmation" => NodeAuthority::Matrix {
+        | "ticket.sendConfirmation"
+        | "incident.audience"
+        | "incident.recordUpdate" => NodeAuthority::Matrix {
             permission: tickets_edit,
             board_op: Some(BoardOp::WorkTicket),
         },

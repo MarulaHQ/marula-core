@@ -1658,3 +1658,124 @@ async fn portal_login_refuses_an_address_shared_across_tenants() {
     .expect("count portal tokens");
     assert_eq!(minted, 0, "an ambiguous request mints no magic link");
 }
+
+/// Workflow-recorded incident updates keep the portal audience boundary:
+/// internal notes never reach any portal tier, in-house updates reach only
+/// the IT-manager tier, and client-visible updates reach the client contact.
+#[tokio::test]
+async fn incident_comms_updates_keep_portal_audience_honest() {
+    const INTERNAL_TOKEN: &str = "portal-incident-comms-internal";
+    let state = state_with(|config| {
+        config.internal_token = Some(INTERNAL_TOKEN.to_string());
+    })
+    .await;
+    let app = core_api::routes::build_router(state.clone());
+    let tag = Uuid::now_v7().simple().to_string()[..8].to_string();
+    let org = seed_org(&app, &format!("ic-{tag}")).await;
+    let me = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/me",
+            Some(&org.token),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let org_id: Uuid = me["org_id"].as_str().unwrap().parse().unwrap();
+    let user_id: Uuid = me["user_id"].as_str().unwrap().parse().unwrap();
+    let ticket_id: Uuid = org.ticket_a.parse().unwrap();
+
+    let contact_email = format!("incident-contact-{tag}@portal.test");
+    let it_email = format!("incident-it-{tag}@portal.test");
+    invite_portal_user(&app, &org.token, &org.client_a, &contact_email, "contact").await;
+    invite_portal_user(&app, &org.token, &org.client_a, &it_email, "it_manager").await;
+
+    let internal_body = format!("INTERNAL-ONLY incident note {tag}");
+    let in_house_body = format!("IN-HOUSE incident update {tag}");
+    let client_body = format!("CLIENT-VISIBLE incident notice {tag}");
+    for (audience, body) in [
+        ("internal", internal_body.as_str()),
+        ("in_house_update", in_house_body.as_str()),
+        ("client_visible", client_body.as_str()),
+    ] {
+        let response = send(
+            &app,
+            axum::http::Method::POST,
+            "/api/internal/workflow/node",
+            Some(INTERNAL_TOKEN),
+            Some(json!({
+                "org_id": org_id,
+                "actor_user_id": user_id,
+                "node_id": "incident.recordUpdate",
+                "params": {
+                    "audience": audience,
+                    "phase": "status",
+                    "body": body,
+                    "emailTo": "none"
+                },
+                "context": {
+                    "event": { "ticket_id": ticket_id },
+                    "event_type": "workflow.manual",
+                    "run_id": Uuid::now_v7(),
+                    "subject_kind": "ticket",
+                    "subject_id": ticket_id,
+                    "call_scope": format!("portal-incident-{tag}"),
+                    "node_key": format!("step-{audience}")
+                }
+            })),
+        )
+        .await;
+        assert_eq!(response.status(), 200, "record {audience} update");
+    }
+
+    let contact = portal_login(&app, &contact_email).await;
+    let contact_token = contact["access_token"].as_str().unwrap();
+    let contact_view = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/portal/tickets/{}", org.ticket_a),
+            Some(contact_token),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let contact_bodies: Vec<&str> = contact_view["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .collect();
+    assert!(contact_bodies.contains(&client_body.as_str()));
+    assert!(!contact_bodies.contains(&internal_body.as_str()));
+    assert!(!contact_bodies.contains(&in_house_body.as_str()));
+
+    let it = portal_login(&app, &it_email).await;
+    let it_token = it["access_token"].as_str().unwrap();
+    let it_view = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/portal/tickets/{}", org.ticket_a),
+            Some(it_token),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let it_bodies: Vec<&str> = it_view["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .collect();
+    assert!(it_bodies.contains(&client_body.as_str()));
+    assert!(it_bodies.contains(&in_house_body.as_str()));
+    assert!(
+        !it_bodies.contains(&internal_body.as_str()),
+        "internal notes never reach the IT-manager tier"
+    );
+}

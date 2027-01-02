@@ -282,8 +282,9 @@ and [`update.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/update.
 The workflow engine expansion and the Workflow Studio/template library add the
 canvas-first studio, template gallery, template node blocks,
 data templates, Build with AI review, My tasks inbox, record workflow panels
-and the workflow authoring skill/tool surface. The five how-to pages and the `tutorials/build-your-first-workflow` tutorial under
+and the workflow authoring skill/tool surface. The how-to pages and the `tutorials/build-your-first-workflow` tutorial under
 `how-to/admin-workflow-*` document those tasks; `automations` remains the
 route key for the studio family and now links them in the help panel. The
-default-workflow how-to pages cover new-client onboarding, new-hire onboarding,
-offboarding, ticket triage and routing, and backup verification.
+default-workflow how-to pages cover new-client onboarding, new-device
+onboarding, new-hire onboarding, offboarding, ticket triage and routing,
+major-incident communications, and backup verification.

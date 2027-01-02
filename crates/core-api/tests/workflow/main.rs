@@ -19,6 +19,7 @@ mod common;
 mod backup_verification_flow;
 mod error_envelope_flow;
 mod internal_effects_principal_flow;
+mod major_incident_comms_flow;
 mod new_client_onboarding_flow;
 mod new_device_onboarding_flow;
 mod new_hire_onboarding_flow;

@@ -75,6 +75,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Run a new-hire onboarding workflow](admin-workflow-new-hire-onboarding.md) — Invite a new staff member inactive, track identity-provider, licence, equipment and training steps, and finish with a manager review.
 - [Use the offboarding workflow](admin-workflow-offboarding.md) — Run staff and client-contact offboarding with access revocation, custody and open-work handover.
 - [Use the ticket triage and routing workflow](admin-workflow-ticket-triage.md) — Classify, prioritise, route and record a real first response for a new or existing ticket.
+- [Run major-incident communications](admin-workflow-major-incident-comms.md) — Keep internal, in-house and client-visible updates separate through an incident, with logged email delivery and a review task.
 - [Use the backup verification workflow](admin-workflow-backup-verification.md) — Schedule per-client verification, capture typed results and follow up failures and missed checks.
 - [Configure email](admin-email.md) — Route inbound support emails to boards, set up SPF/DKIM/DMARC records, configure Postmark or SMTP sending, and manage organization-wide signature policies.
 - [Edit the emails Marula sends](admin-email-templates.md) — Change the outbound invitation and confirmation messages, and the reset mail, insert the right placeholders, and preview with sample values without sending.
