@@ -54,7 +54,7 @@ pub const BUNDLED_DROPBOX_PROVIDER_KEY: &str = "dropbox_sign";
 pub const BUNDLED_DROPBOX_VERSION: &str = "1.0.0";
 /// Pinned SHA-256 of `plugins/wasm/dropbox-sign/plugin.wasm`.
 pub const BUNDLED_DROPBOX_MODULE_SHA256: &str =
-    "e7573b17a0634e431e0f7493a00a9ab8bb585d49ae3a8c57e1bec0a4e72f799f";
+    "99c8fd756a76a4e3e44d238694e17999c67e01ecf61d69507b6e5018f0e71598";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0002;
@@ -913,9 +913,9 @@ impl PluginEsignProvider {
                 .and_then(|e| e.get("detail"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if is_create && code == "invalid_response" {
+            if is_create && matches!(code, "invalid_response" | "provider_unavailable") {
                 return Err(ambiguous_create(format!(
-                    "the provider send response was not readable: {detail}"
+                    "the provider send response was not conclusive: {detail}"
                 )));
             }
             return Err(ProviderError::from_guest_code(code, detail));
@@ -1038,19 +1038,11 @@ impl EsignProvider for PluginEsignProvider {
             "request_id".into(),
             Value::String(request.request_id.to_string()),
         );
-        // Namespace the provider-facing key by organization and request id:
-        // two organizations (or two requests) can share a user-supplied key,
-        // while the provider scopes idempotency to the provider account only.
-        let provider_idempotency_key = core_payroll::artifact_sha256(
-            format!(
-                "{}:{}:{}",
-                self.org_id, request.request_id, request.idempotency_key
-            )
-            .as_bytes(),
-        );
+        // The caller passes the provider-facing idempotency key already
+        // namespaced by organization and request id.
         extra.insert(
             "idempotency_key".into(),
-            Value::String(provider_idempotency_key),
+            Value::String(request.idempotency_key.clone()),
         );
         extra.insert("filename".into(), Value::String(request.filename.clone()));
         extra.insert("subject".into(), Value::String(request.subject.clone()));
@@ -1314,8 +1306,13 @@ fn extract_webhook_json(
     }
     let boundary = content_type
         .split(';')
-        .filter_map(|part| part.trim().strip_prefix("boundary="))
-        .map(|value| value.trim().trim_matches('"'))
+        .skip(1)
+        .filter_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("boundary")
+                .then(|| value.trim().trim_matches('"').to_string())
+        })
         .find(|value| !value.is_empty() && value.len() <= 70)
         .ok_or_else(|| ProviderError::WebhookMalformed {
             detail: "multipart webhook has no boundary".into(),
@@ -1323,7 +1320,7 @@ fn extract_webhook_json(
     let delimiter = format!("--{boundary}");
     let delimiter = delimiter.as_bytes();
     let mut cursor = 0usize;
-    while let Some(start) = find_bytes(raw_body, delimiter, cursor) {
+    while let Some(start) = find_boundary_line(raw_body, delimiter, cursor) {
         let after = start + delimiter.len();
         if raw_body.get(after..after + 2) == Some(b"--") {
             break;
@@ -1332,15 +1329,21 @@ fn extract_webhook_json(
         if raw_body.get(part_start..part_start + 2) == Some(b"\r\n") {
             part_start += 2;
         }
-        let next = find_bytes(raw_body, delimiter, part_start).unwrap_or(raw_body.len());
-        let part_end = next;
-        let part = &raw_body[part_start..part_end];
+        let next = find_boundary_line(raw_body, delimiter, part_start).unwrap_or(raw_body.len());
+        let part = &raw_body[part_start..next];
         if let Some(header_split) = find_bytes(part, b"\r\n\r\n", 0) {
             let part_headers = String::from_utf8_lossy(&part[..header_split]);
             let name_is_json = part_headers.lines().any(|line| {
                 let lower = line.to_ascii_lowercase();
-                lower.starts_with("content-disposition:")
-                    && (lower.contains("name=\"json\"") || lower.contains("name=json"))
+                if !lower.starts_with("content-disposition:") {
+                    return false;
+                }
+                line.split(';').skip(1).any(|param| {
+                    param.trim().split_once('=').is_some_and(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("name")
+                            && value.trim().trim_matches('"') == "json"
+                    })
+                })
             });
             if name_is_json {
                 let mut value = &part[header_split + 4..];
@@ -1358,6 +1361,29 @@ fn extract_webhook_json(
     Err(ProviderError::WebhookMalformed {
         detail: "multipart webhook has no json field".into(),
     })
+}
+
+/// Finds a boundary delimiter only at the start of a line (body start or after
+/// CRLF/LF), so the bytes of a JSON body cannot be mistaken for a delimiter.
+fn find_boundary_line(haystack: &[u8], delimiter: &[u8], from: usize) -> Option<usize> {
+    let mut cursor = from;
+    while let Some(found) = find_bytes(haystack, delimiter, cursor) {
+        let at_line_start = found == 0 || haystack.get(found - 1) == Some(&b'\n');
+        let after = found + delimiter.len();
+        let valid_tail = matches!(
+            haystack.get(after..),
+            Some(rest)
+                if rest.is_empty()
+                    || rest.starts_with(b"\r\n")
+                    || rest.starts_with(b"\n")
+                    || rest.starts_with(b"--")
+        );
+        if at_line_start && valid_tail {
+            return Some(found);
+        }
+        cursor = found + 1;
+    }
+    None
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {

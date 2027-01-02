@@ -51,6 +51,10 @@ CREATE TABLE esign_provider_connections (
   -- once on rotation and never stored.
   webhook_token_hash text CHECK (webhook_token_hash IS NULL OR webhook_token_hash ~ '^[0-9a-f]{64}$'),
   webhook_token_rotated_at timestamptz,
+  -- Fixed one-minute delivery window for the public webhook rate limit; every
+  -- delivery (including replays) increments it atomically on the connection.
+  webhook_rate_window timestamptz,
+  webhook_rate_count integer NOT NULL DEFAULT 0 CHECK (webhook_rate_count >= 0),
   created_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -136,6 +140,9 @@ CREATE TABLE esign_requests (
   -- Whether the provider was expected to supply a separate certificate file
   -- for this request, snapshotted at creation from the provider declaration.
   certificate_expected boolean NOT NULL DEFAULT false,
+  -- Whether the creation asked to enqueue send immediately; part of the
+  -- idempotency fingerprint for replay.
+  send_now_requested boolean NOT NULL DEFAULT false,
   -- Connection config_version when the request was created, so uncertain
   -- recovery refuses to reuse the idempotency key against changed creds.
   send_connection_config_version integer,
@@ -288,45 +295,63 @@ CREATE INDEX idx_esign_webhook_events_request
 CREATE OR REPLACE FUNCTION esign_requests_org_refs() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM esign_provider_connections c
-     WHERE c.id = NEW.connection_id AND c.org_id = NEW.org_id) THEN
+  -- On UPDATE only re-check references that actually changed (or when the
+  -- organization changed). ON DELETE SET NULL actions clear one reference at a
+  -- time and may run after the other parent row was already removed during an
+  -- org cascade; unchanged references are not revalidated.
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.connection_id IS DISTINCT FROM OLD.connection_id)
+     AND NOT EXISTS (
+       SELECT 1 FROM esign_provider_connections c
+        WHERE c.id = NEW.connection_id AND c.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request connection must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF NEW.source_document_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM documents d
-     WHERE d.id = NEW.source_document_id AND d.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.source_document_id IS DISTINCT FROM OLD.source_document_id)
+     AND NEW.source_document_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM documents d
+        WHERE d.id = NEW.source_document_id AND d.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request document must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF NEW.source_document_attachment_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM documents_attachments a
-     WHERE a.id = NEW.source_document_attachment_id AND a.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.source_document_attachment_id IS DISTINCT FROM OLD.source_document_attachment_id)
+     AND NEW.source_document_attachment_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM documents_attachments a
+        WHERE a.id = NEW.source_document_attachment_id AND a.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request attachment must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF TG_OP = 'INSERT' AND NEW.source_temp_upload_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM esign_temp_uploads u
-     WHERE u.id = NEW.source_temp_upload_id AND u.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.source_temp_upload_id IS DISTINCT FROM OLD.source_temp_upload_id)
+     AND NEW.source_temp_upload_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM esign_temp_uploads u
+        WHERE u.id = NEW.source_temp_upload_id AND u.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request temp upload must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF NEW.client_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM clients cl
-     WHERE cl.id = NEW.client_id AND cl.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.client_id IS DISTINCT FROM OLD.client_id)
+     AND NEW.client_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM clients cl
+        WHERE cl.id = NEW.client_id AND cl.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request client must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF NEW.quote_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM quotes q
-     WHERE q.id = NEW.quote_id AND q.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.quote_id IS DISTINCT FROM OLD.quote_id)
+     AND NEW.quote_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM quotes q
+        WHERE q.id = NEW.quote_id AND q.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request quote must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
-  IF NEW.contract_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM contracts ct
-     WHERE ct.id = NEW.contract_id AND ct.org_id = NEW.org_id) THEN
+  IF (TG_OP = 'INSERT' OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.contract_id IS DISTINCT FROM OLD.contract_id)
+     AND NEW.contract_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM contracts ct
+        WHERE ct.id = NEW.contract_id AND ct.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'esign request contract must belong to the same organization'
       USING ERRCODE = '23514';
   END IF;
@@ -337,6 +362,52 @@ $$;
 CREATE TRIGGER trg_esign_requests_org_refs
   BEFORE INSERT OR UPDATE ON esign_requests
   FOR EACH ROW EXECUTE FUNCTION esign_requests_org_refs();
+
+CREATE OR REPLACE FUNCTION esign_request_child_org_refs() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM esign_requests r
+     WHERE r.id = NEW.request_id AND r.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign request child must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_esign_request_recipients_org_refs
+  BEFORE INSERT OR UPDATE OF org_id, request_id ON esign_request_recipients
+  FOR EACH ROW EXECUTE FUNCTION esign_request_child_org_refs();
+CREATE TRIGGER trg_esign_request_files_org_refs
+  BEFORE INSERT OR UPDATE OF org_id, request_id ON esign_request_files
+  FOR EACH ROW EXECUTE FUNCTION esign_request_child_org_refs();
+CREATE TRIGGER trg_esign_request_events_org_refs
+  BEFORE INSERT OR UPDATE OF org_id, request_id ON esign_request_events
+  FOR EACH ROW EXECUTE FUNCTION esign_request_child_org_refs();
+
+CREATE OR REPLACE FUNCTION esign_webhook_event_org_refs() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM esign_provider_connections c
+     WHERE c.id = NEW.connection_id AND c.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign webhook connection must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.request_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM esign_requests r
+     WHERE r.id = NEW.request_id AND r.org_id = NEW.org_id) THEN
+    RAISE EXCEPTION 'esign webhook request must belong to the same organization'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_esign_webhook_events_org_refs
+  BEFORE INSERT OR UPDATE OF org_id, connection_id, request_id ON esign_webhook_events
+  FOR EACH ROW EXECUTE FUNCTION esign_webhook_event_org_refs();
 
 -- Row-level security on every new table.
 ALTER TABLE esign_provider_connections ENABLE ROW LEVEL SECURITY;

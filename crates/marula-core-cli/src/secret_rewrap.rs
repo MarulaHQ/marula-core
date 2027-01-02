@@ -462,8 +462,9 @@ async fn scan_files(
 ) -> anyhow::Result<()> {
     let mut cursor: Option<Uuid> = None;
     loop {
-        // Runtime SQL for this operator maintenance verb: the CLI crate has no
-        // offline query cache, and the table set is fixed by this module.
+        // Runtime SQL is confined to this fixed table-key map; the per-kind
+        // statements above (including esign_provider_connections) use checked
+        // sqlx macros covered by the committed offline cache.
         let sql = "SELECT sr.id, COALESCE(sr.org_id, c.org_id), sr.object_key \
                    FROM secret_records sr \
                    LEFT JOIN clients c ON c.id = sr.client_id \

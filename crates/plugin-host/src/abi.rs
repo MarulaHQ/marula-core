@@ -146,6 +146,9 @@ pub enum Refusal {
     /// The response body is refused for this surface (for example a PDF on
     /// an e-signature provider's ordinary `http_request`).
     EgressResponseRefused,
+    /// The host could not complete the HTTP exchange (timeout or transport
+    /// failure after the target was accepted).
+    EgressTransportFailed,
     /// `emit_event` named a type the manifest does not declare.
     EventTypeNotDeclared,
     /// `read_model_query` named a query id the ABI does not define.
@@ -209,7 +212,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// Every refusal, in code order.
-    pub const ALL: [Refusal; 28] = [
+    pub const ALL: [Refusal; 29] = [
         Refusal::CapabilityNotGranted,
         Refusal::LogBudgetExceeded,
         Refusal::KvNamespaceDenied,
@@ -238,6 +241,7 @@ impl Refusal {
         Refusal::SlotUnavailable,
         Refusal::SlotTooLarge,
         Refusal::EgressResponseRefused,
+        Refusal::EgressTransportFailed,
     ];
 
     /// The static string an audit row and an API envelope carry. Never prose
@@ -254,6 +258,7 @@ impl Refusal {
             Refusal::EgressSchemeDenied => "plugin_egress_scheme_denied",
             Refusal::EgressResponseTooLarge => "plugin_egress_response_too_large",
             Refusal::EgressResponseRefused => "plugin_egress_response_refused",
+            Refusal::EgressTransportFailed => "plugin_egress_transport_failed",
             Refusal::EventTypeNotDeclared => "plugin_event_type_not_declared",
             Refusal::QueryUnknown => "plugin_query_unknown",
             Refusal::WorkerFailed => "plugin_worker_failed",
@@ -289,6 +294,7 @@ impl Refusal {
             Refusal::EgressSchemeDenied => 8,
             Refusal::EgressResponseTooLarge => 9,
             Refusal::EgressResponseRefused => 28,
+            Refusal::EgressTransportFailed => 29,
             Refusal::EventTypeNotDeclared => 10,
             Refusal::QueryUnknown => 11,
             Refusal::WorkerFailed => 12,
@@ -827,7 +833,7 @@ mod tests {
             assert_eq!(Refusal::parse(refusal.as_str()), Some(refusal));
             assert_eq!(Refusal::from_code(refusal.code()), Some(refusal));
         }
-        assert_eq!(Refusal::ALL.len(), 28);
+        assert_eq!(Refusal::ALL.len(), 29);
         assert_eq!(Refusal::from_code(0), None);
         assert_eq!(Refusal::from_code(99), None);
     }

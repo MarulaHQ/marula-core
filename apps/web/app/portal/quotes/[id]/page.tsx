@@ -317,11 +317,6 @@ export default function PortalQuotePage() {
                 >
                   {copyBusy ? "Downloading…" : "Download signed copy"}
                 </button>
-                {!quote.esign.certificate_available ? (
-                  <span className="portal-hint">
-                    The audit certificate is still being prepared.
-                  </span>
-                ) : null}
               </div>
             ) : quote.esign.status === "signed" ? (
               <p className="portal-hint" style={{ margin: 0 }}>

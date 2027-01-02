@@ -1184,14 +1184,22 @@ impl TransactionHostCalls<'_> {
 /// A PDF body must not reach the guest through ordinary `http_request`; an
 /// e-signature provider moves document bytes through invocation slots.
 fn response_is_pdf(response: &abi::HttpResponse) -> bool {
-    let content_type = response
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-        .map(|(_, value)| value.to_ascii_lowercase());
-    if content_type
-        .as_deref()
-        .is_some_and(|value| value.contains("application/pdf"))
+    let header = |wanted: &str| {
+        response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.to_ascii_lowercase())
+    };
+    if header("content-type").is_some_and(|value| {
+        value.contains("application/pdf")
+            || value.contains("application/octet-stream")
+            || value.contains("application/x-pdf")
+    }) {
+        return true;
+    }
+    if header("content-range").is_some()
+        || header("content-disposition").is_some_and(|value| value.contains(".pdf"))
     {
         return true;
     }
@@ -1219,6 +1227,7 @@ fn host_refusal(refusal: abi::Refusal) -> HostCallRefusal {
         Refusal::EgressSchemeDenied => HostCallRefusal::EgressSchemeDenied,
         Refusal::EgressResponseTooLarge => HostCallRefusal::EgressResponseTooLarge,
         Refusal::EgressResponseRefused => HostCallRefusal::EgressResponseRefused,
+        Refusal::EgressTransportFailed => HostCallRefusal::EgressTransportFailed,
         Refusal::FrameInvalid => HostCallRefusal::FrameInvalid,
         Refusal::CredentialRefused => HostCallRefusal::CredentialRefused,
         Refusal::SlotUnavailable => HostCallRefusal::SlotUnavailable,
@@ -1500,6 +1509,10 @@ mod tests {
             (
                 Refusal::EgressResponseRefused,
                 HostCallRefusal::EgressResponseRefused,
+            ),
+            (
+                Refusal::EgressTransportFailed,
+                HostCallRefusal::EgressTransportFailed,
             ),
             (Refusal::FrameInvalid, HostCallRefusal::FrameInvalid),
             (

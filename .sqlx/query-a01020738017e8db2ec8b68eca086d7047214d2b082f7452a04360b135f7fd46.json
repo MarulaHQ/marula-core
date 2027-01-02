@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_provider_connections\n            SET webhook_rate_window = CASE\n                  WHEN webhook_rate_window IS NULL OR webhook_rate_window < now() - interval '1 minute'\n                  THEN now() ELSE webhook_rate_window END,\n                webhook_rate_count = CASE\n                  WHEN webhook_rate_window IS NULL OR webhook_rate_window < now() - interval '1 minute'\n                  THEN 1 ELSE webhook_rate_count + 1 END\n          WHERE org_id = $1 AND id = $2\n          RETURNING (webhook_rate_count::bigint) AS \"count!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a01020738017e8db2ec8b68eca086d7047214d2b082f7452a04360b135f7fd46"
+}

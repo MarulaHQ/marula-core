@@ -1011,23 +1011,19 @@ async fn esign_foundation_flow() {
         "Hello API Event Received"
     );
 
-    // Rate limit: fill the one-minute window and prove the next delivery is
-    // refused before provider work runs.
-    for index in 0..120 {
-        sqlx::query!(
-            r#"INSERT INTO esign_webhook_events
-               (id, org_id, connection_id, provider_event_id, payload_sha256, outcome, received_at)
-             VALUES ($1, $2, $3, $4, $5, 'applied', now())"#,
-            Uuid::now_v7(),
-            org_id,
-            Uuid::parse_str(&connection_id).expect("uuid"),
-            format!("rate-{index}"),
-            "c".repeat(64),
-        )
-        .execute(&state.pool)
-        .await
-        .expect("seed rate row");
-    }
+    // Rate limit: fill the connection's one-minute delivery window and prove
+    // the next delivery is refused before provider work runs. The window
+    // counts every delivery attempt, including replay of an existing event.
+    sqlx::query!(
+        r#"UPDATE esign_provider_connections
+              SET webhook_rate_window = now(), webhook_rate_count = 120
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&connection_id).expect("uuid"),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("seed rate window");
     let limited = send_raw(
         &app,
         axum::http::Method::POST,

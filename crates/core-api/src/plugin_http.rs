@@ -221,7 +221,7 @@ impl ParentEgress {
         let addrs = resolve_within(target, timeout).await?;
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(Refusal::EgressHostDenied);
+            return Err(Refusal::EgressTransportFailed);
         }
         let client = client_for(target.host(), &addrs)?;
         send_with(
@@ -365,7 +365,7 @@ impl ParentEgress {
         let addrs = resolve_within(target, timeout).await?;
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(Refusal::EgressHostDenied);
+            return Err(Refusal::EgressTransportFailed);
         }
         let client = client_for(target.host(), &addrs)?;
         let method = parse_method(&request.method)?;
@@ -413,7 +413,7 @@ impl ParentEgress {
         let addrs = resolve_within(target, timeout).await?;
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(Refusal::EgressHostDenied);
+            return Err(Refusal::EgressTransportFailed);
         }
         let client = client_for(target.host(), &addrs)?;
         let method = parse_method(&request.method)?;
@@ -486,7 +486,7 @@ async fn resolve_within(
 ) -> Result<Vec<SocketAddr>, Refusal> {
     tokio::time::timeout(timeout, resolve(target))
         .await
-        .map_err(|_| Refusal::EgressHostDenied)?
+        .map_err(|_| Refusal::EgressTransportFailed)?
 }
 
 /// Keep download slot metadata well below the 16 KiB slot-reply wire cap
@@ -578,7 +578,7 @@ async fn send_with(
         let mut response = builder
             .send()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?;
+            .map_err(|_| Refusal::EgressTransportFailed)?;
 
         let status = response.status().as_u16();
         // `Policy::none` means a redirect arrives here as a response. It is not
@@ -609,7 +609,7 @@ async fn send_with(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?
+            .map_err(|_| Refusal::EgressTransportFailed)?
         {
             body.extend_from_slice(&chunk);
             if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
@@ -627,7 +627,7 @@ async fn send_with(
     };
     tokio::time::timeout(timeout, exchange)
         .await
-        .map_err(|_| Refusal::EgressHostDenied)?
+        .map_err(|_| Refusal::EgressTransportFailed)?
 }
 
 async fn upload_once(
@@ -639,7 +639,7 @@ async fn upload_once(
         let mut response = builder
             .send()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?;
+            .map_err(|_| Refusal::EgressTransportFailed)?;
         let status = response.status().as_u16();
         if egress::is_redirect(status) {
             return Err(Refusal::EgressHostDenied);
@@ -660,7 +660,7 @@ async fn upload_once(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?
+            .map_err(|_| Refusal::EgressTransportFailed)?
         {
             body.extend_from_slice(&chunk);
             if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
@@ -675,7 +675,7 @@ async fn upload_once(
     };
     tokio::time::timeout(timeout, exchange)
         .await
-        .map_err(|_| Refusal::EgressHostDenied)?
+        .map_err(|_| Refusal::EgressTransportFailed)?
 }
 
 async fn download_once(
@@ -688,7 +688,7 @@ async fn download_once(
         let mut response = builder
             .send()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?;
+            .map_err(|_| Refusal::EgressTransportFailed)?;
         let status = response.status().as_u16();
         if egress::is_redirect(status) {
             return Err(Refusal::EgressHostDenied);
@@ -710,7 +710,7 @@ async fn download_once(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| Refusal::EgressHostDenied)?
+            .map_err(|_| Refusal::EgressTransportFailed)?
         {
             body.extend_from_slice(&chunk);
             if body.len() > abi::SLOT_MAX_BYTES {
@@ -729,7 +729,7 @@ async fn download_once(
     };
     tokio::time::timeout(timeout, exchange)
         .await
-        .map_err(|_| Refusal::EgressHostDenied)?
+        .map_err(|_| Refusal::EgressTransportFailed)?
 }
 
 fn build_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, Refusal> {

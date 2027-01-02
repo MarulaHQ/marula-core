@@ -210,8 +210,17 @@ fn credential_like(word: &str) -> bool {
     let all_allowed = word
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':'));
+    let url_or_query = (word.contains("://") || word.contains('?') || word.contains('&'))
+        && (word.contains('@')
+            || lowered.contains("key")
+            || lowered.contains("token")
+            || lowered.contains("secret")
+            || lowered.contains("password")
+            || lowered.contains("authorization")
+            || lowered.contains("signature"));
     (word.chars().count() >= 16 && all_allowed)
         || word.contains('@')
+        || url_or_query
         || lowered.starts_with("sk_")
         || lowered.starts_with("sk-")
         || lowered.starts_with("whsec_")
@@ -450,6 +459,12 @@ mod tests {
         let rendered = embedded.to_string();
         assert!(!rendered.contains("abcdefghijklmnop"), "{rendered}");
         assert!(!rendered.contains("qrstuvwxyz123456"), "{rendered}");
+        let url = ProviderError::from_guest_code(
+            "auth_failed",
+            "failed GET https://api.example.test/v3/call?api_key=shorturlsecret",
+        );
+        let rendered = url.to_string();
+        assert!(!rendered.contains("shorturlsecret"), "{rendered}");
     }
 
     #[test]

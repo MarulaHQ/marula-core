@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_provider_connections\n              SET webhook_rate_window = now(), webhook_rate_count = 120\n            WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ee42cef63576eede69ab3f69566db3a94aa546f70a249b2492bcafc97f50acce"
+}

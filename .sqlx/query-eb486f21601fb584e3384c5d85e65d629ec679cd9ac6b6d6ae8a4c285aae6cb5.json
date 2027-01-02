@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE esign_requests SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, send_claimed_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = COALESCE(error_code, 'send_attempt_abandoned'), error_detail = COALESCE(error_detail, 'the send attempt ended before a provider result was recorded'), updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claimed_at IS NOT NULL AND send_claimed_at < now() - interval '5 minutes' RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
+  "query": "SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -205,33 +205,37 @@
       },
       {
         "ordinal": 40,
+        "name": "send_now_requested",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 41,
         "name": "send_connection_config_version",
         "type_info": "Int4"
       },
       {
-        "ordinal": 41,
+        "ordinal": 42,
         "name": "last_reconciled_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 42,
+        "ordinal": 43,
         "name": "created_by",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 43,
+        "ordinal": 44,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 44,
+        "ordinal": 45,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
         "Uuid"
       ]
     },
@@ -276,6 +280,7 @@
       true,
       false,
       false,
+      false,
       true,
       true,
       true,
@@ -283,5 +288,5 @@
       false
     ]
   },
-  "hash": "659f5d2aeeb08e8ba3fb0759328ce2e6598acfb9e1d67966d0af2b5af4e40091"
+  "hash": "eb486f21601fb584e3384c5d85e65d629ec679cd9ac6b6d6ae8a4c285aae6cb5"
 }

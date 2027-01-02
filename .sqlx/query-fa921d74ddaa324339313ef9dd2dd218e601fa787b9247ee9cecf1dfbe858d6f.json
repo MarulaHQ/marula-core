@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE esign_requests SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $4, error_detail = $5, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at",
+  "query": "SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, certificate_expected, send_now_requested, send_connection_config_version, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND provider_key = $2 AND provider_envelope_id = $3",
   "describe": {
     "columns": [
       {
@@ -205,34 +205,37 @@
       },
       {
         "ordinal": 40,
+        "name": "send_now_requested",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 41,
         "name": "send_connection_config_version",
         "type_info": "Int4"
       },
       {
-        "ordinal": 41,
+        "ordinal": 42,
         "name": "last_reconciled_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 42,
+        "ordinal": 43,
         "name": "created_by",
         "type_info": "Uuid"
       },
       {
-        "ordinal": 43,
+        "ordinal": 44,
         "name": "created_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 44,
+        "ordinal": 45,
         "name": "updated_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Uuid",
         "Uuid",
         "Text",
         "Text"
@@ -279,6 +282,7 @@
       true,
       false,
       false,
+      false,
       true,
       true,
       true,
@@ -286,5 +290,5 @@
       false
     ]
   },
-  "hash": "ecf961f66f6bd8ef3cb02429ffaa66d04abedd64deff104714d1ee5965dd1f53"
+  "hash": "fa921d74ddaa324339313ef9dd2dd218e601fa787b9247ee9cecf1dfbe858d6f"
 }

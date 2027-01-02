@@ -137,6 +137,7 @@ export default function DocumentDetailPage() {
   }, [id]);
 
   const loadAttachments = useCallback(async () => {
+    if (currentIdRef.current !== id) return;
     const seq = ++attachmentsSeq.current;
     const requestedId = id;
     const res = await api.api.GET("/api/v1/documents/{id}/attachments", {

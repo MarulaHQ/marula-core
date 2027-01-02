@@ -494,12 +494,25 @@ fn parse_host_response(bytes: &[u8]) -> Result<RawResponse, String> {
 
 fn provider_detail(body: &str) -> String {
     if let Ok(json) = parse_json(body.as_bytes()) {
-        if let Some(error) = json.get("error") {
-            let name = error.get("name").and_then(Json::as_str).unwrap_or("");
-            let message = error.get("message").and_then(Json::as_str).unwrap_or("");
-            if !message.is_empty() {
-                return truncate(&format!("{name}: {message}"), 400);
+        let error = json.get("error").unwrap_or(&json);
+        let name = error
+            .get("name")
+            .and_then(Json::as_str)
+            .or_else(|| error.get("error_name").and_then(Json::as_str))
+            .or_else(|| json.get("error_name").and_then(Json::as_str))
+            .unwrap_or("");
+        let message = error
+            .get("message")
+            .and_then(Json::as_str)
+            .or_else(|| error.get("error_msg").and_then(Json::as_str))
+            .or_else(|| error.get("error_message").and_then(Json::as_str))
+            .or_else(|| json.get("error_msg").and_then(Json::as_str))
+            .unwrap_or("");
+        if !message.is_empty() {
+            if name.is_empty() {
+                return truncate(message, 400);
             }
+            return truncate(&format!("{name}: {message}"), 400);
         }
     }
     truncate(body.trim(), 400)
@@ -541,6 +554,16 @@ fn host_refusal_error(
     if refusal.contains("capability_not_granted") {
         return err("configuration_error", "the ingress provider grant is missing");
     }
+    if refusal.contains("egress_transport_failed") {
+        return if ambiguous_on_transport {
+            err(
+                "timeout_ambiguous",
+                "the provider call did not complete; the outcome is unknown",
+            )
+        } else {
+            err("network_confirmed", refusal)
+        };
+    }
     if refusal.contains("egress_host_denied") || refusal.contains("egress_scheme_denied") {
         // The parent refused the URL before any socket existed: a confirmed
         // configuration error, never an ambiguous send.
@@ -557,7 +580,14 @@ fn host_refusal_error(
         };
     }
     if refusal.contains("egress_response_refused") {
-        return err("invalid_response", refusal);
+        return if ambiguous_on_transport {
+            err(
+                "timeout_ambiguous",
+                "the provider call returned an unreadable body; the outcome is unknown",
+            )
+        } else {
+            err("invalid_response", refusal)
+        };
     }
     if refusal.contains("not_implemented") {
         return err("unsupported_operation", refusal);
@@ -579,7 +609,7 @@ fn signature_request_from_body(body: &str) -> Result<Json, String> {
 
 fn recipient_status(code: &str, last_viewed_at: Option<&str>) -> &'static str {
     match code.trim().to_ascii_lowercase().as_str() {
-        "signed" | "completed" => "signed",
+        "signed" | "completed" | "success" => "signed",
         "declined" => "declined",
         "viewed" => "viewed",
         "sent" | "awaiting_signature" | "awaiting" => {
@@ -645,7 +675,9 @@ fn sr_status(sr: &Json) -> &'static str {
                 .and_then(Json::as_text)
                 .is_some_and(|value| !value.trim().is_empty());
             match signature.get("status_code").and_then(Json::as_str).unwrap_or("") {
-                "viewed" | "signed" | "declined" => saw_progress = true,
+                "viewed" | "signed" | "completed" | "success" | "declined" => {
+                    saw_progress = true
+                }
                 _ if viewed_timestamp => saw_progress = true,
                 _ => {}
             }
@@ -728,6 +760,12 @@ fn signers_fields(root: &Json, ctx: &Context, out: &mut Vec<(String, String)>) -
         if role == "cc" {
             ccs.push(email);
         } else {
+            if name.is_empty() {
+                return Err(err(
+                    "recipient_rejected",
+                    "a signer needs a name for Dropbox Sign",
+                ));
+            }
             let order = recipient
                 .get("routing_order")
                 .and_then(Json::as_i64)
@@ -743,9 +781,7 @@ fn signers_fields(root: &Json, ctx: &Context, out: &mut Vec<(String, String)>) -
             format!("signers[{index}][email_address]"),
             email.clone(),
         ));
-        if !name.is_empty() {
-            out.push((format!("signers[{index}][name]"), name.clone()));
-        }
+        out.push((format!("signers[{index}][name]"), name.clone()));
         out.push((format!("signers[{index}][order]"), order.to_string()));
     }
     for (index, email) in ccs.iter().enumerate() {
@@ -1103,7 +1139,10 @@ fn webhook_status(event_type: &str, sr: &Json) -> Option<&'static str> {
         "signature_request_declined" => Some("declined"),
         "signature_request_canceled" | "signature_request_cancelled" => Some("voided"),
         "signature_request_expired" => Some("expired"),
-        "signature_request_error" => Some("error"),
+        "signature_request_error"
+        | "signature_request_invalid"
+        | "file_error"
+        | "unknown_error" => Some("error"),
         _ => None,
     }
 }

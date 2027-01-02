@@ -30,7 +30,7 @@ Per-recipient statuses advance `pending → sent → viewed → signed`, with `d
 
 Creating a request enqueues one `esign.send` job (or leaves the request `created` when `send_now` is false). The worker claims the request with a conditional update and commits before calling the provider, so no row lock is held across the network. The provider idempotency key is derived from the request id.
 
-- A confirmed success moves the request to `sent`. The request snapshots the connection `config_version` at creation; uncertain recovery only resubmits when the connection still has that same version, so changed test mode or credentials cannot reuse a provider idempotency key against a different account.
+- A confirmed success moves the request to `sent`. The request snapshots the connection `config_version` at creation. Uncertain recovery only resubmits when the connection still has that same version, so changed test mode or credentials cannot reuse a provider idempotency key against a different account.
 - A confirmed timeout or network failure (the provider definitely did not accept the create) releases the claim and retries the create with the same idempotency key.
 - An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate within the provider's idempotency window (24 hours for Dropbox Sign). Past that window, or if the connection configuration changed since the request was created, Sync refuses and asks staff to check the provider first. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result.
 - A worker claim that expires without a recorded provider result becomes `submission_uncertain` instead of being reclaimed for an automatic second create; the scheduled sweep also expires stale claims.
@@ -88,7 +88,8 @@ The provider bridge maps failures onto a stable vocabulary:
 | `rate_limited` | Yes | Provider rate limit. The send job retries with the same key. |
 | `provider_unavailable` | Yes | Provider temporarily unavailable. The send job retries with the same key. |
 | `timeout` / `network_error` (ambiguous) | Never automatically | Outcome unknown. The request moves to `submission_uncertain`; staff sync resolves it with the same idempotency key. |
-| `timeout_confirmed` / `network_confirmed` / `provider_unavailable` / `rate_limited` | Retries with the same idempotency key | The provider definitely did not accept the create; the claim is released for the next queue attempt. |
+| `timeout_confirmed` / `network_confirmed` / `rate_limited` | Retries with the same idempotency key | The provider definitely did not accept the create; the claim is released for the next queue attempt. A `provider_unavailable` reply to a create is treated as ambiguous, not retried. |
+| `provider_unavailable` on a post-create call | Retryable, ambiguous for create | A provider HTTP 5xx after a create may still have created the envelope; the bundled Dropbox Sign plugin maps it to `timeout_ambiguous`. |
 | `invalid_response` | No | Provider reply was malformed or missing required fields. |
 | `webhook_signature_invalid` | — | Webhook signature did not verify (`401`). |
 | `webhook_malformed` | — | Webhook body could not be parsed (`400`). |

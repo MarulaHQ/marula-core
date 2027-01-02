@@ -66,6 +66,10 @@ pub enum Refusal {
     EgressSchemeDenied,
     EgressResponseTooLarge,
     EgressResponseRefused,
+    /// The host could not complete the HTTP exchange (timeout or transport
+    /// failure after the target was accepted). The request may or may not
+    /// have reached the provider.
+    EgressTransportFailed,
     EventTypeNotDeclared,
     QueryUnknown,
     WorkerFailed,
@@ -96,7 +100,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub const ALL: [Refusal; 28] = [
+    pub const ALL: [Refusal; 29] = [
         Refusal::CapabilityNotGranted,
         Refusal::LogBudgetExceeded,
         Refusal::KvNamespaceDenied,
@@ -125,6 +129,7 @@ impl Refusal {
         Refusal::SlotUnavailable,
         Refusal::SlotTooLarge,
         Refusal::EgressResponseRefused,
+        Refusal::EgressTransportFailed,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -139,6 +144,7 @@ impl Refusal {
             Refusal::EgressSchemeDenied => "plugin_egress_scheme_denied",
             Refusal::EgressResponseTooLarge => "plugin_egress_response_too_large",
             Refusal::EgressResponseRefused => "plugin_egress_response_refused",
+            Refusal::EgressTransportFailed => "plugin_egress_transport_failed",
             Refusal::EventTypeNotDeclared => "plugin_event_type_not_declared",
             Refusal::QueryUnknown => "plugin_query_unknown",
             Refusal::WorkerFailed => "plugin_worker_failed",
@@ -172,6 +178,7 @@ impl Refusal {
             Refusal::EgressSchemeDenied => 8,
             Refusal::EgressResponseTooLarge => 9,
             Refusal::EgressResponseRefused => 28,
+            Refusal::EgressTransportFailed => 29,
             Refusal::EventTypeNotDeclared => 10,
             Refusal::QueryUnknown => 11,
             Refusal::WorkerFailed => 12,

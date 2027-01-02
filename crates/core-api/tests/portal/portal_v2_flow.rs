@@ -1609,6 +1609,7 @@ async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
             message: "",
             created_by: None,
             certificate_expected: false,
+            send_now_requested: false,
             send_connection_config_version: Some(1),
         },
     )
@@ -1713,6 +1714,11 @@ async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
         .await,
     )
     .await;
+    assert_eq!(
+        plain["id"],
+        json!(quote_without.to_string()),
+        "the plain quote is returned: {plain}"
+    );
     assert!(
         plain.get("esign").is_none() || plain["esign"].is_null(),
         "a quote without a signature request has no esign summary: {plain}"

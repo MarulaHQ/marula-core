@@ -912,6 +912,13 @@ async fn read_snapshot_for_send(
     Ok(bytes)
 }
 
+/// Provider-facing idempotency key: deterministic per organization, request
+/// and stored request key, so two organizations using one provider account do
+/// not collide and retries of one request present the same key.
+fn provider_idempotency_key(org_id: Uuid, request_id: Uuid, stored_key: &str) -> String {
+    sha256_hex(format!("marula-esign:{org_id}:{request_id}:{stored_key}").as_bytes())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -1756,7 +1763,7 @@ pub async fn upload_temp_pdf(
     let store = std::sync::Arc::clone(&state.store);
     let upload_id = Uuid::now_v7();
     let expires_at = Utc::now() + chrono::Duration::minutes(TEMP_UPLOAD_TTL_MINUTES);
-    let view = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+    let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if status == core_domain::entities::ScanStatus::Infected {
             let held = crate::scan_gate::quarantine(
                 &mut ctx,
@@ -1774,7 +1781,7 @@ pub async fn upload_temp_pdf(
                 },
             )
             .await?;
-            return Err(held.refusal());
+            return Ok((ctx, Err(held.refusal())));
         }
         store
             .put(&storage_key, &content_type, body.clone())
@@ -1800,12 +1807,15 @@ pub async fn upload_temp_pdf(
             )
             .await?
         {
-            return Err(ApiError::UploadQuarantined {
-                sha256: scan.sha256,
-                filename: scan.filename,
-                scanner: scan.scanner,
-                detail: scan.detail,
-            });
+            return Ok((
+                ctx,
+                Err(ApiError::UploadQuarantined {
+                    sha256: scan.sha256,
+                    filename: scan.filename,
+                    scanner: scan.scanner,
+                    detail: scan.detail,
+                }),
+            ));
         }
         let row = esign::insert_temp_upload(
             &mut ctx.tx,
@@ -1846,17 +1856,18 @@ pub async fn upload_temp_pdf(
         .await?;
         Ok((
             ctx,
-            EsignTempUploadView {
+            Ok(EsignTempUploadView {
                 id: row.id,
                 filename: row.filename,
                 size_bytes: row.size_bytes,
                 sha256: row.sha256,
                 scan_status: row.scan_status,
                 expires_at: row.expires_at,
-            },
+            }),
         ))
     })
     .await?;
+    let view = outcome?;
     Ok(Json(view))
 }
 
@@ -1969,6 +1980,7 @@ pub async fn create_request(
                 && existing.source_temp_upload_id == req.source.temp_upload_id
                 && existing.quote_id == req.quote_id
                 && existing.contract_id == req.contract_id
+                && existing.send_now_requested == req.send_now
                 && (req.client_id.is_none() || req.client_id == existing.client_id)
                 && stored_map.len() == wanted_map.len()
                 && wanted_map.iter().all(|(key, (name, order))| {
@@ -2201,6 +2213,7 @@ pub async fn create_request(
                 message: &message,
                 created_by: staff_id,
                 certificate_expected,
+                send_now_requested: req.send_now,
                 send_connection_config_version: Some(connection.config_version),
             },
         )
@@ -3040,7 +3053,12 @@ pub async fn void_request(
             ));
         }
         let row = esign::mark_request_voided(&mut ctx.tx, org_id, id, staff_id, reason.as_deref())
-            .await?;
+            .await?
+            .ok_or_else(|| {
+                ApiError::Conflict(
+                    "the request changed state while voiding; reload and retry".into(),
+                )
+            })?;
         timeline_event(
             &mut ctx,
             org_id,
@@ -3302,7 +3320,7 @@ pub async fn sync_request(
         }
         let send = CreateEnvelopeRequest {
             request_id: id,
-            idempotency_key: request.idempotency_key.clone(),
+            idempotency_key: provider_idempotency_key(org_id, id, &request.idempotency_key),
             filename: request.snapshot_filename.clone(),
             snapshot,
             recipients: core_recipients,
@@ -3645,19 +3663,17 @@ pub async fn esign_webhook(
             )
         })?
     };
-    // Rate limit before signature verification work.
-    {
-        let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
-        core_db::set_org(&mut tx, org_id)
-            .await
-            .map_err(ApiError::from)?;
-        let recent = esign::recent_webhook_count(&mut tx, org_id, lookup.r_id).await?;
-        if recent >= MAX_WEBHOOK_PER_MINUTE {
-            return Err(ApiError::RateLimited {
-                retry_after_secs: 30,
-            });
-        }
-        tx.rollback().await.map_err(ApiError::from)?;
+    // Rate limit before signature verification work. Every delivery counts,
+    // including replays of an already-seen event id.
+    let over_limit = org_tx::with_org_tx(&state, org_id, org_id, |mut ctx| async move {
+        let count = esign::record_webhook_delivery(&mut ctx.tx, org_id, lookup.r_id).await?;
+        Ok((ctx, count > MAX_WEBHOOK_PER_MINUTE))
+    })
+    .await?;
+    if over_limit {
+        return Err(ApiError::RateLimited {
+            retry_after_secs: 30,
+        });
     }
     let provider = esign_bridge::webhook_provider_from_lookup(&state, &lookup, descriptor);
     let webhook_headers =
@@ -3844,6 +3860,19 @@ pub async fn process_send_job(
             })?;
             let connection =
                 esign::get_connection(&mut ctx.tx, org_id, request.connection_id).await?;
+            if !esign::stamp_send_connection_config(
+                &mut ctx.tx,
+                org_id,
+                request_id,
+                claim_id,
+                connection.config_version,
+            )
+            .await?
+            {
+                return Err(ApiError::Internal(anyhow::anyhow!(
+                    "the claimed e-signature request lost its claim before configuration was stamped"
+                )));
+            }
             let descriptor =
                 esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &connection).await?;
             let recipients = esign::list_recipients(&mut ctx.tx, org_id, request_id).await?;
@@ -4002,6 +4031,28 @@ pub async fn process_send_job(
         .await?;
         return Ok(SendJobOutcome::Done);
     }
+    let admission = org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
+        let admission =
+            crate::routes::attachments::verdict_for(&mut ctx.tx, org_id, &request.snapshot_sha256)
+                .await?;
+        Ok((ctx, admission))
+    })
+    .await?;
+    if let Err(refusal) = crate::routes::attachments::check_admission(
+        admission,
+        crate::routes::attachments::scanner_installed(state),
+    ) {
+        mark_send_terminal(
+            state,
+            org_id,
+            request_id,
+            claim_id,
+            "snapshot_not_admitted",
+            &refusal.to_string(),
+        )
+        .await?;
+        return Ok(SendJobOutcome::Done);
+    }
     let core_recipients: Vec<RecipientInput> = recipients
         .iter()
         .filter_map(|r| {
@@ -4028,9 +4079,9 @@ pub async fn process_send_job(
     let provider = PluginEsignProvider::new(state.clone(), org_id, connection, descriptor);
     let send = CreateEnvelopeRequest {
         request_id,
-        // The stored key is the provider-facing idempotency key: retries of
-        // this request (including after a crash) present the same key.
-        idempotency_key: request.idempotency_key.clone(),
+        // The provider-facing key namespaces the stored key by org and request
+        // id: retries of this request present the same provider key.
+        idempotency_key: provider_idempotency_key(org_id, request_id, &request.idempotency_key),
         filename: request.snapshot_filename.clone(),
         snapshot,
         recipients: core_recipients,
@@ -4407,7 +4458,19 @@ pub async fn process_reconcile_request(
         return Ok(false);
     }
     let (request, _connection, provider) =
-        load_provider_for_request(state, org_id, request_id).await?;
+        match load_provider_for_request(state, org_id, request_id).await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                // Advance the fair-selection timestamp so one unavailable
+                // plugin cannot pin the same batch on every sweep.
+                let _ = org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
+                    esign::mark_request_reconciled(&mut ctx.tx, org_id, request_id).await?;
+                    Ok((ctx, ()))
+                })
+                .await;
+                return Err(error);
+            }
+        };
     let Some(envelope_id) = request.provider_envelope_id.clone() else {
         return Ok(false);
     };

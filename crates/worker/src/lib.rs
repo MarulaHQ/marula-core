@@ -663,7 +663,11 @@ pub async fn run(
         let pool = pool.clone();
         let shutdown = shutdown.clone();
         let batch = config.queue_batch;
-        let stale = config.queue_stale_after_secs;
+        // Never reclaim an in-flight job before the longest internal effect
+        // timeout (the 120 s e-signature seam) plus a safety margin; a smaller
+        // configured threshold would let a second worker take the same job
+        // while the first call is still running.
+        let stale = config.queue_stale_after_secs.max(150);
         let idle_ms = config.queue_idle_ms;
         let secret_key = config.webhook_secret_key.clone();
         let seen = shutdown.clone();

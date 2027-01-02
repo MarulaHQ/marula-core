@@ -448,6 +448,9 @@ pub enum HostCallRefusal {
     /// The response body is refused for this surface
     /// (`plugin_egress_response_refused`).
     EgressResponseRefused,
+    /// The HTTP exchange timed out or failed after the target was screened
+    /// (`plugin_egress_transport_failed`).
+    EgressTransportFailed,
     /// A header, a method or a URL shape the ABI would have refused
     /// (`plugin_abi_frame_invalid`). A guest naming a host-owned header, or the
     /// header its own credential is injected as, lands here.
@@ -481,6 +484,7 @@ impl HostCallRefusal {
             HostCallRefusal::SlotUnavailable => 12,
             HostCallRefusal::SlotTooLarge => 13,
             HostCallRefusal::EgressResponseRefused => 14,
+            HostCallRefusal::EgressTransportFailed => 15,
         }
     }
 
@@ -500,6 +504,7 @@ impl HostCallRefusal {
             12 => Some(HostCallRefusal::SlotUnavailable),
             13 => Some(HostCallRefusal::SlotTooLarge),
             14 => Some(HostCallRefusal::EgressResponseRefused),
+            15 => Some(HostCallRefusal::EgressTransportFailed),
             _ => None,
         }
     }
@@ -518,6 +523,7 @@ impl HostCallRefusal {
             HostCallRefusal::EgressSchemeDenied => abi::Refusal::EgressSchemeDenied,
             HostCallRefusal::EgressResponseTooLarge => abi::Refusal::EgressResponseTooLarge,
             HostCallRefusal::EgressResponseRefused => abi::Refusal::EgressResponseRefused,
+            HostCallRefusal::EgressTransportFailed => abi::Refusal::EgressTransportFailed,
             HostCallRefusal::FrameInvalid => abi::Refusal::FrameInvalid,
             HostCallRefusal::CredentialRefused => abi::Refusal::CredentialRefused,
             HostCallRefusal::SlotUnavailable => abi::Refusal::SlotUnavailable,

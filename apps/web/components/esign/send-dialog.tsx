@@ -170,6 +170,7 @@ export function EsignSendDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState("");
 
+  const recordKey = `${documentId ?? ""}|${quoteId ?? ""}|${contractId ?? ""}|${clientId ?? ""}`;
   const loadSeq = useRef(0);
   const uploadSeq = useRef(0);
   const submitSeq = useRef(0);
@@ -205,9 +206,10 @@ export function EsignSendDialog({
     setSubmitting(false);
     setAttachmentId(pdfAttachments[0]?.id ?? "");
     setSourceMode(pdfAttachments.length > 0 ? "document_attachment" : "temp_upload");
-    // Only a fresh open resets the form; a parent rerender must not wipe drafts.
+    // A fresh open OR a change of the mounted record resets the form and
+    // rotates the key so record A's upload can never submit under record B.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, recordKey]);
 
   useEffect(() => {
     if (!open) return;

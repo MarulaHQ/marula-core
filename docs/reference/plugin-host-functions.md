@@ -150,7 +150,7 @@ The four query ids the gate recognises, and the capability each needs, are in
 
 ## The refusal vocabulary
 
-Twenty-eight values, stable strings and append-only numeric codes. The string is what the audit row
+Twenty-nine values, stable strings and append-only numeric codes. The string is what the audit row
 and the API envelope carry. The code is what a `u32`-returning entry hands the guest.
 
 | Code | String | Raised by |
@@ -183,6 +183,7 @@ and the API envelope carry. The code is what a `u32`-returning entry hands the g
 | 26 | `plugin_slot_unavailable` | an e-signature download named a slot this invocation did not mint, or uploaded from an unbound slot |
 | 27 | `plugin_slot_too_large` | a slot payload would exceed the 16 MiB slot cap |
 | 28 | `plugin_egress_response_refused` | an e-signature `http_request` got a PDF response body; use the document slots instead |
+| 29 | `plugin_egress_transport_failed` | the HTTP exchange timed out or failed after the target passed the egress screen |
 
 Codes 18 to 25 are decided by the sandbox, the pool or the executor around the guest, so a guest
 sees them only through the audit row — except 18, which also arrives in band when the host-call

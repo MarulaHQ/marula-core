@@ -148,6 +148,7 @@ export function EsignStatusPanel({
     setVoidReason("");
     setBusy(null);
     setDownloadBusy(null);
+    setSendOpen(false);
     void (async () => {
       const rows = await loadList();
       if (rows === null || loadSeq.current === 0) return;
@@ -621,6 +622,9 @@ export function EsignStatusPanel({
           selectedIdRef.current = created.id;
           setSelectedId(created.id);
           setDetail(created);
+          setVoiding(false);
+          setVoidReason("");
+          setActionError(null);
           setNotice("Signature request snapshotted and queued for sending.");
           void refresh();
         }}
