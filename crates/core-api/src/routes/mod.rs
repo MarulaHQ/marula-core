@@ -122,6 +122,7 @@ pub mod org_suspension;
 pub mod org_usage;
 pub mod org_users;
 pub mod passwords;
+pub mod patch_window;
 pub mod payroll;
 pub mod payroll_plugin;
 pub mod pipeline;
@@ -1196,6 +1197,10 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(
             &rp("/workflows/backup-verification/clients/{client_id}"),
             get(backup_verification::client_history),
+        )
+        .route(
+            &rp("/workflows/patch-window/clients/{client_id}"),
+            get(patch_window::client_windows),
         )
         .route(&rp("/workflows/runs"), get(workflow_runs::list))
         .route(&rp("/workflows/runs/{id}"), get(workflow_runs::get))

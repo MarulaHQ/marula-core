@@ -77,6 +77,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Use the ticket triage and routing workflow](admin-workflow-ticket-triage.md) — Classify, prioritise, route and record a real first response for a new or existing ticket.
 - [Run major-incident communications](admin-workflow-major-incident-comms.md) — Keep internal, in-house and client-visible updates separate through an incident, with logged email delivery and a review task.
 - [Use the backup verification workflow](admin-workflow-backup-verification.md) — Schedule per-client verification, capture typed results and follow up failures and missed checks.
+- [Use the patch-window preparation workflow](admin-workflow-patch-window-prep.md) — Schedule patch-window prep per client, confirm conflicts, notify contacts, line up work and record the outcome.
 - [Configure email](admin-email.md) — Route inbound support emails to boards, set up SPF/DKIM/DMARC records, configure Postmark or SMTP sending, and manage organization-wide signature policies.
 - [Edit the emails Marula sends](admin-email-templates.md) — Change the outbound invitation and confirmation messages, and the reset mail, insert the right placeholders, and preview with sample values without sending.
 - [Write knowledge and keep client records current](admin-knowledge-base.md) — Publish an article through the three-condition portal gate, manage categories and secret grants, and keep the client's infrastructure records feeding the expiry rollup.

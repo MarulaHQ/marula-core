@@ -287,4 +287,4 @@ and the workflow authoring skill/tool surface. The how-to pages and the `tutoria
 route key for the studio family and now links them in the help panel. The
 default-workflow how-to pages cover new-client onboarding, new-device
 onboarding, new-hire onboarding, offboarding, ticket triage and routing,
-major-incident communications, and backup verification.
+major-incident communications, patch-window prep and backup verification.

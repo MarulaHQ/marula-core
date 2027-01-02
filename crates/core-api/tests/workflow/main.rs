@@ -24,6 +24,7 @@ mod new_client_onboarding_flow;
 mod new_device_onboarding_flow;
 mod new_hire_onboarding_flow;
 mod offboarding_flow;
+mod patch_window_flow;
 mod provenance_flow;
 mod ticket_lifecycle_defaults_flow;
 mod ticket_triage_flow;

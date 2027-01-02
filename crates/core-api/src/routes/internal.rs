@@ -2615,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 37] = [
+const SEAM_NODE_IDS: [&str; 43] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2653,6 +2653,12 @@ const SEAM_NODE_IDS: [&str; 37] = [
     "secret.revokeOwnedShares",
     "backupVerification.open",
     "backupVerification.record",
+    "patchWindow.open",
+    "patchWindow.confirm",
+    "patchWindow.notify",
+    "patchWindow.reviewRisks",
+    "patchWindow.lineUpWork",
+    "patchWindow.recordOutcome",
 ];
 
 /// The authority one node requires. `None` means the seam does not know the
@@ -2752,6 +2758,18 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             board_op: None,
         },
         "backupVerification.open" | "backupVerification.record" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
+        "patchWindow.open"
+        | "patchWindow.confirm"
+        | "patchWindow.notify"
+        | "patchWindow.reviewRisks"
+        | "patchWindow.lineUpWork"
+        | "patchWindow.recordOutcome" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Admin,
                 action: Action::Edit,

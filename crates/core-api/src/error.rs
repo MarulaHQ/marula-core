@@ -567,6 +567,17 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "workflow_followup_already_exists",
             "a follow-up already exists for that client, period and failure kind",
         )),
+        // Migration 0295: one patch window per run/window key and one
+        // notification row per window recipient. Both action paths check and
+        // return existing rows first; these arms cover a racing pair.
+        "uq_patch_windows_run" | "uq_patch_windows_key" => Some((
+            "patch_window_already_exists",
+            "a patch window already exists for that client and window",
+        )),
+        "uq_patch_window_notifications_email" => Some((
+            "patch_window_notification_exists",
+            "this contact already has a notification row for the window",
+        )),
         // Migration 0237: a vendor's unit is promised to one agreement at a time.
         "uq_vendor_rentals_open_asset" => Some((
             "unit_already_rented",
@@ -1661,6 +1672,9 @@ mod tests {
             // Migration 0289: default-workflow verification period and follow-up.
             "uq_workflow_verification_results_period",
             "uq_workflow_followups_period_kind",
+            "uq_patch_windows_run",
+            "uq_patch_windows_key",
+            "uq_patch_window_notifications_email",
             // Migration 0340/0341: tax foundation constraints.
             "uq_tax_codes_org_code",
             "uq_tax_codes_org_code_ci",
@@ -1691,7 +1705,7 @@ mod tests {
         // constraints and the payroll provider key each answer their own kind,
         // and the two tax-code constraints share one promise (one code per
         // workspace). So 50 constraints map to 45 distinct codes.
-        assert_eq!(seen.len(), 45, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 47, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

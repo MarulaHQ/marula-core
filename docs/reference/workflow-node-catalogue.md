@@ -373,6 +373,7 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `user.onboardingStatus`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
 | Major-incident comms | `incident.audience`, `incident.recordUpdate` |
+| Patch-window prep | `patchWindow.open`, `patchWindow.confirm`, `patchWindow.notify`, `patchWindow.reviewRisks`, `patchWindow.lineUpWork`, `patchWindow.recordOutcome` |
 
 `csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. `incident.audience` derives major-incident members, clients and contacts from the existing `ticket_links` rows and may link named member tickets through that same path; `incident.recordUpdate` records one explicit-audience ticket update, deduplicates the step by invocation and allows email only for `client_visible` updates. All are code-backed: a document parameterises the policy and copy, never code.
 

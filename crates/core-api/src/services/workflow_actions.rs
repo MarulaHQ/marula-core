@@ -18,8 +18,8 @@ use core_domain::entities::{
     TicketLink, TicketLinkType,
 };
 use core_domain::events::{
-    types, ClientCreated, ContactCreated, ProjectTaskCreated, ProjectTaskUpdated, SiteCreated,
-    TicketAssigned, TicketCommentAdded, UserDeactivated,
+    types, ClientCreated, ContactCreated, ProjectCreated, ProjectTaskCreated, ProjectTaskUpdated,
+    SiteCreated, TicketAssigned, TicketCommentAdded, UserDeactivated,
 };
 use core_domain::node_registry::DomainOp;
 use core_domain::policy::{Action, BoardOp, Module, Permission};
@@ -245,6 +245,24 @@ pub async fn execute(
         }
         DomainOp::IncidentRecordUpdate => {
             incident_record_update(ctx, state, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowOpen => {
+            patch_window_open(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowConfirm => {
+            patch_window_confirm(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowNotify => {
+            patch_window_notify(ctx, state, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowReviewRisks => {
+            patch_window_review_risks(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowLineUpWork => {
+            patch_window_line_up_work(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowRecordOutcome => {
+            patch_window_record_outcome(ctx, org_id, actor_id, principal, params, context).await
         }
         other => Err(ApiError::Validation(format!(
             "workflow action {other:?} has no seam handler"
@@ -3106,6 +3124,1242 @@ async fn incident_record_update(
         "recipients": recipients,
         "messageIds": message_ids,
         "duplicate": false,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Patch-window preparation actions (issue #416)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_PATCH_NOTICE_SUBJECT: &str =
+    "Upcoming patch window for {{client.name}}: {{patch.window_start}}";
+const DEFAULT_PATCH_NOTICE_BODY: &str = "Hello {{contact.name}},\n\nWe have scheduled a patch window for {{client.name}} from {{patch.window_start}} to {{patch.window_end}} ({{patch.timezone}}).\n\nScope: {{patch.scope}}\n{{patch.note}}\n\nReply to this message if this time does not work for you.\n\n{{org.name}}";
+
+fn context_string(context: &Value, key: &str) -> Option<String> {
+    context_input(context, key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn context_i64(context: &Value, key: &str) -> Option<i64> {
+    context_input(context, key).and_then(Value::as_i64)
+}
+
+fn context_bool(context: &Value, key: &str) -> Option<bool> {
+    context_input(context, key).and_then(Value::as_bool)
+}
+
+fn bounded_patch_text(value: Option<String>, label: &str, max: usize) -> ApiResult<Option<String>> {
+    match value {
+        Some(text) if text.chars().count() > max => Err(ApiError::Validation(format!(
+            "{label} may be at most {max} characters"
+        ))),
+        other => Ok(other),
+    }
+}
+
+async fn patch_window_for(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<core_db::patch_window::PatchWindowRow> {
+    let window = if let Some(id) = param_uuid(params, "windowId") {
+        core_db::patch_window::get_window_for_update(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|_| ApiError::NotFound)?
+    } else {
+        let run_id = context_id(context, "run_id").ok_or_else(|| {
+            ApiError::Validation("patch window action needs windowId or a run context".into())
+        })?;
+        core_db::patch_window::find_window_for_run_for_update(&mut ctx.tx, org_id, run_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Validation("patch window action: open the window before this step".into())
+            })?
+    };
+    crate::routes::clients::require_client_visible(
+        &mut ctx.tx,
+        org_id,
+        window.client_id,
+        principal,
+    )
+    .await?;
+    Ok(window)
+}
+
+fn summarize_patch_risks(conflicts: &[Value], risks: &[Value], note: Option<&str>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(note) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Maintenance or blackout note: {note}"));
+    }
+    if conflicts.is_empty() && risks.is_empty() {
+        lines.push("No conflicting appointments, calendar exclusions, maintenance periods or open high-priority tickets were found for this window.".into());
+    }
+    if !conflicts.is_empty() {
+        lines.push(format!("Conflicts ({}):", conflicts.len()));
+        for item in conflicts {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("conflict");
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Record");
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let starts = item.get("starts_at").and_then(Value::as_str).unwrap_or("");
+            let ends = item.get("ends_at").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("- {kind}: {title} ({id}) {starts} to {ends}"));
+        }
+    }
+    if !risks.is_empty() {
+        lines.push(format!("Open risks ({}):", risks.len()));
+        for item in risks {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let number = item.get("number").and_then(Value::as_str).unwrap_or("");
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Ticket");
+            let priority = item.get("priority").and_then(Value::as_str).unwrap_or("");
+            let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+            let due = item
+                .get("due_at")
+                .and_then(Value::as_str)
+                .unwrap_or("no due date");
+            lines.push(format!(
+                "- ticket {number}: {title} ({id}) priority {priority}, status {status}, due {due}"
+            ));
+        }
+    }
+    let mut text = lines.join("\n");
+    if text.chars().count() > 6000 {
+        text = text.chars().take(6000).collect();
+    }
+    text
+}
+
+async fn patch_work_project(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    client_id: Uuid,
+    client_name: &str,
+) -> ApiResult<core_domain::entities::Project> {
+    let name = format!("Patch windows — {client_name}");
+    if let Some(existing) =
+        core_db::projects::find_project_by_name(&mut *ctx.tx, org_id, &name).await?
+    {
+        if existing.client_id != Some(client_id) {
+            return Err(ApiError::Conflict(
+                "patch window work project name belongs to another client".into(),
+            ));
+        }
+        return Ok(existing);
+    }
+    let project = core_db::projects::insert_project(
+        &mut *ctx.tx,
+        core_db::projects::NewProject {
+            id: Uuid::now_v7(),
+            org_id,
+            client_id: Some(client_id),
+            name: &name,
+            description: Some(
+                "Pre-window and follow-up work created by the patch-window preparation workflow.",
+            ),
+            billing_method: BillingMethod::NonBillable,
+            budget_minor: None,
+            currency: None,
+            start_date: Some(Utc::now().date_naive()),
+            due_date: None,
+            billing_contract_id: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_CREATED,
+        "project",
+        Some(&project.id.to_string()),
+        &serde_json::to_value(ProjectCreated {
+            project: project.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.created",
+        "project",
+        &project.id.to_string(),
+        json!({ "client_id": client_id, "via_workflow": true, "patch_window": true }),
+    )
+    .await?;
+    Ok(project)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_patch_work_task(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    project_id: Uuid,
+    title: &str,
+    description: &str,
+    due_at: DateTime<Utc>,
+    assignee_id: Option<Uuid>,
+    responsible_team: Option<&str>,
+) -> ApiResult<core_domain::entities::ProjectTask> {
+    let task = core_db::projects::insert_task(
+        &mut *ctx.tx,
+        core_db::projects::NewTask {
+            id: Uuid::now_v7(),
+            org_id,
+            project_id,
+            phase_id: None,
+            title,
+            description: Some(description),
+            assignee_id,
+            sort_order: 0,
+            is_milestone: false,
+            milestone_amount_minor: None,
+            milestone_currency: None,
+            due_at: Some(due_at),
+            start_at: None,
+            duration_minutes: None,
+            effort_estimate_minutes: None,
+            effort_remaining_minutes: None,
+            work_type: None,
+            priority: Some(core_domain::status::Priority::P2),
+            role_key: responsible_team,
+            required_skills: &[],
+            is_critical: false,
+            external_owner: None,
+            calendar_pin: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_TASK_CREATED,
+        "project_task",
+        Some(&task.id.to_string()),
+        &serde_json::to_value(ProjectTaskCreated { task: task.clone() }).unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.task_created",
+        "project_task",
+        &task.id.to_string(),
+        json!({
+            "project_id": project_id,
+            "assignee_id": assignee_id,
+            "via_workflow": true,
+            "patch_window": true,
+        }),
+    )
+    .await?;
+    Ok(task)
+}
+
+async fn active_patch_assignee(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    window: &core_db::patch_window::PatchWindowRow,
+) -> Option<Uuid> {
+    let id = window.responsible_user_id?;
+    core_db::users::get_user(&mut *ctx.tx, org_id, id)
+        .await
+        .ok()
+        .filter(|user| user.is_active)
+        .map(|user| user.id)
+}
+
+async fn patch_window_open(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    _params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let run_id = context_id(context, "run_id").ok_or_else(|| {
+        ApiError::Validation("patchWindow.open: the run context carries no run_id".into())
+    })?;
+    let run = core_db::workflow_runs::get_run(&mut ctx.tx, org_id, run_id).await?;
+    let client_id = run
+        .subject_id
+        .filter(|_| run.subject_kind.as_deref() == Some("client"))
+        .ok_or_else(|| {
+            ApiError::Validation("patchWindow.open: the run subject is not a client".into())
+        })?;
+    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+        .await?;
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
+    let mut timezone = context_string(context, "timezone");
+    if timezone.is_none() {
+        if let Some(schedule_id) = run.schedule_id {
+            if let Ok(schedule) =
+                core_db::workflow_schedules::get(&mut ctx.tx, org_id, schedule_id).await
+            {
+                timezone = Some(schedule.timezone);
+            }
+        }
+    }
+    let timezone = match timezone {
+        Some(tz) => tz,
+        None => core_db::settings::get_org_value(
+            &mut *ctx.tx,
+            org_id,
+            core_domain::settings::GENERAL_DEFAULT_TIMEZONE,
+        )
+        .await?
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "UTC".to_string()),
+    };
+    let lead_time_hours = context_i64(context, "lead_time_hours").unwrap_or(72);
+    let duration_hours = context_i64(context, "duration_hours").unwrap_or(2);
+    let window_key = context_string(context, "window_key");
+    let resolved = core_domain::patch_window::resolve_window(
+        run.schedule_slot,
+        context_string(context, "window_start").as_deref(),
+        context_string(context, "window_end").as_deref(),
+        lead_time_hours,
+        duration_hours,
+        &timezone,
+        window_key.as_deref(),
+        Utc::now(),
+    )
+    .map_err(ApiError::Validation)?;
+
+    let mut site_ids = Vec::new();
+    if let Some(raw) = context_string(context, "site_ids") {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let id = Uuid::parse_str(part).map_err(|_| {
+                ApiError::Validation(format!("site_ids entry {part:?} is not a UUID"))
+            })?;
+            let site = core_db::clients::get_site(&mut *ctx.tx, org_id, id)
+                .await
+                .map_err(|_| ApiError::Validation(format!("site {id} does not exist")))?;
+            if site.client_id != client_id {
+                return Err(ApiError::Validation(format!(
+                    "site {id} does not belong to this client"
+                )));
+            }
+            site_ids.push(json!(id));
+        }
+    }
+    let responsible_user_id = match context_string(context, "responsible_user_id") {
+        Some(raw) => {
+            let id = Uuid::parse_str(&raw).map_err(|_| {
+                ApiError::Validation("responsible_user_id must be a user UUID".into())
+            })?;
+            require_user_active(ctx, org_id, id, "patchWindow.open").await?;
+            Some(id)
+        }
+        None => None,
+    };
+    let responsible_team = bounded_patch_text(
+        context_string(context, "responsible_team"),
+        "responsible_team",
+        200,
+    )?;
+    let maintenance_note = bounded_patch_text(
+        context_string(context, "maintenance_note"),
+        "maintenance_note",
+        4000,
+    )?;
+    let scope = bounded_patch_text(context_string(context, "scope"), "scope", 2000)?;
+    let conflicts = core_db::patch_window::conflicts_for_window(
+        &mut ctx.tx,
+        org_id,
+        client_id,
+        responsible_user_id,
+        resolved.window_start,
+        resolved.window_end,
+    )
+    .await?;
+    let risks = core_db::patch_window::open_risks_for_window(
+        &mut ctx.tx,
+        org_id,
+        client_id,
+        resolved.window_end,
+    )
+    .await?;
+    let has_conflicts = !conflicts.is_empty();
+    let new_window = core_db::patch_window::NewPatchWindow {
+        id: Uuid::now_v7(),
+        org_id,
+        workflow_id: run.rule_id,
+        run_id: Some(run_id),
+        client_id,
+        window_key: resolved.window_key.clone(),
+        slot: resolved.slot,
+        window_start: resolved.window_start,
+        window_end: resolved.window_end,
+        timezone: resolved.timezone.clone(),
+        lead_time_hours: resolved.lead_time_hours as i32,
+        scope: scope.clone(),
+        site_ids: json!(site_ids),
+        responsible_user_id,
+        responsible_team: responsible_team.clone(),
+        maintenance_note: maintenance_note.clone(),
+        conflicts: json!(conflicts),
+        risks: json!(risks),
+        has_conflicts,
+        created_by: Some(actor_id),
+    };
+    let (window, created) = core_db::patch_window::open_window(&mut ctx.tx, &new_window).await?;
+    let conflicts_value = window.conflicts.clone();
+    let risks_value = window.risks.clone();
+    let conflicts_list = conflicts_value.as_array().cloned().unwrap_or_default();
+    let risks_list = risks_value.as_array().cloned().unwrap_or_default();
+    let risk_summary = summarize_patch_risks(
+        &conflicts_list,
+        &risks_list,
+        window.maintenance_note.as_deref(),
+    );
+    if created {
+        ctx.emit(
+            "workflow.patch_window_opened",
+            "patch_window",
+            Some(&window.id.to_string()),
+            &json!({
+                "window_id": window.id,
+                "client_id": client_id,
+                "workflow_id": run.rule_id,
+                "run_id": run_id,
+                "window_key": window.window_key,
+                "window_start": window.window_start,
+                "window_end": window.window_end,
+                "has_conflicts": window.has_conflicts,
+            }),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_opened",
+            "patch_window",
+            &window.id.to_string(),
+            json!({
+                "client_id": client_id,
+                "window_key": window.window_key,
+                "has_conflicts": window.has_conflicts,
+                "conflict_count": conflicts_list.len(),
+                "risk_count": risks_list.len(),
+            }),
+        )
+        .await?;
+    }
+    let work_due_at =
+        core_domain::patch_window::prep_due_at(window.window_start, window.created_at);
+    let followup_due_at =
+        core_domain::patch_window::followup_due_at(window.window_end, window.created_at);
+    Ok(json!({
+        "windowId": window.id,
+        "clientId": client_id,
+        "clientName": client.name,
+        "windowKey": window.window_key,
+        "windowStart": window.window_start.to_rfc3339(),
+        "windowEnd": window.window_end.to_rfc3339(),
+        "timezone": window.timezone,
+        "hasConflicts": window.has_conflicts,
+        "conflictCount": conflicts_list.len(),
+        "conflicts": conflicts_value,
+        "risks": risks_value,
+        "riskSummary": risk_summary,
+        "workDueAt": work_due_at.to_rfc3339(),
+        "followupDueAt": followup_due_at.to_rfc3339(),
+    }))
+}
+
+async fn patch_window_confirm(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let acknowledged = params
+        .get("conflictAcknowledged")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if window.has_conflicts && !acknowledged {
+        return Err(ApiError::Conflict(
+            "patchWindow.confirm: this window conflicts with existing records; acknowledge the conflicts explicitly to continue".into(),
+        ));
+    }
+    let notes = bounded_patch_text(
+        param_str(params, "notes")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "notes",
+        8000,
+    )?;
+    let notes = notes.as_deref();
+    let was_confirmed = window.schedule_confirmed_at.is_some();
+    let updated = core_db::patch_window::confirm_window(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        actor_id,
+        acknowledged && window.has_conflicts,
+        notes,
+    )
+    .await?;
+    if !was_confirmed {
+        ctx.emit(
+            "workflow.patch_window_confirmed",
+            "patch_window",
+            Some(&updated.id.to_string()),
+            &json!({
+                "window_id": updated.id,
+                "client_id": updated.client_id,
+                "has_conflicts": updated.has_conflicts,
+                "conflict_acknowledged": updated.conflict_acknowledged,
+            }),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_confirmed",
+            "patch_window",
+            &updated.id.to_string(),
+            json!({
+                "client_id": updated.client_id,
+                "has_conflicts": updated.has_conflicts,
+                "conflict_acknowledged": updated.conflict_acknowledged,
+            }),
+        )
+        .await?;
+    }
+    Ok(json!({
+        "windowId": updated.id,
+        "confirmed": updated.schedule_confirmed_at.is_some(),
+        "conflictAcknowledged": updated.conflict_acknowledged,
+        "hasConflicts": updated.has_conflicts,
+    }))
+}
+
+fn patch_notice_message_id(org_id: Uuid, window_id: Uuid, email: &str) -> String {
+    let digest =
+        Sha256::digest(format!("{org_id}:{window_id}:{}", email.to_lowercase()).as_bytes());
+    format!(
+        "pw-{}@{}",
+        hex::encode(&digest[..16]),
+        core_db::emails::OUTBOUND_ID_SUFFIX
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn patch_window_notify(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+    let org = core_db::orgs::get_org(&mut *ctx.tx, org_id).await?;
+    let actor = core_db::users::get_user(&mut *ctx.tx, org_id, actor_id)
+        .await
+        .ok();
+    let contacts = core_db::clients::list_contacts(&mut *ctx.tx, org_id, window.client_id).await?;
+    let selected_ids: Vec<Uuid> = context_string(context, "notify_contact_ids")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|part| {
+                    Uuid::parse_str(part).map_err(|_| {
+                        ApiError::Validation(format!(
+                            "notify_contact_ids entry {part:?} is not a UUID"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut recipients: Vec<(Option<Uuid>, String, String)> = Vec::new();
+    if !selected_ids.is_empty() {
+        for id in selected_ids {
+            let contact = contacts.iter().find(|c| c.id == id).ok_or_else(|| {
+                ApiError::Validation(format!(
+                    "notify_contact_ids entry {id} is not a contact on this client"
+                ))
+            })?;
+            let email = contact
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::Validation(format!(
+                        "contact {} has no email address to notify",
+                        contact.name
+                    ))
+                })?;
+            if email.chars().count() > 320 || !email.contains('@') {
+                return Err(ApiError::Validation(format!(
+                    "contact {} has an invalid email address",
+                    contact.name
+                )));
+            }
+            recipients.push((Some(contact.id), email.to_string(), contact.name.clone()));
+        }
+    } else {
+        for contact in &contacts {
+            if let Some(email) = contact
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if email.chars().count() > 320 || !email.contains('@') {
+                    return Err(ApiError::Validation(format!(
+                        "contact {} has an invalid email address",
+                        contact.name
+                    )));
+                }
+                recipients.push((Some(contact.id), email.to_string(), contact.name.clone()));
+            }
+        }
+    }
+    if let Some(raw) = context_string(context, "notify_emails") {
+        for email in raw
+            .split([',', '\n', ';', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !email.contains('@') || email.chars().count() > 320 {
+                return Err(ApiError::Validation(format!(
+                    "notify_emails entry {email:?} is not a valid email address"
+                )));
+            }
+            recipients.push((None, email.to_string(), String::new()));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    recipients.retain(|(_, email, _)| seen.insert(email.to_lowercase()));
+    if recipients.is_empty() {
+        let updated = core_db::patch_window::set_notice_state(
+            &mut ctx.tx,
+            org_id,
+            window.id,
+            "held",
+            Some("no_contacts"),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_notified",
+            "patch_window",
+            &updated.id.to_string(),
+            json!({ "client_id": updated.client_id, "state": "held", "detail": "no_contacts" }),
+        )
+        .await?;
+        return Ok(json!({
+            "windowId": updated.id,
+            "state": "held",
+            "queued": 0,
+            "held": 0,
+            "failed": 0,
+            "recipients": [],
+        }));
+    }
+    let caps = crate::routes::workflow_templates::org_capability_map(&mut ctx.tx, org_id).await?;
+    let configured = caps
+        .get("email_transport")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let template =
+        core_db::templates::find_org_template(&mut *ctx.tx, org_id, "email", "patch_window_notice")
+            .await?;
+    let template_subject = template
+        .as_ref()
+        .and_then(|t| t.subject.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_PATCH_NOTICE_SUBJECT.to_string());
+    let template_body = template
+        .as_ref()
+        .map(|t| t.body.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_PATCH_NOTICE_BODY.to_string());
+    let template_html = template.as_ref().and_then(|t| t.html.clone());
+    let mut base_ctx: core_domain::templates::RenderContext = std::collections::BTreeMap::new();
+    base_ctx.insert("org.name".into(), org.name.clone());
+    if let Some(actor) = actor.as_ref() {
+        base_ctx.insert("user.name".into(), actor.display_name.clone());
+    }
+    base_ctx.insert("client.name".into(), client.name.clone());
+    base_ctx.insert(
+        "patch.window_start".into(),
+        core_domain::patch_window::format_local(window.window_start, &window.timezone),
+    );
+    base_ctx.insert(
+        "patch.window_end".into(),
+        core_domain::patch_window::format_local(window.window_end, &window.timezone),
+    );
+    base_ctx.insert("patch.timezone".into(), window.timezone.clone());
+    base_ctx.insert(
+        "patch.scope".into(),
+        window
+            .scope
+            .clone()
+            .unwrap_or_else(|| "Client-wide patch window".into()),
+    );
+    base_ctx.insert(
+        "patch.note".into(),
+        window.maintenance_note.clone().unwrap_or_default(),
+    );
+
+    let render_copy = |ctx: &core_domain::templates::RenderContext| {
+        let subject = core_domain::templates::render(TemplateKind::Email, &template_subject, ctx)
+            .unwrap_or_else(|_| {
+                core_domain::templates::render(
+                    TemplateKind::Email,
+                    DEFAULT_PATCH_NOTICE_SUBJECT,
+                    ctx,
+                )
+                .unwrap_or_else(|_| "Upcoming patch window".to_string())
+            });
+        let body = core_domain::templates::render(TemplateKind::Email, &template_body, ctx)
+            .unwrap_or_else(|_| {
+                core_domain::templates::render(TemplateKind::Email, DEFAULT_PATCH_NOTICE_BODY, ctx)
+                    .unwrap_or_else(|_| "A patch window is scheduled for your organisation.".into())
+            });
+        let html = template_html.as_deref().and_then(|html| {
+            let escaped: core_domain::templates::RenderContext = ctx
+                .iter()
+                .map(|(k, v)| (k.clone(), core_mail::outbound::escape_html(v)))
+                .collect();
+            core_domain::templates::render(TemplateKind::Email, html, &escaped).ok()
+        });
+        (subject, body, html)
+    };
+
+    let mut queued = 0_i64;
+    let mut held = 0_i64;
+    let mut failed = 0_i64;
+    let mut entries = Vec::new();
+    for (contact_id, email, contact_name) in &recipients {
+        let email_lower = email.to_ascii_lowercase();
+        if let Some(existing) =
+            core_db::patch_window::get_notification(&mut ctx.tx, org_id, window.id, &email_lower)
+                .await?
+        {
+            if existing.status == "queued" {
+                queued += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": "already_queued",
+                    "messageId": existing.email_message_id,
+                }));
+                continue;
+            }
+        }
+        if !configured {
+            core_db::patch_window::upsert_notification(
+                &mut ctx.tx,
+                Uuid::now_v7(),
+                org_id,
+                window.id,
+                *contact_id,
+                &email_lower,
+                "held",
+                None,
+                Some("email_transport_not_configured"),
+            )
+            .await?;
+            held += 1;
+            entries.push(json!({
+                "email": email_lower,
+                "contactId": contact_id,
+                "status": "held",
+                "detail": "email_transport_not_configured",
+            }));
+            continue;
+        }
+        let mut ctx_map = base_ctx.clone();
+        ctx_map.insert("contact.name".into(), contact_name.clone());
+        ctx_map.insert("contact.email".into(), email_lower.clone());
+        let (subject, body, html) = render_copy(&ctx_map);
+        let kind = core_mail::outbound::OutboundKind::Templated {
+            subject,
+            body,
+            html,
+        };
+        let rfc_message_id = patch_notice_message_id(org_id, window.id, email);
+        let result = crate::email::enqueue_outbound_with_id(
+            &mut ctx.tx,
+            crate::email::OutboundEnqueue {
+                mail: &state.mail,
+                org_id,
+                to_addresses: vec![email_lower.clone()],
+                kind: &kind,
+                in_reply_to: None,
+                references: vec![],
+                ticket_id: None,
+                signer: None,
+                overrides: crate::email::EnvelopeOverrides::default(),
+            },
+            Some(rfc_message_id),
+        )
+        .await;
+        match result {
+            Ok((message_id, created)) => {
+                core_db::patch_window::upsert_notification(
+                    &mut ctx.tx,
+                    Uuid::now_v7(),
+                    org_id,
+                    window.id,
+                    *contact_id,
+                    &email_lower,
+                    "queued",
+                    message_id,
+                    if created {
+                        None
+                    } else {
+                        Some("already_queued")
+                    },
+                )
+                .await?;
+                queued += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": if created { "queued" } else { "already_queued" },
+                    "messageId": message_id,
+                }));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    window_id = %window.id,
+                    %error,
+                    "patch window notice enqueue failed for one recipient"
+                );
+                core_db::patch_window::upsert_notification(
+                    &mut ctx.tx,
+                    Uuid::now_v7(),
+                    org_id,
+                    window.id,
+                    *contact_id,
+                    &email_lower,
+                    "failed",
+                    None,
+                    Some("enqueue_failed"),
+                )
+                .await?;
+                failed += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": "failed",
+                    "detail": "enqueue_failed",
+                }));
+            }
+        }
+    }
+    let (state_label, detail) = if failed > 0 {
+        ("failed", Some("one_or_more_recipients_failed"))
+    } else if held > 0 {
+        ("held", Some("email_transport_not_configured"))
+    } else {
+        ("queued", None)
+    };
+    let updated = core_db::patch_window::set_notice_state(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        state_label,
+        detail,
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_notified",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "state": state_label,
+            "queued": queued,
+            "held": held,
+            "failed": failed,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_notified",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "state": state_label,
+            "queued": queued,
+            "held": held,
+            "failed": failed,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "state": state_label,
+        "queued": queued,
+        "held": held,
+        "failed": failed,
+        "recipients": entries,
+    }))
+}
+
+async fn patch_window_review_risks(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let notes = bounded_patch_text(
+        param_str(params, "notes")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "notes",
+        8000,
+    )?;
+    let links = bounded_patch_text(
+        param_str(params, "links")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "links",
+        8000,
+    )?;
+    let notes = notes.as_deref();
+    let links = links.as_deref();
+    if notes.is_none() && links.is_none() {
+        return Err(ApiError::Validation(
+            "patchWindow.reviewRisks: record review notes or record links".into(),
+        ));
+    }
+    let updated =
+        core_db::patch_window::review_risks(&mut ctx.tx, org_id, window.id, actor_id, notes, links)
+            .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_risks_reviewed",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "risk_count": updated.risks.as_array().map(|a| a.len()).unwrap_or(0),
+            "has_links": links.is_some(),
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "risksReviewed": updated.risks_reviewed_at.is_some(),
+        "riskCount": updated.risks.as_array().map(|a| a.len()).unwrap_or(0),
+    }))
+}
+
+async fn patch_window_line_up_work(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let existing_ids = window.work_task_ids.as_array().cloned().unwrap_or_default();
+    let due_at = core_domain::patch_window::prep_due_at(window.window_start, Utc::now());
+    if let Some(project_id) = window.work_project_id {
+        if !existing_ids.is_empty() {
+            return Ok(json!({
+                "windowId": window.id,
+                "projectId": project_id,
+                "taskIds": window.work_task_ids,
+                "dueAt": due_at.to_rfc3339(),
+                "created": false,
+            }));
+        }
+    }
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+    let project = patch_work_project(ctx, org_id, actor_id, window.client_id, &client.name).await?;
+    let assignee = active_patch_assignee(ctx, org_id, &window).await;
+    let local_start =
+        core_domain::patch_window::format_local(window.window_start, &window.timezone);
+    let local_end = core_domain::patch_window::format_local(window.window_end, &window.timezone);
+    let scope = window
+        .scope
+        .as_deref()
+        .unwrap_or("Client-wide patch window");
+    let note = window
+        .maintenance_note
+        .as_deref()
+        .map(|n| format!("\nMaintenance or blackout note: {n}"))
+        .unwrap_or_default();
+    let work = [
+        (
+            format!("Prepare patch window {}: patch list and rollback plan", window.window_key),
+            format!(
+                "Prepare the patch list, known issues and rollback plan for {client_name}'s patch window {key} ({start} to {end}, {tz}). Scope: {scope}.{note}",
+                client_name = client.name,
+                key = window.window_key,
+                start = local_start,
+                end = local_end,
+                tz = window.timezone,
+            ),
+        ),
+        (
+            format!("Prepare patch window {}: confirm maintenance window and access", window.window_key),
+            format!(
+                "Confirm the maintenance window, maintenance-period conflicts and technician access for {client_name}'s patch window {key} ({start} to {end}, {tz}). Scope: {scope}.{note}",
+                client_name = client.name,
+                key = window.window_key,
+                start = local_start,
+                end = local_end,
+                tz = window.timezone,
+            ),
+        ),
+    ];
+    let mut task_ids = Vec::new();
+    for (title, description) in work {
+        let task = create_patch_work_task(
+            ctx,
+            org_id,
+            actor_id,
+            project.id,
+            &title,
+            &description,
+            due_at,
+            assignee,
+            window.responsible_team.as_deref(),
+        )
+        .await?;
+        task_ids.push(json!(task.id));
+    }
+    let task_ids_value = json!(task_ids);
+    let updated = core_db::patch_window::record_work(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        actor_id,
+        project.id,
+        &task_ids_value,
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_work_lined_up",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "project_id": project.id,
+            "task_ids": task_ids_value,
+            "assignee_id": assignee,
+            "due_at": due_at,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_work_lined_up",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "project_id": project.id,
+            "task_count": updated.work_task_ids.as_array().map(|a| a.len()).unwrap_or(0),
+            "assignee_id": assignee,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "projectId": project.id,
+        "taskIds": updated.work_task_ids,
+        "dueAt": due_at.to_rfc3339(),
+        "created": true,
+    }))
+}
+
+async fn patch_window_record_outcome(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let outcome_raw = param_str(params, "outcome").ok_or_else(|| {
+        ApiError::Validation("patchWindow.recordOutcome: outcome is required".into())
+    })?;
+    let outcome =
+        core_domain::patch_window::validate_outcome(outcome_raw).map_err(ApiError::Validation)?;
+    if let Some(existing) = window.outcome.as_deref() {
+        if existing == outcome {
+            return Ok(json!({
+                "windowId": window.id,
+                "outcome": existing,
+                "followUpNeeded": window.follow_up_needed,
+                "followUpTaskId": window.follow_up_task_id,
+            }));
+        }
+        return Err(ApiError::Conflict(
+            "patchWindow.recordOutcome: an outcome is already recorded for this window".into(),
+        ));
+    }
+    let notes = param_str(params, "notes")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ApiError::Validation("patchWindow.recordOutcome: notes are required".into())
+        })?;
+    if notes.chars().count() > 8000 {
+        return Err(ApiError::Validation(
+            "patchWindow.recordOutcome: notes may be at most 8000 characters".into(),
+        ));
+    }
+    let evidence = bounded_patch_text(
+        param_str(params, "evidence")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "evidence",
+        4000,
+    )?;
+    let evidence = evidence.as_deref();
+    let explicit_follow_up = params
+        .get("followUpNeeded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let follow_up_from_input = context_bool(context, "followup_on_incomplete").unwrap_or(true);
+    let follow_up_needed = explicit_follow_up || (outcome != "went_ahead" && follow_up_from_input);
+    let mut follow_up_task_id = None;
+    if follow_up_needed && window.follow_up_task_id.is_none() {
+        let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+        let project = match window.work_project_id {
+            Some(project_id) => {
+                core_db::projects::get_project(&mut *ctx.tx, org_id, project_id).await?
+            }
+            None => {
+                patch_work_project(ctx, org_id, actor_id, window.client_id, &client.name).await?
+            }
+        };
+        let due_at = core_domain::patch_window::followup_due_at(window.window_end, Utc::now());
+        let assignee = active_patch_assignee(ctx, org_id, &window).await;
+        let title = format!(
+            "Follow up patch window {}: {}",
+            window.window_key,
+            outcome.replace('_', " ")
+        );
+        let description = format!(
+            "The patch window for {} ended as {}. Notes: {}{}",
+            client.name,
+            outcome.replace('_', " "),
+            notes,
+            evidence
+                .map(|e| format!(" Evidence: {e}"))
+                .unwrap_or_default()
+        );
+        let task = create_patch_work_task(
+            ctx,
+            org_id,
+            actor_id,
+            project.id,
+            &title,
+            &description,
+            due_at,
+            assignee,
+            window.responsible_team.as_deref(),
+        )
+        .await?;
+        follow_up_task_id = Some(task.id);
+    }
+    let updated = core_db::patch_window::record_outcome(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        outcome,
+        notes,
+        evidence,
+        follow_up_needed,
+        follow_up_task_id,
+        actor_id,
+        Utc::now(),
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_outcome_recorded",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "outcome": updated.outcome,
+            "follow_up_needed": updated.follow_up_needed,
+            "follow_up_task_id": updated.follow_up_task_id,
+            "recorded_by": updated.outcome_recorded_by,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_outcome_recorded",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "window_key": updated.window_key,
+            "outcome": updated.outcome,
+            "follow_up_needed": updated.follow_up_needed,
+            "follow_up_task_id": updated.follow_up_task_id,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "outcome": updated.outcome,
+        "followUpNeeded": updated.follow_up_needed,
+        "followUpTaskId": updated.follow_up_task_id,
     }))
 }
 

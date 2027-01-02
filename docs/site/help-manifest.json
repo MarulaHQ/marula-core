@@ -360,6 +360,12 @@
           "title": "How to run backup verification for a client"
         },
         {
+          "path": "how-to/admin-workflow-patch-window-prep",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run patch-window prep for a client"
+        },
+        {
           "path": "how-to/admin-workflow-studio",
           "audience": "admin",
           "updated": "2026-12-30",

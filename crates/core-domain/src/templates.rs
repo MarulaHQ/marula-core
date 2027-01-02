@@ -71,6 +71,13 @@ pub fn variables_for_kind(kind: TemplateKind) -> &'static [&'static str] {
             "invite.url",
             "invite.expires_at",
             "link.url",
+            // Patch-window notice keys (issue #416). Other outbound kinds do
+            // not feed them; the patch-window action builds them per window.
+            "patch.window_start",
+            "patch.window_end",
+            "patch.timezone",
+            "patch.scope",
+            "patch.note",
         ],
         TemplateKind::Ticket | TemplateKind::Note | TemplateKind::Workflow => &[
             "org.name",
@@ -456,6 +463,16 @@ pub const OUTBOUND_EMAIL_TEMPLATES: &[DefaultTemplate] = &[
         description: "Auto-responder acknowledging an email that opened a new ticket.",
         subject: Some("[{{ticket.number}}] {{ticket.summary}} — we received your request"),
         body: "Your request \"{{ticket.summary}}\" was received and registered as ticket {{ticket.number}}.\nReply to this email to add information — keep the [{{ticket.number}}] tag in the subject.\n",
+        html: None,
+    },
+    DefaultTemplate {
+        builtin: "patch_window_notice",
+        kind: TemplateKind::Email,
+        slug: "patch_window_notice",
+        name: "Patch window notice",
+        description: "The notice sent to client contacts before a scheduled patch window.",
+        subject: Some("Upcoming patch window for {{client.name}}: {{patch.window_start}}"),
+        body: "Hello {{contact.name}},\n\nWe have scheduled a patch window for {{client.name}} from {{patch.window_start}} to {{patch.window_end}} ({{patch.timezone}}).\n\nScope: {{patch.scope}}\n{{patch.note}}\n\nReply to this message if this time does not work for you.\n\n{{org.name}}",
         html: None,
     },
     DefaultTemplate {

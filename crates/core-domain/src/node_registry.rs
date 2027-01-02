@@ -389,10 +389,17 @@ pub enum DomainOp {
     // major-incident communications
     IncidentAudience,
     IncidentRecordUpdate,
+    // patch-window preparation
+    PatchWindowOpen,
+    PatchWindowConfirm,
+    PatchWindowNotify,
+    PatchWindowReviewRisks,
+    PatchWindowLineUpWork,
+    PatchWindowRecordOutcome,
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 84] = [
+    pub const ALL: [DomainOp; 90] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -477,6 +484,12 @@ impl DomainOp {
         Self::BackupVerificationRecord,
         Self::IncidentAudience,
         Self::IncidentRecordUpdate,
+        Self::PatchWindowOpen,
+        Self::PatchWindowConfirm,
+        Self::PatchWindowNotify,
+        Self::PatchWindowReviewRisks,
+        Self::PatchWindowLineUpWork,
+        Self::PatchWindowRecordOutcome,
     ];
 
     /// The stable selector name `domain.update`'s `operation` input uses
@@ -567,6 +580,12 @@ impl DomainOp {
             Self::BackupVerificationRecord => "backup_verification.record",
             Self::IncidentAudience => "incident.audience",
             Self::IncidentRecordUpdate => "incident.record_update",
+            Self::PatchWindowOpen => "patch_window.open",
+            Self::PatchWindowConfirm => "patch_window.confirm",
+            Self::PatchWindowNotify => "patch_window.notify",
+            Self::PatchWindowReviewRisks => "patch_window.review_risks",
+            Self::PatchWindowLineUpWork => "patch_window.line_up_work",
+            Self::PatchWindowRecordOutcome => "patch_window.record_outcome",
         }
     }
 
@@ -645,6 +664,12 @@ impl DomainOp {
             | Self::UserOnboardingStatus => "user",
             Self::ApiKeyRevokeOwned => "api_key",
             Self::BackupVerificationOpen | Self::BackupVerificationRecord => "backup_verification",
+            Self::PatchWindowOpen
+            | Self::PatchWindowConfirm
+            | Self::PatchWindowNotify
+            | Self::PatchWindowReviewRisks
+            | Self::PatchWindowLineUpWork
+            | Self::PatchWindowRecordOutcome => "patch_window",
         }
     }
 
@@ -734,6 +759,12 @@ impl DomainOp {
             Self::IncidentAudience => "",
             Self::BackupVerificationOpen => "workflow.verification_opened",
             Self::BackupVerificationRecord => "workflow.verification_recorded",
+            Self::PatchWindowOpen => "workflow.patch_window_opened",
+            Self::PatchWindowConfirm => "workflow.patch_window_confirmed",
+            Self::PatchWindowNotify => "workflow.patch_window_notified",
+            Self::PatchWindowReviewRisks => "",
+            Self::PatchWindowLineUpWork => "workflow.patch_window_work_lined_up",
+            Self::PatchWindowRecordOutcome => "workflow.patch_window_outcome_recorded",
             // No dedicated event today: the write is observable through the
             // entity's own stream, and the loop refusal must stay
             // conservative (an unlinkable op can never deadlock a wait).
