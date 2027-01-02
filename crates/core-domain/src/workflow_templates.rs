@@ -132,6 +132,38 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/workflow_templates_generated.rs"));
 }
 
+/// Stable keys for the ticket-lifecycle defaults introduced with the
+/// workflow-defaults migration. Kept as constants so the seeding migration,
+/// tests and docs name one string.
+pub const TICKET_CONFIRMATION_KEY: &str = "ticket-created-confirmation";
+pub const TICKET_ARRIVAL_TRIAGE_KEY: &str = "ticket-arrival-triage";
+pub const TICKET_STATUS_FOLLOWUPS_KEY: &str = "ticket-status-followups";
+pub const TICKET_BOARD_MOVE_FOLLOWUPS_KEY: &str = "ticket-board-move-followups";
+pub const TICKET_CLOSED_CSAT_KEY: &str = "ticket-closed-csat";
+pub const TICKET_CLOSED_FOLLOWUPS_KEY: &str = "ticket-closed-followups";
+
+/// Which legacy hard-coded behaviour a default template takes ownership of
+/// during migration. A template with no policy follows the ordinary safe
+/// default (paused when it has external side effects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacySeedPolicy {
+    /// Existing organisations had the inbound-email confirmation always on;
+    /// fresh organisations get the paused default.
+    TicketConfirmation,
+    /// The template's enabled state and parameters mirror the org's `csat.*`
+    /// settings; the old settings row is the migration source either way.
+    CsatSettings,
+}
+
+/// The legacy migration source for a default template key, if any.
+pub fn legacy_seed_policy(key: &str) -> Option<LegacySeedPolicy> {
+    match key {
+        TICKET_CONFIRMATION_KEY => Some(LegacySeedPolicy::TicketConfirmation),
+        TICKET_CLOSED_CSAT_KEY => Some(LegacySeedPolicy::CsatSettings),
+        _ => None,
+    }
+}
+
 /// Every shipped template, sorted by key for deterministic seeding/output.
 pub fn catalogue() -> Vec<WorkflowTemplate> {
     let mut items = generated::all();

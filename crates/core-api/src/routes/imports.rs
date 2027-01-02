@@ -2007,6 +2007,7 @@ async fn commit_insert(
                     client_id: row.client_id,
                     assignee_id: row.assignee_id,
                     created_at: row.created_at,
+                    source: None,
                 })
                 .unwrap_or_else(|_| serde_json::json!({})),
             )

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,\n                  token_expires_at, status, skip_reason, scheduled_for, sent_at,\n                  score, comment, responded_at, created_at\n           FROM csat_surveys\n           WHERE org_id = $1 AND token_hash = $2\n             AND client_id = $3\n             AND status IN ('sent', 'responded')\n             AND token_expires_at > $4",
+  "query": "SELECT id, org_id, ticket_id, client_id, contact_email, token_hash,\n                  token_expires_at, status, skip_reason, scheduled_for,\n                  min_interval_hours, sent_at, score, comment, responded_at,\n                  created_at\n           FROM csat_surveys\n           WHERE status = 'pending' AND scheduled_for <= $1\n           ORDER BY scheduled_for\n           LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -55,36 +55,39 @@
       },
       {
         "ordinal": 10,
+        "name": "min_interval_hours",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
         "name": "sent_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "score",
         "type_info": "Int2"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "comment",
         "type_info": "Text"
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "responded_at",
         "type_info": "Timestamptz"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "created_at",
         "type_info": "Timestamptz"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text",
-        "Uuid",
-        "Timestamptz"
+        "Timestamptz",
+        "Int8"
       ]
     },
     "nullable": [
@@ -98,6 +101,7 @@
       false,
       true,
       false,
+      false,
       true,
       true,
       true,
@@ -105,5 +109,5 @@
       false
     ]
   },
-  "hash": "3e2390a48d970b13707282ba763b62298b027852f51bef67a459271d545e8f1a"
+  "hash": "f8d52b9301cc166f7399564f6badbc44bce4a1f3bf189cbb0385cfaf132b5e1c"
 }

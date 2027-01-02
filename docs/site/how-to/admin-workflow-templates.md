@@ -42,6 +42,8 @@ All three choices are audited. Nothing is overwritten until you choose Apply or 
 
 ## Related pages
 
+- [Ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md)
+- [CSAT surveys](admin-csat-surveys.md)
 - [Workflow Studio canvas](admin-workflow-studio.md)
 - [People and data in workflows](admin-workflow-people-data.md)
 - [Build with AI](admin-workflow-ai-authoring.md)

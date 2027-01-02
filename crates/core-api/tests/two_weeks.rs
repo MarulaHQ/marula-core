@@ -59,7 +59,10 @@ async fn two_simulated_weeks_with_zero_lost_messages() {
                 expected_quarantined += 1;
             } else {
                 expected_tickets += 1;
-                expected_outbound += 1; // autoresponder confirmation
+                // No hidden autoresponder here: issue #559 moved the
+                // confirmation into a seeded workflow, and this harness runs
+                // no workflow consumer. Fresh orgs also seed that workflow
+                // paused, so the pipeline alone queues no confirmation row.
                 live_messages.push((rfc, sender.to_string()));
             }
         }

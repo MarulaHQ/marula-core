@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE templates SET subject = $2, body = $3 WHERE org_id = $1 AND kind = 'email' AND slug = 'ticket_created_confirmation'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d5e2caf855326c5282e410529aa2a10c191e6b9788de96d06ead6377bba31c4"
+}

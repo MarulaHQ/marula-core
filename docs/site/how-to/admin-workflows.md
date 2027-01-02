@@ -6,7 +6,7 @@ description: "Run workflows across tickets, clients, invoices and organisation-w
 
 > **Audience:** admin — workflow authoring, schedules and AI steps are admin work. Human tasks are completed by the assignee or a member of the assigned role.
 
-A workflow is a versioned document that runs a sequence of typed nodes against a subject. This page covers the expanded engine: what a workflow can act on, how to start one, how to schedule it, how human tasks park a run, and how deterministic and AI-augmented workflows differ.
+A workflow is a versioned document that runs a sequence of typed nodes against a subject. This page covers the expanded engine: what a workflow can act on, how to start one, how to schedule it, how human tasks park a run, and how deterministic and AI-augmented workflows differ. Ticket lifecycle defaults (confirmations, arrival triage, status/board follow-ups, CSAT and post-close work) live in [Ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md).
 
 ## 1. Pick the subject and trigger
 

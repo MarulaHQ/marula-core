@@ -377,13 +377,16 @@ pub fn validate_input_defs(defs: &[WorkflowInputDef]) -> Result<(), String> {
 fn validate_input_value(def: &WorkflowInputDef, value: &Value) -> Result<(), String> {
     let bad = |what: &str| format!("input {:?} {what}", def.key);
     match def.kind {
+        // A single-line text input can carry a migrated email subject; the
+        // template editor sets no subject length limit, so neither does this
+        // boundary. Node executors still enforce their own field limits.
         WorkflowInputType::Text => match value.as_str() {
-            Some(s) if !s.trim().is_empty() && s.chars().count() <= 4000 => Ok(()),
-            _ => Err(bad("must be a non-empty string of at most 4000 characters")),
+            Some(s) if !s.trim().is_empty() => Ok(()),
+            _ => Err(bad("must be a non-empty string")),
         },
         WorkflowInputType::LongText => match value.as_str() {
-            Some(s) if s.chars().count() <= 50_000 => Ok(()),
-            _ => Err(bad("must be a string of at most 50000 characters")),
+            Some(s) if s.chars().count() <= 64_000 => Ok(()),
+            _ => Err(bad("must be a string of at most 64000 characters")),
         },
         WorkflowInputType::Number => match value.as_f64() {
             Some(n) if n.is_finite() => Ok(()),
@@ -601,6 +604,19 @@ mod tests {
         .is_err());
         assert!(validate_inputs(&defs, Some(&json!({ "period": "2026-12", "extra": 1 }))).is_err());
         assert!(validate_inputs(&defs, Some(&json!("not object"))).is_err());
+    }
+
+    #[test]
+    fn text_inputs_preserve_template_sized_subjects() {
+        let mut long_subject = defs();
+        long_subject[0].default = Some(json!("S".repeat(64_500)));
+        validate_input_defs(&long_subject)
+            .expect("a stored template subject may exceed 64000 chars");
+
+        let mut long_body = defs();
+        long_body[0].kind = WorkflowInputType::LongText;
+        long_body[0].default = Some(json!("B".repeat(64_001)));
+        assert!(validate_input_defs(&long_body).is_err());
     }
 
     #[test]

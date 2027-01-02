@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE csat_surveys\n           SET status = 'skipped', skip_reason = $3, updated_at = now()\n           WHERE org_id = $1 AND id = $2 AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2ce72b5b0adbb0f803a385a6595fc60186f7aecf503deda1bde5c43b05daaca"
+}

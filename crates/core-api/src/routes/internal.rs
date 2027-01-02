@@ -352,107 +352,29 @@ fn greeting_for(display_name: &str) -> String {
 
 // --- Wave 34 lane 2: CSAT survey mail enqueue -------------------------------
 
-/// POST /api/internal/email/csat — the worker ran the survey policy for a
-/// resolved ticket (send-on-resolve, per-client interval, quiet hours).
-/// core-api renders the branded tokenized survey mail, flips the survey row
-/// to `sent` IN THE SAME TRANSACTION as the ledger insert, and emits
-/// `csat.survey_sent` — retries stay inert because `mark_sent` only wins
-/// once, and row state and ledger state never diverge.
+/// POST /api/internal/email/csat — the deferred sweep or the `csat.request`
+/// workflow node asks core-api to render and enqueue a pending survey. The
+/// shared service owns the pending→sent transition, the ledger insert and
+/// `csat.survey_sent`, so retries stay inert.
 pub async fn csat_email(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<CsatEmailRequest>,
 ) -> ApiResult<Response> {
     ensure_internal_token(&state, &headers)?;
-    let mail = state.mail.clone();
-    let link_base = state.config.web_base_url.trim_end_matches('/').to_string();
+    let state_for_tx = state.clone();
     let response = org_tx::with_org_tx(&state, req.org_id, req.org_id, |mut ctx| async move {
-        // Only the FIRST delivery attempt transitions the row; a redelivered
-        // request answers `already_sent` without touching the ledger.
-        let won = core_db::csat::mark_sent(
-            &mut *ctx.tx,
+        let response = crate::services::csat::send_queued_survey(
+            &mut ctx,
+            &state_for_tx,
             req.org_id,
             req.survey_id,
-            chrono::Utc::now(),
-        )
-        .await?;
-        if won.is_none() {
-            return Ok((
-                ctx,
-                Json(EnqueueEmailResponse::skipped("skipped_already_sent")),
-            ));
-        }
-        let brand = crate::email::resolve_brand(&mut ctx.tx, req.org_id).await?;
-        // The survey is the PRODUCT writing to a client about a resolved
-        // ticket, so the signer is the system: the personal rungs are
-        // skipped and the board's signature (then the org's) applies. The
-        // salutation stays the fixed neutral "Hi," — the survey link is
-        // single-use and the respondent is not named on the envelope — so
-        // the ledger records it as the product's own line rather than
-        // claiming a rung supplied it.
-        let envelope = crate::email::resolve_envelope(
-            &mut ctx.tx,
-            req.org_id,
-            Some(req.ticket_id),
-            None,
-            &crate::email::EnvelopeOverrides::default(),
-        )
-        .await?;
-        let link = format!("{link_base}/portal/csat?token={}", req.token);
-        let rendered = core_mail::brand::render_notification(
-            &core_mail::brand::Brand {
-                brand_name: &brand.brand_name,
-                logo_url: brand.logo_url.as_deref(),
-                greeting: Some("Hi,"),
-                signoff: envelope.signature.as_deref(),
-            },
-            "How did we do?",
-            Some(&format!(
-                "Your request has been resolved. Rate your experience here: {link}\n\nThe link works once and stays valid for the period stated in the survey."
-            )),
-        );
-        let message_id = crate::email::enqueue_rendered_outbound(
-            &mut ctx.tx,
-            &mail,
-            req.org_id,
+            req.ticket_id,
+            &req.token,
             &req.contact_email,
-            &rendered.subject,
-            &rendered.text_body,
-            Some(req.ticket_id),
-            crate::email::RenderedSources {
-                greeting: Some(
-                    core_domain::email_signature::SignatureSource::Product
-                        .as_str()
-                        .to_string(),
-                ),
-                signature: Some(envelope.signature_source.as_str().to_string()),
-            },
         )
         .await?;
-        let client_id = core_db::csat::get(&mut *ctx.tx, req.org_id, req.survey_id)
-            .await?
-            .and_then(|s| s.client_id);
-        ctx.emit(
-            types::CSAT_SURVEY_SENT,
-            "csat_survey",
-            Some(req.survey_id.to_string().as_str()),
-            &serde_json::to_value(core_domain::events::CsatSurveyQueued {
-                ticket_id: req.ticket_id,
-                client_id,
-                status: "sent".to_string(),
-                skip_reason: None,
-                occurred_at: chrono::Utc::now(),
-            })
-            .unwrap_or_default(),
-        )
-        .await?;
-        Ok((
-            ctx,
-            Json(EnqueueEmailResponse {
-                outcome: "queued".into(),
-                message_id: Some(message_id),
-            }),
-        ))
+        Ok((ctx, Json(response)))
     })
     .await?;
     Ok(response.into_response())
@@ -2287,6 +2209,7 @@ pub async fn pm_generate(
                 client_id: ticket.client_id,
                 assignee_id: ticket.assignee_id,
                 created_at: ticket.created_at,
+                source: None,
             })
             .unwrap_or_default(),
         )
@@ -2692,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 30] = [
+const SEAM_NODE_IDS: [&str; 33] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2700,6 +2623,8 @@ const SEAM_NODE_IDS: [&str; 30] = [
     "ticket.comment",
     "ticket.internalNote",
     "ticket.setTags",
+    "ticket.addChecklistItem",
+    "ticket.sendConfirmation",
     "ticket.moveToBoard",
     "ticket.applySla",
     "ticket.verifyFirstResponse",
@@ -2712,6 +2637,7 @@ const SEAM_NODE_IDS: [&str; 30] = [
     "contact.create",
     "site.create",
     "email.send",
+    "csat.request",
     "project.create",
     "projectTask.create",
     "projectTask.assign",
@@ -2762,9 +2688,11 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
         | "ticket.comment"
         | "ticket.internalNote"
         | "ticket.setTags"
+        | "ticket.addChecklistItem"
         | "ticket.moveToBoard"
         | "ticket.applySla"
-        | "ticket.verifyFirstResponse" => NodeAuthority::Matrix {
+        | "ticket.verifyFirstResponse"
+        | "ticket.sendConfirmation" => NodeAuthority::Matrix {
             permission: tickets_edit,
             board_op: Some(BoardOp::WorkTicket),
         },
@@ -2829,7 +2757,7 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             },
             board_op: None,
         },
-        "email.send" | "user.offboardingInventory" => NodeAuthority::Matrix {
+        "email.send" | "csat.request" | "user.offboardingInventory" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Admin,
                 action: Action::Edit,
@@ -4181,6 +4109,8 @@ mod seam_authority_tests {
             "ticket.update",
             "ticket.comment",
             "ticket.internalNote",
+            "ticket.addChecklistItem",
+            "ticket.sendConfirmation",
         ] {
             assert_eq!(node_authority(node_id), Some(expected), "{node_id}");
         }
@@ -4193,6 +4123,22 @@ mod seam_authority_tests {
     fn notification_send_requires_the_admin_edit_grant() {
         assert_eq!(
             node_authority("notification.send"),
+            Some(NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Admin,
+                    action: Action::Edit,
+                },
+                board_op: None,
+            })
+        );
+    }
+
+    /// CSAT policy sends external mail, so it needs the admin matrix at the
+    /// seam exactly like `email.send`.
+    #[test]
+    fn csat_request_requires_the_admin_edit_grant() {
+        assert_eq!(
+            node_authority("csat.request"),
             Some(NodeAuthority::Matrix {
                 permission: Permission::Matrix {
                     module: Module::Admin,

@@ -61,6 +61,7 @@ use core_domain::workflow_subjects;
 use core_domain::workflow_subjects::WorkflowTriggerFilter;
 use core_domain::workflow_tasks::{self, AssigneeKind, HumanTaskSpec, TaskStatus};
 use core_events::Envelope;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgPool};
 use std::collections::BTreeMap;
@@ -1629,6 +1630,141 @@ enum NodeFlow {
     Stop(RunStatus, Option<String>, Option<String>),
 }
 
+/// The continuation a step row produced, stored beside its status so a
+/// replay after a crash between the step write and the run checkpoint restores
+/// the exact cursor instead of inferring control flow or repeating a write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StepRecovery {
+    Continue {
+        index: i32,
+        edges: EdgeOutcome,
+        #[serde(default)]
+        last_error: Option<Value>,
+    },
+    Parked {
+        cursor: Box<WorkflowCursor>,
+    },
+}
+
+fn encode_step_recovery(recovery: &StepRecovery) -> Option<Value> {
+    match serde_json::to_value(recovery) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::warn!(%error, "step recovery serialize failed");
+            None
+        }
+    }
+}
+
+fn continue_recovery(cursor: &WorkflowCursor, edges: EdgeOutcome) -> Option<Value> {
+    encode_step_recovery(&StepRecovery::Continue {
+        index: cursor.index,
+        edges,
+        last_error: cursor.last_error.clone(),
+    })
+}
+
+fn parked_recovery(cursor: &WorkflowCursor) -> Option<Value> {
+    encode_step_recovery(&StepRecovery::Parked {
+        cursor: Box::new(cursor.clone()),
+    })
+}
+
+fn parse_step_recovery(value: Option<&Value>) -> Result<Option<StepRecovery>, String> {
+    match value {
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        None => Ok(None),
+    }
+}
+
+/// What a `succeeded` step row with no stored continuation means.
+enum SucceededWithoutRecovery {
+    /// A terminal node (or a foreach whose body ended the run) finishes
+    /// without a continuation of its own.
+    Terminal,
+    /// A row written before migration 0294: restore its output and infer the
+    /// edge outcome the way the executor did before continuations existed.
+    Legacy(Value),
+    /// A non-terminal row has neither a continuation nor a recorded output.
+    Missing,
+}
+
+fn succeeded_without_recovery(node_type: &str, output: Option<&Value>) -> SucceededWithoutRecovery {
+    if workflow_document::is_terminal_node(node_type)
+        || (node_type == FLOW_FOREACH && output.is_none())
+    {
+        return SucceededWithoutRecovery::Terminal;
+    }
+    match output {
+        Some(output) => SucceededWithoutRecovery::Legacy(output.clone()),
+        None => SucceededWithoutRecovery::Missing,
+    }
+}
+
+fn legacy_edge_outcome(output: &Value) -> EdgeOutcome {
+    if let Some(label) = output.get("branch").and_then(Value::as_str) {
+        EdgeOutcome::Labels(vec![label.to_string()])
+    } else if let Some(label) = output.get("case").and_then(Value::as_str) {
+        EdgeOutcome::Labels(vec![label.to_string()])
+    } else {
+        EdgeOutcome::All
+    }
+}
+
+fn apply_continue_recovery(
+    cursor: &mut WorkflowCursor,
+    doc: &WorkflowDocument,
+    node: &WorkflowNode,
+    output: Value,
+    index: i32,
+    edges: EdgeOutcome,
+    last_error: Option<Value>,
+) {
+    cursor.index = index;
+    cursor.record_node(&node.id, output);
+    cursor.parked_node = None;
+    cursor.last_error = last_error;
+    match edges {
+        EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
+        EdgeOutcome::Labels(labels) => {
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            cursor.fire_labelled(doc, &node.id, &refs);
+        }
+        EdgeOutcome::None => {}
+    }
+}
+
+/// Whether a node whose step row is still `running` can be re-executed under
+/// the SAME invocation key after a worker crash. Pure engine nodes have no
+/// side effect; the three effect nodes named here settle the same ledger row
+/// under the deterministic invocation key (`workflow_rfc_message_id` or the
+/// per-ticket survey row). Mutable writes such as `ticket.setPriority` or
+/// `ticket.addChecklistItem` are refused instead of repeating a change a
+/// person may have superseded while the worker was down.
+fn replay_safe_node(node_type: &str) -> bool {
+    if matches!(
+        node_type,
+        "ticket.sendConfirmation" | "email.send" | "csat.request"
+    ) {
+        return true;
+    }
+    node_registry::get(node_type).is_some_and(|node| match node.executor {
+        ExecutorPath::Condition
+        | ExecutorPath::Value
+        | ExecutorPath::Trigger
+        | ExecutorPath::DomainQuery => true,
+        ExecutorPath::Control => {
+            node_type != FLOW_FOREACH
+                && node_type != HUMAN_TASK
+                && !workflow_document::is_parking_node(node_type)
+        }
+        _ => false,
+    })
+}
+
 /// Runs ONE node: record the step, execute it, finish the step, apply the
 /// outcome to the cursor. Shared by the main walk and a foreach body.
 ///
@@ -1688,58 +1824,209 @@ async fn run_one_node<E: EffectApi>(
         .map(|n| n.label)
         .unwrap_or(node.node_type.as_str());
     // A retried start recovers its own run. If the previous attempt recorded
-    // this step as succeeded before failing to checkpoint the cursor, replay
-    // the recorded outcome instead of re-executing side effects.
-    if let Some(existing) = runs_db::step_for_attempt(conn, ctx.org_id, ctx.run_id, step_index, 1)
+    // this step before failing to checkpoint the cursor, recover that attempt
+    // from its stored continuation instead of inserting the same attempt again.
+    let existing_step = runs_db::step_for_attempt(conn, ctx.org_id, ctx.run_id, step_index, 1)
         .await
         .ok()
-        .flatten()
-    {
-        if existing.status == StepStatus::Succeeded && existing.node_id == node.node_type {
-            let output = existing.output.unwrap_or_else(|| json!({}));
-            let edges = if let Some(label) = output.get("branch").and_then(Value::as_str) {
-                EdgeOutcome::Labels(vec![label.to_string()])
-            } else if let Some(label) = output.get("case").and_then(Value::as_str) {
-                EdgeOutcome::Labels(vec![label.to_string()])
-            } else {
-                EdgeOutcome::All
-            };
-            cursor.record_node(&node.id, output);
-            cursor.parked_node = None;
-            match edges {
-                EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
-                EdgeOutcome::Labels(labels) => {
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    cursor.fire_labelled(doc, &node.id, &refs);
-                }
-                EdgeOutcome::None => {}
-            }
-            return NodeFlow::Continue;
-        }
-    }
-    let step = match runs_db::insert_step(
-        conn,
-        ctx.org_id,
-        ctx.run_id,
-        &NewStep {
-            step_index,
-            node_id: node.node_type.clone(),
-            node_label: label.to_string(),
-            attempt: 1,
-            iteration,
-            input: exec_params.clone(),
-        },
-    )
-    .await
-    {
-        Ok(step) => step,
-        Err(error) => {
-            tracing::error!(%error, node = %node.id, "insert_step failed");
+        .flatten();
+    let mut reuse_step = None;
+    if let Some(existing) = existing_step {
+        if existing.node_id != node.node_type {
             return NodeFlow::Stop(
                 RunStatus::Failed,
-                Some("ledger_write_failed".into()),
-                Some(error.to_string()),
+                Some("step_recovery_mismatch".into()),
+                Some(format!(
+                    "step {} was recorded for {} but the cursor now names {}",
+                    existing.id, existing.node_id, node.node_type
+                )),
             );
+        }
+        let recovery = match parse_step_recovery(existing.recovery.as_ref()) {
+            Ok(recovery) => recovery,
+            Err(error) => {
+                return NodeFlow::Stop(
+                    RunStatus::Failed,
+                    Some("step_recovery_corrupt".into()),
+                    Some(format!(
+                        "step {} carries an unreadable recovery continuation: {error}",
+                        existing.id
+                    )),
+                )
+            }
+        };
+        match existing.status {
+            StepStatus::Running => {
+                if !replay_safe_node(&node.node_type) {
+                    let detail = format!(
+                        "step {} ({}) was interrupted while running; rerunning it could duplicate side effects",
+                        node.id, node.node_type
+                    );
+                    let _ = runs_db::finish_step(
+                        conn,
+                        ctx.org_id,
+                        existing.id,
+                        StepStatus::Failed,
+                        None,
+                        Some("step_interrupted"),
+                        Some(&detail),
+                        None,
+                    )
+                    .await;
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("step_interrupted".into()),
+                        Some(detail),
+                    );
+                }
+                // A safe node (for example the deterministic Message-ID
+                // confirmation) reuses its existing attempt row under the
+                // same invocation key instead of colliding on insert.
+                reuse_step = Some(existing);
+            }
+            StepStatus::Waiting => match recovery {
+                Some(StepRecovery::Parked { cursor: saved }) => {
+                    *cursor = *saved;
+                    return NodeFlow::Parked;
+                }
+                _ => {
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("step_recovery_missing".into()),
+                        Some(format!(
+                            "waiting step {} has no parked continuation to restore",
+                            existing.id
+                        )),
+                    )
+                }
+            },
+            StepStatus::Succeeded => match recovery {
+                Some(StepRecovery::Continue {
+                    index,
+                    edges,
+                    last_error,
+                }) => {
+                    let output = existing.output.unwrap_or(Value::Null);
+                    apply_continue_recovery(cursor, doc, node, output, index, edges, last_error);
+                    return NodeFlow::Continue;
+                }
+                Some(StepRecovery::Parked { .. }) => {
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("step_recovery_corrupt".into()),
+                        Some(format!(
+                            "finished step {} carries a parked continuation",
+                            existing.id
+                        )),
+                    )
+                }
+                // Migration 0294 leaves existing succeeded rows without a
+                // continuation. Only a known terminal node (or a foreach
+                // whose body ended the run) is terminal success; a legacy
+                // non-terminal step restores its output and inferred edges
+                // instead of skipping the rest of the graph.
+                None => match succeeded_without_recovery(&node.node_type, existing.output.as_ref())
+                {
+                    SucceededWithoutRecovery::Terminal => {
+                        return NodeFlow::Stop(
+                            RunStatus::Succeeded,
+                            existing.error_code.clone(),
+                            existing.error.clone(),
+                        )
+                    }
+                    SucceededWithoutRecovery::Legacy(output) => {
+                        let index = cursor.index;
+                        let last_error = cursor.last_error.clone();
+                        let edges = legacy_edge_outcome(&output);
+                        apply_continue_recovery(
+                            cursor, doc, node, output, index, edges, last_error,
+                        );
+                        return NodeFlow::Continue;
+                    }
+                    SucceededWithoutRecovery::Missing => {
+                        return NodeFlow::Stop(
+                            RunStatus::Failed,
+                            Some("step_recovery_missing".into()),
+                            Some(format!(
+                                "succeeded step {} ({}) has no continuation to restore",
+                                existing.id, node.node_type
+                            )),
+                        )
+                    }
+                },
+            },
+            StepStatus::Failed => match recovery {
+                Some(StepRecovery::Continue {
+                    index,
+                    edges,
+                    last_error,
+                }) => {
+                    let output = existing.output.unwrap_or(Value::Null);
+                    apply_continue_recovery(cursor, doc, node, output, index, edges, last_error);
+                    return NodeFlow::Continue;
+                }
+                Some(StepRecovery::Parked { .. }) => {
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        Some("step_recovery_corrupt".into()),
+                        Some(format!(
+                            "failed step {} carries a parked continuation",
+                            existing.id
+                        )),
+                    )
+                }
+                // A halt or interrupted-running failure is terminal.
+                None => {
+                    return NodeFlow::Stop(
+                        RunStatus::Failed,
+                        existing.error_code.clone(),
+                        existing.error.clone(),
+                    )
+                }
+            },
+            StepStatus::Abandoned => {
+                return NodeFlow::Stop(
+                    RunStatus::Abandoned,
+                    existing.error_code.clone(),
+                    existing.error.clone(),
+                )
+            }
+            StepStatus::Skipped => {
+                return NodeFlow::Stop(
+                    RunStatus::Failed,
+                    Some("step_recovery_corrupt".into()),
+                    Some(format!("skipped step {} cannot be resumed", existing.id)),
+                )
+            }
+        }
+    }
+    let step = if let Some(existing) = reuse_step {
+        existing
+    } else {
+        match runs_db::insert_step(
+            conn,
+            ctx.org_id,
+            ctx.run_id,
+            &NewStep {
+                step_index,
+                node_id: node.node_type.clone(),
+                node_label: label.to_string(),
+                attempt: 1,
+                iteration,
+                input: exec_params.clone(),
+            },
+        )
+        .await
+        {
+            Ok(step) => step,
+            Err(error) => {
+                tracing::error!(%error, node = %node.id, "insert_step failed");
+                return NodeFlow::Stop(
+                    RunStatus::Failed,
+                    Some("ledger_write_failed".into()),
+                    Some(error.to_string()),
+                );
+            }
         }
     };
     let resolved_node = WorkflowNode {
@@ -1856,6 +2143,7 @@ async fn run_one_node<E: EffectApi>(
                             None,
                             Some("approval_filing_failed"),
                             Some(&error),
+                            None,
                         )
                         .await;
                         return NodeFlow::Stop(
@@ -1868,7 +2156,6 @@ async fn run_one_node<E: EffectApi>(
             }
             // The step is parked, not finished: the continuation resumes it.
             let out = json!({ "parked": true, "wake_at": wake_at.map(|t| t.to_rfc3339()), "wake_on": wake_on });
-            let _ = runs_db::park_step(conn, ctx.org_id, step.id, out).await;
             cursor.parked_node = Some(node.id.clone());
             cursor.wake_at = wake_at.map(|t| t.to_rfc3339());
             cursor.wake_on = wake_on;
@@ -1877,6 +2164,8 @@ async fn run_one_node<E: EffectApi>(
                     .received
                     .insert(node.id.clone(), received.into_iter().collect());
             }
+            let recovery = parked_recovery(cursor);
+            let _ = runs_db::park_step(conn, ctx.org_id, step.id, out, recovery).await;
             NodeFlow::Parked
         }
         NodeExec::Terminal {
@@ -1892,6 +2181,7 @@ async fn run_one_node<E: EffectApi>(
                 None,
                 code.as_deref(),
                 error.as_deref(),
+                None,
             )
             .await;
             cursor.parked_node = None;
@@ -1924,56 +2214,54 @@ async fn run_one_node<E: EffectApi>(
                         None,
                         Some(&code),
                         Some(&error),
+                        None,
                     )
                     .await;
                     NodeFlow::Stop(RunStatus::Failed, Some(code), Some(error))
                 }
                 workflow_document::OnError::Continue => {
+                    cursor.record_node(&node.id, failure_output.clone());
+                    cursor.fire_all_outgoing(doc, &node.id);
+                    let recovery = continue_recovery(cursor, EdgeOutcome::All);
                     let _ = runs_db::finish_step(
                         conn,
                         ctx.org_id,
                         step.id,
                         StepStatus::Failed,
-                        Some(failure_output.clone()),
+                        Some(failure_output),
                         Some(&code),
                         Some(&error),
+                        recovery,
                     )
                     .await;
-                    cursor.record_node(&node.id, failure_output);
-                    cursor.fire_all_outgoing(doc, &node.id);
                     NodeFlow::Continue
                 }
                 workflow_document::OnError::Route => {
+                    cursor.record_node(&node.id, failure_output.clone());
+                    cursor.fire_labelled(doc, &node.id, &[ERROR_LABEL]);
+                    let recovery = continue_recovery(
+                        cursor,
+                        EdgeOutcome::Labels(vec![ERROR_LABEL.to_string()]),
+                    );
                     let _ = runs_db::finish_step(
                         conn,
                         ctx.org_id,
                         step.id,
                         StepStatus::Failed,
-                        Some(failure_output.clone()),
+                        Some(failure_output),
                         Some(&code),
                         Some(&error),
+                        recovery,
                     )
                     .await;
-                    cursor.record_node(&node.id, failure_output);
-                    cursor.fire_labelled(doc, &node.id, &[ERROR_LABEL]);
                     NodeFlow::Continue
                 }
             }
         }
         NodeExec::Succeeded { output, edges } => {
-            let _ = runs_db::finish_step(
-                conn,
-                ctx.org_id,
-                step.id,
-                StepStatus::Succeeded,
-                Some(output.clone()),
-                None,
-                None,
-            )
-            .await;
-            cursor.record_node(&node.id, output);
+            cursor.record_node(&node.id, output.clone());
             cursor.parked_node = None;
-            match edges {
+            match &edges {
                 EdgeOutcome::All => cursor.fire_all_outgoing(doc, &node.id),
                 EdgeOutcome::Labels(labels) => {
                     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -1981,6 +2269,18 @@ async fn run_one_node<E: EffectApi>(
                 }
                 EdgeOutcome::None => {}
             }
+            let recovery = continue_recovery(cursor, edges);
+            let _ = runs_db::finish_step(
+                conn,
+                ctx.org_id,
+                step.id,
+                StepStatus::Succeeded,
+                Some(output),
+                None,
+                None,
+                recovery,
+            )
+            .await;
             NodeFlow::Continue
         }
     }
@@ -2614,6 +2914,7 @@ async fn run_foreach<E: EffectApi>(
             None,
             Some("foreach_over_cap"),
             Some(&error),
+            None,
         )
         .await;
         return NodeFlow::Stop(
@@ -2682,11 +2983,13 @@ async fn run_foreach<E: EffectApi>(
                             step_id: step_id.to_string(),
                         }),
                     );
+                    let recovery = parked_recovery(cursor);
                     let _ = runs_db::park_step(
                         conn,
                         ctx.org_id,
                         step_id,
                         json!({ "foreachWaiting": true, "itemIndex": i }),
+                        recovery,
                     )
                     .await;
                     return NodeFlow::Parked;
@@ -2701,6 +3004,7 @@ async fn run_foreach<E: EffectApi>(
                         None,
                         code.as_deref(),
                         error.as_deref(),
+                        None,
                     )
                     .await;
                     return NodeFlow::Stop(status, code, error);
@@ -2716,19 +3020,21 @@ async fn run_foreach<E: EffectApi>(
         "batches": 1,
         "item": items.last().cloned().unwrap_or(Value::Null),
     });
+    cursor.record_node(&node.id, output.clone());
+    cursor.foreach_resume.remove(&node.id);
+    cursor.fire_all_outgoing(doc, &node.id);
+    let recovery = continue_recovery(cursor, EdgeOutcome::All);
     let _ = runs_db::finish_step(
         conn,
         ctx.org_id,
         step_id,
         StepStatus::Succeeded,
-        Some(output.clone()),
+        Some(output),
         None,
         None,
+        recovery,
     )
     .await;
-    cursor.record_node(&node.id, output);
-    cursor.foreach_resume.remove(&node.id);
-    cursor.fire_all_outgoing(doc, &node.id);
     NodeFlow::Continue
 }
 
@@ -4308,6 +4614,7 @@ mod tests {
             "ticket.comment",
             "ticket.internalNote",
             "ticket.setTags",
+            "ticket.addChecklistItem",
             "ticket.moveToBoard",
             "ticket.applySla",
             "ticket.verifyFirstResponse",
@@ -4320,6 +4627,8 @@ mod tests {
             "contact.create",
             "site.create",
             "email.send",
+            "csat.request",
+            "ticket.sendConfirmation",
             "project.create",
             "projectTask.create",
             "projectTask.assign",
@@ -4852,5 +5161,131 @@ mod tests {
             core_domain::policy::Action::Edit
         )));
         assert!(permissions_of_roles(&[]).is_empty());
+    }
+
+    #[test]
+    fn step_recovery_round_trips_edges_index_and_last_error() {
+        let doc = WorkflowDocument::parse(&json!({
+            "version": core_domain::workflow_document::DOCUMENT_VERSION,
+            "nodes": [
+                { "id": "a", "node_type": "ticket.update", "params": { "fields": { "priority": "p2" } } },
+                { "id": "b", "node_type": "flow.stop", "params": {} },
+                { "id": "c", "node_type": "flow.stop", "params": {} }
+            ],
+            "edges": [
+                { "from": "a", "to": "b", "label": core_domain::workflow_document::ERROR_LABEL },
+                { "from": "a", "to": "c" }
+            ]
+        }))
+        .expect("the document is legal");
+        let node = doc
+            .nodes
+            .iter()
+            .find(|node| node.id == "a")
+            .expect("node a");
+        let mut cursor = WorkflowCursor::start();
+        cursor.index = 9;
+        cursor.parked_node = Some("old-park".into());
+        cursor.last_error = Some(json!({ "errorClass": "expired" }));
+        let saved = continue_recovery(
+            &cursor,
+            EdgeOutcome::Labels(vec![core_domain::workflow_document::ERROR_LABEL.to_string()]),
+        )
+        .expect("the continuation encodes");
+        let Some(StepRecovery::Continue {
+            index,
+            edges,
+            last_error,
+        }) = parse_step_recovery(Some(&saved)).expect("the continuation decodes")
+        else {
+            panic!("expected a continue continuation");
+        };
+        let mut recovered = WorkflowCursor::start();
+        apply_continue_recovery(
+            &mut recovered,
+            &doc,
+            node,
+            json!({ "ok": true }),
+            index,
+            edges,
+            last_error,
+        );
+        assert_eq!(recovered.index, 9, "the consumed step index is restored");
+        assert_eq!(recovered.outputs["a"], json!({ "ok": true }));
+        assert_eq!(recovered.parked_node, None);
+        assert_eq!(
+            recovered.last_error,
+            Some(json!({ "errorClass": "expired" }))
+        );
+        assert!(recovered
+            .completed
+            .contains(&core_domain::workflow_document::edge_key(
+                "a",
+                "b",
+                Some(core_domain::workflow_document::ERROR_LABEL),
+            )));
+        assert!(
+            !recovered
+                .completed
+                .contains(&core_domain::workflow_document::edge_key("a", "c", None)),
+            "recovery fires only the recorded edge outcome"
+        );
+    }
+
+    #[test]
+    fn legacy_succeeded_steps_continue_unless_the_node_is_terminal() {
+        let output = json!({ "value": "legacy" });
+        assert!(matches!(
+            succeeded_without_recovery("flow.stop", None),
+            SucceededWithoutRecovery::Terminal
+        ));
+        assert!(matches!(
+            succeeded_without_recovery(FLOW_FOREACH, None),
+            SucceededWithoutRecovery::Terminal
+        ));
+        assert!(matches!(
+            succeeded_without_recovery("ticket.update", Some(&output)),
+            SucceededWithoutRecovery::Legacy(_)
+        ));
+        assert!(matches!(
+            succeeded_without_recovery("ticket.update", None),
+            SucceededWithoutRecovery::Missing
+        ));
+        // A legacy foreach that finished normally has its recorded output and
+        // resumes with all outgoing edges.
+        let foreach_output = json!({ "processed": 2, "batches": 1 });
+        assert!(matches!(
+            succeeded_without_recovery(FLOW_FOREACH, Some(&foreach_output)),
+            SucceededWithoutRecovery::Legacy(_)
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "branch": "error" })),
+            EdgeOutcome::Labels(labels) if labels == vec!["error".to_string()]
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "case": "vip" })),
+            EdgeOutcome::Labels(labels) if labels == vec!["vip".to_string()]
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "value": "x" })),
+            EdgeOutcome::All
+        ));
+    }
+
+    #[test]
+    fn interrupted_steps_only_replay_when_the_node_is_safe_to_repeat() {
+        // Deterministic/idempotent nodes reuse their unfinished attempt row.
+        assert!(replay_safe_node("ticket.sendConfirmation"));
+        assert!(replay_safe_node("email.send"));
+        assert!(replay_safe_node("csat.request"));
+        assert!(replay_safe_node("value.reference"));
+        assert!(replay_safe_node("flow.branch"));
+        // Mutable writes and non-idempotent writes fail cleanly instead of
+        // repeating a change a person may have superseded.
+        assert!(!replay_safe_node("ticket.setPriority"));
+        assert!(!replay_safe_node("ticket.addChecklistItem"));
+        assert!(!replay_safe_node("ticket.comment"));
+        assert!(!replay_safe_node("notification.send"));
+        assert!(!replay_safe_node("ticket.sendConfirmation.unknown"));
     }
 }

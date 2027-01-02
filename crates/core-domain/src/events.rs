@@ -736,6 +736,11 @@ pub struct TicketCreated {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub assignee_id: Option<UserId>,
     pub created_at: DateTime<Utc>,
+    /// Where the ticket came from when the creation path knows a source
+    /// (`inbound_email` for the email-to-ticket pipeline). Absent/none on
+    /// older emitters so the wire shape stays additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// The tokenized CSAT survey email left `pending` for one ticket — either

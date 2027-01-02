@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT step_index, node_id FROM workflow_run_steps WHERE org_id = $1 AND run_id = $2 ORDER BY step_index, attempt",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "step_index",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "node_id",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "66ea553e248d628823da0c4a9dc85b3ac90202b96d6a06842a960e943ad056c3"
+}

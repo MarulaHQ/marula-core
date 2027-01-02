@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO workflow_legacy_orgs (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af2e6012e3913c59c6e63ba77613f468a40c6036ead2426ede1172a93c5e15c6"
+}

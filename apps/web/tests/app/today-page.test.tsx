@@ -296,7 +296,12 @@ describe("/today integration", () => {
     // The pack's footer: nothing chosen yet, so the primary names the step.
     expect(screen.getByText("Choose a work type")).toBeInTheDocument();
     // The suggested chip is offered, not selected — it never auto-submits.
-    expect(screen.getByText("Suggested")).toBeInTheDocument();
+    // Categories load asynchronously when the dialog mounts.
+    expect(await screen.findByText("Suggested", {}, { timeout: 5000 })).toBeInTheDocument();
+    // Once categories are available the suggestion is still only advice:
+    // nothing is selected and the footer still names the missing step.
+    expect(screen.getByText("Choose a work type")).toBeInTheDocument();
+    expect(screen.getByTestId("quicklog-submit")).toBeDisabled();
     cleanup();
   });
 

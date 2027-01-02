@@ -1,266 +1,67 @@
-//! worker/csat — CSAT surveys on resolution.
+//! worker/csat — deferred CSAT survey delivery sweep.
 //!
-//! Purpose: consume `ticket.closed` events via a durable consumer group and
-//! run the org's survey policy: send-on-resolve toggle, per-client minimum
-//! interval, quiet-hours-aware deferral. The survey row (intent + delivery
-//! state + response) lives in `csat_surveys`; the raw response token exists
-//! ONLY inside the emailed link — the row stores its SHA-256 hash. Mail
-//! rendering + ledger enqueue go through core-api's internal surface, so
-//! survey mail gets the branded wrapper, retries, and delivery state like
-//! every other outbound message.
+//! Purpose: send pending surveys whose scheduled time has arrived (quiet
+//! hours ended, a delayed survey became due, or a crash interrupted the
+//! send). The `ticket.closed` policy now lives in the seeded
+//! `ticket-closed-csat` default workflow and its `csat.request` node; this
+//! worker loop only drains `csat_surveys` rows the workflow deferred.
 //!
-//! None-mode honesty: when the org's mail transport resolves to `none` no
-//! survey rows are created at all — scorecards keep `csat.available: false`
-//! instead of showing a fake empty dataset (ADR 0010 posture). A transport
-//! that disappears between queue and send marks the row `skipped` with the
-//! typed `transport_not_configured` reason.
-//!
-//! Low-score automations: a submitted response emits `csat.response_recorded`
-//! (core-api, portal route); rules key their `trigger_event` on it.
+//! None-mode honesty: transport resolution is re-checked before each send so
+//! a transport removed after queueing marks the row skipped instead of
+//! looping forever.
 
-use crate::consumer::{self, ConsumerSpec, Delivery, EntryHandler, EntryOutcome, PgLedger};
-use core_domain::notifications::QuietHours;
 use core_domain::settings as registry;
-use core_events::Envelope;
 use sqlx::PgPool;
 use tokio::sync::watch;
 
-pub(crate) const CONSUMER_GROUP: &str = "csat";
-const COUNT: usize = 50;
-const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
-/// Deferred-survey sweep cadence: quiet windows end without an event.
+/// Default seconds between deferred-survey sweeps.
+pub const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 #[derive(Debug, Clone)]
-pub struct CsatLoopConfig {
+pub struct CsatSweepConfig {
     pub core_api_url: String,
     pub internal_token: Option<String>,
-    /// Whether the idle hook sweeps deferred surveys. Off in drain mode so a
-    /// quiet window ending during cutover cannot enqueue new mail or emit
-    /// `csat.survey_sent` after the drain checks; stream events still settle.
-    pub deferred_sweep: bool,
+    /// Process transport label used when the org has no stored setting.
+    pub fallback_transport: String,
 }
 
-/// Runs the CSAT consumer until shutdown. The harness owns the group, the
-/// per-replica name, recovery, claiming, the live retry and the dead-letter
-/// queue; this module decides what a closed ticket means for a survey.
-///
-/// The deferred-send sweep — quiet windows end without an event — runs from
-/// the harness's idle hook, so it keeps its own cadence (once per blocked
-/// read) without a timer of its own.
-pub async fn run_csat(
+/// Runs the deferred-survey sweep until shutdown.
+pub async fn run_csat_sweep(
     pool: PgPool,
-    redis_url: String,
-    config: CsatLoopConfig,
-    shutdown: watch::Receiver<bool>,
+    interval_secs: u64,
+    config: CsatSweepConfig,
+    mut shutdown: watch::Receiver<bool>,
 ) {
-    let handler = CsatHandler {
-        pool: pool.clone(),
-        config,
-    };
-    let ledger = PgLedger::new(pool);
-    let mut shutdown = shutdown;
-    consumer::run(
-        &redis_url,
-        &SPEC,
-        consumer::consumer_name(CONSUMER_GROUP),
-        &ledger,
-        &handler,
-        &mut shutdown,
-    )
-    .await;
-}
-
-struct CsatHandler {
-    pool: PgPool,
-    config: CsatLoopConfig,
-}
-
-impl EntryHandler for CsatHandler {
-    async fn handle(&self, batch: &[Delivery]) -> Vec<EntryOutcome> {
-        let mut outcomes = Vec::with_capacity(batch.len());
-        for delivery in batch {
-            outcomes.push(self.survey(&delivery.envelope).await);
+    let interval = std::time::Duration::from_secs(interval_secs.max(5));
+    tracing::info!(
+        interval_secs = interval.as_secs(),
+        "csat deferred sweep started"
+    );
+    loop {
+        if *shutdown.borrow() {
+            break;
         }
-        outcomes
-    }
-
-    async fn idle(&self) {
-        if !self.config.deferred_sweep {
-            return;
-        }
-        if let Err(error) = sweep_due(&self.pool, &self.config).await {
+        if let Err(error) = sweep_due(&pool, &config).await {
             tracing::error!(%error, "csat deferred sweep failed");
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            _ = shutdown.changed() => { if *shutdown.borrow() { break; } }
         }
     }
-}
-
-impl CsatHandler {
-    async fn survey(&self, envelope: &Envelope) -> EntryOutcome {
-        if envelope.event_type != core_domain::events::types::TICKET_CLOSED {
-            return EntryOutcome::Settled;
-        }
-        let Some(ticket_id) = ticket_id_of(envelope) else {
-            // A closed-ticket event with no usable ticket id is data we cannot
-            // act on, and never will be: settle rather than retry it.
-            tracing::warn!(event_id = %envelope.id, "csat: ticket.closed without a ticket_id");
-            return EntryOutcome::Settled;
-        };
-        match process_closed(&self.pool, &self.config, envelope.org_id, ticket_id).await {
-            Ok(_) => EntryOutcome::Settled,
-            Err(error) => EntryOutcome::Retry(format!("csat queue failed: {error}")),
-        }
-    }
-}
-
-fn ticket_id_of(envelope: &Envelope) -> Option<uuid::Uuid> {
-    envelope
-        .payload
-        .get("ticket_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-}
-
-// --- policy ----------------------------------------------------------------
-
-async fn org_bool(pool: &PgPool, org_id: uuid::Uuid, key: &str, default: bool) -> bool {
-    match core_db::settings::get_org_value(pool, org_id, key).await {
-        Ok(Some(value)) => value.as_bool().unwrap_or(default),
-        _ => default,
-    }
-}
-
-async fn org_int(pool: &PgPool, org_id: uuid::Uuid, key: &str, default: i64) -> i64 {
-    match core_db::settings::get_org_value(pool, org_id, key).await {
-        Ok(Some(value)) => value.as_i64().unwrap_or(default),
-        _ => default,
-    }
-}
-
-async fn org_text(pool: &PgPool, org_id: uuid::Uuid, key: &str, default: &str) -> String {
-    match core_db::settings::get_org_value(pool, org_id, key).await {
-        Ok(Some(value)) => value
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| default.to_string()),
-        _ => default.to_string(),
-    }
-}
-
-/// The org's effective quiet-hours window for surveys (empty = none).
-async fn org_quiet(pool: &PgPool, org_id: uuid::Uuid, tz: &str) -> Option<QuietHours> {
-    let from = org_text(pool, org_id, registry::CSAT_QUIET_FROM, "").await;
-    let until = org_text(pool, org_id, registry::CSAT_QUIET_UNTIL, "").await;
-    QuietHours::parse(Some(&from), Some(&until), tz)
-        .ok()
-        .flatten()
-}
-
-/// When quiet hours are active, defer to the window's next end boundary;
-/// otherwise send immediately. The window model owns the timezone/DST math.
-fn defer_until(
-    quiet: &QuietHours,
-    now: chrono::DateTime<chrono::Utc>,
-) -> chrono::DateTime<chrono::Utc> {
-    if !quiet.is_quiet(now) {
-        return now;
-    }
-    quiet.next_window_end(now)
-}
-
-// --- pipeline --------------------------------------------------------------
-
-/// The full on-resolve decision for one ticket. Returns the survey status.
-pub(crate) async fn process_closed(
-    pool: &PgPool,
-    config: &CsatLoopConfig,
-    org_id: uuid::Uuid,
-    ticket_id: uuid::Uuid,
-) -> anyhow::Result<&'static str> {
-    // Master toggle first: off means nothing, not even an audit row.
-    if !org_bool(pool, org_id, registry::CSAT_SEND_ON_RESOLVE, false).await {
-        return Ok("off");
-    }
-    // None-mode honesty: no transport ⇒ no surveys, no rows.
-    if mail_transport_unavailable(pool, org_id).await {
-        return Ok("transport_not_configured");
-    }
-    let Some((client_id, contact_email)) = survey_recipient(pool, org_id, ticket_id).await? else {
-        return Ok("no_recipient");
-    };
-
-    // Per-client minimum interval: a recent survey suppresses this one, and
-    // the skip is LEDGERED so operators see the policy working.
-    let min_interval_hours = org_int(pool, org_id, registry::CSAT_MIN_INTERVAL_HOURS, 168).await;
-    if min_interval_hours > 0 {
-        if let Some(client_id) = client_id {
-            if let Some(last) = core_db::csat::last_sent_for_client(pool, org_id, client_id).await?
-            {
-                let cutoff = chrono::Utc::now() - chrono::Duration::hours(min_interval_hours);
-                if last > cutoff {
-                    let (_, hash) = new_token();
-                    let ttl_days = org_int(pool, org_id, registry::CSAT_TOKEN_TTL_DAYS, 14).await;
-                    let survey_id = core_db::csat::queue(
-                        pool,
-                        org_id,
-                        ticket_id,
-                        Some(client_id),
-                        &contact_email,
-                        &hash,
-                        chrono::Utc::now() + chrono::Duration::days(ttl_days),
-                        chrono::Utc::now(),
-                    )
-                    .await?;
-                    core_db::csat::mark_skipped(pool, org_id, survey_id, "min_interval").await?;
-                    return Ok("skipped_min_interval");
-                }
-            }
-        }
-    }
-
-    let (raw, hash) = new_token();
-    let ttl_days = org_int(pool, org_id, registry::CSAT_TOKEN_TTL_DAYS, 14).await;
-    let tz_name = org_text(pool, org_id, registry::GENERAL_DEFAULT_TIMEZONE, "UTC").await;
-    let quiet = org_quiet(pool, org_id, &tz_name).await;
-    let now = chrono::Utc::now();
-    let scheduled_for = match &quiet {
-        Some(q) => defer_until(q, now),
-        None => now,
-    };
-    let survey_id = core_db::csat::queue(
-        pool,
-        org_id,
-        ticket_id,
-        client_id,
-        &contact_email,
-        &hash,
-        chrono::Utc::now() + chrono::Duration::days(ttl_days),
-        scheduled_for,
-    )
-    .await?;
-    if scheduled_for <= chrono::Utc::now() {
-        request_send(
-            pool,
-            config,
-            org_id,
-            survey_id,
-            ticket_id,
-            &raw,
-            &contact_email,
-        )
-        .await?;
-    }
-    Ok("queued")
+    tracing::info!("csat deferred sweep stopped");
 }
 
 /// Sends every pending survey whose scheduled time has arrived (quiet
 /// windows end without an event; this also recovers crash-interrupted
 /// sends). Transport resolution is re-checked so a config removal marks the
 /// row skipped instead of looping.
-pub(crate) async fn sweep_due(pool: &PgPool, config: &CsatLoopConfig) -> anyhow::Result<usize> {
+pub(crate) async fn sweep_due(pool: &PgPool, config: &CsatSweepConfig) -> anyhow::Result<usize> {
     let due = core_db::csat::due(pool, chrono::Utc::now(), 200).await?;
     let mut sent = 0_usize;
     for survey in due {
-        if mail_transport_unavailable(pool, survey.org_id).await {
+        if mail_transport_unavailable(pool, survey.org_id, &config.fallback_transport).await {
             core_db::csat::mark_skipped(pool, survey.org_id, survey.id, "transport_not_configured")
                 .await?;
             continue;
@@ -270,13 +71,13 @@ pub(crate) async fn sweep_due(pool: &PgPool, config: &CsatLoopConfig) -> anyhow:
         // (tokens are single-use, unverifiable from the hash). Regenerate:
         // the sweep re-issues the link only for rows that were never sent,
         // which is safe precisely because nothing was ever delivered.
-        let (raw, hash) = new_token();
-        sqlx::query(
+        let (raw, hash) = new_token()?;
+        sqlx::query!(
             "UPDATE csat_surveys SET token_hash = $3 WHERE org_id = $1 AND id = $2 AND status = 'pending'",
+            survey.org_id,
+            survey.id,
+            hash,
         )
-        .bind(survey.org_id)
-        .bind(survey.id)
-        .bind(hash)
         .execute(pool)
         .await?;
         match request_send(
@@ -303,7 +104,7 @@ pub(crate) async fn sweep_due(pool: &PgPool, config: &CsatLoopConfig) -> anyhow:
 /// in the same transaction — row state and ledger state never diverge.
 async fn request_send(
     pool: &PgPool,
-    config: &CsatLoopConfig,
+    config: &CsatSweepConfig,
     org_id: uuid::Uuid,
     survey_id: uuid::Uuid,
     ticket_id: uuid::Uuid,
@@ -343,67 +144,28 @@ async fn request_send(
 
 /// Transport resolution, worker-side: mirror of the mail_config seam. The
 /// authoritative per-org resolution still happens in core-api at enqueue
-/// time; this check only decides whether to create/defer rows at all.
-async fn mail_transport_unavailable(pool: &PgPool, org_id: uuid::Uuid) -> bool {
+/// time; this check only decides whether to mark the row skipped.
+async fn mail_transport_unavailable(pool: &PgPool, org_id: uuid::Uuid, fallback: &str) -> bool {
     match core_db::settings::get_org_value(pool, org_id, registry::EMAIL_TRANSPORT).await {
-        Ok(Some(value)) => value.as_str() == Some("none"),
-        _ => {
-            // No override: the env fallback decides. Reading the worker's
-            // own config here would couple the module to boot config, so
-            // the honest default is "attempt and let core-api decide".
-            false
-        }
-    }
-}
-
-async fn survey_recipient(
-    pool: &PgPool,
-    org_id: uuid::Uuid,
-    ticket_id: uuid::Uuid,
-) -> anyhow::Result<Option<(Option<uuid::Uuid>, String)>> {
-    let row = sqlx::query_as::<_, (Option<uuid::Uuid>, Option<String>, Option<String>)>(
-        r#"SELECT t.client_id, c.email AS contact_email,
-                  cc.email AS client_contact_email
-           FROM tickets t
-           LEFT JOIN contacts c ON c.org_id = t.org_id AND c.id = t.contact_id
-           LEFT JOIN LATERAL (
-             SELECT email FROM contacts
-             WHERE contacts.org_id = t.org_id
-               AND t.client_id IS NOT NULL
-               AND contacts.client_id = t.client_id
-               AND email IS NOT NULL AND email <> ''
-             ORDER BY created_at
-             LIMIT 1
-           ) cc ON true
-           WHERE t.org_id = $1 AND t.id = $2"#,
-    )
-    .bind(org_id)
-    .bind(ticket_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((client_id, contact_email, client_contact_email)) = row else {
-        return Ok(None);
-    };
-    // The ticket's own contact first, then the client's primary contact.
-    let email = contact_email
-        .filter(|e| !e.is_empty())
-        .or(client_contact_email.filter(|e| !e.is_empty()));
-    match email {
-        Some(email) => Ok(Some((client_id, email))),
-        None => Ok(None),
+        Ok(Some(value)) => match value.as_str().map(str::trim) {
+            Some(stored) if !stored.is_empty() => stored == "none",
+            _ => fallback == "none",
+        },
+        Ok(None) => fallback == "none",
+        Err(_) => false,
     }
 }
 
 /// 32 random bytes, hex; stored as SHA-256 hex (64 chars) — same shape the
 /// auth one-use tokens use.
-fn new_token() -> (String, String) {
+fn new_token() -> anyhow::Result<(String, String)> {
     use rand::TryRng;
     use sha2::{Digest, Sha256};
     let mut bytes = [0_u8; 32];
     rand::rngs::SysRng
         .try_fill_bytes(&mut bytes)
-        .expect("OS CSPRNG unavailable");
+        .map_err(|error| anyhow::anyhow!("OS CSPRNG unavailable: {error}"))?;
     let raw = hex::encode(bytes);
     let hash = hex::encode(Sha256::digest(raw.as_bytes()));
-    (raw, hash)
+    Ok((raw, hash))
 }

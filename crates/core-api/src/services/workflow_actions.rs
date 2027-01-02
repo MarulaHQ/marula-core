@@ -12,8 +12,9 @@ use crate::state::AppState;
 use chrono::{DateTime, NaiveDate, Utc};
 use core_db::portal::PortalUserPatch;
 use core_db::DbError;
+use core_domain::entities::templates::TemplateKind;
 use core_domain::entities::{
-    Actor, AuditEvent, BillingMethod, PortalRole, PortalUserStatus, Principal,
+    Actor, AuditEvent, BillingMethod, EmailDirection, PortalRole, PortalUserStatus, Principal,
 };
 use core_domain::events::{
     types, ClientCreated, ContactCreated, ProjectTaskCreated, ProjectTaskUpdated, SiteCreated,
@@ -21,6 +22,8 @@ use core_domain::events::{
 };
 use core_domain::node_registry::DomainOp;
 use core_domain::policy::{Action, BoardOp, Module, Permission};
+use core_domain::templates as tmpl;
+use core_mail::outbound::OutboundKind;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -157,6 +160,32 @@ pub async fn execute(
             site_create(ctx, org_id, actor_id, principal, params, context).await
         }
         DomainOp::EmailSend => email_send(ctx, state, org_id, actor_id, params, context).await,
+        DomainOp::CsatRequest => {
+            let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+            let output =
+                crate::services::csat::request_survey(ctx, state, org_id, ticket.id, params)
+                    .await?;
+            audit(
+                ctx,
+                org_id,
+                actor_id,
+                "workflow.csat_requested",
+                "csat_survey",
+                output
+                    .get("surveyId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none"),
+                json!({
+                    "ticket_id": ticket.id,
+                    "status": output.get("status").cloned().unwrap_or(Value::Null),
+                }),
+            )
+            .await?;
+            Ok(output)
+        }
+        DomainOp::TicketSendConfirmation => {
+            ticket_send_confirmation(ctx, state, org_id, actor_id, principal, params, context).await
+        }
         DomainOp::ProjectCreate => {
             project_create(ctx, org_id, actor_id, principal, params, context).await
         }
@@ -168,6 +197,9 @@ pub async fn execute(
         }
         DomainOp::TicketSetTags => {
             ticket_set_tags(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::TicketAddChecklistItem => {
+            ticket_add_checklist_item(ctx, org_id, actor_id, principal, params, context).await
         }
         DomainOp::TicketMoveToBoard => {
             ticket_move_to_board(ctx, org_id, actor_id, principal, params, context).await
@@ -410,6 +442,29 @@ async fn site_create(
     Ok(json!({ "siteId": site.id, "clientId": client_id }))
 }
 
+/// Deterministic outbound Message-ID for a workflow node invocation, so a
+/// retried or replayed execution settles the same ledger row.
+fn workflow_rfc_message_id(org_id: Uuid, context: &Value) -> String {
+    let call_scope = context
+        .get("call_scope")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let node_key = context
+        .get("node_key")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !call_scope.is_empty() && !node_key.is_empty() {
+        let digest = Sha256::digest(format!("{org_id}:{call_scope}:{node_key}").as_bytes());
+        format!(
+            "wf-{}@{}",
+            hex::encode(&digest[..16]),
+            core_db::emails::OUTBOUND_ID_SUFFIX
+        )
+    } else {
+        core_db::emails::new_outbound_message_id()
+    }
+}
+
 async fn email_send(
     ctx: &mut OrgTx<'_>,
     state: &AppState,
@@ -457,24 +512,7 @@ async fn email_send(
             "deliveryState": "not_configured",
         }));
     }
-    let call_scope = context
-        .get("call_scope")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let node_key = context
-        .get("node_key")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let rfc_message_id = if !call_scope.is_empty() && !node_key.is_empty() {
-        let digest = Sha256::digest(format!("{org_id}:{call_scope}:{node_key}").as_bytes());
-        format!(
-            "wf-{}@{}",
-            hex::encode(&digest[..16]),
-            core_db::emails::OUTBOUND_ID_SUFFIX
-        )
-    } else {
-        core_db::emails::new_outbound_message_id()
-    };
+    let rfc_message_id = workflow_rfc_message_id(org_id, context);
     let (message_id, created) = crate::email::enqueue_rendered_outbound_with_id(
         &mut ctx.tx,
         &state.mail,
@@ -506,6 +544,148 @@ async fn email_send(
         "messageId": message_id,
         "to": to,
         "deliveryState": "queued",
+    }))
+}
+
+async fn ticket_send_confirmation(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let messages = core_db::emails::list_for_ticket(&mut *ctx.tx, org_id, ticket.id)
+        .await
+        .map_err(ApiError::from)?;
+    // list_for_ticket returns newest first; the originating message is the
+    // oldest inbound row linked to this ticket.
+    let inbound = messages
+        .into_iter()
+        .rfind(|m| m.direction == EmailDirection::Inbound);
+    let (to, in_reply_to, references, threaded) = match inbound {
+        Some(msg) => (
+            msg.from_address.clone(),
+            Some(msg.rfc_message_id.clone()),
+            vec![msg.rfc_message_id.clone()],
+            true,
+        ),
+        None => {
+            let Some((_, email)) =
+                core_db::csat::survey_recipient_for_ticket(&mut ctx.tx, org_id, ticket.id)
+                    .await
+                    .map_err(ApiError::from)?
+            else {
+                return Ok(json!({
+                    "ticketId": ticket.id,
+                    "messageId": Value::Null,
+                    "to": Value::Null,
+                    "status": "skipped_no_recipient",
+                    "threaded": false,
+                }));
+            };
+            (email, None, Vec::new(), false)
+        }
+    };
+    let subject = param_str(params, "subject").filter(|s| !s.trim().is_empty());
+    let body = param_str(params, "body").filter(|s| !s.trim().is_empty());
+    let html = param_str(params, "html").filter(|s| !s.trim().is_empty());
+    // The template editor limits body/html to 64000 characters but places no
+    // upper bound on subject. Preserve a migrated subject of any length; the
+    // body and HTML parts keep the editor's cap.
+    for (label, value) in [("body", body), ("html", html)] {
+        if value.is_some_and(|text| text.chars().count() > 64_000) {
+            return Err(ApiError::Validation(format!(
+                "ticket.sendConfirmation: {label} is at most 64000 characters"
+            )));
+        }
+    }
+    let kind = if subject.is_some() || body.is_some() || html.is_some() {
+        let (Some(subject), Some(body)) = (subject, body) else {
+            return Err(ApiError::Validation(
+                "ticket.sendConfirmation: provide both subject and body, or neither".into(),
+            ));
+        };
+        let render_ctx =
+            core_db::templates::ticket_render_context(&mut *ctx.tx, org_id, ticket.id, actor_id)
+                .await
+                .map_err(ApiError::from)?
+                .to_map();
+        let rendered_subject = tmpl::render(TemplateKind::Email, subject, &render_ctx)
+            .map_err(|e| ApiError::Validation(format!("ticket.sendConfirmation subject: {e}")))?;
+        let rendered_body = tmpl::render(TemplateKind::Email, body, &render_ctx)
+            .map_err(|e| ApiError::Validation(format!("ticket.sendConfirmation body: {e}")))?;
+        let rendered_html = match html {
+            Some(html) => {
+                let html_ctx: tmpl::RenderContext = render_ctx
+                    .iter()
+                    .map(|(key, value)| (key.clone(), core_mail::outbound::escape_html(value)))
+                    .collect();
+                Some(
+                    tmpl::render(TemplateKind::Email, html, &html_ctx).map_err(|e| {
+                        ApiError::Validation(format!("ticket.sendConfirmation html: {e}"))
+                    })?,
+                )
+            }
+            None => None,
+        };
+        OutboundKind::Templated {
+            subject: rendered_subject,
+            body: rendered_body,
+            html: rendered_html,
+        }
+    } else {
+        OutboundKind::TicketCreatedConfirmation {
+            ticket_number: ticket.number.0.clone(),
+            ticket_title: ticket.title.clone(),
+        }
+    };
+    let rfc_message_id = workflow_rfc_message_id(org_id, context);
+    let (message_id, created) = crate::email::enqueue_outbound_with_id(
+        &mut ctx.tx,
+        crate::email::OutboundEnqueue {
+            mail: &state.mail,
+            org_id,
+            to_addresses: vec![to.clone()],
+            kind: &kind,
+            in_reply_to,
+            references,
+            ticket_id: Some(ticket.id),
+            // The confirmation is the product writing back to the sender of an
+            // inbound message: nobody in the org composed it, so no personal
+            // signature applies and the workspace/board block closes it.
+            signer: None,
+            overrides: crate::email::EnvelopeOverrides::default(),
+        },
+        Some(rfc_message_id),
+    )
+    .await?;
+    if created {
+        if let Some(message_id) = message_id {
+            audit(
+                ctx,
+                org_id,
+                actor_id,
+                "workflow.confirmation_queued",
+                "email_message",
+                &message_id.to_string(),
+                json!({
+                    "ticket_id": ticket.id,
+                    "to": to,
+                    "threaded": threaded,
+                }),
+            )
+            .await?;
+        }
+    }
+    Ok(json!({
+        "ticketId": ticket.id,
+        "messageId": message_id,
+        "to": to,
+        "status": if created { "queued" } else { "already_queued" },
+        "threaded": threaded,
     }))
 }
 
@@ -826,6 +1006,69 @@ async fn ticket_set_tags(
         "ticketId": ticket.id,
         "tags": wanted.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
     }))
+}
+
+async fn ticket_add_checklist_item(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let text = param_str(params, "text")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("ticket.addChecklistItem: text is required".into()))?;
+    if text.chars().count() > 500 {
+        return Err(ApiError::Validation(
+            "ticket.addChecklistItem: text is at most 500 characters".into(),
+        ));
+    }
+    let existing = core_db::tickets::list_checklist(&mut *ctx.tx, org_id, ticket.id)
+        .await
+        .map_err(ApiError::from)?;
+    let item_id = Uuid::now_v7();
+    core_db::tickets::add_checklist_item(
+        &mut *ctx.tx,
+        item_id,
+        org_id,
+        ticket.id,
+        text,
+        existing.len() as i32,
+    )
+    .await
+    .map_err(ApiError::from)?;
+    let (items, _) = core_db::checklists::view(&mut ctx.tx, org_id, ticket.id)
+        .await
+        .map_err(ApiError::from)?;
+    let mut payload = serde_json::to_value(core_domain::events::TicketChecklistUpdated {
+        ticket_id: ticket.id,
+        board_id: ticket.board_id,
+        items,
+        updated_by: Some(actor_id),
+    })
+    .unwrap_or_default();
+    payload["via_automation"] = json!(true);
+    ctx.emit(
+        types::TICKET_CHECKLIST_UPDATED,
+        "ticket",
+        Some(ticket.id.to_string().as_str()),
+        &payload,
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "ticket.checklist_item_added",
+        "checklist_item",
+        &item_id.to_string(),
+        json!({ "ticket_id": ticket.id, "via_workflow": true }),
+    )
+    .await?;
+    Ok(json!({ "ticketId": ticket.id, "itemId": item_id }))
 }
 
 async fn ticket_move_to_board(

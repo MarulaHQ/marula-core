@@ -1680,6 +1680,7 @@ pub async fn public_book(
                             kind: &core_mail::outbound::OutboundKind::Templated {
                                 subject: subject.to_string(),
                                 body,
+                                html: None,
                             },
                             in_reply_to: None,
                             references: vec![],

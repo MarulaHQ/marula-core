@@ -4,7 +4,7 @@
 // record panel. Each case stages its own workflow through the API and archives
 // it afterwards, so the demo org's defaults stay untouched.
 import { expect, test } from "../helpers/harness";
-import { authedFetch, createDemoTicket } from "../helpers/api";
+import { authedFetch, createDemoTicket, DEMO_SERVICE_DESK_BOARD_ID } from "../helpers/api";
 
 interface WorkflowView {
   id: string;
@@ -29,6 +29,12 @@ interface RunView {
   id: string;
   rule_id: string | null;
   status: string;
+}
+
+interface CommentView {
+  id: string;
+  body: string;
+  kind?: string;
 }
 
 async function archive(api: <T>(path: string, init?: { method?: string; body?: unknown }) => Promise<T>, id: string) {
@@ -598,4 +604,74 @@ test("ticket header stays bounded on a short viewport with populated workflow an
     for (const id of workflowIds) await archive(api, id);
   }
 });
+
+  test("ticket lifecycle default copy is edited in Advanced and fires on a new ticket", async ({
+    authedPage,
+    ownerTokens,
+  }) => {
+    const api = authedFetch(ownerTokens.access_token);
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+    const noteText = `Arrival triage E2E note ${stamp}`;
+    let workflowId: string | null = null;
+
+    try {
+      const created = await api<WorkflowView & { definition: { inputs?: Array<{ key: string; default?: unknown }> } }>(
+        "/workflows/templates/ticket-arrival-triage/use",
+        { method: "POST", body: { name: `Arrival triage E2E ${stamp}` } },
+      );
+      workflowId = created.id;
+      expect(created.template_key).toBe("ticket-arrival-triage");
+      await api(`/workflows/documents/${workflowId}`, {
+        method: "PATCH",
+        body: { trigger_filter: { board_id: DEMO_SERVICE_DESK_BOARD_ID } },
+      });
+
+      await authedPage.goto(`/automations/canvas?rule=${workflowId}`);
+      await expect(authedPage.getByTestId("workflow-canvas-root")).toBeVisible({ timeout: 30_000 });
+      await authedPage.getByTestId("workflow-view-advanced").click();
+      const editor = authedPage.getByTestId("workflow-advanced-json");
+      const doc = JSON.parse(await editor.inputValue()) as {
+        inputs?: Array<{ key: string; default?: unknown }>;
+      } & Record<string, unknown>;
+      const noteInput = doc.inputs?.find((input) => input.key === "internal_note");
+      expect(noteInput, "arrival template carries the internal_note input").toBeTruthy();
+      noteInput!.default = noteText;
+      await editor.fill(JSON.stringify(doc, null, 2));
+      await authedPage.getByTestId("workflow-advanced-apply").click();
+      await expect(authedPage.getByTestId("workflow-advanced-json")).toHaveCount(0);
+
+      const savePatch = authedPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/v1/workflows/documents/${workflowId}`) &&
+          res.request().method() === "PATCH",
+      );
+      await authedPage.getByTestId("workflow-save").click();
+      expect((await savePatch).status()).toBeLessThan(400);
+
+      const saved = await api<WorkflowView & { definition: { inputs?: Array<{ key: string; default?: unknown }> } }>(
+        `/workflows/documents/${workflowId}`,
+      );
+      expect(saved.enabled).toBe(false);
+      expect(saved.definition.inputs?.find((input) => input.key === "internal_note")?.default).toBe(noteText);
+
+      const enablePatch = authedPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/v1/workflows/documents/${workflowId}`) &&
+          res.request().method() === "PATCH",
+      );
+      await authedPage.getByTestId("workflow-enable").click();
+      expect((await enablePatch).status()).toBe(200);
+
+      const ticket = await createDemoTicket(ownerTokens.access_token, `Arrival triage ticket ${stamp}`);
+      const comments = await poll(
+        () => api<CommentView[]>(`/tickets/${ticket.id}/comments`),
+        (rows) => rows.some((comment) => comment.body.includes(noteText)),
+        "arrival workflow adds its edited internal note",
+        90_000,
+      );
+      expect(comments.some((comment) => comment.body.includes(noteText))).toBe(true);
+    } finally {
+      if (workflowId) await archive(api, workflowId);
+    }
+  });
 });

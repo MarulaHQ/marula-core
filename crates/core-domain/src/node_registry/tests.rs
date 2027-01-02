@@ -83,8 +83,8 @@ fn the_catalogue_is_narrow() {
     // declaration per domain operation, and Tier C is the plugin slots. If
     // the count grows past the recorded shape, the catalogue is drifting
     // toward the 200-node list the reference document rejects.
-    assert_eq!(all().len(), 136, "catalogue size changed — record why");
-    assert_eq!(tier_a().len(), 132);
+    assert_eq!(all().len(), 137, "catalogue size changed — record why");
+    assert_eq!(tier_a().len(), 133);
 }
 
 #[test]
@@ -101,6 +101,7 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "ticket.comment",
         "ticket.internalNote",
         "ticket.setTags",
+        "ticket.addChecklistItem",
         "ticket.moveToBoard",
         "ticket.applySla",
         "ticket.verifyFirstResponse",
@@ -108,6 +109,8 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "contact.create",
         "site.create",
         "email.send",
+        "csat.request",
+        "ticket.sendConfirmation",
         "project.create",
         "projectTask.create",
         "projectTask.assign",
@@ -325,7 +328,7 @@ fn every_tier_a_action_emits_the_event_its_operation_produces() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 79, "every closed operation must have a wrapper");
+    assert_eq!(checked, 80, "every closed operation must have a wrapper");
 }
 
 #[test]
@@ -796,4 +799,30 @@ fn node_param_refs_accept_legacy_empty_and_nodes_from_forms() {
             .is_err(),
         "unknown keys remain refused on the nodes form"
     );
+}
+
+#[test]
+fn nullable_output_fields_accept_null_and_strings() {
+    let csat = output_schema("csat.request").expect("csat output schema");
+    assert_eq!(
+        csat["properties"]["surveyId"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        csat["properties"]["scheduledFor"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    let confirmation = output_schema("ticket.sendConfirmation").expect("confirmation schema");
+    assert_eq!(
+        confirmation["properties"]["messageId"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        confirmation["properties"]["to"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    let nullable = serde_json::json!({ "type": ["string", "null"] });
+    assert!(validate_against_schema(&nullable, &serde_json::Value::Null).is_ok());
+    assert!(validate_against_schema(&nullable, &serde_json::json!("id")).is_ok());
+    assert!(validate_against_schema(&nullable, &serde_json::json!(7)).is_err());
 }

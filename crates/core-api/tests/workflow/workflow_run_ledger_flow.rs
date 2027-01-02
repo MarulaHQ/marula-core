@@ -130,6 +130,7 @@ async fn seed_failed_run(state: &AppState, org: Uuid) -> (Uuid, Uuid) {
         Some(json!({"ticketId": "abcd-1234"})),
         None,
         None,
+        None,
     )
     .await
     .expect("finish create");
@@ -156,6 +157,7 @@ async fn seed_failed_run(state: &AppState, org: Uuid) -> (Uuid, Uuid) {
         None,
         Some("smtp_unreachable"),
         Some("connection refused"),
+        None,
     )
     .await
     .expect("finish send");
@@ -375,6 +377,7 @@ async fn an_allowed_retry_records_a_new_row_and_replays_under_the_same_key() {
         None,
         Some("validation_failed"),
         Some("field rejected"),
+        None,
     )
     .await
     .expect("finish step");
