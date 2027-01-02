@@ -275,7 +275,10 @@ async fn prepare_start(
                 let spec =
                     crate::services::asset_onboarding::spec_from_inputs(&inputs_value, None)?;
                 let asset = crate::services::asset_onboarding::create_asset(
-                    &mut ctx.tx, org_id, principal, &spec,
+                    &mut ctx.tx,
+                    org_id,
+                    principal,
+                    &spec,
                 )
                 .await?;
                 core_db::outbox::insert_with_conn(

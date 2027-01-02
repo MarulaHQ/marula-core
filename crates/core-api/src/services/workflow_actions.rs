@@ -2642,9 +2642,7 @@ async fn incident_audience(
         if let Some(client_id) = member.client_id {
             let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
             member_out["clientName"] = json!(client.name);
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                clients.entry(client_id)
-            {
+            if let std::collections::btree_map::Entry::Vacant(slot) = clients.entry(client_id) {
                 let mut client_contacts = Vec::new();
                 for contact in
                     core_db::clients::list_contacts(&mut *ctx.tx, org_id, client_id).await?

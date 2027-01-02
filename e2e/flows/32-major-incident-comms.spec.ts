@@ -191,12 +191,15 @@ test.describe("major-incident communications", { tag: "@surface:tickets" }, () =
       await expect(comms).toContainText("Resolved");
       await expect(comms).toContainText("1 linked member ticket");
       await expect(comms.getByTestId("incident-comms-entry-internal").first()).toContainText(
-        "Staff-only handoff",
+        "Staff-only update",
+      );
+      await expect(comms.getByTestId("incident-comms-entry-internal").last()).toContainText(
+        "Next owner: monitor replication",
       );
       await expect(comms.getByTestId("incident-comms-entry-in_house_update").first()).toContainText(
         "In-house update",
       );
-      await expect(comms.getByTestId("incident-comms-entry-client_visible").first()).toContainText(
+      await expect(comms.getByTestId("incident-comms-entry-client_visible").last()).toContainText(
         "resolved",
       );
     } finally {

@@ -184,7 +184,10 @@ export function NewHireStartPanel({
         }
       >
         {result ? (
-          <div className="grid gap-3 p-1" data-testid="new-hire-start-success">
+          <div
+            className="grid max-h-[70vh] gap-3 overflow-y-auto p-1"
+            data-testid="new-hire-start-success"
+          >
             <p className="text-sm">
               Started onboarding for <strong>{result.email}</strong>. The invitation email was queued
               and the run is visible from the user row in Team and in Workflows.
@@ -223,7 +226,7 @@ export function NewHireStartPanel({
             </DialogActions>
           </div>
         ) : (
-          <div className="grid gap-3 p-1">
+          <div className="grid max-h-[70vh] gap-3 overflow-y-auto p-1">
             {inputs.map((input) => {
               const id = `new-hire-input-${input.key}`;
               const value = values[input.key] ?? "";
