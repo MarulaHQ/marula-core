@@ -9,13 +9,14 @@ description: "An issued invoice is a record of what happened, not a draft that c
 
 An issued invoice is a record of what happened, not a draft that can be
 tidied up later. That single decision is why every correction in Marula
-billing is a new document instead of an edit, and it is also why no tax
-number is computed on an invoice. Both fall out of the same boundary, so
-they are worth stating in one place.
+billing is a new document instead of an edit, and why an issued document's tax
+snapshot follows the same rule once document integration ships. Both fall out
+of the same boundary, so they are worth stating in one place.
 
 > [!NOTE]
 > A correction appends a new document. Nothing rewrites an issued invoice in
-> place, and no tax number is computed on the invoice itself.
+> place, and a tax snapshot is written once and never rewritten. Until
+> document tax integration ships, invoices carry no tax breakdown.
 
 ## Corrections are additive
 
@@ -79,10 +80,10 @@ lookup instead of an archaeology project.
 
 ## Where tax sits now
 
-Tax snapshots are an intended stored fact on Marula's own documents once
-document integration ships, with ledger posting, returns, remittance and
-statutory e-invoicing clearance left to the accounting system and specialist
-providers.
+Marula Core treats tax as a stored, immutable document fact on its own
+documents. Document integration stamps those snapshots separately; ledger
+posting, returns, remittance and statutory e-invoicing clearance stay with the
+accounting system and specialist providers.
 
 - The tax foundation owns the organisation's legal profile and registrations,
   its nexus records and the client and vendor tax profiles. It also owns

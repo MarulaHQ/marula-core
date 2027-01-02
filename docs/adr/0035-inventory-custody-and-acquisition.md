@@ -152,12 +152,12 @@ correction can now name the unit and dispose of it.
 ### 7. The accounting boundary stays where it is
 
 Marula is not a general ledger. It does not post journals or close periods.
-The tax foundation (ADR 0041) is designed to store tax snapshots on its own
-documents once document integration ships; today it provides configuration and
-preview calculation without posting to a ledger, filing returns or remitting
-tax. Core produces accurate documents, cost layers, and custody records, each
-with a stable reference and its FX snapshot, and exports them to the accounting
-system or as a parseable package for an accountant.
+The tax foundation (ADR 0041) records tax as a stored, immutable document fact
+on its own documents once document integration ships; today it provides
+configuration and preview calculation without posting to a ledger, filing
+returns or remitting tax. Core produces accurate documents, cost layers, and
+custody records, each with a stable reference and its FX snapshot, and exports
+them to the accounting system or as a parseable package for an accountant.
 
 ### 8. One line vocabulary on both sides of the money
 

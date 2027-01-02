@@ -6,6 +6,9 @@ pub mod ids;
 pub mod starter;
 pub mod types;
 
+#[cfg(test)]
+mod conformance;
+
 pub use engine::{TableTaxProvider, TaxProvider};
 pub use ids::{validate_tax_id, TaxIdType};
 pub use starter::{release_content_hash, starter_codes, starter_releases, StarterRelease};
