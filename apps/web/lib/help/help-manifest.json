@@ -324,10 +324,22 @@
           "title": "How to use the new-client onboarding workflow"
         },
         {
+          "path": "how-to/admin-workflow-new-device-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to use the new-device onboarding workflow"
+        },
+        {
           "path": "how-to/admin-workflow-offboarding",
           "audience": "admin",
           "updated": "2026-12-31",
           "title": "How to run an offboarding workflow"
+        },
+        {
+          "path": "how-to/admin-workflow-new-hire-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run a new-hire onboarding workflow"
         },
         {
           "path": "how-to/admin-workflow-ticket-triage",
@@ -336,10 +348,22 @@
           "title": "How to triage and route tickets with the built-in workflow"
         },
         {
+          "path": "how-to/admin-workflow-major-incident-comms",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run major-incident communications"
+        },
+        {
           "path": "how-to/admin-workflow-backup-verification",
           "audience": "admin",
           "updated": "2026-12-31",
           "title": "How to run backup verification for a client"
+        },
+        {
+          "path": "how-to/admin-workflow-patch-window-prep",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run patch-window prep for a client"
         },
         {
           "path": "how-to/admin-workflow-studio",
@@ -608,6 +632,12 @@
           "audience": "admin",
           "updated": "2026-09-22",
           "title": "How to manage users and invites"
+        },
+        {
+          "path": "how-to/admin-workflow-new-hire-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run a new-hire onboarding workflow"
         },
         {
           "path": "how-to/admin-roles-and-permissions",

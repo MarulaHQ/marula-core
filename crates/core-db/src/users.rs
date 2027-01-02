@@ -285,15 +285,7 @@ where
 }
 
 pub fn parse_builtin(s: Option<&str>) -> Option<core_domain::policy::BuiltinRole> {
-    use core_domain::policy::BuiltinRole;
-    match s? {
-        "owner" => Some(BuiltinRole::Owner),
-        "admin" => Some(BuiltinRole::Admin),
-        "dispatcher" => Some(BuiltinRole::Dispatcher),
-        "technician" => Some(BuiltinRole::Technician),
-        "read_only" => Some(BuiltinRole::ReadOnly),
-        _ => None,
-    }
+    core_domain::policy::BuiltinRole::parse_preset(s?)
 }
 
 // --- refresh sessions -------------------------------------------------------
@@ -689,4 +681,19 @@ where
         .execute(executor)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_builtin;
+    use core_domain::policy::BuiltinRole;
+
+    #[test]
+    fn parse_builtin_covers_every_preset() {
+        for role in BuiltinRole::PRESETS {
+            assert_eq!(parse_builtin(Some(role.as_str())), Some(role));
+        }
+        assert_eq!(parse_builtin(None), None);
+        assert_eq!(parse_builtin(Some("custom")), None);
+    }
 }

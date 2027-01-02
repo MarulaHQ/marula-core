@@ -34,6 +34,7 @@ pub mod node_help;
 pub mod node_registry;
 pub mod notes;
 pub mod notifications;
+pub mod patch_window;
 pub mod policy;
 pub mod rag;
 pub mod reply_snippets;

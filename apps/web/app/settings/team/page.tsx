@@ -50,6 +50,7 @@ import { ConfirmDestructive, SettingsHeader } from "../../../components/settings
 import { InviteMemberFlow, type InviteMemberBody, type InviteSendResult } from "../../../components/onboarding/invite-member-flow";
 import { reasonCopy } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
+import { NewHireStartPanel } from "../../../components/workflow-studio/new-hire-start-panel";
 import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
 import { BUILTIN_ROLES } from "../../../lib/settings/roles";
 import {
@@ -428,13 +429,20 @@ export default function TeamSettingsPage() {
           description={total !== null ? `${total} member${total === 1 ? "" : "s"} in this org.` : "Staff directory for this org."}
         />
         {canManage ? (
-          <Dialog
-            open={inviteOpen}
-            onOpenChange={(o) => {
-              setInviteOpen(o);
-              if (!o) setInviteResult(null);
-            }}
-          >
+          <div className="flex items-center gap-2">
+            <NewHireStartPanel
+              members={users ?? []}
+              onStarted={() => {
+                void fetchPage(0, true, true);
+              }}
+            />
+            <Dialog
+              open={inviteOpen}
+              onOpenChange={(o) => {
+                setInviteOpen(o);
+                if (!o) setInviteResult(null);
+              }}
+            >
             <DialogTrigger asChild>
               <Button>Invite member</Button>
             </DialogTrigger>
@@ -505,7 +513,8 @@ export default function TeamSettingsPage() {
                 </div>
               )}
             </DialogContent>
-          </Dialog>
+            </Dialog>
+          </div>
         ) : null}
       </div>
 

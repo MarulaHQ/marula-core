@@ -59,7 +59,9 @@ use core_domain::workflow_document::{
 use core_domain::workflow_runs::{RunStatus, RunTrigger, StepStatus, WORKFLOW_RESUME_JOB};
 use core_domain::workflow_subjects;
 use core_domain::workflow_subjects::WorkflowTriggerFilter;
-use core_domain::workflow_tasks::{self, AssigneeKind, HumanTaskSpec, TaskStatus};
+use core_domain::workflow_tasks::{
+    self, AssigneeKind, FormField, FormFieldKind, HumanTaskSpec, TaskStatus,
+};
 use core_events::Envelope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2309,13 +2311,26 @@ fn subject_client_id(ctx: &RunContext) -> Option<uuid::Uuid> {
 fn task_output_from_row(row: &core_db::workflow_tasks::TaskRow) -> Value {
     let files: Vec<uuid::Uuid> =
         serde_json::from_value(row.completion_files.clone()).unwrap_or_default();
+    // An unchecked optional checkbox is absent from the submitted form. Give
+    // it its real false value so downstream $refs can read the field instead
+    // of failing as an unresolved reference.
+    let mut fields = row.completion_fields.clone();
+    if let Ok(form) = serde_json::from_value::<Vec<FormField>>(row.form.clone()) {
+        if let Some(map) = fields.as_object_mut() {
+            for field in form {
+                if field.kind == FormFieldKind::Checkbox && !map.contains_key(&field.key) {
+                    map.insert(field.key, Value::Bool(false));
+                }
+            }
+        }
+    }
     workflow_tasks::task_output(
         row.id,
         row.status,
         row.completed_by,
         row.completed_at.or(row.expired_at),
         row.completion_note.as_deref(),
-        &row.completion_fields,
+        &fields,
         &files,
         row.waiver_reason.as_deref(),
     )
@@ -4624,6 +4639,7 @@ mod tests {
             "ai.completion",
             "ai.transcription",
             "client.create",
+            "asset.create",
             "contact.create",
             "site.create",
             "email.send",
@@ -4636,6 +4652,7 @@ mod tests {
             "portalUser.disable",
             "apiKey.revokeOwned",
             "user.offboardingInventory",
+            "user.onboardingStatus",
             "user.reassignOpenWork",
             "secret.revokeOwnedShares",
             "backupVerification.open",

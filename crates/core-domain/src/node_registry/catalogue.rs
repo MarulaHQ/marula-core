@@ -52,12 +52,12 @@ declare_nodes! {
     TRIGGER_TICKET: NodeType::new(
         "trigger.ticket",
         "Ticket lifecycle",
-        "Starts a run when something happens to a ticket: it is created, its status or priority changes, it is assigned, closed, reverted, moved to another board, tagged, commented on, or a field is set. Choose the moment; an optional board filter narrows it to one board.",
+        "Starts a run when something happens to a ticket: it is created, its status or priority changes, it is assigned, closed, reverted, moved to another board, tagged, commented on, linked to another ticket, or a field is set. Choose the moment; an optional board filter narrows it to one board.",
         NodeFamily::Trigger,
         NodeTier::A,
         ExecutorPath::Trigger,
     )
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["ticket.created","ticket.status_changed","ticket.assigned","ticket.closed","ticket.reverted","ticket.board_moved","ticket.updated","ticket.tags_changed","ticket.comment_added","ticket.field_set"]},"boardId":{"type":"string","format":"uuid"}},"required":["eventType"]}"#)
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["ticket.created","ticket.status_changed","ticket.assigned","ticket.closed","ticket.reverted","ticket.board_moved","ticket.updated","ticket.tags_changed","ticket.comment_added","ticket.field_set","ticket.linked"]},"boardId":{"type":"string","format":"uuid"}},"required":["eventType"]}"#)
     .output(r#"{"type":"object","properties":{"eventType":{"type":"string"},"eventId":{"type":"string","format":"uuid"},"ticketId":{"type":"string","format":"uuid"},"boardId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"subject":{"type":"object"},"payload":{"type":"object"}}}"#),
 
     /// Client and site records being created or changed.
@@ -1182,6 +1182,20 @@ declare_nodes! {
 // Tier A actions — assets and stock
 // ---------------------------------------------------------------------------
 
+    ACTION_ASSET_CREATE: NodeType::new(
+        "asset.create",
+        "Register asset",
+        "Creates a device asset on a client through the normal asset validation path, or links and confirms an existing asset when one is named or the run subject is that asset. Duplicate tags and serials are refused with a typed conflict instead of creating a second row.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::AssetCreate),
+    )
+    .executable()
+    .idempotent(DomainOp::AssetCreate.idempotent())
+    .emits(&["asset.created"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"assetId":{"type":"string","format":"uuid","description":"Existing asset to link and confirm. Omit with no client subject to create one from the supplied fields."},"clientId":{"type":"string","format":"uuid","description":"Client that owns the asset; omit to use the client subject."},"siteId":{"type":"string","format":"uuid"},"tag":{"type":"string","minLength":1,"maxLength":120},"name":{"type":"string","minLength":1,"maxLength":200},"kind":{"type":"string","maxLength":80},"status":{"type":"string","maxLength":40},"layoutId":{"type":"string","format":"uuid"},"serial":{"type":"string","maxLength":200},"fields":{"type":"object"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"assetId":{"type":"string","format":"uuid"},"clientId":{"type":["string","null"],"format":"uuid"},"siteId":{"type":["string","null"],"format":"uuid"},"tag":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"created":{"type":"boolean"}}}"#),
+
     ACTION_STOCK_ITEM_CREATE: NodeType::new(
         "stockItem.create",
         "Create stock item",
@@ -1867,6 +1881,19 @@ declare_nodes! {
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to inspect; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
     .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"apiKeys":{"type":"array","items":{"type":"object"}},"openTickets":{"type":"array","items":{"type":"object"}},"projectTasks":{"type":"array","items":{"type":"object"}},"toolCheckouts":{"type":"array","items":{"type":"object"}},"shareLinks":{"type":"array","items":{"type":"object"}}}}"#),
 
+    ACTION_USER_ONBOARDING_STATUS: NodeType::new(
+        "user.onboardingStatus",
+        "Read user onboarding status",
+        "Reads a staff user's active flag, invite state, assigned roles, tool checkouts, equipment serial whereabouts and assigned stock locations for onboarding. Never returns invite tokens, key material or secret values.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::UserOnboardingStatus),
+    )
+    .executable()
+    .idempotent(DomainOp::UserOnboardingStatus.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to inspect; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"email":{"type":"string"},"displayName":{"type":"string"},"isActive":{"type":"boolean"},"inviteState":{"type":"string"},"roles":{"type":"array","items":{"type":"string"}},"toolCheckouts":{"type":"array","items":{"type":"object"}},"equipmentSerials":{"type":"array","items":{"type":"object"}},"assignedStockLocationIds":{"type":"array","items":{"type":"string","format":"uuid"}},"assignedStockLocations":{"type":"array","items":{"type":"object"}}}}"#),
+
     ACTION_USER_REASSIGN_OPEN_WORK: NodeType::new(
         "user.reassignOpenWork",
         "Reassign open work",
@@ -1922,6 +1949,33 @@ declare_nodes! {
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["verification","restore"]},"result":{"type":"string","enum":["pass","fail","not_verified"]},"notes":{"type":"string","maxLength":8000},"evidence":{"type":"string","maxLength":4000},"completedBy":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},"periodId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["kind","result"]}"#)
     .output(r#"{"type":"object","properties":{"periodId":{"type":"string","format":"uuid"},"periodKey":{"type":"string"},"kind":{"type":"string"},"result":{"type":"string"},"followUpId":{"type":"string","format":"uuid"},"ticketId":{"type":"string","format":"uuid"},"resolvedFollowUps":{"type":"integer"}}}"#),
 
+    ACTION_INCIDENT_AUDIENCE: NodeType::new(
+        "incident.audience",
+        "Derive incident audience",
+        "Reads the incident ticket's major-incident member links and derives the member tickets, affected clients and client contacts visible to the run's author. Optional member ticket ids are linked as major-incident members first. Never returns a restricted client outside the author's scope.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::IncidentAudience),
+    )
+    .executable()
+    .idempotent(DomainOp::IncidentAudience.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The incident ticket; omit to use the ticket that triggered the run"},"memberTicketIds":{"type":"string","maxLength":4000,"description":"Optional comma-separated member ticket UUIDs to link as major-incident members under this incident before deriving the audience"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"memberTicketIds":{"type":"array","items":{"type":"string","format":"uuid"}},"memberCount":{"type":"integer"},"members":{"type":"array","items":{"type":"object"}},"clients":{"type":"array","items":{"type":"object"}},"contacts":{"type":"array","items":{"type":"object"}},"contactEmails":{"type":"array","items":{"type":"string"}},"affectedClients":{"type":"array","items":{"type":"string"}},"affectedServices":{"type":"string"},"summary":{"type":"string"}}}"#),
+
+    ACTION_INCIDENT_RECORD_UPDATE: NodeType::new(
+        "incident.recordUpdate",
+        "Record incident update",
+        "Records one explicit-audience incident communication on the incident ticket: an internal note, an in-house update, or a client-visible update. Client-visible updates may also queue one email per selected contact through the outbound ledger. Internal and in-house updates can never send email. Repeating the same workflow step deduplicates the note and the email message ids.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::IncidentRecordUpdate),
+    )
+    .executable()
+    .idempotent(DomainOp::IncidentRecordUpdate.idempotent())
+    .emits(&["ticket.comment_added"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The incident ticket; omit to use the ticket that triggered the run"},"audience":{"type":"string","enum":["internal","in_house_update","client_visible"],"description":"Explicit audience for this update"},"phase":{"type":"string","enum":["initial","status","handoff","resolution","review"],"description":"Timeline phase for the update"},"body":{"type":"string","minLength":1,"maxLength":20000},"authorId":{"type":"string","format":"uuid","description":"Staff author of the update, for example the human task completer"},"emailTo":{"type":"string","maxLength":4000,"description":"Comma, semicolon or newline separated recipient addresses. Allowed only with client_visible."},"emailSubject":{"type":"string","maxLength":400,"description":"Email subject template rendered with the closed ticket email variables"},"emailBody":{"type":"string","maxLength":64000,"description":"Email body; defaults to the ticket update body"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["audience","body"]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"commentId":{"type":"string","format":"uuid"},"audience":{"type":"string"},"kind":{"type":"string"},"phase":{"type":"string"},"deliveryState":{"type":"string"},"recipients":{"type":"array","items":{"type":"string"}},"messageIds":{"type":"array","items":{"type":"string","format":"uuid"}},"duplicate":{"type":"boolean"}}}"#),
+
     ACTION_PROJECT_TASK_ASSIGN: NodeType::new(
         "projectTask.assign",
         "Assign project task",
@@ -1935,4 +1989,87 @@ declare_nodes! {
     .emits(&["project.task_updated"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["taskId","assigneeId"]}"#)
     .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"}}}"#),
+
+    ACTION_PATCH_WINDOW_OPEN: NodeType::new(
+        "patchWindow.open",
+        "Open patch window",
+        "Opens the patch-window prep record for this client run with the configured lead time and timezone, and snapshots conflicting appointments, calendar exclusions, maintenance periods and open high-priority tickets. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowOpen),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowOpen.idempotent())
+    .emits(&["workflow.patch_window_opened"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"clientName":{"type":"string"},"windowKey":{"type":"string"},"windowStart":{"type":"string"},"windowEnd":{"type":"string"},"timezone":{"type":"string"},"hasConflicts":{"type":"boolean"},"conflictCount":{"type":"integer"},"conflicts":{"type":"array"},"risks":{"type":"array"},"riskSummary":{"type":"string"},"workDueAt":{"type":"string"},"followupDueAt":{"type":"string"}}}"#),
+
+    ACTION_PATCH_WINDOW_CONFIRM: NodeType::new(
+        "patchWindow.confirm",
+        "Confirm patch window",
+        "Records schedule confirmation and any explicit conflict acknowledgement on a patch window. Refuses when conflicts exist and were not acknowledged. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowConfirm),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowConfirm.idempotent())
+    .emits(&["workflow.patch_window_confirmed"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"conflictAcknowledged":{"type":"boolean"},"notes":{"type":"string","maxLength":8000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"confirmed":{"type":"boolean"},"conflictAcknowledged":{"type":"boolean"},"hasConflicts":{"type":"boolean"}}}"#),
+
+    ACTION_PATCH_WINDOW_NOTIFY: NodeType::new(
+        "patchWindow.notify",
+        "Notify patch window contacts",
+        "Queues the editable client notice for the selected contacts through the normal outbound email stack, recording each recipient's queued, held or failed state. A replay never sends a second copy. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowNotify),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowNotify.idempotent())
+    .emits(&["workflow.patch_window_notified"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"state":{"type":"string"},"queued":{"type":"integer"},"held":{"type":"integer"},"failed":{"type":"integer"},"recipients":{"type":"array"}}}"#),
+
+    ACTION_PATCH_WINDOW_REVIEW_RISKS: NodeType::new(
+        "patchWindow.reviewRisks",
+        "Record patch window risk review",
+        "Records the reviewed maintenance periods, open risks, record links and notes against the patch window. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowReviewRisks),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowReviewRisks.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"notes":{"type":"string","maxLength":8000},"links":{"type":"string","maxLength":8000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"risksReviewed":{"type":"boolean"},"riskCount":{"type":"integer"}}}"#),
+
+    ACTION_PATCH_WINDOW_LINE_UP_WORK: NodeType::new(
+        "patchWindow.lineUpWork",
+        "Line up patch window work",
+        "Creates the pre-window project tasks for the responsible technician or team with due dates before the window, and records the project and task references on the window. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowLineUpWork),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowLineUpWork.idempotent())
+    .emits(&["workflow.patch_window_work_lined_up"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"projectId":{"type":"string","format":"uuid"},"taskIds":{"type":"array"},"dueAt":{"type":"string"},"created":{"type":"boolean"}}}"#),
+
+    ACTION_PATCH_WINDOW_RECORD_OUTCOME: NodeType::new(
+        "patchWindow.recordOutcome",
+        "Record patch window outcome",
+        "Records went_ahead, blocked or cancelled with notes and evidence, and opens one follow-up project task when the window is incomplete and the input asks. Safe to repeat with the same outcome.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowRecordOutcome),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowRecordOutcome.idempotent())
+    .emits(&["workflow.patch_window_outcome_recorded"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"outcome":{"type":"string","enum":["went_ahead","blocked","cancelled"]},"notes":{"type":"string","maxLength":8000},"evidence":{"type":"string","maxLength":4000},"followUpNeeded":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["outcome","notes"]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"outcome":{"type":"string"},"followUpNeeded":{"type":"boolean"},"followUpTaskId":{"type":"string","format":"uuid"}}}"#),
 }

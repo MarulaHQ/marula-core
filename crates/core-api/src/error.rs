@@ -12,7 +12,7 @@
 //! Route handlers added by parallel lanes converge on this envelope for
 //! free: returning `ApiError` from any handler is all it takes. Reason
 //! vocabulary: `not_found`, `rls_sparse`, `unauthorized`, `forbidden`,
-//! `validation_failed`, `conflict`,
+//! `validation_failed`, `invalid_org_role`, `conflict`,
 //! `org_slug_taken`, `edge_source_unknown`, `edge_assertion_invalid`, `edge_identity_unlinked`, `user_email_taken`, `role_name_taken`,
 //! `sku_taken`, `quote_number_taken`, `stage_name_taken`,
 //! `category_name_taken`, `bi_connection_label_taken`, `settings_key_taken`, `alert_source_ref_taken`,
@@ -61,6 +61,11 @@ pub enum ApiError {
     Forbidden(String),
     #[error("validation: {0}")]
     Validation(String),
+    /// Typed 422 for a role preset that is not one of the shipped builtin
+    /// roles. The invite and workflow-start paths share it so an invalid
+    /// role refuses before any user or invite row exists.
+    #[error("unknown org role '{role}': expected one of owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only")]
+    InvalidOrgRole { role: String },
     #[error("conflict: {0}")]
     Conflict(String),
     /// Typed 409 for an accountant package whose rows carry a reporting class
@@ -562,6 +567,17 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "workflow_followup_already_exists",
             "a follow-up already exists for that client, period and failure kind",
         )),
+        // Migration 0295: one patch window per run/window key and one
+        // notification row per window recipient. Both action paths check and
+        // return existing rows first; these arms cover a racing pair.
+        "uq_patch_windows_run" | "uq_patch_windows_key" => Some((
+            "patch_window_already_exists",
+            "a patch window already exists for that client and window",
+        )),
+        "uq_patch_window_notifications_email" => Some((
+            "patch_window_notification_exists",
+            "this contact already has a notification row for the window",
+        )),
         // Migration 0237: a vendor's unit is promised to one agreement at a time.
         "uq_vendor_rentals_open_asset" => Some((
             "unit_already_rented",
@@ -1006,6 +1022,14 @@ impl IntoResponse for ApiError {
                 m.clone(),
                 None,
             ),
+            ApiError::InvalidOrgRole { role } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_org_role",
+                format!(
+                    "unknown org role '{role}': expected one of owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only"
+                ),
+                None,
+            ),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone(), None),
             ApiError::AccountMappingMissing { classes } => (
                 StatusCode::CONFLICT,
@@ -1436,6 +1460,12 @@ mod tests {
             ),
             (ApiError::NotAcceptable("x".into()), "not_acceptable"),
             (ApiError::Validation("x".into()), "validation_failed"),
+            (
+                ApiError::InvalidOrgRole {
+                    role: "wizard".into(),
+                },
+                "invalid_org_role",
+            ),
             (ApiError::Conflict("x".into()), "conflict"),
             (
                 ApiError::AccountMappingMissing {
@@ -1642,6 +1672,9 @@ mod tests {
             // Migration 0289: default-workflow verification period and follow-up.
             "uq_workflow_verification_results_period",
             "uq_workflow_followups_period_kind",
+            "uq_patch_windows_run",
+            "uq_patch_windows_key",
+            "uq_patch_window_notifications_email",
             // Migration 0340/0341: tax foundation constraints.
             "uq_tax_codes_org_code",
             "uq_tax_codes_org_code_ci",
@@ -1672,7 +1705,7 @@ mod tests {
         // constraints and the payroll provider key each answer their own kind,
         // and the two tax-code constraints share one promise (one code per
         // workspace). So 50 constraints map to 45 distinct codes.
-        assert_eq!(seen.len(), 45, "unexpected reason-code fan-out: {seen:?}");
+        assert_eq!(seen.len(), 47, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)

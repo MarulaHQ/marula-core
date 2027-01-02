@@ -45,8 +45,10 @@ A document may declare typed `inputs` for manual and scheduled runs. Values are
 validated (including defaults and required fields) before anything is queued.
 A document can accept more than one subject kind through `subject_kinds`, opt
 into `duplicate_policy: "refuse_active"` for at most one active run per subject,
-and mark `allow_new_subject: true` so a manual start may create a client from
-validated new-client inputs under an idempotency key before binding the run.
+and mark `allow_new_subject: true` so a manual start may create a client or a
+staff user from validated inputs under an idempotency key before binding the
+run. A new-hire start creates the user inactive through the normal invitation
+path with validated roles and returns the one-time invite token once.
 `POST /api/v1/workflows/documents/{id}/run` starts any workflow manually against a
 valid subject; the run records the starter and executes as the workflow owner under
 the owner's re-checked authority. `POST /api/v1/workflows/documents/{id}/simulate`
@@ -124,7 +126,7 @@ proposed cut, and the reasoning:
 
 | Trigger | Events |
 |---|---|
-| Ticket lifecycle | `ticket.created`, `ticket.status_changed`, `ticket.assigned`, `ticket.closed`, `ticket.reverted`, `ticket.board_moved`, `ticket.priority` (derived), `ticket.tags_changed`, `ticket.comment_added`, `ticket.field_set` |
+| Ticket lifecycle | `ticket.created`, `ticket.status_changed`, `ticket.assigned`, `ticket.closed`, `ticket.reverted`, `ticket.board_moved`, `ticket.priority` (derived), `ticket.tags_changed`, `ticket.comment_added`, `ticket.field_set`, `ticket.linked` |
 | Client and site | `client.created`, `client.updated`, `site.created`, `contact.created` |
 | Time and attendance | `timer.started`, `timer.stopped`, `time_entry.created`, `time_entry.approval_submitted`, `time_entry.approval_approved`, `time_entry.approval_rejected` |
 | Money | `quote.accepted`, `quote.converted`, `quote.declined`, `invoice.created`, `invoice.issued`, `invoice.payment_recorded`, `invoice.voided`, `invoice.dunning_changed`, `invoice_run.completed`, `credit_note.issued`, `contract.created` |
@@ -368,10 +370,12 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | Assets | `stockItem.create`, `stockItem.move` (a real ledger movement, never an UPDATE), `toolCheckout`, `toolCheckin`, `loan.issue`, `loan.return`, `purchaseOrder.create`, `purchaseOrder.receive`, `purchaseOrder.postBill` |
 | Records | `document.create`, `document.attach`, `attachment.upload`, `kbArticle.create`, `kbArticle.update`, `secret.record` (write-only; never read a secret value into a workflow) |
 | Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
-| People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `secret.revokeOwnedShares` |
+| People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `user.onboardingStatus`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
+| Major-incident comms | `incident.audience`, `incident.recordUpdate` |
+| Patch-window prep | `patchWindow.open`, `patchWindow.confirm`, `patchWindow.notify`, `patchWindow.reviewRisks`, `patchWindow.lineUpWork`, `patchWindow.recordOutcome` |
 
-`csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. Both are code-backed: a document parameterises the policy and copy, never code.
+`csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. `incident.audience` derives major-incident members, clients and contacts from the existing `ticket_links` rows and may link named member tickets through that same path; `incident.recordUpdate` records one explicit-audience ticket update, deduplicates the step by invocation and allows email only for `client_visible` updates. All are code-backed: a document parameterises the policy and copy, never code.
 
 ### Tier B actions, all reached through one generic node
 

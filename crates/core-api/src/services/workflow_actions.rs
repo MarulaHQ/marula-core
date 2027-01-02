@@ -15,13 +15,15 @@ use core_db::DbError;
 use core_domain::entities::templates::TemplateKind;
 use core_domain::entities::{
     Actor, AuditEvent, BillingMethod, EmailDirection, PortalRole, PortalUserStatus, Principal,
+    TicketLink, TicketLinkType,
 };
 use core_domain::events::{
-    types, ClientCreated, ContactCreated, ProjectTaskCreated, ProjectTaskUpdated, SiteCreated,
-    TicketAssigned, UserDeactivated,
+    types, ClientCreated, ContactCreated, ProjectCreated, ProjectTaskCreated, ProjectTaskUpdated,
+    SiteCreated, TicketAssigned, TicketCommentAdded, UserDeactivated,
 };
 use core_domain::node_registry::DomainOp;
 use core_domain::policy::{Action, BoardOp, Module, Permission};
+use core_domain::status::NoteKind;
 use core_domain::templates as tmpl;
 use core_mail::outbound::OutboundKind;
 use serde_json::{json, Value};
@@ -153,6 +155,9 @@ pub async fn execute(
     let actor_id = principal.user.id;
     match op {
         DomainOp::ClientCreate => client_create(ctx, org_id, actor_id, params, context).await,
+        DomainOp::AssetCreate => {
+            asset_create(ctx, org_id, actor_id, principal, params, context).await
+        }
         DomainOp::ContactCreate => {
             contact_create(ctx, org_id, actor_id, principal, params, context).await
         }
@@ -223,6 +228,9 @@ pub async fn execute(
         DomainOp::UserReassignOpenWork => {
             user_reassign_open_work(ctx, org_id, actor_id, principal, params, context).await
         }
+        DomainOp::UserOnboardingStatus => {
+            user_onboarding_status(ctx, org_id, actor_id, params, context).await
+        }
         DomainOp::SecretRevokeOwnedShares => {
             secret_revoke_owned_shares(ctx, org_id, actor_id, params, context).await
         }
@@ -232,10 +240,144 @@ pub async fn execute(
         DomainOp::BackupVerificationRecord => {
             backup_verification_record(ctx, org_id, actor_id, principal, params, context).await
         }
+        DomainOp::IncidentAudience => {
+            incident_audience(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::IncidentRecordUpdate => {
+            incident_record_update(ctx, state, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowOpen => {
+            patch_window_open(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowConfirm => {
+            patch_window_confirm(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowNotify => {
+            patch_window_notify(ctx, state, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowReviewRisks => {
+            patch_window_review_risks(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowLineUpWork => {
+            patch_window_line_up_work(ctx, org_id, actor_id, principal, params, context).await
+        }
+        DomainOp::PatchWindowRecordOutcome => {
+            patch_window_record_outcome(ctx, org_id, actor_id, principal, params, context).await
+        }
         other => Err(ApiError::Validation(format!(
             "workflow action {other:?} has no seam handler"
         ))),
     }
+}
+
+async fn asset_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let inputs = context.get("inputs");
+    let input_uuid = |key: &str| -> Option<Uuid> {
+        inputs
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+    };
+    let client_override = param_uuid(params, "clientId")
+        .or_else(|| context_subject_id(context, "client"))
+        .or_else(|| input_uuid("client_id"));
+    let existing_id = param_uuid(params, "assetId")
+        .or_else(|| context_subject_id(context, "asset"))
+        .or_else(|| input_uuid("existing_asset_id"));
+    if let Some(asset_id) = existing_id {
+        let asset = crate::services::asset_onboarding::link_existing_asset(
+            &mut ctx.tx,
+            org_id,
+            principal,
+            asset_id,
+            client_override,
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "asset.onboarding_linked",
+            "asset",
+            &asset.id.to_string(),
+            json!({
+                "client_id": asset.client_id,
+                "run_id": context.get("run_id").cloned().unwrap_or(Value::Null),
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+        return Ok(crate::services::asset_onboarding::asset_output(
+            &asset, false,
+        ));
+    }
+    let spec = crate::services::asset_onboarding::spec_from_node(params, inputs)?;
+    let asset =
+        crate::services::asset_onboarding::create_asset(&mut ctx.tx, org_id, principal, &spec)
+            .await?;
+    let write_seq = crate::instant::entity_seq(
+        ctx,
+        crate::instant::SeqSpec {
+            entity: "asset",
+            entity_id: asset.id,
+            version: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::ASSET_CREATED,
+        "asset",
+        Some(asset.id.to_string().as_str()),
+        &json!({
+            "asset_id": asset.id,
+            "client_id": asset.client_id,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    crate::instant::record(
+        ctx,
+        crate::instant::RecordSpec {
+            entity: "asset",
+            entity_id: asset.id,
+            op: "create",
+            seq: write_seq,
+            before: None,
+            after: serde_json::to_value(&asset).unwrap_or(Value::Null),
+            updated_at: asset.created_at,
+            key: None,
+            payload: &asset,
+            provenance: Default::default(),
+        },
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "asset.created",
+        "asset",
+        &asset.id.to_string(),
+        json!({
+            "client_id": asset.client_id,
+            "site_id": asset.site_id,
+            "tag": asset.tag,
+            "kind": asset.kind,
+            "run_id": context.get("run_id").cloned().unwrap_or(Value::Null),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(crate::services::asset_onboarding::asset_output(
+        &asset, true,
+    ))
 }
 
 async fn client_create(
@@ -1713,6 +1855,136 @@ async fn user_offboarding_inventory(
     }))
 }
 
+async fn user_onboarding_status(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| ApiError::Validation("user.onboardingStatus: userId is required".into()))?;
+    let user = core_db::users::get_user(&mut *ctx.tx, org_id, target_id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    let roles = core_db::users::effective_roles_for_user(&mut *ctx.tx, target_id, org_id).await?;
+    let role_names: Vec<String> = roles
+        .into_iter()
+        .map(|role| match role.builtin {
+            Some(builtin) => builtin.as_str().to_string(),
+            None => role.name,
+        })
+        .collect();
+    let invite_state = if user.is_active { "active" } else { "pending" };
+    let checkouts = core_db::tools::list_checkouts(
+        &mut ctx.tx,
+        org_id,
+        &core_db::tools::CheckoutFilter {
+            status: None,
+            holder_user_id: Some(target_id),
+            kit_id: None,
+            overdue_only: false,
+            limit: 50,
+        },
+    )
+    .await?;
+    let tool_checkouts: Vec<Value> = checkouts
+        .into_iter()
+        .map(|checkout| {
+            json!({
+                "id": checkout.id,
+                "kitId": checkout.kit_id,
+                "fromLocationId": checkout.from_location_id,
+                "dueAt": checkout.due_at,
+                "status": checkout.status,
+            })
+        })
+        .collect();
+    let serials = core_db::tools::serial_whereabouts(
+        &mut ctx.tx,
+        org_id,
+        &core_db::tools::WhereaboutsFilter {
+            stock_item_id: None,
+            location_id: None,
+            status: None,
+            holder_user_id: Some(target_id),
+            is_tool: None,
+            overdue_only: false,
+            limit: 100,
+        },
+    )
+    .await?;
+    let equipment_serials: Vec<Value> = serials
+        .into_iter()
+        .map(|unit| {
+            json!({
+                "serialId": unit.id,
+                "stockItemId": unit.stock_item_id,
+                "itemName": unit.item_name,
+                "serialNumber": unit.serial_number,
+                "isTool": unit.is_tool,
+                "status": unit.status,
+                "checkoutId": unit.checkout_id,
+                "loanId": unit.loan_id,
+                "dueAt": unit.due_at,
+                "expectedReturnAt": unit.expected_return_at,
+                "locationId": unit.location_id,
+                "locationName": unit.location_name,
+                "clientId": unit.serial_client_id,
+            })
+        })
+        .collect();
+    let locations =
+        core_db::stock::list_stock_locations(&mut ctx.tx, org_id, None, true, 200).await?;
+    let assigned: Vec<_> = locations
+        .into_iter()
+        .filter(|location| location.assigned_user_id == Some(target_id))
+        .collect();
+    let assigned_ids: Vec<Uuid> = assigned.iter().map(|location| location.id).collect();
+    let assigned_locations: Vec<Value> = assigned
+        .into_iter()
+        .map(|location| {
+            json!({
+                "id": location.id,
+                "name": location.name,
+                "kind": location.kind,
+                "code": location.code,
+            })
+        })
+        .collect();
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.onboarding_status_read",
+        "user",
+        &target_id.to_string(),
+        json!({
+            "active": user.is_active,
+            "invite_state": invite_state,
+            "roles": role_names,
+            "tool_checkouts": tool_checkouts.len(),
+            "equipment_serials": equipment_serials.len(),
+            "assigned_locations": assigned_locations.len(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "userId": user.id,
+        "email": user.email,
+        "displayName": user.display_name,
+        "isActive": user.is_active,
+        "inviteState": invite_state,
+        "roles": role_names,
+        "toolCheckouts": tool_checkouts,
+        "equipmentSerials": equipment_serials,
+        "assignedStockLocationIds": assigned_ids,
+        "assignedStockLocations": assigned_locations,
+    }))
+}
+
 async fn user_reassign_open_work(
     ctx: &mut OrgTx<'_>,
     org_id: Uuid,
@@ -2165,6 +2437,1926 @@ async fn backup_verification_record(
         "followUpId": followup_id,
         "ticketId": ticket_id,
         "resolvedFollowUps": outcome.resolved_followups,
+    }))
+}
+
+fn split_tokens(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n', '\r'])
+        .flat_map(|part| part.split_whitespace())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_recipients(raw: &str) -> ApiResult<Vec<String>> {
+    let mut out = Vec::new();
+    for token in split_tokens(raw) {
+        let lower = token.to_ascii_lowercase();
+        if matches!(lower.as_str(), "none" | "no" | "no-email" | "no_email") {
+            continue;
+        }
+        if token.len() > 320 || !token.contains('@') || token.contains(char::is_whitespace) {
+            return Err(ApiError::Validation(format!(
+                "incident.recordUpdate: {token:?} is not a valid recipient email address"
+            )));
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&token))
+        {
+            out.push(token);
+        }
+    }
+    Ok(out)
+}
+
+fn incident_message_id(org_id: Uuid, context: &Value, recipient: &str) -> String {
+    let call_scope = context
+        .get("call_scope")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let node_key = context
+        .get("node_key")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !call_scope.is_empty() && !node_key.is_empty() {
+        let digest = Sha256::digest(
+            format!(
+                "{org_id}:{call_scope}:{node_key}:{}",
+                recipient.to_ascii_lowercase()
+            )
+            .as_bytes(),
+        );
+        format!(
+            "wf-{}@{}",
+            hex::encode(&digest[..16]),
+            core_db::emails::OUTBOUND_ID_SUFFIX
+        )
+    } else {
+        core_db::emails::new_outbound_message_id()
+    }
+}
+
+fn incident_invocation_key(context: &Value) -> Option<String> {
+    let call_scope = context.get("call_scope").and_then(Value::as_str)?;
+    let node_key = context.get("node_key").and_then(Value::as_str)?;
+    if call_scope.is_empty() || node_key.is_empty() {
+        return None;
+    }
+    Some(format!("{call_scope}:{node_key}"))
+}
+
+async fn incident_audience(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let member_input = param_str(params, "memberTicketIds")
+        .or_else(|| context_input(context, "member_ticket_ids").and_then(Value::as_str))
+        .unwrap_or("");
+    let mut requested: Vec<Uuid> = Vec::new();
+    for token in split_tokens(member_input) {
+        if matches!(token.to_ascii_lowercase().as_str(), "none" | "no") {
+            continue;
+        }
+        let id = Uuid::parse_str(&token).map_err(|_| {
+            ApiError::Validation(format!(
+                "incident.audience: member_ticket_ids entry {token:?} is not a ticket UUID"
+            ))
+        })?;
+        if id != ticket.id && !requested.contains(&id) {
+            requested.push(id);
+        }
+    }
+
+    let mut existing =
+        core_db::ticket_links::list_links_to(&mut *ctx.tx, org_id, ticket.id).await?;
+    let mut existing_members: Vec<Uuid> = existing
+        .iter()
+        .filter(|link| link.link_type == TicketLinkType::MajorIncident)
+        .map(|link| link.from_ticket_id)
+        .collect();
+    let mut linked_new = 0usize;
+    for member_id in &requested {
+        let member = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, *member_id)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.audience: member ticket {member_id} is not in this organisation"
+                ))
+            })?;
+        crate::routes::tickets::require_ticket_visible(&mut ctx.tx, org_id, &member, principal)
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.audience: member ticket {member_id} is outside your client scope"
+                ))
+            })?;
+        crate::routes::board_access::authorize_board_op(
+            &mut ctx.tx,
+            principal,
+            member.board_id,
+            BoardOp::WorkTicket,
+        )
+        .await?;
+        if existing_members.contains(member_id) {
+            continue;
+        }
+        let link = TicketLink {
+            id: Uuid::now_v7(),
+            org_id,
+            from_ticket_id: *member_id,
+            to_ticket_id: ticket.id,
+            link_type: TicketLinkType::MajorIncident,
+            created_by: Some(actor_id),
+            created_at: Utc::now(),
+        };
+        core_db::ticket_links::insert_link(&mut *ctx.tx, &link).await?;
+        let payload = json!({
+            "from_ticket_id": link.from_ticket_id,
+            "to_ticket_id": link.to_ticket_id,
+            "link_type": link.link_type.as_str(),
+            "linked": true,
+            "changed_by": actor_id,
+            "ticket_id": ticket.id,
+            "member_ticket_id": member_id,
+        });
+        ctx.emit(
+            types::TICKET_LINKED,
+            "ticket",
+            Some(ticket.id.to_string().as_str()),
+            &payload,
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "ticket.link_created",
+            "ticket",
+            &ticket.id.to_string(),
+            json!({
+                "from_ticket_id": member_id,
+                "to_ticket_id": ticket.id,
+                "link_type": "major_incident",
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+        existing_members.push(*member_id);
+        linked_new += 1;
+    }
+    if linked_new > 0 {
+        existing = core_db::ticket_links::list_links_to(&mut *ctx.tx, org_id, ticket.id).await?;
+        existing_members = existing
+            .iter()
+            .filter(|link| link.link_type == TicketLinkType::MajorIncident)
+            .map(|link| link.from_ticket_id)
+            .collect();
+    }
+
+    let mut members: Vec<Value> = Vec::new();
+    let mut visible_members: Vec<Uuid> = Vec::new();
+    let mut clients: std::collections::BTreeMap<Uuid, Value> = std::collections::BTreeMap::new();
+    let mut contacts: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    for member_id in &existing_members {
+        let Ok(member) = core_db::tickets::get_ticket(&mut *ctx.tx, org_id, *member_id).await
+        else {
+            continue;
+        };
+        if !client_visible(ctx, org_id, principal, member.client_id).await {
+            continue;
+        }
+        visible_members.push(member.id);
+        let mut member_out = json!({
+            "ticketId": member.id,
+            "number": member.number.0,
+            "title": member.title,
+            "clientId": member.client_id,
+        });
+        if let Some(client_id) = member.client_id {
+            let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
+            member_out["clientName"] = json!(client.name);
+            if let std::collections::btree_map::Entry::Vacant(slot) = clients.entry(client_id) {
+                let mut client_contacts = Vec::new();
+                for contact in
+                    core_db::clients::list_contacts(&mut *ctx.tx, org_id, client_id).await?
+                {
+                    client_contacts.push(json!({
+                        "contactId": contact.id,
+                        "name": contact.name,
+                        "email": contact.email,
+                        "isPrimary": contact.is_primary,
+                    }));
+                    if let Some(email) = contact.email.as_deref().map(str::trim) {
+                        if !email.is_empty() {
+                            let key = email.to_ascii_lowercase();
+                            contacts.entry(key).or_insert_with(|| {
+                                json!({
+                                    "contactId": contact.id,
+                                    "clientId": client_id,
+                                    "clientName": client.name,
+                                    "name": contact.name,
+                                    "email": email,
+                                })
+                            });
+                        }
+                    }
+                }
+                if let Some(contact_id) = member.contact_id {
+                    if let Ok(contact) =
+                        core_db::clients::get_contact(&mut *ctx.tx, org_id, contact_id).await
+                    {
+                        if let Some(email) = contact.email.as_deref().map(str::trim) {
+                            if !email.is_empty() {
+                                contacts
+                                    .entry(email.to_ascii_lowercase())
+                                    .or_insert_with(|| {
+                                        json!({
+                                            "contactId": contact.id,
+                                            "clientId": client_id,
+                                            "clientName": client.name,
+                                            "name": contact.name,
+                                            "email": email,
+                                        })
+                                    });
+                            }
+                        }
+                    }
+                }
+                slot.insert(json!({
+                    "clientId": client_id,
+                    "clientName": client.name,
+                    "contacts": client_contacts,
+                }));
+            }
+        }
+        members.push(member_out);
+    }
+
+    let text_input = |key: &str| -> Option<String> {
+        context_input(context, key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let affected_clients: Vec<String> = match text_input("affected_clients") {
+        Some(raw) if !matches!(raw.to_ascii_lowercase().as_str(), "none" | "no") => {
+            split_tokens(&raw)
+        }
+        _ => {
+            let mut names: Vec<String> = clients
+                .values()
+                .filter_map(|c| {
+                    c.get("clientName")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect();
+            names.sort();
+            names
+        }
+    };
+    let override_contacts = text_input("client_contacts")
+        .filter(|raw| !matches!(raw.to_ascii_lowercase().as_str(), "none" | "no"));
+    let final_contacts: Vec<Value> = if let Some(raw) = override_contacts {
+        let mut list = Vec::new();
+        for email in parse_recipients(&raw)? {
+            let contact =
+                core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, &email).await?;
+            if let Some(contact) = contact {
+                crate::routes::clients::require_client_visible(
+                    &mut ctx.tx,
+                    org_id,
+                    contact.client_id,
+                    principal,
+                )
+                .await
+                .map_err(|_| {
+                    ApiError::Validation(format!(
+                        "incident.audience: contact {email} is outside your client scope"
+                    ))
+                })?;
+                let client =
+                    core_db::clients::get_client(&mut *ctx.tx, org_id, contact.client_id).await?;
+                list.push(json!({
+                    "contactId": contact.id,
+                    "clientId": contact.client_id,
+                    "clientName": client.name,
+                    "name": contact.name,
+                    "email": email,
+                }));
+            } else {
+                list.push(json!({
+                    "contactId": Value::Null,
+                    "clientId": Value::Null,
+                    "clientName": Value::Null,
+                    "name": email,
+                    "email": email,
+                }));
+            }
+        }
+        list
+    } else {
+        contacts.values().cloned().collect()
+    };
+    let contact_emails: Vec<String> = final_contacts
+        .iter()
+        .filter_map(|c| c.get("email").and_then(Value::as_str).map(str::to_string))
+        .collect();
+
+    let incident_summary = text_input("incident_summary")
+        .unwrap_or_else(|| "No incident summary was supplied at start.".into());
+    let impact_summary = text_input("impact_summary")
+        .unwrap_or_else(|| "No impact summary was supplied at start.".into());
+    let affected_services = text_input("affected_services").unwrap_or_default();
+    let internal_responders = text_input("internal_responders").unwrap_or_default();
+    let update_cadence = text_input("update_cadence").unwrap_or_else(|| "Not set at start.".into());
+    let next_update_at = text_input("next_update_at").unwrap_or_default();
+    let incident_lead = text_input("incident_lead").unwrap_or_default();
+    let mut summary = String::new();
+    summary.push_str(&format!(
+        "Incident #{}: {}\n",
+        ticket.number.0, ticket.title
+    ));
+    summary.push_str(&format!("Summary: {incident_summary}\n"));
+    summary.push_str(&format!("Impact: {impact_summary}\n"));
+    if members.is_empty() {
+        summary.push_str(
+            "Member tickets: none linked yet. Add members through the ticket Links panel or member_ticket_ids and rerun this step if the incident has linked work.\n",
+        );
+    } else {
+        let list: Vec<String> = members
+            .iter()
+            .map(|m| {
+                let client = m
+                    .get("clientName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no client");
+                format!(
+                    "{} {} ({client})",
+                    m["number"].as_str().unwrap_or(""),
+                    m["title"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        summary.push_str(&format!(
+            "Member tickets ({}): {}\n",
+            members.len(),
+            list.join("; ")
+        ));
+    }
+    if affected_clients.is_empty() {
+        summary.push_str("Affected clients: none derived from linked members.\n");
+    } else {
+        summary.push_str(&format!(
+            "Affected clients: {}\n",
+            affected_clients.join(", ")
+        ));
+    }
+    if contact_emails.is_empty() {
+        summary.push_str("Client contacts: none derived from linked members.\n");
+    } else {
+        let list: Vec<String> = final_contacts
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} <{}>",
+                    c["name"].as_str().unwrap_or(""),
+                    c["email"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        summary.push_str(&format!("Client contacts: {}\n", list.join("; ")));
+    }
+    if !affected_services.is_empty() {
+        summary.push_str(&format!("Affected services: {affected_services}\n"));
+    }
+    if !internal_responders.is_empty() {
+        summary.push_str(&format!("Internal responders: {internal_responders}\n"));
+    }
+    summary.push_str(&format!("Update cadence: {update_cadence}\n"));
+    if !next_update_at.is_empty() {
+        summary.push_str(&format!("Next update due: {next_update_at}\n"));
+    }
+    if !incident_lead.is_empty() {
+        summary.push_str(&format!(
+            "Incident lead from start inputs: {incident_lead}\n"
+        ));
+    }
+    summary.push_str(
+        "Restricted member tickets or clients outside your scope are omitted. Confirm or edit the audience before any notice is sent.",
+    );
+
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "incident.audience_derived",
+        "ticket",
+        &ticket.id.to_string(),
+        json!({
+            "member_count": members.len(),
+            "client_count": clients.len(),
+            "contact_count": contact_emails.len(),
+            "linked_new_members": linked_new,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+
+    Ok(json!({
+        "ticketId": ticket.id,
+        "memberTicketIds": visible_members,
+        "memberCount": members.len(),
+        "members": members,
+        "clients": clients.values().cloned().collect::<Vec<_>>(),
+        "contacts": final_contacts,
+        "contactEmails": contact_emails,
+        "affectedClients": affected_clients,
+        "affectedServices": affected_services,
+        "summary": summary,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn incident_record_update(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let ticket = workflow_ticket(ctx, org_id, principal, params, context).await?;
+    let audience_raw = param_str(params, "audience").ok_or_else(|| {
+        ApiError::Validation("incident.recordUpdate: audience is required".into())
+    })?;
+    let kind = match audience_raw {
+        "internal" => NoteKind::Internal,
+        "in_house_update" => NoteKind::InHouseUpdate,
+        "client_visible" => NoteKind::ClientVisible,
+        other => {
+            return Err(ApiError::Validation(format!(
+                "incident.recordUpdate: unknown audience {other:?}"
+            )))
+        }
+    };
+    let phase = param_str(params, "phase")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("status");
+    if !matches!(
+        phase,
+        "initial" | "status" | "handoff" | "resolution" | "review"
+    ) {
+        return Err(ApiError::Validation(format!(
+            "incident.recordUpdate: unknown phase {phase:?}"
+        )));
+    }
+    let body = param_str(params, "body")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Validation("incident.recordUpdate: body is required".into()))?;
+    if body.chars().count() > 20_000 {
+        return Err(ApiError::Validation(
+            "incident.recordUpdate: body is at most 20000 characters".into(),
+        ));
+    }
+    let author_id = param_uuid(params, "authorId").unwrap_or(actor_id);
+    require_user_active(ctx, org_id, author_id, "incident.recordUpdate author").await?;
+    let recipients = parse_recipients(param_str(params, "emailTo").unwrap_or(""))?;
+    if !recipients.is_empty() && kind != NoteKind::ClientVisible {
+        return Err(ApiError::Validation(
+            "incident.recordUpdate: only client_visible updates may notify contacts; internal and in-house updates stay on the staff/portal note path"
+                .into(),
+        ));
+    }
+    for recipient in &recipients {
+        if let Some(contact) =
+            core_db::clients::find_contact_by_email(&mut *ctx.tx, org_id, recipient).await?
+        {
+            crate::routes::clients::require_client_visible(
+                &mut ctx.tx,
+                org_id,
+                contact.client_id,
+                principal,
+            )
+            .await
+            .map_err(|_| {
+                ApiError::Validation(format!(
+                    "incident.recordUpdate: recipient {recipient} is outside your client scope"
+                ))
+            })?;
+        }
+    }
+    let invocation_key = incident_invocation_key(context);
+    if let Some(key) = invocation_key.as_deref() {
+        let existing =
+            core_db::tickets::list_comments(&mut *ctx.tx, org_id, ticket.id, None).await?;
+        if let Some(comment) = existing.into_iter().find(|comment| {
+            comment.workflow_meta.as_ref().is_some_and(|meta| {
+                meta.get("kind").and_then(Value::as_str) == Some("incident_comms")
+                    && meta.get("invocation_key").and_then(Value::as_str) == Some(key)
+            })
+        }) {
+            let meta = comment.workflow_meta.clone().unwrap_or_else(|| json!({}));
+            return Ok(json!({
+                "ticketId": ticket.id,
+                "commentId": comment.id,
+                "audience": meta.get("audience").cloned().unwrap_or(json!(kind.as_str())),
+                "kind": comment.kind.as_str(),
+                "phase": meta.get("phase").cloned().unwrap_or(json!(phase)),
+                "deliveryState": meta.get("delivery_state").cloned().unwrap_or(json!("not_requested")),
+                "recipients": meta.get("recipients").cloned().unwrap_or(json!([])),
+                "messageIds": meta.get("message_ids").cloned().unwrap_or(json!([])),
+                "duplicate": true,
+            }));
+        }
+    }
+
+    let mut delivery_state = "not_requested".to_string();
+    let mut message_ids: Vec<Uuid> = Vec::new();
+    if !recipients.is_empty() {
+        let caps =
+            crate::routes::workflow_templates::org_capability_map(&mut ctx.tx, org_id).await?;
+        if caps.get("email_transport").and_then(Value::as_bool) != Some(true) {
+            delivery_state = "not_configured".to_string();
+        } else {
+            let render_ctx = core_db::templates::ticket_render_context(
+                &mut *ctx.tx,
+                org_id,
+                ticket.id,
+                author_id,
+            )
+            .await?
+            .to_map();
+            let subject_template = param_str(params, "emailSubject")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Incident update");
+            let rendered_subject = tmpl::render(TemplateKind::Email, subject_template, &render_ctx)
+                .map_err(|e| {
+                    ApiError::Validation(format!("incident.recordUpdate email subject: {e}"))
+                })?;
+            let email_body = param_str(params, "emailBody")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(body);
+            for recipient in &recipients {
+                let rfc_message_id = incident_message_id(org_id, context, recipient);
+                let (message_id, created) = crate::email::enqueue_rendered_outbound_with_id(
+                    &mut ctx.tx,
+                    &state.mail,
+                    org_id,
+                    recipient,
+                    &rendered_subject,
+                    email_body,
+                    Some(ticket.id),
+                    crate::email::RenderedSources::unrecorded(),
+                    rfc_message_id,
+                )
+                .await?;
+                let _ = created;
+                message_ids.push(message_id);
+            }
+            delivery_state = "queued".to_string();
+        }
+    }
+    let meta = json!({
+        "kind": "incident_comms",
+        "auto": true,
+        "workflow": "major-incident-comms",
+        "phase": phase,
+        "audience": kind.as_str(),
+        "invocation_key": invocation_key,
+        "delivery_state": delivery_state,
+        "recipients": recipients,
+        "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+    });
+    let comment = core_db::tickets::insert_comment(
+        &mut *ctx.tx,
+        core_db::tickets::NewTicketComment {
+            id: Uuid::now_v7(),
+            org_id,
+            ticket_id: ticket.id,
+            author_id: Some(author_id),
+            kind,
+            body,
+            workflow_meta: Some(&meta),
+        },
+    )
+    .await?;
+    let mut payload = serde_json::to_value(TicketCommentAdded {
+        comment: comment.clone(),
+        mentioned_user_ids: vec![],
+    })
+    .unwrap_or_default();
+    payload["via_automation"] = json!(true);
+    ctx.emit(
+        types::TICKET_COMMENT_ADDED,
+        "ticket_comment",
+        Some(comment.id.to_string().as_str()),
+        &payload,
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "incident.comms_update_recorded",
+        "ticket_comment",
+        &comment.id.to_string(),
+        json!({
+            "ticket_id": ticket.id,
+            "audience": kind.as_str(),
+            "phase": phase,
+            "author_id": author_id,
+            "delivery_state": delivery_state,
+            "recipient_count": recipients.len(),
+            "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    if !recipients.is_empty() {
+        let action = if delivery_state == "queued" {
+            "workflow.incident_email_queued"
+        } else {
+            "workflow.incident_email_not_configured"
+        };
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            action,
+            "ticket",
+            &ticket.id.to_string(),
+            json!({
+                "ticket_id": ticket.id,
+                "phase": phase,
+                "recipient_count": recipients.len(),
+                "delivery_state": delivery_state,
+                "message_ids": message_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+    }
+    Ok(json!({
+        "ticketId": ticket.id,
+        "commentId": comment.id,
+        "audience": kind.as_str(),
+        "kind": comment.kind.as_str(),
+        "phase": phase,
+        "deliveryState": delivery_state,
+        "recipients": recipients,
+        "messageIds": message_ids,
+        "duplicate": false,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Patch-window preparation actions (issue #416)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_PATCH_NOTICE_SUBJECT: &str =
+    "Upcoming patch window for {{client.name}}: {{patch.window_start}}";
+const DEFAULT_PATCH_NOTICE_BODY: &str = "Hello {{contact.name}},\n\nWe have scheduled a patch window for {{client.name}} from {{patch.window_start}} to {{patch.window_end}} ({{patch.timezone}}).\n\nScope: {{patch.scope}}\n{{patch.note}}\n\nReply to this message if this time does not work for you.\n\n{{org.name}}";
+
+fn context_string(context: &Value, key: &str) -> Option<String> {
+    context_input(context, key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn context_i64(context: &Value, key: &str) -> Option<i64> {
+    context_input(context, key).and_then(Value::as_i64)
+}
+
+fn context_bool(context: &Value, key: &str) -> Option<bool> {
+    context_input(context, key).and_then(Value::as_bool)
+}
+
+fn bounded_patch_text(value: Option<String>, label: &str, max: usize) -> ApiResult<Option<String>> {
+    match value {
+        Some(text) if text.chars().count() > max => Err(ApiError::Validation(format!(
+            "{label} may be at most {max} characters"
+        ))),
+        other => Ok(other),
+    }
+}
+
+async fn patch_window_for(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<core_db::patch_window::PatchWindowRow> {
+    let window = if let Some(id) = param_uuid(params, "windowId") {
+        core_db::patch_window::get_window_for_update(&mut ctx.tx, org_id, id)
+            .await
+            .map_err(|_| ApiError::NotFound)?
+    } else {
+        let run_id = context_id(context, "run_id").ok_or_else(|| {
+            ApiError::Validation("patch window action needs windowId or a run context".into())
+        })?;
+        core_db::patch_window::find_window_for_run_for_update(&mut ctx.tx, org_id, run_id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Validation("patch window action: open the window before this step".into())
+            })?
+    };
+    crate::routes::clients::require_client_visible(
+        &mut ctx.tx,
+        org_id,
+        window.client_id,
+        principal,
+    )
+    .await?;
+    Ok(window)
+}
+
+fn summarize_patch_risks(conflicts: &[Value], risks: &[Value], note: Option<&str>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(note) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Maintenance or blackout note: {note}"));
+    }
+    if conflicts.is_empty() && risks.is_empty() {
+        lines.push("No conflicting appointments, calendar exclusions, maintenance periods or open high-priority tickets were found for this window.".into());
+    }
+    if !conflicts.is_empty() {
+        lines.push(format!("Conflicts ({}):", conflicts.len()));
+        for item in conflicts {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("conflict");
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Record");
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let starts = item.get("starts_at").and_then(Value::as_str).unwrap_or("");
+            let ends = item.get("ends_at").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("- {kind}: {title} ({id}) {starts} to {ends}"));
+        }
+    }
+    if !risks.is_empty() {
+        lines.push(format!("Open risks ({}):", risks.len()));
+        for item in risks {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let number = item.get("number").and_then(Value::as_str).unwrap_or("");
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Ticket");
+            let priority = item.get("priority").and_then(Value::as_str).unwrap_or("");
+            let status = item.get("status").and_then(Value::as_str).unwrap_or("");
+            let due = item
+                .get("due_at")
+                .and_then(Value::as_str)
+                .unwrap_or("no due date");
+            lines.push(format!(
+                "- ticket {number}: {title} ({id}) priority {priority}, status {status}, due {due}"
+            ));
+        }
+    }
+    let mut text = lines.join("\n");
+    if text.chars().count() > 6000 {
+        text = text.chars().take(6000).collect();
+    }
+    text
+}
+
+async fn patch_work_project(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    client_id: Uuid,
+    client_name: &str,
+) -> ApiResult<core_domain::entities::Project> {
+    let name = format!("Patch windows — {client_name}");
+    if let Some(existing) =
+        core_db::projects::find_project_by_name(&mut *ctx.tx, org_id, &name).await?
+    {
+        if existing.client_id != Some(client_id) {
+            return Err(ApiError::Conflict(
+                "patch window work project name belongs to another client".into(),
+            ));
+        }
+        return Ok(existing);
+    }
+    let project = core_db::projects::insert_project(
+        &mut *ctx.tx,
+        core_db::projects::NewProject {
+            id: Uuid::now_v7(),
+            org_id,
+            client_id: Some(client_id),
+            name: &name,
+            description: Some(
+                "Pre-window and follow-up work created by the patch-window preparation workflow.",
+            ),
+            billing_method: BillingMethod::NonBillable,
+            budget_minor: None,
+            currency: None,
+            start_date: Some(Utc::now().date_naive()),
+            due_date: None,
+            billing_contract_id: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_CREATED,
+        "project",
+        Some(&project.id.to_string()),
+        &serde_json::to_value(ProjectCreated {
+            project: project.clone(),
+        })
+        .unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.created",
+        "project",
+        &project.id.to_string(),
+        json!({ "client_id": client_id, "via_workflow": true, "patch_window": true }),
+    )
+    .await?;
+    Ok(project)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_patch_work_task(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    project_id: Uuid,
+    title: &str,
+    description: &str,
+    due_at: DateTime<Utc>,
+    assignee_id: Option<Uuid>,
+    responsible_team: Option<&str>,
+) -> ApiResult<core_domain::entities::ProjectTask> {
+    let task = core_db::projects::insert_task(
+        &mut *ctx.tx,
+        core_db::projects::NewTask {
+            id: Uuid::now_v7(),
+            org_id,
+            project_id,
+            phase_id: None,
+            title,
+            description: Some(description),
+            assignee_id,
+            sort_order: 0,
+            is_milestone: false,
+            milestone_amount_minor: None,
+            milestone_currency: None,
+            due_at: Some(due_at),
+            start_at: None,
+            duration_minutes: None,
+            effort_estimate_minutes: None,
+            effort_remaining_minutes: None,
+            work_type: None,
+            priority: Some(core_domain::status::Priority::P2),
+            role_key: responsible_team,
+            required_skills: &[],
+            is_critical: false,
+            external_owner: None,
+            calendar_pin: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::PROJECT_TASK_CREATED,
+        "project_task",
+        Some(&task.id.to_string()),
+        &serde_json::to_value(ProjectTaskCreated { task: task.clone() }).unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "project.task_created",
+        "project_task",
+        &task.id.to_string(),
+        json!({
+            "project_id": project_id,
+            "assignee_id": assignee_id,
+            "via_workflow": true,
+            "patch_window": true,
+        }),
+    )
+    .await?;
+    Ok(task)
+}
+
+async fn active_patch_assignee(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    window: &core_db::patch_window::PatchWindowRow,
+) -> Option<Uuid> {
+    let id = window.responsible_user_id?;
+    core_db::users::get_user(&mut *ctx.tx, org_id, id)
+        .await
+        .ok()
+        .filter(|user| user.is_active)
+        .map(|user| user.id)
+}
+
+async fn patch_window_open(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    _params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let run_id = context_id(context, "run_id").ok_or_else(|| {
+        ApiError::Validation("patchWindow.open: the run context carries no run_id".into())
+    })?;
+    let run = core_db::workflow_runs::get_run(&mut ctx.tx, org_id, run_id).await?;
+    let client_id = run
+        .subject_id
+        .filter(|_| run.subject_kind.as_deref() == Some("client"))
+        .ok_or_else(|| {
+            ApiError::Validation("patchWindow.open: the run subject is not a client".into())
+        })?;
+    crate::routes::clients::require_client_visible(&mut ctx.tx, org_id, client_id, principal)
+        .await?;
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
+    let mut timezone = context_string(context, "timezone");
+    if timezone.is_none() {
+        if let Some(schedule_id) = run.schedule_id {
+            if let Ok(schedule) =
+                core_db::workflow_schedules::get(&mut ctx.tx, org_id, schedule_id).await
+            {
+                timezone = Some(schedule.timezone);
+            }
+        }
+    }
+    let timezone = match timezone {
+        Some(tz) => tz,
+        None => core_db::settings::get_org_value(
+            &mut *ctx.tx,
+            org_id,
+            core_domain::settings::GENERAL_DEFAULT_TIMEZONE,
+        )
+        .await?
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "UTC".to_string()),
+    };
+    let lead_time_hours = context_i64(context, "lead_time_hours").unwrap_or(72);
+    let duration_hours = context_i64(context, "duration_hours").unwrap_or(2);
+    let window_key = context_string(context, "window_key");
+    let resolved = core_domain::patch_window::resolve_window(
+        run.schedule_slot,
+        context_string(context, "window_start").as_deref(),
+        context_string(context, "window_end").as_deref(),
+        lead_time_hours,
+        duration_hours,
+        &timezone,
+        window_key.as_deref(),
+        Utc::now(),
+    )
+    .map_err(ApiError::Validation)?;
+
+    let mut site_ids = Vec::new();
+    if let Some(raw) = context_string(context, "site_ids") {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let id = Uuid::parse_str(part).map_err(|_| {
+                ApiError::Validation(format!("site_ids entry {part:?} is not a UUID"))
+            })?;
+            let site = core_db::clients::get_site(&mut *ctx.tx, org_id, id)
+                .await
+                .map_err(|_| ApiError::Validation(format!("site {id} does not exist")))?;
+            if site.client_id != client_id {
+                return Err(ApiError::Validation(format!(
+                    "site {id} does not belong to this client"
+                )));
+            }
+            site_ids.push(json!(id));
+        }
+    }
+    let responsible_user_id = match context_string(context, "responsible_user_id") {
+        Some(raw) => {
+            let id = Uuid::parse_str(&raw).map_err(|_| {
+                ApiError::Validation("responsible_user_id must be a user UUID".into())
+            })?;
+            require_user_active(ctx, org_id, id, "patchWindow.open").await?;
+            Some(id)
+        }
+        None => None,
+    };
+    let responsible_team = bounded_patch_text(
+        context_string(context, "responsible_team"),
+        "responsible_team",
+        200,
+    )?;
+    let maintenance_note = bounded_patch_text(
+        context_string(context, "maintenance_note"),
+        "maintenance_note",
+        4000,
+    )?;
+    let scope = bounded_patch_text(context_string(context, "scope"), "scope", 2000)?;
+    let conflicts = core_db::patch_window::conflicts_for_window(
+        &mut ctx.tx,
+        org_id,
+        client_id,
+        responsible_user_id,
+        resolved.window_start,
+        resolved.window_end,
+    )
+    .await?;
+    let risks = core_db::patch_window::open_risks_for_window(
+        &mut ctx.tx,
+        org_id,
+        client_id,
+        resolved.window_end,
+    )
+    .await?;
+    let has_conflicts = !conflicts.is_empty();
+    let new_window = core_db::patch_window::NewPatchWindow {
+        id: Uuid::now_v7(),
+        org_id,
+        workflow_id: run.rule_id,
+        run_id: Some(run_id),
+        client_id,
+        window_key: resolved.window_key.clone(),
+        slot: resolved.slot,
+        window_start: resolved.window_start,
+        window_end: resolved.window_end,
+        timezone: resolved.timezone.clone(),
+        lead_time_hours: resolved.lead_time_hours as i32,
+        scope: scope.clone(),
+        site_ids: json!(site_ids),
+        responsible_user_id,
+        responsible_team: responsible_team.clone(),
+        maintenance_note: maintenance_note.clone(),
+        conflicts: json!(conflicts),
+        risks: json!(risks),
+        has_conflicts,
+        created_by: Some(actor_id),
+    };
+    let (window, created) = core_db::patch_window::open_window(&mut ctx.tx, &new_window).await?;
+    let conflicts_value = window.conflicts.clone();
+    let risks_value = window.risks.clone();
+    let conflicts_list = conflicts_value.as_array().cloned().unwrap_or_default();
+    let risks_list = risks_value.as_array().cloned().unwrap_or_default();
+    let risk_summary = summarize_patch_risks(
+        &conflicts_list,
+        &risks_list,
+        window.maintenance_note.as_deref(),
+    );
+    if created {
+        ctx.emit(
+            "workflow.patch_window_opened",
+            "patch_window",
+            Some(&window.id.to_string()),
+            &json!({
+                "window_id": window.id,
+                "client_id": client_id,
+                "workflow_id": run.rule_id,
+                "run_id": run_id,
+                "window_key": window.window_key,
+                "window_start": window.window_start,
+                "window_end": window.window_end,
+                "has_conflicts": window.has_conflicts,
+            }),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_opened",
+            "patch_window",
+            &window.id.to_string(),
+            json!({
+                "client_id": client_id,
+                "window_key": window.window_key,
+                "has_conflicts": window.has_conflicts,
+                "conflict_count": conflicts_list.len(),
+                "risk_count": risks_list.len(),
+            }),
+        )
+        .await?;
+    }
+    let work_due_at =
+        core_domain::patch_window::prep_due_at(window.window_start, window.created_at);
+    let followup_due_at =
+        core_domain::patch_window::followup_due_at(window.window_end, window.created_at);
+    Ok(json!({
+        "windowId": window.id,
+        "clientId": client_id,
+        "clientName": client.name,
+        "windowKey": window.window_key,
+        "windowStart": window.window_start.to_rfc3339(),
+        "windowEnd": window.window_end.to_rfc3339(),
+        "timezone": window.timezone,
+        "hasConflicts": window.has_conflicts,
+        "conflictCount": conflicts_list.len(),
+        "conflicts": conflicts_value,
+        "risks": risks_value,
+        "riskSummary": risk_summary,
+        "workDueAt": work_due_at.to_rfc3339(),
+        "followupDueAt": followup_due_at.to_rfc3339(),
+    }))
+}
+
+async fn patch_window_confirm(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let acknowledged = params
+        .get("conflictAcknowledged")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if window.has_conflicts && !acknowledged {
+        return Err(ApiError::Conflict(
+            "patchWindow.confirm: this window conflicts with existing records; acknowledge the conflicts explicitly to continue".into(),
+        ));
+    }
+    let notes = bounded_patch_text(
+        param_str(params, "notes")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "notes",
+        8000,
+    )?;
+    let notes = notes.as_deref();
+    let was_confirmed = window.schedule_confirmed_at.is_some();
+    let updated = core_db::patch_window::confirm_window(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        actor_id,
+        acknowledged && window.has_conflicts,
+        notes,
+    )
+    .await?;
+    if !was_confirmed {
+        ctx.emit(
+            "workflow.patch_window_confirmed",
+            "patch_window",
+            Some(&updated.id.to_string()),
+            &json!({
+                "window_id": updated.id,
+                "client_id": updated.client_id,
+                "has_conflicts": updated.has_conflicts,
+                "conflict_acknowledged": updated.conflict_acknowledged,
+            }),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_confirmed",
+            "patch_window",
+            &updated.id.to_string(),
+            json!({
+                "client_id": updated.client_id,
+                "has_conflicts": updated.has_conflicts,
+                "conflict_acknowledged": updated.conflict_acknowledged,
+            }),
+        )
+        .await?;
+    }
+    Ok(json!({
+        "windowId": updated.id,
+        "confirmed": updated.schedule_confirmed_at.is_some(),
+        "conflictAcknowledged": updated.conflict_acknowledged,
+        "hasConflicts": updated.has_conflicts,
+    }))
+}
+
+fn patch_notice_message_id(org_id: Uuid, window_id: Uuid, email: &str) -> String {
+    let digest =
+        Sha256::digest(format!("{org_id}:{window_id}:{}", email.to_lowercase()).as_bytes());
+    format!(
+        "pw-{}@{}",
+        hex::encode(&digest[..16]),
+        core_db::emails::OUTBOUND_ID_SUFFIX
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn patch_window_notify(
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+    let org = core_db::orgs::get_org(&mut *ctx.tx, org_id).await?;
+    let actor = core_db::users::get_user(&mut *ctx.tx, org_id, actor_id)
+        .await
+        .ok();
+    let contacts = core_db::clients::list_contacts(&mut *ctx.tx, org_id, window.client_id).await?;
+    let selected_ids: Vec<Uuid> = context_string(context, "notify_contact_ids")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|part| {
+                    Uuid::parse_str(part).map_err(|_| {
+                        ApiError::Validation(format!(
+                            "notify_contact_ids entry {part:?} is not a UUID"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut recipients: Vec<(Option<Uuid>, String, String)> = Vec::new();
+    if !selected_ids.is_empty() {
+        for id in selected_ids {
+            let contact = contacts.iter().find(|c| c.id == id).ok_or_else(|| {
+                ApiError::Validation(format!(
+                    "notify_contact_ids entry {id} is not a contact on this client"
+                ))
+            })?;
+            let email = contact
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::Validation(format!(
+                        "contact {} has no email address to notify",
+                        contact.name
+                    ))
+                })?;
+            if email.chars().count() > 320 || !email.contains('@') {
+                return Err(ApiError::Validation(format!(
+                    "contact {} has an invalid email address",
+                    contact.name
+                )));
+            }
+            recipients.push((Some(contact.id), email.to_string(), contact.name.clone()));
+        }
+    } else {
+        for contact in &contacts {
+            if let Some(email) = contact
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if email.chars().count() > 320 || !email.contains('@') {
+                    return Err(ApiError::Validation(format!(
+                        "contact {} has an invalid email address",
+                        contact.name
+                    )));
+                }
+                recipients.push((Some(contact.id), email.to_string(), contact.name.clone()));
+            }
+        }
+    }
+    if let Some(raw) = context_string(context, "notify_emails") {
+        for email in raw
+            .split([',', '\n', ';', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !email.contains('@') || email.chars().count() > 320 {
+                return Err(ApiError::Validation(format!(
+                    "notify_emails entry {email:?} is not a valid email address"
+                )));
+            }
+            recipients.push((None, email.to_string(), String::new()));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    recipients.retain(|(_, email, _)| seen.insert(email.to_lowercase()));
+    if recipients.is_empty() {
+        let updated = core_db::patch_window::set_notice_state(
+            &mut ctx.tx,
+            org_id,
+            window.id,
+            "held",
+            Some("no_contacts"),
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "workflow.patch_window_notified",
+            "patch_window",
+            &updated.id.to_string(),
+            json!({ "client_id": updated.client_id, "state": "held", "detail": "no_contacts" }),
+        )
+        .await?;
+        return Ok(json!({
+            "windowId": updated.id,
+            "state": "held",
+            "queued": 0,
+            "held": 0,
+            "failed": 0,
+            "recipients": [],
+        }));
+    }
+    let caps = crate::routes::workflow_templates::org_capability_map(&mut ctx.tx, org_id).await?;
+    let configured = caps
+        .get("email_transport")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let template =
+        core_db::templates::find_org_template(&mut *ctx.tx, org_id, "email", "patch_window_notice")
+            .await?;
+    let template_subject = template
+        .as_ref()
+        .and_then(|t| t.subject.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_PATCH_NOTICE_SUBJECT.to_string());
+    let template_body = template
+        .as_ref()
+        .map(|t| t.body.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_PATCH_NOTICE_BODY.to_string());
+    let template_html = template.as_ref().and_then(|t| t.html.clone());
+    let mut base_ctx: core_domain::templates::RenderContext = std::collections::BTreeMap::new();
+    base_ctx.insert("org.name".into(), org.name.clone());
+    if let Some(actor) = actor.as_ref() {
+        base_ctx.insert("user.name".into(), actor.display_name.clone());
+    }
+    base_ctx.insert("client.name".into(), client.name.clone());
+    base_ctx.insert(
+        "patch.window_start".into(),
+        core_domain::patch_window::format_local(window.window_start, &window.timezone),
+    );
+    base_ctx.insert(
+        "patch.window_end".into(),
+        core_domain::patch_window::format_local(window.window_end, &window.timezone),
+    );
+    base_ctx.insert("patch.timezone".into(), window.timezone.clone());
+    base_ctx.insert(
+        "patch.scope".into(),
+        window
+            .scope
+            .clone()
+            .unwrap_or_else(|| "Client-wide patch window".into()),
+    );
+    base_ctx.insert(
+        "patch.note".into(),
+        window.maintenance_note.clone().unwrap_or_default(),
+    );
+
+    let render_copy = |ctx: &core_domain::templates::RenderContext| {
+        let subject = core_domain::templates::render(TemplateKind::Email, &template_subject, ctx)
+            .unwrap_or_else(|_| {
+                core_domain::templates::render(
+                    TemplateKind::Email,
+                    DEFAULT_PATCH_NOTICE_SUBJECT,
+                    ctx,
+                )
+                .unwrap_or_else(|_| "Upcoming patch window".to_string())
+            });
+        let body = core_domain::templates::render(TemplateKind::Email, &template_body, ctx)
+            .unwrap_or_else(|_| {
+                core_domain::templates::render(TemplateKind::Email, DEFAULT_PATCH_NOTICE_BODY, ctx)
+                    .unwrap_or_else(|_| "A patch window is scheduled for your organisation.".into())
+            });
+        let html = template_html.as_deref().and_then(|html| {
+            let escaped: core_domain::templates::RenderContext = ctx
+                .iter()
+                .map(|(k, v)| (k.clone(), core_mail::outbound::escape_html(v)))
+                .collect();
+            core_domain::templates::render(TemplateKind::Email, html, &escaped).ok()
+        });
+        (subject, body, html)
+    };
+
+    let mut queued = 0_i64;
+    let mut held = 0_i64;
+    let mut failed = 0_i64;
+    let mut entries = Vec::new();
+    for (contact_id, email, contact_name) in &recipients {
+        let email_lower = email.to_ascii_lowercase();
+        if let Some(existing) =
+            core_db::patch_window::get_notification(&mut ctx.tx, org_id, window.id, &email_lower)
+                .await?
+        {
+            if existing.status == "queued" {
+                queued += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": "already_queued",
+                    "messageId": existing.email_message_id,
+                }));
+                continue;
+            }
+        }
+        if !configured {
+            core_db::patch_window::upsert_notification(
+                &mut ctx.tx,
+                Uuid::now_v7(),
+                org_id,
+                window.id,
+                *contact_id,
+                &email_lower,
+                "held",
+                None,
+                Some("email_transport_not_configured"),
+            )
+            .await?;
+            held += 1;
+            entries.push(json!({
+                "email": email_lower,
+                "contactId": contact_id,
+                "status": "held",
+                "detail": "email_transport_not_configured",
+            }));
+            continue;
+        }
+        let mut ctx_map = base_ctx.clone();
+        ctx_map.insert("contact.name".into(), contact_name.clone());
+        ctx_map.insert("contact.email".into(), email_lower.clone());
+        let (subject, body, html) = render_copy(&ctx_map);
+        let kind = core_mail::outbound::OutboundKind::Templated {
+            subject,
+            body,
+            html,
+        };
+        let rfc_message_id = patch_notice_message_id(org_id, window.id, email);
+        let result = crate::email::enqueue_outbound_with_id(
+            &mut ctx.tx,
+            crate::email::OutboundEnqueue {
+                mail: &state.mail,
+                org_id,
+                to_addresses: vec![email_lower.clone()],
+                kind: &kind,
+                in_reply_to: None,
+                references: vec![],
+                ticket_id: None,
+                signer: None,
+                overrides: crate::email::EnvelopeOverrides::default(),
+            },
+            Some(rfc_message_id),
+        )
+        .await;
+        match result {
+            Ok((message_id, created)) => {
+                core_db::patch_window::upsert_notification(
+                    &mut ctx.tx,
+                    Uuid::now_v7(),
+                    org_id,
+                    window.id,
+                    *contact_id,
+                    &email_lower,
+                    "queued",
+                    message_id,
+                    if created {
+                        None
+                    } else {
+                        Some("already_queued")
+                    },
+                )
+                .await?;
+                queued += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": if created { "queued" } else { "already_queued" },
+                    "messageId": message_id,
+                }));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    window_id = %window.id,
+                    %error,
+                    "patch window notice enqueue failed for one recipient"
+                );
+                core_db::patch_window::upsert_notification(
+                    &mut ctx.tx,
+                    Uuid::now_v7(),
+                    org_id,
+                    window.id,
+                    *contact_id,
+                    &email_lower,
+                    "failed",
+                    None,
+                    Some("enqueue_failed"),
+                )
+                .await?;
+                failed += 1;
+                entries.push(json!({
+                    "email": email_lower,
+                    "contactId": contact_id,
+                    "status": "failed",
+                    "detail": "enqueue_failed",
+                }));
+            }
+        }
+    }
+    let (state_label, detail) = if failed > 0 {
+        ("failed", Some("one_or_more_recipients_failed"))
+    } else if held > 0 {
+        ("held", Some("email_transport_not_configured"))
+    } else {
+        ("queued", None)
+    };
+    let updated = core_db::patch_window::set_notice_state(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        state_label,
+        detail,
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_notified",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "state": state_label,
+            "queued": queued,
+            "held": held,
+            "failed": failed,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_notified",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "state": state_label,
+            "queued": queued,
+            "held": held,
+            "failed": failed,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "state": state_label,
+        "queued": queued,
+        "held": held,
+        "failed": failed,
+        "recipients": entries,
+    }))
+}
+
+async fn patch_window_review_risks(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let notes = bounded_patch_text(
+        param_str(params, "notes")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "notes",
+        8000,
+    )?;
+    let links = bounded_patch_text(
+        param_str(params, "links")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "links",
+        8000,
+    )?;
+    let notes = notes.as_deref();
+    let links = links.as_deref();
+    if notes.is_none() && links.is_none() {
+        return Err(ApiError::Validation(
+            "patchWindow.reviewRisks: record review notes or record links".into(),
+        ));
+    }
+    let updated =
+        core_db::patch_window::review_risks(&mut ctx.tx, org_id, window.id, actor_id, notes, links)
+            .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_risks_reviewed",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "risk_count": updated.risks.as_array().map(|a| a.len()).unwrap_or(0),
+            "has_links": links.is_some(),
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "risksReviewed": updated.risks_reviewed_at.is_some(),
+        "riskCount": updated.risks.as_array().map(|a| a.len()).unwrap_or(0),
+    }))
+}
+
+async fn patch_window_line_up_work(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let existing_ids = window.work_task_ids.as_array().cloned().unwrap_or_default();
+    let due_at = core_domain::patch_window::prep_due_at(window.window_start, Utc::now());
+    if let Some(project_id) = window.work_project_id {
+        if !existing_ids.is_empty() {
+            return Ok(json!({
+                "windowId": window.id,
+                "projectId": project_id,
+                "taskIds": window.work_task_ids,
+                "dueAt": due_at.to_rfc3339(),
+                "created": false,
+            }));
+        }
+    }
+    let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+    let project = patch_work_project(ctx, org_id, actor_id, window.client_id, &client.name).await?;
+    let assignee = active_patch_assignee(ctx, org_id, &window).await;
+    let local_start =
+        core_domain::patch_window::format_local(window.window_start, &window.timezone);
+    let local_end = core_domain::patch_window::format_local(window.window_end, &window.timezone);
+    let scope = window
+        .scope
+        .as_deref()
+        .unwrap_or("Client-wide patch window");
+    let note = window
+        .maintenance_note
+        .as_deref()
+        .map(|n| format!("\nMaintenance or blackout note: {n}"))
+        .unwrap_or_default();
+    let work = [
+        (
+            format!("Prepare patch window {}: patch list and rollback plan", window.window_key),
+            format!(
+                "Prepare the patch list, known issues and rollback plan for {client_name}'s patch window {key} ({start} to {end}, {tz}). Scope: {scope}.{note}",
+                client_name = client.name,
+                key = window.window_key,
+                start = local_start,
+                end = local_end,
+                tz = window.timezone,
+            ),
+        ),
+        (
+            format!("Prepare patch window {}: confirm maintenance window and access", window.window_key),
+            format!(
+                "Confirm the maintenance window, maintenance-period conflicts and technician access for {client_name}'s patch window {key} ({start} to {end}, {tz}). Scope: {scope}.{note}",
+                client_name = client.name,
+                key = window.window_key,
+                start = local_start,
+                end = local_end,
+                tz = window.timezone,
+            ),
+        ),
+    ];
+    let mut task_ids = Vec::new();
+    for (title, description) in work {
+        let task = create_patch_work_task(
+            ctx,
+            org_id,
+            actor_id,
+            project.id,
+            &title,
+            &description,
+            due_at,
+            assignee,
+            window.responsible_team.as_deref(),
+        )
+        .await?;
+        task_ids.push(json!(task.id));
+    }
+    let task_ids_value = json!(task_ids);
+    let updated = core_db::patch_window::record_work(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        actor_id,
+        project.id,
+        &task_ids_value,
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_work_lined_up",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "project_id": project.id,
+            "task_ids": task_ids_value,
+            "assignee_id": assignee,
+            "due_at": due_at,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_work_lined_up",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "project_id": project.id,
+            "task_count": updated.work_task_ids.as_array().map(|a| a.len()).unwrap_or(0),
+            "assignee_id": assignee,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "projectId": project.id,
+        "taskIds": updated.work_task_ids,
+        "dueAt": due_at.to_rfc3339(),
+        "created": true,
+    }))
+}
+
+async fn patch_window_record_outcome(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let window = patch_window_for(ctx, org_id, principal, params, context).await?;
+    let outcome_raw = param_str(params, "outcome").ok_or_else(|| {
+        ApiError::Validation("patchWindow.recordOutcome: outcome is required".into())
+    })?;
+    let outcome =
+        core_domain::patch_window::validate_outcome(outcome_raw).map_err(ApiError::Validation)?;
+    if let Some(existing) = window.outcome.as_deref() {
+        if existing == outcome {
+            return Ok(json!({
+                "windowId": window.id,
+                "outcome": existing,
+                "followUpNeeded": window.follow_up_needed,
+                "followUpTaskId": window.follow_up_task_id,
+            }));
+        }
+        return Err(ApiError::Conflict(
+            "patchWindow.recordOutcome: an outcome is already recorded for this window".into(),
+        ));
+    }
+    let notes = param_str(params, "notes")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ApiError::Validation("patchWindow.recordOutcome: notes are required".into())
+        })?;
+    if notes.chars().count() > 8000 {
+        return Err(ApiError::Validation(
+            "patchWindow.recordOutcome: notes may be at most 8000 characters".into(),
+        ));
+    }
+    let evidence = bounded_patch_text(
+        param_str(params, "evidence")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        "evidence",
+        4000,
+    )?;
+    let evidence = evidence.as_deref();
+    let explicit_follow_up = params
+        .get("followUpNeeded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let follow_up_from_input = context_bool(context, "followup_on_incomplete").unwrap_or(true);
+    let follow_up_needed = explicit_follow_up || (outcome != "went_ahead" && follow_up_from_input);
+    let mut follow_up_task_id = None;
+    if follow_up_needed && window.follow_up_task_id.is_none() {
+        let client = core_db::clients::get_client(&mut *ctx.tx, org_id, window.client_id).await?;
+        let project = match window.work_project_id {
+            Some(project_id) => {
+                core_db::projects::get_project(&mut *ctx.tx, org_id, project_id).await?
+            }
+            None => {
+                patch_work_project(ctx, org_id, actor_id, window.client_id, &client.name).await?
+            }
+        };
+        let due_at = core_domain::patch_window::followup_due_at(window.window_end, Utc::now());
+        let assignee = active_patch_assignee(ctx, org_id, &window).await;
+        let title = format!(
+            "Follow up patch window {}: {}",
+            window.window_key,
+            outcome.replace('_', " ")
+        );
+        let description = format!(
+            "The patch window for {} ended as {}. Notes: {}{}",
+            client.name,
+            outcome.replace('_', " "),
+            notes,
+            evidence
+                .map(|e| format!(" Evidence: {e}"))
+                .unwrap_or_default()
+        );
+        let task = create_patch_work_task(
+            ctx,
+            org_id,
+            actor_id,
+            project.id,
+            &title,
+            &description,
+            due_at,
+            assignee,
+            window.responsible_team.as_deref(),
+        )
+        .await?;
+        follow_up_task_id = Some(task.id);
+    }
+    let updated = core_db::patch_window::record_outcome(
+        &mut ctx.tx,
+        org_id,
+        window.id,
+        outcome,
+        notes,
+        evidence,
+        follow_up_needed,
+        follow_up_task_id,
+        actor_id,
+        Utc::now(),
+    )
+    .await?;
+    ctx.emit(
+        "workflow.patch_window_outcome_recorded",
+        "patch_window",
+        Some(&updated.id.to_string()),
+        &json!({
+            "window_id": updated.id,
+            "client_id": updated.client_id,
+            "outcome": updated.outcome,
+            "follow_up_needed": updated.follow_up_needed,
+            "follow_up_task_id": updated.follow_up_task_id,
+            "recorded_by": updated.outcome_recorded_by,
+        }),
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.patch_window_outcome_recorded",
+        "patch_window",
+        &updated.id.to_string(),
+        json!({
+            "client_id": updated.client_id,
+            "window_key": updated.window_key,
+            "outcome": updated.outcome,
+            "follow_up_needed": updated.follow_up_needed,
+            "follow_up_task_id": updated.follow_up_task_id,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "windowId": updated.id,
+        "outcome": updated.outcome,
+        "followUpNeeded": updated.follow_up_needed,
+        "followUpTaskId": updated.follow_up_task_id,
     }))
 }
 

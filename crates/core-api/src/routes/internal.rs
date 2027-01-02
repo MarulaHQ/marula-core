@@ -2615,7 +2615,7 @@ enum NodeAuthority {
 /// Every node id the seam can apply. Kept beside [`node_authority`] so a unit
 /// test can prove the mapping covers the whole surface: an arm with no
 /// authority is refused at dispatch, which is the fail-closed direction.
-const SEAM_NODE_IDS: [&str; 33] = [
+const SEAM_NODE_IDS: [&str; 43] = [
     "ticket.transition",
     "ticket.assign",
     "ticket.setPriority",
@@ -2628,12 +2628,15 @@ const SEAM_NODE_IDS: [&str; 33] = [
     "ticket.moveToBoard",
     "ticket.applySla",
     "ticket.verifyFirstResponse",
+    "incident.audience",
+    "incident.recordUpdate",
     "notification.send",
     "plugin.action",
     "decision.ask",
     "ai.completion",
     "ai.transcription",
     "client.create",
+    "asset.create",
     "contact.create",
     "site.create",
     "email.send",
@@ -2645,10 +2648,17 @@ const SEAM_NODE_IDS: [&str; 33] = [
     "portalUser.disable",
     "apiKey.revokeOwned",
     "user.offboardingInventory",
+    "user.onboardingStatus",
     "user.reassignOpenWork",
     "secret.revokeOwnedShares",
     "backupVerification.open",
     "backupVerification.record",
+    "patchWindow.open",
+    "patchWindow.confirm",
+    "patchWindow.notify",
+    "patchWindow.reviewRisks",
+    "patchWindow.lineUpWork",
+    "patchWindow.recordOutcome",
 ];
 
 /// The authority one node requires. `None` means the seam does not know the
@@ -2692,17 +2702,21 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
         | "ticket.moveToBoard"
         | "ticket.applySla"
         | "ticket.verifyFirstResponse"
-        | "ticket.sendConfirmation" => NodeAuthority::Matrix {
+        | "ticket.sendConfirmation"
+        | "incident.audience"
+        | "incident.recordUpdate" => NodeAuthority::Matrix {
             permission: tickets_edit,
             board_op: Some(BoardOp::WorkTicket),
         },
-        "client.create" | "contact.create" | "site.create" => NodeAuthority::Matrix {
-            permission: Permission::Matrix {
-                module: Module::Clients,
-                action: Action::Create,
-            },
-            board_op: None,
-        },
+        "client.create" | "contact.create" | "site.create" | "asset.create" => {
+            NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Clients,
+                    action: Action::Create,
+                },
+                board_op: None,
+            }
+        }
         "project.create" | "projectTask.create" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Projects,
@@ -2750,6 +2764,18 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             },
             board_op: None,
         },
+        "patchWindow.open"
+        | "patchWindow.confirm"
+        | "patchWindow.notify"
+        | "patchWindow.reviewRisks"
+        | "patchWindow.lineUpWork"
+        | "patchWindow.recordOutcome" => NodeAuthority::Matrix {
+            permission: Permission::Matrix {
+                module: Module::Admin,
+                action: Action::Edit,
+            },
+            board_op: None,
+        },
         "notification.send" => NodeAuthority::Matrix {
             permission: Permission::Matrix {
                 module: Module::Admin,
@@ -2757,13 +2783,15 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             },
             board_op: None,
         },
-        "email.send" | "csat.request" | "user.offboardingInventory" => NodeAuthority::Matrix {
-            permission: Permission::Matrix {
-                module: Module::Admin,
-                action: Action::Edit,
-            },
-            board_op: None,
-        },
+        "email.send" | "csat.request" | "user.offboardingInventory" | "user.onboardingStatus" => {
+            NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Admin,
+                    action: Action::Edit,
+                },
+                board_op: None,
+            }
+        }
         "plugin.action" => NodeAuthority::InstallGrant,
         "decision.ask" | "ai.completion" | "ai.transcription" => NodeAuthority::Matrix {
             permission: Permission::Matrix {

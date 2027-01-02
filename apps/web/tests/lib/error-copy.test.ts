@@ -29,6 +29,7 @@ describe("error-copy — registry coverage", () => {
       "unauthorized",
       "forbidden",
       "validation_failed",
+      "invalid_org_role",
       "conflict",
       "org_slug_taken",
       "user_email_taken",

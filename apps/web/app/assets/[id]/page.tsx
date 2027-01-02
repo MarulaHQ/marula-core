@@ -44,6 +44,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { RecordWorkflowPanel } from "../../../components/workflow-studio/record-workflow-panel";
+import { NewDeviceOnboardingPanel } from "../../../components/workflow-studio/new-device-onboarding-panel";
 import { EntityPicker } from "../../../components/entities/entity-picker";
 import { NeutralMark } from "../../../components/assets-stock/ledger-marks";
 import {
@@ -1064,6 +1065,7 @@ export default function AssetDetailPage() {
           </div>
         )}
       </Card>
+            <NewDeviceOnboardingPanel assetId={asset.id} />
             <RecordWorkflowPanel subjectKind="asset" subjectId={asset.id} />
             </>
         }

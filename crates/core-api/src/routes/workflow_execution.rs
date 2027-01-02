@@ -15,6 +15,8 @@ use crate::auth::middleware::{authed, require_permission};
 use crate::error::{ApiError, ApiResult};
 use crate::instant::{self, MutationMeta, MutationOutcome, MutationParams};
 use crate::org_tx::{self, OrgTx};
+use crate::routes::org_users::InviteInfo;
+use crate::services::org_invites::parse_roles;
 use crate::state::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -92,6 +94,10 @@ pub struct ManualRunResponse {
     pub status: String,
     pub subject_kind: String,
     pub subject_id: Option<Uuid>,
+    /// Present when this start created a new invited user: the one-time
+    /// setup token and expiry, shown once and never stored in the run ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<InviteInfo>,
     pub mutation: MutationMeta,
 }
 
@@ -102,11 +108,13 @@ struct PreparedStart {
     subject_id: Option<Uuid>,
     snapshot: Value,
     inputs: std::collections::BTreeMap<String, Value>,
+    invite: Option<InviteInfo>,
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn prepare_start(
-    conn: &mut sqlx::PgConnection,
+    ctx: &mut OrgTx<'_>,
+    state: &AppState,
     principal: &Principal,
     org_id: Uuid,
     workflow_id: Uuid,
@@ -118,7 +126,7 @@ async fn prepare_start(
     idempotency_key: Option<&str>,
 ) -> ApiResult<PreparedStart> {
     let record =
-        core_db::automations::get_workflow_document(&mut *conn, org_id, workflow_id).await?;
+        core_db::automations::get_workflow_document(&mut *ctx.tx, org_id, workflow_id).await?;
     if record.archived_at.is_some() {
         return Err(ApiError::Validation(
             "archived workflows cannot be started; restore the workflow first".into(),
@@ -126,15 +134,17 @@ async fn prepare_start(
     }
     let doc = WorkflowDocument::parse(&record.definition)
         .map_err(|e| ApiError::Validation(format!("workflow document does not validate: {e}")))?;
-    let policy = org_policy(&mut *conn, org_id).await?;
-    if require_owner_authority {
-        let owner = owner_principal(&mut *conn, org_id, record.created_by).await?;
+    let policy = org_policy(&mut ctx.tx, org_id).await?;
+    let owner = if require_owner_authority {
+        let owner = owner_principal(&mut ctx.tx, org_id, record.created_by).await?;
         doc.validate_authority(&owner.permissions, &policy)
             .map_err(|e| ApiError::Forbidden(e.to_string()))?;
+        Some(owner)
     } else {
         doc.validate_authority(&principal.permissions, &policy)
             .map_err(|e| ApiError::Forbidden(e.to_string()))?;
-    }
+        None
+    };
     let requested_kind = match subject_kind_raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => AutomationSubjectKind::parse(raw)
             .ok_or_else(|| ApiError::Validation(format!("unknown subject_kind {raw:?}")))?,
@@ -156,10 +166,26 @@ async fn prepare_start(
             action: d.action,
         },
     )?;
+    let can_create_subject = doc.allow_new_subject
+        && matches!(
+            subject_kind,
+            AutomationSubjectKind::Client
+                | AutomationSubjectKind::User
+                | AutomationSubjectKind::Asset
+        );
+    if subject_kind == AutomationSubjectKind::User && doc.allow_new_subject {
+        // New-hire workflows create or manage staff accounts; only a caller
+        // who may invite/manage users can start one, and the run owner must
+        // hold the same grant because the worker executes as that owner.
+        require_permission(principal, Permission::ManageUsers)?;
+        if let Some(owner) = &owner {
+            require_permission(owner, Permission::ManageUsers)?;
+        }
+    }
     let mut subject_id = if d.requires_id {
         match subject_id_raw {
             Some(id) => Some(id),
-            None if subject_kind == AutomationSubjectKind::Client && doc.allow_new_subject => None,
+            None if can_create_subject => None,
             None => {
                 return Err(ApiError::Validation(
                     "subject_id is required for this subject kind".into(),
@@ -175,92 +201,125 @@ async fn prepare_start(
         None
     };
     let inputs = validate_inputs(&doc.inputs, inputs_raw).map_err(ApiError::Validation)?;
+    let mut invite: Option<InviteInfo> = None;
     let snapshot = if subject_id.is_none() && d.requires_id {
-        if create_missing_subject {
+        if create_missing_subject && subject_kind == AutomationSubjectKind::Asset {
             let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) else {
                 return Err(ApiError::Validation(
-                    "starting this workflow for a new client requires an idempotency_key so a retry cannot create a duplicate client"
+                    "starting this workflow for a new asset requires an idempotency_key so a retry cannot create a duplicate asset"
                         .into(),
                 ));
             };
             let _ = key;
-            require_permission(
-                principal,
-                Permission::Matrix {
-                    module: Module::Clients,
-                    action: Action::Create,
-                },
-            )?;
-            let name = inputs
-                .get("new_client_name")
+            let inputs_value = Value::Object(
+                inputs
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
+            let existing_asset = inputs
+                .get("existing_asset_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    ApiError::Validation(
-                        "new_client_name is required when no subject_id is supplied".into(),
-                    )
-                })?;
-            let notes = inputs
-                .get("new_client_notes")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            let today = chrono::Utc::now().date_naive();
-            let created = core_db::clients::create_client_started(
-                &mut *conn,
-                org_id,
-                Uuid::now_v7(),
-                name,
-                notes,
-                today,
-            )
-            .await?;
-            core_db::client_lifecycle::insert_event(
-                &mut *conn,
-                org_id,
-                created.id,
-                Uuid::now_v7(),
-                core_domain::entities::ClientLifecycleState::Active,
-                created.lifecycle_started_on,
-                None,
-                Some(principal.user.id),
-                "live",
-                created.created_at,
-            )
-            .await?;
-            let client = core_db::clients::get_client(&mut *conn, org_id, created.id).await?;
-            core_db::outbox::insert_with_conn(
-                &mut *conn,
-                Uuid::now_v7(),
-                org_id,
-                types::CLIENT_CREATED,
-                "client",
-                Some(&client.id.to_string()),
-                &serde_json::to_value(core_domain::events::ClientCreated {
-                    client_id: client.id,
-                    name: client.name.clone(),
-                })
-                .unwrap_or_default(),
-            )
-            .await?;
-            core_db::audit::insert(
-                &mut *conn,
-                &core_domain::entities::AuditEvent {
-                    id: Uuid::now_v7(),
+                .filter(|value| !value.is_empty());
+            if let Some(existing_raw) = existing_asset {
+                let existing_id = Uuid::parse_str(existing_raw)
+                    .map_err(|_| ApiError::Validation("existing_asset_id must be a UUID".into()))?;
+                let expected_client = match inputs
+                    .get("client_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    Some(raw) => Some(
+                        Uuid::parse_str(raw)
+                            .map_err(|_| ApiError::Validation("client_id must be a UUID".into()))?,
+                    ),
+                    None => None,
+                };
+                let asset = crate::services::asset_onboarding::link_existing_asset(
+                    &mut ctx.tx,
                     org_id,
-                    actor: core_domain::entities::Actor::Human(principal.user.id),
-                    action: "client.created".into(),
-                    entity_type: Some("client".into()),
-                    entity_id: Some(client.id.to_string()),
-                    detail: json!({ "name": client.name, "via_workflow_start": true }),
-                    ip: None,
-                    occurred_at: chrono::Utc::now(),
-                },
-            )
-            .await?;
-            subject_id = Some(client.id);
+                    principal,
+                    existing_id,
+                    expected_client,
+                )
+                .await?;
+                subject_id = Some(asset.id);
+                core_db::audit::insert(
+                    &mut *ctx.tx,
+                    &core_domain::entities::AuditEvent {
+                        id: Uuid::now_v7(),
+                        org_id,
+                        actor: core_domain::entities::Actor::Human(principal.user.id),
+                        action: "asset.onboarding_linked".into(),
+                        entity_type: Some("asset".into()),
+                        entity_id: Some(asset.id.to_string()),
+                        detail: json!({
+                            "client_id": asset.client_id,
+                            "via_workflow_start": true,
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await?;
+            } else {
+                require_permission(
+                    principal,
+                    Permission::Matrix {
+                        module: Module::Clients,
+                        action: Action::Create,
+                    },
+                )?;
+                let spec =
+                    crate::services::asset_onboarding::spec_from_inputs(&inputs_value, None)?;
+                let asset = crate::services::asset_onboarding::create_asset(
+                    &mut ctx.tx,
+                    org_id,
+                    principal,
+                    &spec,
+                )
+                .await?;
+                core_db::outbox::insert_with_conn(
+                    &mut ctx.tx,
+                    Uuid::now_v7(),
+                    org_id,
+                    types::ASSET_CREATED,
+                    "asset",
+                    Some(&asset.id.to_string()),
+                    &json!({
+                        "asset_id": asset.id,
+                        "client_id": asset.client_id,
+                        "via_workflow_start": true,
+                    }),
+                )
+                .await?;
+                core_db::audit::insert(
+                    &mut *ctx.tx,
+                    &core_domain::entities::AuditEvent {
+                        id: Uuid::now_v7(),
+                        org_id,
+                        actor: core_domain::entities::Actor::Human(principal.user.id),
+                        action: "asset.created".into(),
+                        entity_type: Some("asset".into()),
+                        entity_id: Some(asset.id.to_string()),
+                        detail: json!({
+                            "client_id": asset.client_id,
+                            "site_id": asset.site_id,
+                            "tag": asset.tag,
+                            "kind": asset.kind,
+                            "via_workflow_start": true,
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await?;
+                subject_id = Some(asset.id);
+            }
             let resolved = core_db::workflow_subjects::resolve_subject(
-                &mut *conn,
+                &mut ctx.tx,
                 org_id,
                 subject_kind,
                 subject_id,
@@ -268,12 +327,227 @@ async fn prepare_start(
             .await
             .map_err(|_| ApiError::NotFound)?;
             resolved.snapshot
-        } else {
+        } else if !create_missing_subject {
             json!({ "inputs": serde_json::to_value(&inputs).unwrap_or(Value::Null) })
+        } else {
+            let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) else {
+                let kind = match subject_kind {
+                    AutomationSubjectKind::User => "user",
+                    _ => "client",
+                };
+                return Err(ApiError::Validation(format!(
+                    "starting this workflow for a new {kind} requires an idempotency_key so a retry cannot create a duplicate {kind}"
+                )));
+            };
+            let _ = key;
+            match subject_kind {
+                AutomationSubjectKind::Client => {
+                    require_permission(
+                        principal,
+                        Permission::Matrix {
+                            module: Module::Clients,
+                            action: Action::Create,
+                        },
+                    )?;
+                    let name = inputs
+                        .get("new_client_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "new_client_name is required when no subject_id is supplied".into(),
+                            )
+                        })?;
+                    let notes = inputs
+                        .get("new_client_notes")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty());
+                    let today = chrono::Utc::now().date_naive();
+                    let created = core_db::clients::create_client_started(
+                        &mut *ctx.tx,
+                        org_id,
+                        Uuid::now_v7(),
+                        name,
+                        notes,
+                        today,
+                    )
+                    .await?;
+                    core_db::client_lifecycle::insert_event(
+                        &mut *ctx.tx,
+                        org_id,
+                        created.id,
+                        Uuid::now_v7(),
+                        core_domain::entities::ClientLifecycleState::Active,
+                        created.lifecycle_started_on,
+                        None,
+                        Some(principal.user.id),
+                        "live",
+                        created.created_at,
+                    )
+                    .await?;
+                    let client =
+                        core_db::clients::get_client(&mut *ctx.tx, org_id, created.id).await?;
+                    core_db::outbox::insert_with_conn(
+                        &mut ctx.tx,
+                        Uuid::now_v7(),
+                        org_id,
+                        types::CLIENT_CREATED,
+                        "client",
+                        Some(&client.id.to_string()),
+                        &serde_json::to_value(core_domain::events::ClientCreated {
+                            client_id: client.id,
+                            name: client.name.clone(),
+                        })
+                        .unwrap_or_default(),
+                    )
+                    .await?;
+                    core_db::audit::insert(
+                        &mut *ctx.tx,
+                        &core_domain::entities::AuditEvent {
+                            id: Uuid::now_v7(),
+                            org_id,
+                            actor: core_domain::entities::Actor::Human(principal.user.id),
+                            action: "client.created".into(),
+                            entity_type: Some("client".into()),
+                            entity_id: Some(client.id.to_string()),
+                            detail: json!({ "name": client.name, "via_workflow_start": true }),
+                            ip: None,
+                            occurred_at: chrono::Utc::now(),
+                        },
+                    )
+                    .await?;
+                    subject_id = Some(client.id);
+                    let resolved = core_db::workflow_subjects::resolve_subject(
+                        &mut ctx.tx,
+                        org_id,
+                        subject_kind,
+                        subject_id,
+                    )
+                    .await
+                    .map_err(|_| ApiError::NotFound)?;
+                    resolved.snapshot
+                }
+                AutomationSubjectKind::User => {
+                    let email = inputs
+                        .get("employee_email")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "employee_email is required when no subject_id is supplied".into(),
+                            )
+                        })?;
+                    let display_name = inputs
+                        .get("employee_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "employee_name is required when no subject_id is supplied".into(),
+                            )
+                        })?;
+                    let primary_role = inputs
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ApiError::Validation(
+                                "role is required when no subject_id is supplied".into(),
+                            )
+                        })?;
+                    let additional_roles = inputs.get("additional_roles").and_then(Value::as_str);
+                    let roles = parse_roles(primary_role, additional_roles)?;
+                    if let Some(manager_raw) = inputs
+                        .get("manager_user_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let manager_id = Uuid::parse_str(manager_raw).map_err(|_| {
+                            ApiError::Validation("manager_user_id must be a user UUID".into())
+                        })?;
+                        let manager = core_db::users::get_user(&mut *ctx.tx, org_id, manager_id)
+                            .await
+                            .map_err(|_| {
+                                ApiError::Validation(
+                                    "manager_user_id: the target user is unknown or inactive"
+                                        .into(),
+                                )
+                            })?;
+                        if !manager.is_active {
+                            return Err(ApiError::Validation(
+                                "manager_user_id: the target user is unknown or inactive".into(),
+                            ));
+                        }
+                    }
+                    let invited = crate::services::org_invites::invite_user(
+                        ctx,
+                        state,
+                        org_id,
+                        principal.user.id,
+                        &principal.user.display_name,
+                        email,
+                        display_name,
+                        &roles,
+                    )
+                    .await?;
+                    let user_id = invited.entry.id;
+                    invite = Some(InviteInfo {
+                        setup_token: invited.setup_token,
+                        expires_at: invited.expires_at,
+                    });
+                    core_db::audit::insert(
+                        &mut *ctx.tx,
+                        &core_domain::entities::AuditEvent {
+                            id: Uuid::now_v7(),
+                            org_id,
+                            actor: core_domain::entities::Actor::Human(principal.user.id),
+                            action: "workflow.new_hire_invited".into(),
+                            entity_type: Some("user".into()),
+                            entity_id: Some(user_id.to_string()),
+                            detail: json!({
+                                "workflow_id": workflow_id,
+                                "email": invited.entry.email,
+                                "roles": invited
+                                    .roles
+                                    .iter()
+                                    .map(|role| role.as_str())
+                                    .collect::<Vec<_>>(),
+                                "requested_by": principal.user.id,
+                                "invite_expires_at": invited.expires_at,
+                                "invite_email_message_id": invited.email_message_id,
+                                "via_workflow_start": true,
+                            }),
+                            ip: None,
+                            occurred_at: chrono::Utc::now(),
+                        },
+                    )
+                    .await?;
+                    subject_id = Some(user_id);
+                    let resolved = core_db::workflow_subjects::resolve_subject(
+                        &mut ctx.tx,
+                        org_id,
+                        subject_kind,
+                        subject_id,
+                    )
+                    .await
+                    .map_err(|_| ApiError::NotFound)?;
+                    resolved.snapshot
+                }
+                _ => {
+                    return Err(ApiError::Validation(
+                        "this subject kind cannot be created by a workflow start".into(),
+                    ))
+                }
+            }
         }
     } else {
         let resolved = core_db::workflow_subjects::resolve_subject(
-            &mut *conn,
+            &mut ctx.tx,
             org_id,
             subject_kind,
             subject_id,
@@ -282,7 +556,10 @@ async fn prepare_start(
         .map_err(|_| ApiError::NotFound)?;
         if let Some(client_id) = resolved.client_id {
             crate::routes::clients::require_client_visible(
-                &mut *conn, org_id, client_id, principal,
+                &mut ctx.tx,
+                org_id,
+                client_id,
+                principal,
             )
             .await?;
         }
@@ -290,7 +567,7 @@ async fn prepare_start(
     };
     if doc.refuses_duplicate_active()
         && core_db::workflow_runs::has_active_for_subject(
-            &mut *conn,
+            &mut ctx.tx,
             org_id,
             workflow_id,
             subject_kind.as_str(),
@@ -309,6 +586,7 @@ async fn prepare_start(
         subject_id,
         snapshot,
         inputs,
+        invite,
     })
 }
 
@@ -352,6 +630,7 @@ pub async fn run_manual(
         "subject_id": req.subject_id,
         "inputs": req.inputs,
     });
+    let invite_state = state.clone();
     let outcome = org_tx::with_org_tx(
         &state,
         org_id,
@@ -374,7 +653,8 @@ pub async fn run_manual(
                 instant::InstantClaim::Fresh => {}
             }
             let prep = prepare_start(
-                &mut ctx.tx,
+                &mut ctx,
+                &invite_state,
                 &authed.principal,
                 org_id,
                 id,
@@ -438,6 +718,7 @@ pub async fn run_manual(
                 status: "queued".into(),
                 subject_kind: prep.subject_kind.as_str().to_string(),
                 subject_id: prep.subject_id,
+                invite: prep.invite.clone(),
                 mutation: MutationMeta {
                     seq: 0,
                     version: 0,
@@ -532,13 +813,15 @@ pub async fn simulate(
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let sim_state = state.clone();
     let outcome = org_tx::with_org_tx(
         &state,
         org_id,
         user_id,
         move |mut ctx: OrgTx<'static>| async move {
             let prep = prepare_start(
-                &mut ctx.tx,
+                &mut ctx,
+                &sim_state,
                 &authed.principal,
                 org_id,
                 id,

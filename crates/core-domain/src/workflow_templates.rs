@@ -141,6 +141,7 @@ pub const TICKET_STATUS_FOLLOWUPS_KEY: &str = "ticket-status-followups";
 pub const TICKET_BOARD_MOVE_FOLLOWUPS_KEY: &str = "ticket-board-move-followups";
 pub const TICKET_CLOSED_CSAT_KEY: &str = "ticket-closed-csat";
 pub const TICKET_CLOSED_FOLLOWUPS_KEY: &str = "ticket-closed-followups";
+pub const MAJOR_INCIDENT_COMMS_KEY: &str = "major-incident-comms";
 
 /// Which legacy hard-coded behaviour a default template takes ownership of
 /// during migration. A template with no policy follows the ordinary safe

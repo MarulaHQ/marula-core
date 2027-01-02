@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**893 paths · 1176 operations · 1898 schemas.**
+**894 paths · 1177 operations · 1902 schemas.**
 
 ## accounting
 
@@ -1833,6 +1833,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/workflows/documents/{id}/template-update/dismiss` <a id="workflow_document_template_update_dismiss"></a> | workflow_document_template_update_dismiss | `200`, `400`, `401`, `404`, `415`, `422` | [DismissUpdateRequest](#schema-dismissupdaterequest) |
 | `GET` | `/api/v1/workflows/nodes` <a id="workflow_nodes_list"></a> | GET /api/workflows/nodes — the catalogue, filtered. Declarations carry no org data, so any authed org member may read; each consuming surface keeps its own data gates. | `200`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/nodes/{id}` <a id="workflow_nodes_get"></a> | GET /api/workflows/nodes/{id} — one node with both schemas parsed. The on-demand schema leg the authoring model uses, so exposing the catalogue to a prompt costs one call per node it actually needs rather than the whole catalogue inlined. | `200`, `400`, `401`, `422` | — |
+| `GET` | `/api/v1/workflows/patch-window/clients/{client_id}` <a id="patch_window_client"></a> | GET /api/workflows/patch-window/clients/{client_id} | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/workflows/plugin-nodes` <a id="workflow_plugin_nodes"></a> | GET /api/workflows/plugin-nodes — the org's plugin-contributed workflow nodes, parsed through the same contract the registry uses. | `200`, `401` | — |
 | `GET` | `/api/v1/workflows/runs` <a id="workflow_runs_list"></a> | GET /api/workflows/runs — the run ledger, newest first, filterable by status and by rule. Keyset-cursored on `(created_at, id)`, exactly like the webhook delivery ledger: the two logs page and behave alike. | `200`, `400`, `401`, `422` | — |
 | `GET` | `/api/v1/workflows/runs/{id}` <a id="workflow_run_detail"></a> | GET /api/workflows/runs/{id} — one run with its whole trace. | `200`, `400`, `401`, `404`, `422` | — |
@@ -2153,6 +2154,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-clientmutationresponse"></a>`ClientMutationResponse` | composite | Instant-first mutation response (IF2): client fields at the top level (unchanged shape) plus the additive `mutation` metadata. |
 | <a id="schema-clientorgmap"></a>`ClientOrgMap` | object | The durable operator mapping a reconciliation accept writes: one row per (source system, vendor org id), pointing at one Marula client. |
 | <a id="schema-clientoverriderow"></a>`ClientOverrideRow` | object | The stored client row, as provenance on a resolved entry (who last set it and when — the audit subject; the append-only trail keeps the full history). |
+| <a id="schema-clientpatchwindowquery"></a>`ClientPatchWindowQuery` | object |  |
+| <a id="schema-clientpatchwindowview"></a>`ClientPatchWindowView` | object |  |
 | <a id="schema-clientsettingsrecord"></a>`ClientSettingsRecord` | object |  |
 | <a id="schema-clientsettingsrequest"></a>`ClientSettingsRequest` | object |  |
 | <a id="schema-clienttaxprofilerequest"></a>`ClientTaxProfileRequest` | composite |  |
@@ -2868,6 +2871,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-patchtraveldraftrequest"></a>`PatchTravelDraftRequest` | composite | PATCH /api/dispatch/travel-drafts/{id} body — every member optional; absent members are left untouched. |
 | <a id="schema-patchusercostraterequest"></a>`PatchUserCostRateRequest` | object |  |
 | <a id="schema-patchviewrequest"></a>`PatchViewRequest` | object |  |
+| <a id="schema-patchwindownotificationview"></a>`PatchWindowNotificationView` | object |  |
+| <a id="schema-patchwindowview"></a>`PatchWindowView` | object |  |
 | <a id="schema-pathwayweightview"></a>`PathwayWeightView` | object | Weight moved by one pathway, in the organisation unit. |
 | <a id="schema-pausetimerrequest"></a>`PauseTimerRequest` | object |  |
 | <a id="schema-paycodemappinglistresponse"></a>`PayCodeMappingListResponse` | object |  |
@@ -3758,4 +3763,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1898 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1902 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
