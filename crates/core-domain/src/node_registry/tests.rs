@@ -83,8 +83,8 @@ fn the_catalogue_is_narrow() {
     // declaration per domain operation, and Tier C is the plugin slots. If
     // the count grows past the recorded shape, the catalogue is drifting
     // toward the 200-node list the reference document rejects.
-    assert_eq!(all().len(), 137, "catalogue size changed — record why");
-    assert_eq!(tier_a().len(), 133);
+    assert_eq!(all().len(), 143, "catalogue size changed — record why");
+    assert_eq!(tier_a().len(), 139);
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn every_tier_a_action_emits_the_event_its_operation_produces() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 80, "every closed operation must have a wrapper");
+    assert_eq!(checked, 86, "every closed operation must have a wrapper");
 }
 
 #[test]

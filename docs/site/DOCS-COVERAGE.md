@@ -286,4 +286,4 @@ and the workflow authoring skill/tool surface. The five how-to pages and the `tu
 `how-to/admin-workflow-*` document those tasks; `automations` remains the
 route key for the studio family and now links them in the help panel. The
 default-workflow how-to pages cover new-client onboarding, offboarding, ticket
-triage and routing, and backup verification.
+triage and routing, backup verification and patch-window prep.

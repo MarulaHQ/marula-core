@@ -1935,4 +1935,87 @@ declare_nodes! {
     .emits(&["project.task_updated"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["taskId","assigneeId"]}"#)
     .output(r#"{"type":"object","properties":{"taskId":{"type":"string","format":"uuid"},"assigneeId":{"type":"string","format":"uuid"}}}"#),
+
+    ACTION_PATCH_WINDOW_OPEN: NodeType::new(
+        "patchWindow.open",
+        "Open patch window",
+        "Opens the patch-window prep record for this client run with the configured lead time and timezone, and snapshots conflicting appointments, calendar exclusions, maintenance periods and open high-priority tickets. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowOpen),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowOpen.idempotent())
+    .emits(&["workflow.patch_window_opened"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"clientName":{"type":"string"},"windowKey":{"type":"string"},"windowStart":{"type":"string"},"windowEnd":{"type":"string"},"timezone":{"type":"string"},"hasConflicts":{"type":"boolean"},"conflictCount":{"type":"integer"},"conflicts":{"type":"array"},"risks":{"type":"array"},"riskSummary":{"type":"string"},"workDueAt":{"type":"string"},"followupDueAt":{"type":"string"}}}"#),
+
+    ACTION_PATCH_WINDOW_CONFIRM: NodeType::new(
+        "patchWindow.confirm",
+        "Confirm patch window",
+        "Records schedule confirmation and any explicit conflict acknowledgement on a patch window. Refuses when conflicts exist and were not acknowledged. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowConfirm),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowConfirm.idempotent())
+    .emits(&["workflow.patch_window_confirmed"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"conflictAcknowledged":{"type":"boolean"},"notes":{"type":"string","maxLength":8000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"confirmed":{"type":"boolean"},"conflictAcknowledged":{"type":"boolean"},"hasConflicts":{"type":"boolean"}}}"#),
+
+    ACTION_PATCH_WINDOW_NOTIFY: NodeType::new(
+        "patchWindow.notify",
+        "Notify patch window contacts",
+        "Queues the editable client notice for the selected contacts through the normal outbound email stack, recording each recipient's queued, held or failed state. A replay never sends a second copy. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowNotify),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowNotify.idempotent())
+    .emits(&["workflow.patch_window_notified"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"state":{"type":"string"},"queued":{"type":"integer"},"held":{"type":"integer"},"failed":{"type":"integer"},"recipients":{"type":"array"}}}"#),
+
+    ACTION_PATCH_WINDOW_REVIEW_RISKS: NodeType::new(
+        "patchWindow.reviewRisks",
+        "Record patch window risk review",
+        "Records the reviewed maintenance periods, open risks, record links and notes against the patch window. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowReviewRisks),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowReviewRisks.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"notes":{"type":"string","maxLength":8000},"links":{"type":"string","maxLength":8000},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"risksReviewed":{"type":"boolean"},"riskCount":{"type":"integer"}}}"#),
+
+    ACTION_PATCH_WINDOW_LINE_UP_WORK: NodeType::new(
+        "patchWindow.lineUpWork",
+        "Line up patch window work",
+        "Creates the pre-window project tasks for the responsible technician or team with due dates before the window, and records the project and task references on the window. Safe to repeat.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowLineUpWork),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowLineUpWork.idempotent())
+    .emits(&["workflow.patch_window_work_lined_up"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"projectId":{"type":"string","format":"uuid"},"taskIds":{"type":"array"},"dueAt":{"type":"string"},"created":{"type":"boolean"}}}"#),
+
+    ACTION_PATCH_WINDOW_RECORD_OUTCOME: NodeType::new(
+        "patchWindow.recordOutcome",
+        "Record patch window outcome",
+        "Records went_ahead, blocked or cancelled with notes and evidence, and opens one follow-up project task when the window is incomplete and the input asks. Safe to repeat with the same outcome.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::PatchWindowRecordOutcome),
+    )
+    .executable()
+    .idempotent(DomainOp::PatchWindowRecordOutcome.idempotent())
+    .emits(&["workflow.patch_window_outcome_recorded"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"windowId":{"type":"string","format":"uuid"},"outcome":{"type":"string","enum":["went_ahead","blocked","cancelled"]},"notes":{"type":"string","maxLength":8000},"evidence":{"type":"string","maxLength":4000},"followUpNeeded":{"type":"boolean"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["outcome","notes"]}"#)
+    .output(r#"{"type":"object","properties":{"windowId":{"type":"string","format":"uuid"},"outcome":{"type":"string"},"followUpNeeded":{"type":"boolean"},"followUpTaskId":{"type":"string","format":"uuid"}}}"#),
 }

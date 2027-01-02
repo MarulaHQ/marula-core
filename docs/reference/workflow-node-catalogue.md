@@ -370,6 +370,7 @@ rule and nowhere near enough for a workflow. The proposal, by tier.
 | Projects | `project.create`, `projectPhase.complete`, `projectTask.create`, `projectTask.complete`, `projectTask.assign` |
 | People and offboarding | `user.disable`, `portalUser.disable`, `apiKey.revokeOwned`, `user.offboardingInventory`, `user.reassignOpenWork`, `secret.revokeOwnedShares` |
 | Backup verification | `backupVerification.open`, `backupVerification.record` |
+| Patch-window prep | `patchWindow.open`, `patchWindow.confirm`, `patchWindow.notify`, `patchWindow.reviewRisks`, `patchWindow.lineUpWork`, `patchWindow.recordOutcome` |
 
 `csat.request` owns the survey row, single-use token hash, interval, quiet-hours/delay scheduling and outbound ledger send. `ticket.sendConfirmation` owns inbound threading and the confirmation ledger row. Both are code-backed: a document parameterises the policy and copy, never code.
 
