@@ -209,10 +209,7 @@ pub fn validate_pay_code(value: &str) -> Result<(), String> {
         );
     }
     let upper = trimmed.to_ascii_uppercase();
-    if STRUCTURAL_COLUMNS
-        .iter()
-        .any(|column| *column == upper.as_str())
-    {
+    if STRUCTURAL_COLUMNS.contains(&upper.as_str()) {
         return Err(format!(
             "ADP earning code {trimmed:?} matches a structural CSV column name"
         ));

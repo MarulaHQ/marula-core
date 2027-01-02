@@ -1876,6 +1876,12 @@ mod tests {
     const GOLDEN_SHA256: &str = "012d37821a9801fe6223cf00bd264c31b1116faad0b1ea759bf49be010e09a6d";
     const TOKEN: &str = "deel-test-token-7f3a9c";
 
+    type FetchStatusCase<'a> = (
+        Vec<Result<DeelResponse, ProviderError>>,
+        ProviderStatusState,
+        Option<&'a str>,
+    );
+
     struct StubTransport {
         responses: Mutex<VecDeque<Result<DeelResponse, ProviderError>>>,
         recorded: Mutex<Vec<DeelRequest>>,
@@ -3907,11 +3913,7 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_status_maps_all_states_and_precedence() {
-        let cases: Vec<(
-            Vec<Result<DeelResponse, ProviderError>>,
-            ProviderStatusState,
-            Option<&str>,
-        )> = vec![
+        let cases: Vec<FetchStatusCase<'_>> = vec![
             (
                 vec![
                     Ok(json_response(
