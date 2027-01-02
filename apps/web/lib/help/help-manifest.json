@@ -890,6 +890,18 @@
           "audience": "admin",
           "updated": "2026-12-31",
           "title": "Export approved time to Gusto"
+        },
+        {
+          "path": "how-to/admin-adp-payroll-export",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "Export approved time to ADP Workforce Now"
+        },
+        {
+          "path": "how-to/admin-deel-payroll-export",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "Export approved time to Deel"
         }
       ]
     },

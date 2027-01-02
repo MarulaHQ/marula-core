@@ -66,6 +66,8 @@ fn request(install_id: Uuid) -> InvocationRequest {
         granted: vec!["ui.widgets".into()],
         declared_events: Vec::new(),
         egress: Default::default(),
+        surface: String::new(),
+        limits: Default::default(),
     }
 }
 

@@ -82,6 +82,8 @@ fn request(org_id: Uuid, install_id: Uuid) -> InvocationRequest {
         granted: vec![PluginCapability::UiWidgets.as_str().to_string()],
         declared_events: Vec::new(),
         egress: Default::default(),
+        surface: String::new(),
+        limits: Default::default(),
     }
 }
 

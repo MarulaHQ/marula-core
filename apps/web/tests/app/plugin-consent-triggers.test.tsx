@@ -147,6 +147,52 @@ describe("consent screen — declared trigger surfaces (Wave 43 lane 5)", () => 
     ).toBeInTheDocument();
   });
 
+  it("renders payroll egress hosts and host-injected credential bindings", () => {
+    render(
+      <ConsentSummary
+        artifact={{ ...artifact(), declared_capabilities: ["payroll.providers"] }}
+        connectorProfile={{
+          outbound_scopes: {
+            deel_production: ["https://api.letsdeel.com/rest"],
+            deel_sandbox: ["https://api-staging.letsdeel.com/rest"],
+          },
+        }}
+        surfaceProfile={{
+          payroll_providers: [
+            {
+              id: "deel",
+              display_name: "Deel",
+              description: "Submits approved time as approved shifts.",
+              handoff_mode: "api_submission",
+              secret_fields: ["api_token"],
+              credential_bindings: [
+                {
+                  field: "api_token",
+                  header_name: "authorization",
+                  prefix: "Bearer ",
+                  profiles: ["deel_production", "deel_sandbox"],
+                },
+              ],
+              pay_types: [],
+            },
+          ],
+        }}
+      />,
+    );
+    expect(
+      screen.getByText(/egress deel_production → https:\/\/api\.letsdeel\.com\/rest/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/egress deel_sandbox → https:\/\/api-staging\.letsdeel\.com\/rest/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/host-injected api_token → authorization on deel_production, deel_sandbox/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Connection credentials are injected by the host/),
+    ).toBeInTheDocument();
+  });
+
   it("renders no trigger block for a plugin that declares none", () => {
     render(
       <ConsentSummary

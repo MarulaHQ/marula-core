@@ -88,6 +88,7 @@ pub trait HttpEgress: Send {
     /// budget for this invocation, already clamped by the caller.
     fn send<'a>(
         &'a mut self,
+        profile: &'a str,
         target: &'a EgressTarget,
         request: &'a abi::HttpRequest,
         credential: Option<&'a SealedCredential>,
@@ -107,6 +108,7 @@ pub struct NoHttpEgress;
 impl HttpEgress for NoHttpEgress {
     fn send<'a>(
         &'a mut self,
+        _profile: &'a str,
         _target: &'a EgressTarget,
         _request: &'a abi::HttpRequest,
         _credential: Option<&'a SealedCredential>,

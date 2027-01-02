@@ -1567,13 +1567,17 @@ pub enum SurfacePayrollWorkerIdFormat {
     /// ASCII letters and digits only (for example a Gusto worker code such as
     /// `5G9934`, which also admits numeric employee ids).
     Alphanumeric,
+    /// ASCII letters, digits, `-` or `_` (for example a Deel contract ID or an
+    /// ADP associate file number).
+    Slug,
 }
 
 impl SurfacePayrollWorkerIdFormat {
-    pub const ALL: [SurfacePayrollWorkerIdFormat; 3] = [
+    pub const ALL: [SurfacePayrollWorkerIdFormat; 4] = [
         SurfacePayrollWorkerIdFormat::Text,
         SurfacePayrollWorkerIdFormat::Digits,
         SurfacePayrollWorkerIdFormat::Alphanumeric,
+        SurfacePayrollWorkerIdFormat::Slug,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1581,12 +1585,157 @@ impl SurfacePayrollWorkerIdFormat {
             Self::Text => "text",
             Self::Digits => "digits",
             Self::Alphanumeric => "alphanumeric",
+            Self::Slug => "slug",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|f| f.as_str() == value)
     }
+}
+
+/// The finite set of pay-code shapes a provider declaration may require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePayrollCodeFormat {
+    /// Any non-empty bounded text code.
+    #[default]
+    Text,
+    /// ASCII letters, digits, `-` or `_`.
+    Slug,
+}
+
+impl SurfacePayrollCodeFormat {
+    pub const ALL: [SurfacePayrollCodeFormat; 2] = [
+        SurfacePayrollCodeFormat::Text,
+        SurfacePayrollCodeFormat::Slug,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Slug => "slug",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|f| f.as_str() == value)
+    }
+}
+
+/// Format of one non-secret payroll provider setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePayrollSettingFormat {
+    #[default]
+    Text,
+    Alphanumeric,
+    Digits,
+}
+
+impl SurfacePayrollSettingFormat {
+    pub const ALL: [SurfacePayrollSettingFormat; 3] = [
+        SurfacePayrollSettingFormat::Text,
+        SurfacePayrollSettingFormat::Alphanumeric,
+        SurfacePayrollSettingFormat::Digits,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Alphanumeric => "alphanumeric",
+            Self::Digits => "digits",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|f| f.as_str() == value)
+    }
+}
+
+fn default_setting_min_len() -> usize {
+    1
+}
+fn default_setting_max_len() -> usize {
+    120
+}
+
+/// One non-secret provider setup field declared by a payroll plugin manifest.
+/// The shared payroll settings UI renders these fields and the core validates
+/// their values before storing them on a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfacePayrollSettingField {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub format: SurfacePayrollSettingFormat,
+    #[serde(default = "default_setting_min_len")]
+    pub min_len: usize,
+    #[serde(default = "default_setting_max_len")]
+    pub max_len: usize,
+    #[serde(default)]
+    pub uppercase: bool,
+}
+
+/// The shape of a payroll credential value before the parent injects it into
+/// an outbound header for the plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SurfacePayrollCredentialFormat {
+    /// A printable HTTP header value (no CR, LF or NUL).
+    #[default]
+    HeaderValue,
+    /// A printable ASCII token without spaces or control characters.
+    Token,
+}
+
+impl SurfacePayrollCredentialFormat {
+    pub const ALL: [SurfacePayrollCredentialFormat; 2] = [
+        SurfacePayrollCredentialFormat::HeaderValue,
+        SurfacePayrollCredentialFormat::Token,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HeaderValue => "header_value",
+            Self::Token => "token",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|f| f.as_str() == value)
+    }
+}
+
+/// Declares how one connection credential field is delivered on outbound
+/// egress for an API-submitting payroll plugin. The plaintext value stays in
+/// the parent; the guest only names the egress profile and the host injects
+/// the header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SurfacePayrollCredentialBinding {
+    /// One of the provider's declared `secret_fields`.
+    pub field: String,
+    /// The lowercase HTTP header the parent injects.
+    pub header_name: String,
+    /// Optional literal prefix (for example `Bearer `).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// Egress profiles from `connector_profile.outbound_scopes` this
+    /// credential is injected for.
+    pub profiles: Vec<String>,
+    #[serde(default)]
+    pub value_format: SurfacePayrollCredentialFormat,
 }
 
 /// One allowed provider pay type (a Gusto earning/hours column, for example).
@@ -1633,17 +1782,36 @@ pub struct SurfacePayrollProvider {
     /// provider (for example Gusto Smart Import).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_fields: Vec<String>,
-    /// Allowed pay types mapped to provider file columns/earning codes.
+    /// How each credential field is injected into outbound egress headers for
+    /// an API-submitting provider. Empty for file-only providers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_bindings: Vec<SurfacePayrollCredentialBinding>,
+    /// Non-secret connection setup fields rendered and validated generically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings_fields: Vec<SurfacePayrollSettingField>,
+    /// Allowed pay types mapped to provider file columns/earning codes. Empty
+    /// means the provider accepts account-specific free-text codes (ADP).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pay_types: Vec<SurfacePayrollPayType>,
     #[serde(default)]
     pub worker_identifier_format: SurfacePayrollWorkerIdFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_identifier_max_len: Option<usize>,
+    #[serde(default)]
+    pub worker_identifier_safe_prefix: bool,
+    #[serde(default)]
+    pub pay_code_format: SurfacePayrollCodeFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pay_code_max_len: Option<usize>,
+    #[serde(default)]
+    pub pay_code_safe_prefix: bool,
 }
 
 const MAX_SURFACE_PROVIDERS_PER_SECTION: usize = 8;
 /// Provider keys owned by Core's built-in adapters; a plugin declaration may
 /// not shadow them.
-const RESERVED_PAYROLL_PROVIDER_KEYS: [&str; 2] = ["generic_csv", "stub_api"];
+const RESERVED_PAYROLL_PROVIDER_KEYS: [&str; 5] =
+    ["generic_csv", "stub_api", "adp", "deel", "gusto"];
 const MAX_SURFACE_PAY_TYPES_PER_PROVIDER: usize = 32;
 const MAX_SURFACE_SETUP_GUIDANCE_BYTES: usize = 2000;
 const MAX_SURFACE_HINT_BYTES: usize = 400;
@@ -1653,7 +1821,10 @@ impl PluginSurfaceProfile {
     /// Validates every declared payroll provider: key and id shapes, labels
     /// and prose caps, unique credential field names, allowed pay types and
     /// their unique codes/columns.
-    fn validate_payroll_providers(&self) -> Result<(), crate::error::DomainError> {
+    fn validate_payroll_providers(
+        &self,
+        allowed_reserved_keys: &[&str],
+    ) -> Result<(), crate::error::DomainError> {
         let err = |m: String| Err(crate::error::DomainError::Validation(m));
         if self.payroll_providers.len() > MAX_SURFACE_PROVIDERS_PER_SECTION {
             return err(format!(
@@ -1673,15 +1844,11 @@ impl PluginSurfaceProfile {
             if !seen_providers.insert(&p.id) {
                 return err(format!("payroll provider id {:?} is declared twice", p.id));
             }
-            if RESERVED_PAYROLL_PROVIDER_KEYS.contains(&p.id.as_str()) {
+            if RESERVED_PAYROLL_PROVIDER_KEYS.contains(&p.id.as_str())
+                && !allowed_reserved_keys.contains(&p.id.as_str())
+            {
                 return err(format!(
-                    "payroll provider id {:?} is reserved for a built-in provider",
-                    p.id
-                ));
-            }
-            if p.handoff_mode == SurfacePayrollHandoff::ApiSubmission {
-                return err(format!(
-                    "payroll provider {:?}: plugin payroll providers support file_artifact handoff only; api_submission is not implemented by the plugin bridge",
+                    "payroll provider id {:?} is reserved for a core bundled provider",
                     p.id
                 ));
             }
@@ -1732,12 +1899,6 @@ impl PluginSurfaceProfile {
                     ));
                 }
             }
-            if p.pay_types.is_empty() {
-                return err(format!(
-                    "payroll provider {:?} declares no pay_types — a provider needs an explicit allowed pay-type set",
-                    p.id
-                ));
-            }
             if p.pay_types.len() > MAX_SURFACE_PAY_TYPES_PER_PROVIDER {
                 return err(format!(
                     "payroll provider {:?} declares {} pay_types (max {MAX_SURFACE_PAY_TYPES_PER_PROVIDER})",
@@ -1748,7 +1909,16 @@ impl PluginSurfaceProfile {
             let mut seen_codes = std::collections::HashSet::new();
             let mut seen_columns = std::collections::HashSet::new();
             for pay_type in &p.pay_types {
-                Self::validate_id(&pay_type.code, "payroll pay type")?;
+                let code = &pay_type.code;
+                let valid_code = !code.is_empty()
+                    && code.len() <= 64
+                    && code.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !valid_code {
+                    return err(format!(
+                        "payroll pay type code {code:?} must match [A-Za-z][A-Za-z0-9_]{{0,63}}"
+                    ));
+                }
                 Self::validate_label(&pay_type.label, "payroll pay type")?;
                 if pay_type.column.trim().is_empty()
                     || pay_type.column.len() > MAX_SURFACE_LABEL_BYTES
@@ -1772,10 +1942,219 @@ impl PluginSurfaceProfile {
                     ));
                 }
             }
+            if p.worker_identifier_max_len
+                .is_some_and(|n| n == 0 || n > 200)
+            {
+                return err(format!(
+                    "payroll provider {:?} worker_identifier_max_len must be 1..=200",
+                    p.id
+                ));
+            }
+            if p.pay_code_max_len.is_some_and(|n| n == 0 || n > 120) {
+                return err(format!(
+                    "payroll provider {:?} pay_code_max_len must be 1..=120",
+                    p.id
+                ));
+            }
+            if p.settings_fields.len() > 16 {
+                return err(format!(
+                    "payroll provider {:?} declares {} settings_fields (max 16)",
+                    p.id,
+                    p.settings_fields.len()
+                ));
+            }
+            let mut seen_setting_keys = std::collections::HashSet::new();
+            for field in &p.settings_fields {
+                let key = &field.key;
+                let key_ok = !key.is_empty()
+                    && key.len() <= 64
+                    && key.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !key_ok {
+                    return err(format!(
+                        "payroll provider {:?} setting key {key:?} must match [A-Za-z][A-Za-z0-9_-]{{0,63}}",
+                        p.id
+                    ));
+                }
+                if !seen_setting_keys.insert(key.clone()) {
+                    return err(format!(
+                        "payroll provider {:?} declares setting {key:?} twice",
+                        p.id
+                    ));
+                }
+                Self::validate_label(&field.label, "payroll setting")?;
+                if field.hint.len() > MAX_SURFACE_HINT_BYTES
+                    || field.hint.chars().any(char::is_control)
+                {
+                    return err(format!(
+                        "payroll provider {:?} setting {key:?} hint exceeds {MAX_SURFACE_HINT_BYTES} bytes or contains control characters",
+                        p.id
+                    ));
+                }
+                if field.min_len == 0 || field.max_len > 256 || field.min_len > field.max_len {
+                    return err(format!(
+                        "payroll provider {:?} setting {key:?} bounds must satisfy 1 <= min_len <= max_len <= 256",
+                        p.id
+                    ));
+                }
+                if let Some(default) = &field.default {
+                    let len = default.chars().count();
+                    let shape = match field.format {
+                        SurfacePayrollSettingFormat::Text => {
+                            !default.chars().any(|c| c.is_control() || c == ',')
+                        }
+                        SurfacePayrollSettingFormat::Alphanumeric => {
+                            !default.is_empty()
+                                && default.chars().all(|c| c.is_ascii_alphanumeric())
+                        }
+                        SurfacePayrollSettingFormat::Digits => {
+                            !default.is_empty() && default.chars().all(|c| c.is_ascii_digit())
+                        }
+                    };
+                    if len < field.min_len || len > field.max_len || !shape {
+                        return err(format!(
+                            "payroll provider {:?} setting {key:?} default does not satisfy its declared format/length",
+                            p.id
+                        ));
+                    }
+                }
+            }
+            if p.credential_bindings.len() > 8 {
+                return err(format!(
+                    "payroll provider {:?} declares {} credential_bindings (max 8)",
+                    p.id,
+                    p.credential_bindings.len()
+                ));
+            }
+            let mut bound_profiles = std::collections::HashSet::new();
+            for binding in &p.credential_bindings {
+                if !p.secret_fields.contains(&binding.field) {
+                    return err(format!(
+                        "payroll provider {:?} credential binding names undeclared secret field {:?}",
+                        p.id, binding.field
+                    ));
+                }
+                let header = binding.header_name.to_ascii_lowercase();
+                let header_ok = !header.is_empty()
+                    && header.len() <= 64
+                    && header.bytes().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(
+                                b,
+                                b'!' | b'#'
+                                    | b'$'
+                                    | b'%'
+                                    | b'&'
+                                    | b'\''
+                                    | b'*'
+                                    | b'+'
+                                    | b'-'
+                                    | b'.'
+                                    | b'^'
+                                    | b'_'
+                                    | b'`'
+                                    | b'|'
+                                    | b'~'
+                            )
+                    });
+                if !header_ok || header != binding.header_name {
+                    return err(format!(
+                        "payroll provider {:?} credential binding header {:?} must be a lowercase HTTP token name",
+                        p.id, binding.header_name
+                    ));
+                }
+                if crate::entities::plugins::RESERVED_CREDENTIAL_HEADERS.contains(&header.as_str())
+                {
+                    return err(format!(
+                        "payroll provider {:?} credential binding header {header:?} is owned by the transport",
+                        p.id
+                    ));
+                }
+                if binding.prefix.len() > 32
+                    || binding
+                        .prefix
+                        .chars()
+                        .any(|c| c.is_control() || c == '\r' || c == '\n')
+                {
+                    return err(format!(
+                        "payroll provider {:?} credential binding prefix must be at most 32 printable characters without control characters",
+                        p.id
+                    ));
+                }
+                if binding.profiles.is_empty() || binding.profiles.len() > 8 {
+                    return err(format!(
+                        "payroll provider {:?} credential binding must name 1..=8 egress profiles",
+                        p.id
+                    ));
+                }
+                for profile in &binding.profiles {
+                    let valid = !profile.is_empty()
+                        && profile.len() <= 64
+                        && profile.starts_with(|c: char| c.is_ascii_lowercase())
+                        && profile.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-')
+                        });
+                    if !valid {
+                        return err(format!(
+                            "payroll provider {:?} credential binding profile {profile:?} must match [a-z][a-z0-9_-]{{0,63}}",
+                            p.id
+                        ));
+                    }
+                    if !bound_profiles.insert(profile.clone()) {
+                        return err(format!(
+                            "payroll provider {:?} binds egress profile {profile:?} more than once",
+                            p.id
+                        ));
+                    }
+                }
+            }
+            if p.handoff_mode == SurfacePayrollHandoff::ApiSubmission {
+                if p.secret_fields.is_empty() {
+                    return err(format!(
+                        "payroll provider {:?} is api_submission and must declare secret_fields",
+                        p.id
+                    ));
+                }
+                if p.credential_bindings.is_empty() {
+                    return err(format!(
+                        "payroll provider {:?} is api_submission and must declare credential_bindings",
+                        p.id
+                    ));
+                }
+                for field in &p.secret_fields {
+                    if !p
+                        .credential_bindings
+                        .iter()
+                        .any(|binding| binding.field == *field)
+                    {
+                        return err(format!(
+                            "payroll provider {:?} secret field {field:?} has no credential binding",
+                            p.id
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }
 }
+
+/// Headers the outbound transport owns; a credential binding may never name
+/// one. Kept beside the manifest validator and mirrored by core-api's
+/// HTTP transport.
+pub const RESERVED_CREDENTIAL_HEADERS: [&str; 8] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "proxy-connection",
+    "te",
+    "trailer",
+];
 
 const MAX_SURFACE_ENTRIES_PER_SECTION: usize = 8;
 const MAX_SURFACE_LABEL_BYTES: usize = 120;
@@ -1865,8 +2244,18 @@ impl PluginSurfaceProfile {
     /// params_schema, validator schema) through the same
     /// [`SettingsSchema`] gate settings_schema passes.
     pub fn validate(&self) -> Result<(), crate::error::DomainError> {
+        self.validate_with_allowed_payroll_keys(&[])
+    }
+
+    /// [`Self::validate`], with the listed reserved payroll provider keys
+    /// allowed for a core bundled manifest. The caller is the Core bundled
+    /// loader; tenant-published manifests pass no allowlist.
+    pub fn validate_with_allowed_payroll_keys(
+        &self,
+        allowed_reserved_keys: &[&str],
+    ) -> Result<(), crate::error::DomainError> {
         let err = |m: String| Err(crate::error::DomainError::Validation(m));
-        self.validate_payroll_providers()?;
+        self.validate_payroll_providers(allowed_reserved_keys)?;
         if self.widgets.len() > MAX_SURFACE_ENTRIES_PER_SECTION {
             return err(format!(
                 "surface profile declares {} widgets (max {MAX_SURFACE_ENTRIES_PER_SECTION})",
@@ -2131,6 +2520,15 @@ impl PluginManifestV2 {
     /// pinned interface version. Unknown capability keys and interface
     /// mismatches are rejections, never coerced.
     pub fn validate(&self) -> Result<(), crate::error::DomainError> {
+        self.validate_allowing_payroll_provider_keys(&[])
+    }
+
+    /// [`Self::validate`], allowing the listed reserved payroll provider keys.
+    /// Only the Core bundled-manifest loader passes a non-empty allowlist.
+    pub fn validate_allowing_payroll_provider_keys(
+        &self,
+        allowed_reserved_keys: &[&str],
+    ) -> Result<(), crate::error::DomainError> {
         if self.name.trim().is_empty() {
             return Err(crate::error::DomainError::Validation(
                 "manifest name must not be empty".into(),
@@ -2244,7 +2642,8 @@ impl PluginManifestV2 {
         match self.runtime_kind() {
             PluginRuntimeKind::Wasm => {
                 if let Some(profile) = &self.surface_profile {
-                    profile.validate()?;
+                    profile.validate_with_allowed_payroll_keys(allowed_reserved_keys)?;
+                    self.validate_payroll_provider_egress(profile)?;
                 }
             }
             PluginRuntimeKind::HttpConnector => {
@@ -2268,6 +2667,51 @@ impl PluginManifestV2 {
                     }
                     profile.validate()?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cross-field check: every egress profile an API-submitting payroll
+    /// provider binds a credential to must exist in `connector_profile.outbound_scopes`,
+    /// and every declared egress profile must be bound. This keeps an API
+    /// provider from calling an allowlisted host anonymously or binding a
+    /// profile the manifest did not consent.
+    fn validate_payroll_provider_egress(
+        &self,
+        profile: &PluginSurfaceProfile,
+    ) -> Result<(), crate::error::DomainError> {
+        let empty = std::collections::BTreeMap::new();
+        let scopes = self
+            .connector_profile
+            .as_ref()
+            .map(|p| &p.outbound_scopes)
+            .unwrap_or(&empty);
+        let mut bound = std::collections::BTreeSet::new();
+        for provider in &profile.payroll_providers {
+            for binding in &provider.credential_bindings {
+                for name in &binding.profiles {
+                    if !scopes.contains_key(name) {
+                        return Err(crate::error::DomainError::Validation(format!(
+                            "payroll provider {:?} credential binding names egress profile {name:?}, which connector_profile.outbound_scopes does not declare",
+                            provider.id
+                        )));
+                    }
+                    bound.insert(name.clone());
+                }
+            }
+            if provider.handoff_mode == SurfacePayrollHandoff::ApiSubmission && scopes.is_empty() {
+                return Err(crate::error::DomainError::Validation(format!(
+                    "payroll provider {:?} is api_submission and requires connector_profile.outbound_scopes",
+                    provider.id
+                )));
+            }
+        }
+        for name in scopes.keys() {
+            if !bound.contains(name) {
+                return Err(crate::error::DomainError::Validation(format!(
+                    "connector_profile.outbound_scopes profile {name:?} is not bound by any payroll credential binding; payroll egress must carry the connection credential"
+                )));
             }
         }
         Ok(())
@@ -5005,7 +5449,28 @@ mod tests {
     }
 
     #[test]
-    fn payroll_provider_declaration_rejects_api_submission_and_reserved_keys() {
+    fn reserved_payroll_provider_keys_match_the_plugin_kit() {
+        use std::collections::BTreeSet;
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/plugin-kit/bin/build.mjs");
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let open = src
+            .find("const RESERVED_PROVIDER_KEYS = new Set([")
+            .expect("the plugin-kit still declares RESERVED_PROVIDER_KEYS as a Set literal");
+        let literal = &src[open..];
+        let literal = &literal[..literal.find("]);").expect("the Set literal is terminated")];
+        let mirror: BTreeSet<&str> = literal.split('"').skip(1).step_by(2).collect();
+        let host: BTreeSet<&str> = RESERVED_PAYROLL_PROVIDER_KEYS.into_iter().collect();
+        assert_eq!(
+            mirror, host,
+            "the plugin-kit reserved payroll provider keys drifted"
+        );
+    }
+
+    #[test]
+    fn payroll_provider_declaration_accepts_api_submission_and_rejects_reserved_keys() {
         let manifest = |id: &str, handoff: &str, format: &str, column: &str| {
             serde_json::json!({
                 "name": "Payroll Provider",
@@ -5043,25 +5508,75 @@ mod tests {
         .validate()
         .expect("valid file-artifact declaration");
 
-        let api_err = parse(manifest(
-            "example",
-            "api_submission",
-            "text",
-            "Regular Hours",
-        ))
-        .validate()
-        .expect_err("api_submission is rejected for plugins");
-        assert!(api_err.to_string().contains("api_submission"));
+        // A custom-code provider may declare an empty pay_types set.
+        let mut empty_codes = manifest("example", "file_artifact", "slug", "Regular Hours");
+        empty_codes["surface_profile"]["payroll_providers"][0]["pay_types"] = serde_json::json!([]);
+        empty_codes["surface_profile"]["payroll_providers"][0]["settings_fields"] = serde_json::json!([{
+            "key": "company_code",
+            "label": "Company code",
+            "required": true,
+            "format": "alphanumeric",
+            "min_len": 3,
+            "max_len": 3,
+            "uppercase": true
+        }]);
+        parse(empty_codes.clone())
+            .validate()
+            .expect("custom-code provider with settings validates");
 
-        let reserved_err = parse(manifest(
-            "generic_csv",
-            "file_artifact",
-            "text",
-            "Regular Hours",
-        ))
-        .validate()
-        .expect_err("built-in key is reserved");
-        assert!(reserved_err.to_string().contains("reserved"));
+        let mut api = manifest("example", "api_submission", "slug", "Regular Hours");
+        api["surface_profile"]["payroll_providers"][0]["secret_fields"] =
+            serde_json::json!(["api_token"]);
+        api["surface_profile"]["payroll_providers"][0]["credential_bindings"] = serde_json::json!([{
+            "field": "api_token",
+            "header_name": "authorization",
+            "prefix": "Bearer ",
+            "profiles": ["example_api"],
+            "value_format": "token"
+        }]);
+        api["connector_profile"] = serde_json::json!({
+            "outbound_scopes": {
+                "example_api": ["https://api.example.com/v1"]
+            }
+        });
+        parse(api.clone())
+            .validate()
+            .expect("api_submission with binding validates");
+
+        let mut missing_binding = api.clone();
+        missing_binding["surface_profile"]["payroll_providers"][0]["credential_bindings"] =
+            serde_json::json!([]);
+        let api_err = parse(missing_binding)
+            .validate()
+            .expect_err("api_submission requires a credential binding");
+        assert!(api_err.to_string().contains("credential_bindings"));
+
+        let mut unbound_profile = api;
+        unbound_profile["connector_profile"]["outbound_scopes"]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "extra".into(),
+                serde_json::json!(["https://api.example.com/v2"]),
+            );
+        let profile_err = parse(unbound_profile)
+            .validate()
+            .expect_err("every declared egress profile must be bound");
+        assert!(profile_err.to_string().contains("not bound"));
+
+        for reserved in ["generic_csv", "stub_api", "adp", "deel", "gusto"] {
+            let reserved_err = parse(manifest(reserved, "file_artifact", "text", "Regular Hours"))
+                .validate()
+                .expect_err("reserved key is not valid for a tenant manifest");
+            assert!(reserved_err.to_string().contains("reserved"), "{reserved}");
+        }
+        let mut bundled_adp = manifest("adp", "file_artifact", "slug", "Regular Hours");
+        bundled_adp["surface_profile"]["payroll_providers"][0]["pay_types"] = serde_json::json!([]);
+        let parsed = parse(bundled_adp);
+        parsed
+            .validate_allowing_payroll_provider_keys(&["adp"])
+            .expect("bundled ADP key is allowed by the Core loader");
+        assert!(parsed.validate().is_err());
 
         let column_err = parse(manifest(
             "example",

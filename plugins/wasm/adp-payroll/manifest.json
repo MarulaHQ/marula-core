@@ -1,0 +1,69 @@
+{
+  "name": "ADP Payroll",
+  "version": "1.0.0",
+  "interface_version": 1,
+  "description": "ADP Workforce Now Paydata Import payroll CSV provider: maps Marula workers to ADP File # values and Marula pay codes to ADP earning codes, then generates a deterministic approved-hours paydata CSV for import in Workforce Now.",
+  "artifact_kind": "wasm",
+  "capabilities": [
+    "payroll.providers"
+  ],
+  "surface_profile": {
+    "payroll_providers": [
+      {
+        "id": "adp",
+        "display_name": "ADP Workforce Now (Paydata file)",
+        "description": "Downloadable ADP Workforce Now Paydata Import batch CSV with approved hours per worker and ADP earning code. No ADP credentials and no network call.",
+        "setup_guidance": "Enter your 3-character Workforce Now company code. Batch ID defaults to the period end date (YYMMDD) and Pay# defaults to 1. Map each worker to the ADP File # from Workforce Now and each Marula pay code to R (regular), O (overtime) or an account earning code. Generate the run, download the CSV and import it in Workforce Now.",
+        "worker_identifier_label": "ADP File #",
+        "worker_identifier_hint": "The ADP payroll file number (associate file number) for this worker in Workforce Now. Keep leading zeros, for example 000104. Use 1-32 ASCII letters, digits, '-' or '_'.",
+        "pay_code_hint": "Map each Marula pay code to the ADP earning or hours code. R fills Regular Hours and O fills O/T Hours; any other 1-20 character ASCII code fills the Hours 3/Hours 4 columns in sorted order.",
+        "handoff_mode": "file_artifact",
+        "supports_connection_test": true,
+        "supports_mapping_validation": true,
+        "supports_status_reconciliation": false,
+        "supports_worker_refresh": false,
+        "secret_fields": [],
+        "settings_fields": [
+          {
+            "key": "company_code",
+            "label": "Company code",
+            "hint": "3-character ADP Workforce Now company code (Co Code), normalized uppercase.",
+            "required": true,
+            "format": "alphanumeric",
+            "min_len": 3,
+            "max_len": 3,
+            "uppercase": true
+          },
+          {
+            "key": "batch_id",
+            "label": "Batch ID",
+            "hint": "Optional 1-6 ASCII letters or digits. Leave blank to use the period end date as YYMMDD.",
+            "required": false,
+            "format": "alphanumeric",
+            "min_len": 1,
+            "max_len": 6,
+            "uppercase": false
+          },
+          {
+            "key": "pay_number",
+            "label": "Pay number",
+            "hint": "Optional 1-2 digit pay number. Defaults to 1.",
+            "required": false,
+            "default": "1",
+            "format": "digits",
+            "min_len": 1,
+            "max_len": 2,
+            "uppercase": false
+          }
+        ],
+        "pay_types": [],
+        "worker_identifier_format": "slug",
+        "worker_identifier_max_len": 32,
+        "worker_identifier_safe_prefix": true,
+        "pay_code_format": "slug",
+        "pay_code_max_len": 20,
+        "pay_code_safe_prefix": true
+      }
+    ]
+  }
+}

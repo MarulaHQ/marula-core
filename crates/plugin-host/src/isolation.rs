@@ -390,20 +390,27 @@ impl Sandbox {
                 })
             }
         };
+        let limits = match request.limits.wall_clock_ms {
+            Some(wall_clock_ms) => SandboxLimits {
+                wall_clock_ms,
+                ..self.limits
+            },
+            None => self.limits,
+        };
 
-        let mut store = Store::new(&self.engine, StoreData::new(invocation, self.limits));
+        let mut store = Store::new(&self.engine, StoreData::new(invocation, limits));
         store.limiter(|data| &mut data.limits);
         // Both of these are configuration invariants, not guest outcomes: the
         // engine has fuel metering and epoch interruption on, so a failure here
         // is a bug in this module and is reported as a trap rather than a panic.
-        if store.set_fuel(self.limits.fuel).is_err() {
+        if store.set_fuel(limits.fuel).is_err() {
             return Err(GuestFailure {
                 refusal: Refusal::GuestTrap,
                 fuel_used: 0,
                 logs: Vec::new(),
             });
         }
-        store.set_epoch_deadline(self.limits.epoch_ticks());
+        store.set_epoch_deadline(limits.epoch_ticks());
 
         let instance = match self.linker.instantiate(&mut store, module) {
             Ok(instance) => instance,
@@ -1058,6 +1065,8 @@ mod tests {
             granted: Vec::new(),
             declared_events: Vec::new(),
             egress: abi::EgressScopes::new(),
+            surface: String::new(),
+            limits: Default::default(),
         }
     }
 

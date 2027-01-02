@@ -19,6 +19,18 @@ export interface PayrollPayTypeView {
   column: string;
 }
 
+export interface PayrollSettingFieldView {
+  key: string;
+  label: string;
+  hint: string;
+  required: boolean;
+  default: string | null;
+  format: "text" | "alphanumeric" | "digits" | string;
+  min_len: number;
+  max_len: number;
+  uppercase: boolean;
+}
+
 export interface PayrollProviderView {
   key: string;
   display_name: string;
@@ -33,6 +45,7 @@ export interface PayrollProviderView {
   supports_status_reconciliation: boolean;
   supports_worker_refresh: boolean;
   secret_fields: string[];
+  settings_fields: PayrollSettingFieldView[];
   pay_types: PayrollPayTypeView[];
   worker_identifier_format: "text" | "digits" | "alphanumeric" | string;
   bundled: boolean;
@@ -93,6 +106,7 @@ export interface MappingHealthView {
   pay_code_hint: string;
   worker_identifier_format: string;
   pay_types: PayrollPayTypeView[];
+  settings_fields: PayrollSettingFieldView[];
 }
 
 export interface ExcludedStatusView {
@@ -354,6 +368,7 @@ export const payrollApi = {
     provider_key: string;
     label: string;
     base_url?: string;
+    settings?: Record<string, unknown>;
     secrets?: Record<string, string>;
   }) => request<PayrollConnectionView>("/api/v1/org/payroll/connections", jsonInit("POST", body)),
   updateConnection: (

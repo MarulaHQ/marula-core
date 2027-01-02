@@ -186,7 +186,7 @@ fn refusal_strings_and_codes_match_the_rust_enum() {
 fn limits_match_the_rust_constants() {
     let json = catalogue();
     let limits = &json["limits"];
-    let cases: [(&str, serde_json::Value); 16] = [
+    let cases: [(&str, serde_json::Value); 20] = [
         (
             "input_bytes",
             serde_json::json!(abi_consts::MAX_INPUT_BYTES),
@@ -229,6 +229,22 @@ fn limits_match_the_rust_constants() {
         (
             "wall_clock_ms",
             serde_json::json!(abi_consts::WALL_CLOCK_MS),
+        ),
+        (
+            "invocation_wall_clock_max_ms",
+            serde_json::json!(abi_consts::MAX_INVOCATION_WALL_CLOCK_MS),
+        ),
+        (
+            "invocation_transport_budget_max_ms",
+            serde_json::json!(abi_consts::MAX_INVOCATION_TRANSPORT_BUDGET_MS),
+        ),
+        (
+            "payroll_wall_clock_ms",
+            serde_json::json!(abi_consts::PAYROLL_PROVIDER_WALL_CLOCK_MS),
+        ),
+        (
+            "payroll_transport_budget_ms",
+            serde_json::json!(abi_consts::PAYROLL_PROVIDER_TRANSPORT_BUDGET_MS),
         ),
         (
             "epoch_tick_ms",

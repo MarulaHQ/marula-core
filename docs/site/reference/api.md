@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**893 paths · 1176 operations · 1898 schemas.**
+**893 paths · 1176 operations · 1904 schemas.**
 
 ## accounting
 
@@ -2884,6 +2884,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-payrollrundetailview"></a>`PayrollRunDetailView` | composite |  |
 | <a id="schema-payrollrunlistquery"></a>`PayrollRunListQuery` | object |  |
 | <a id="schema-payrollrunlistresponse"></a>`PayrollRunListResponse` | object |  |
+| <a id="schema-payrollsettingfieldview"></a>`PayrollSettingFieldView` | object |  |
 | <a id="schema-payrolltestconnectionresponse"></a>`PayrollTestConnectionResponse` | object |  |
 | <a id="schema-payrollupdateconnectionrequest"></a>`PayrollUpdateConnectionRequest` | object |  |
 | <a id="schema-phaseallocationlistview"></a>`PhaseAllocationListView` | object | Every allocation in the org, or in one project. |
@@ -3415,9 +3416,14 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-surfaceentrylist"></a>`SurfaceEntryList` | object |  |
 | <a id="schema-surfaceentryview"></a>`SurfaceEntryView` | object | One registered entry as the web consumes it. |
 | <a id="schema-surfacefieldvalidator"></a>`SurfaceFieldValidator` | object | One declared custom-field validator. |
+| <a id="schema-surfacepayrollcodeformat"></a>`SurfacePayrollCodeFormat` | string | The finite set of pay-code shapes a provider declaration may require. |
+| <a id="schema-surfacepayrollcredentialbinding"></a>`SurfacePayrollCredentialBinding` | object | Declares how one connection credential field is delivered on outbound egress for an API-submitting payroll plugin. The plaintext value stays in the parent; the guest only names the egress profile and the host injects the header. |
+| <a id="schema-surfacepayrollcredentialformat"></a>`SurfacePayrollCredentialFormat` | string | The shape of a payroll credential value before the parent injects it into an outbound header for the plugin. |
 | <a id="schema-surfacepayrollhandoff"></a>`SurfacePayrollHandoff` | string | How a declared payroll provider hands off generated export artifacts. |
 | <a id="schema-surfacepayrollpaytype"></a>`SurfacePayrollPayType` | object | One allowed provider pay type (a Gusto earning/hours column, for example). |
 | <a id="schema-surfacepayrollprovider"></a>`SurfacePayrollProvider` | object | One declared payroll provider a plugin contributes under `payroll.providers`. The declaration is DATA: it renders on consent, the payroll provider catalogue surfaces its setup guidance and allowed pay types, and every operation runs through the plugin host executor. |
+| <a id="schema-surfacepayrollsettingfield"></a>`SurfacePayrollSettingField` | object | One non-secret provider setup field declared by a payroll plugin manifest. The shared payroll settings UI renders these fields and the core validates their values before storing them on a connection. |
+| <a id="schema-surfacepayrollsettingformat"></a>`SurfacePayrollSettingFormat` | string | Format of one non-secret payroll provider setting. |
 | <a id="schema-surfacepayrollworkeridformat"></a>`SurfacePayrollWorkerIdFormat` | string | The shape a mapped provider worker id must have when saved. |
 | <a id="schema-surfaceread"></a>`SurfaceRead` | object | One declared READ node (ADR 0017 §5). `automation_action` is write-shaped, so before this kind a workflow could not FETCH from an external system at all — which is exactly the gap that stopped a workflow assembling Decision Engine context from an RMM. A read is therefore the one kind whose guardrails are STRICTER than a write's, and they are declared per entry rather than defaulted: a loop over devices is a denial of service aimed at the customer's own external system, and a device list of ten thousand must not grow the run ledger by megabytes. |
 | <a id="schema-surfacerenderkind"></a>`SurfaceRenderKind` | object | One declared report render kind. |
@@ -3758,4 +3764,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1898 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1904 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

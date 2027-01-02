@@ -40,6 +40,8 @@ fn request() -> InvocationRequest {
         granted: Vec::new(),
         declared_events: Vec::new(),
         egress: Default::default(),
+        surface: String::new(),
+        limits: Default::default(),
     }
 }
 

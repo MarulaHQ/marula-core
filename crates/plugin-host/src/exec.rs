@@ -468,7 +468,14 @@ pub async fn invoke_surface_with(
 
     let invocation_id = Uuid::now_v7();
     let payload = serde_json::to_vec(call.params).unwrap_or_default();
-    let request = build_request(invocation_id, &install, &version.manifest, &entry, payload);
+    let request = build_request(
+        invocation_id,
+        &install,
+        &version.manifest,
+        &entry,
+        call.surface,
+        payload,
+    );
     if let Err(refusal) = request.validate() {
         return refuse(tx, call, Some(install.id), refusal.as_str(), started).await;
     }
@@ -495,7 +502,12 @@ pub async fn invoke_surface_with(
         // already gated the call; the parent re-derives the same answer from
         // its own record because the worker is what it isolates.
         granted: install.granted_permissions(),
-        transport_budget: crate::runtime::TRANSPORT_BUDGET,
+        payroll_surface: call.surface == SurfaceKind::PayrollProvider,
+        transport_budget: request
+            .limits
+            .transport_budget_ms
+            .map(Duration::from_millis)
+            .unwrap_or(crate::runtime::TRANSPORT_BUDGET),
     };
     let result = plugins
         .invoke_with(&request, &artifact, &mut host_calls)
@@ -716,6 +728,9 @@ struct TransactionHostCalls<'a> {
     /// The install's grants, resolved onto the existing permission matrix. Used
     /// only to re-check the capability a call needs.
     granted: Vec<core_domain::policy::Permission>,
+    /// True for a payroll provider invocation; its egress is authorized by the
+    /// `payroll.providers` grant rather than the automation capabilities.
+    payroll_surface: bool,
     /// How much wall clock this invocation's transport may still spend. Every
     /// HTTP call is clamped to what is left, so 64 calls cannot each take the
     /// full budget.
@@ -865,7 +880,9 @@ impl TransactionHostCalls<'_> {
         profile: &str,
         request: &abi::HttpRequest,
     ) -> HostCallOutcome {
-        let needed = if request.is_write() {
+        let needed = if self.payroll_surface {
+            core_domain::entities::PluginCapability::PayrollProviders
+        } else if request.is_write() {
             core_domain::entities::PluginCapability::AutomationActions
         } else {
             core_domain::entities::PluginCapability::AutomationReads
@@ -947,7 +964,13 @@ impl TransactionHostCalls<'_> {
         let started = Instant::now();
         let sent = self
             .http
-            .send(&target, request, credential.as_ref(), self.transport_budget)
+            .send(
+                profile,
+                &target,
+                request,
+                credential.as_ref(),
+                self.transport_budget,
+            )
             .await;
         self.transport_budget = self.transport_budget.saturating_sub(started.elapsed());
         match sent {
@@ -1044,6 +1067,7 @@ fn build_request(
     install: &PluginInstall,
     manifest: &PluginManifestV2,
     entry: &SurfaceEntryRow,
+    surface: SurfaceKind,
     payload: Vec<u8>,
 ) -> InvocationRequest {
     InvocationRequest {
@@ -1061,6 +1085,8 @@ fn build_request(
             .as_ref()
             .map(|profile| profile.outbound_scopes.clone())
             .unwrap_or_default(),
+        surface: surface.as_str().to_string(),
+        limits: abi::InvocationLimits::for_surface(surface),
     }
 }
 
@@ -1378,6 +1404,7 @@ mod tests {
             &install,
             &manifest(),
             &entry,
+            SurfaceKind::Action,
             payload.clone(),
         );
         assert_eq!(request.granted, vec!["automation.actions".to_string()]);
@@ -1397,6 +1424,7 @@ mod tests {
             &install,
             &manifest(),
             &entry(),
+            SurfaceKind::Action,
             b"{}".to_vec(),
         );
         assert_eq!(
@@ -1419,6 +1447,7 @@ mod tests {
             &install,
             &manifest,
             &entry(),
+            SurfaceKind::Action,
             b"{}".to_vec(),
         );
         assert!(request.egress.is_empty());

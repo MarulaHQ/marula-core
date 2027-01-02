@@ -52,6 +52,8 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Hand your accountant a period](admin-accounting-package.md) — One period of money rows, each mapped to an account and traceable to its Marula record.
 - [Export approved time to payroll](admin-payroll-exports.md) — Connect a payroll provider, map workers and pay codes, preview the approved-time period, and generate, submit or download an export run with held and failed states explained.
 - [Export approved time to Gusto](admin-gusto-payroll-export.md) — Connect the bundled Gusto provider, map workers and pay codes, and download a Smart Import hours CSV for approved time.
+- [Export approved time to ADP Workforce Now](admin-adp-payroll-export.md) — Configure the ADP company code and mappings, download the paydata CSV, and import it in Workforce Now.
+- [Export approved time to Deel](admin-deel-payroll-export.md) — Connect Deel with an organization token, map contracts and shift types, submit approved time, and confirm the result.
 
 ## Workspace setup and administration guides (admins and service desk leads)
 
@@ -105,6 +107,7 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Configure the plugin consent flow](admin-plugin-consent.md) — Install digest-verified plugins and review capability permissions before enabling them.
 - [Extend Marula with plugin surfaces](admin-plugin-surfaces.md) — Register declarative dashboard widgets, automation triggers, read nodes, action steps, and custom field validators.
 - [Write and build a plugin](write-a-plugin.md) — Take a handler from an empty crate to a bundle an admin can install: the module contract, the manifest, the build step, the signing statement, and the audit row that tells you what happened.
+- [Write a payroll provider plugin](write-a-payroll-plugin.md) — Declare a payroll provider, render settings fields, map workers and pay codes, use continuation replies for batched API work, and keep connection credentials in the plugin host.
 - [Manage API keys](admin-api-keys.md) — Create narrowly scoped bearer tokens for external scripts and rotate keys without downtime.
 - [Call the API](call-the-api.md) — Authenticate, read paged collections, handle optimistic write envelopes, and use `@marula-core/sdk`.
 - [Report against the read model](read-model.md) — Connect your BI tool or SQL client to the stable `ops.v1_*` reporting views.

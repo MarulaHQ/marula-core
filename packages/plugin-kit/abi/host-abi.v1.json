@@ -133,6 +133,10 @@
     "http_redirects": 0,
     "fuel": 200000000,
     "wall_clock_ms": 250,
+    "invocation_wall_clock_max_ms": 5000,
+    "invocation_transport_budget_max_ms": 120000,
+    "payroll_wall_clock_ms": 2000,
+    "payroll_transport_budget_ms": 120000,
     "epoch_tick_ms": 50,
     "instance_memory_bytes": 67108864,
     "worker_resident_bytes": 268435456

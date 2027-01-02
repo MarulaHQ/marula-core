@@ -31065,6 +31065,7 @@ export interface components {
             /** @description Provider-specific mapping guidance and allowed pay types. */
             provider_key: string;
             provider_name: string;
+            settings_fields: components["schemas"]["PayrollSettingFieldView"][];
             unmapped_pay_codes: components["schemas"]["PayCodeOptionView"][];
             unmapped_workers: components["schemas"]["StaffLiteView"][];
             worker_identifier_format: string;
@@ -32869,6 +32870,8 @@ export interface components {
              *     returned anywhere.
              */
             secret_fields: string[];
+            /** @description Non-secret provider setup fields rendered by the generic settings form. */
+            settings_fields: components["schemas"]["PayrollSettingFieldView"][];
             setup_guidance: string;
             supports_connection_test: boolean;
             supports_mapping_validation: boolean;
@@ -32916,6 +32919,18 @@ export interface components {
             runs: components["schemas"]["RunSummaryView"][];
             /** Format: int64 */
             total: number;
+        };
+        PayrollSettingFieldView: {
+            default?: string | null;
+            /** @description `text` | `alphanumeric` | `digits` */
+            format: string;
+            hint: string;
+            key: string;
+            label: string;
+            max_len: number;
+            min_len: number;
+            required: boolean;
+            uppercase: boolean;
         };
         PayrollTestConnectionResponse: {
             account?: string | null;
@@ -40344,6 +40359,37 @@ export interface components {
             schema: unknown;
         };
         /**
+         * @description The finite set of pay-code shapes a provider declaration may require.
+         * @enum {string}
+         */
+        SurfacePayrollCodeFormat: "text" | "slug";
+        /**
+         * @description Declares how one connection credential field is delivered on outbound
+         *     egress for an API-submitting payroll plugin. The plaintext value stays in
+         *     the parent; the guest only names the egress profile and the host injects
+         *     the header.
+         */
+        SurfacePayrollCredentialBinding: {
+            /** @description One of the provider's declared `secret_fields`. */
+            field: string;
+            /** @description The lowercase HTTP header the parent injects. */
+            header_name: string;
+            /** @description Optional literal prefix (for example `Bearer `). */
+            prefix?: string;
+            /**
+             * @description Egress profiles from `connector_profile.outbound_scopes` this
+             *     credential is injected for.
+             */
+            profiles: string[];
+            value_format?: components["schemas"]["SurfacePayrollCredentialFormat"];
+        };
+        /**
+         * @description The shape of a payroll credential value before the parent injects it into
+         *     an outbound header for the plugin.
+         * @enum {string}
+         */
+        SurfacePayrollCredentialFormat: "header_value" | "token";
+        /**
          * @description How a declared payroll provider hands off generated export artifacts.
          * @enum {string}
          */
@@ -40364,19 +40410,32 @@ export interface components {
          *     types, and every operation runs through the plugin host executor.
          */
         SurfacePayrollProvider: {
+            /**
+             * @description How each credential field is injected into outbound egress headers for
+             *     an API-submitting provider. Empty for file-only providers.
+             */
+            credential_bindings?: components["schemas"]["SurfacePayrollCredentialBinding"][];
             description: string;
             display_name: string;
             handoff_mode: components["schemas"]["SurfacePayrollHandoff"];
             /** @description Provider key stored on the payroll connection (`gusto`, ...). */
             id: string;
+            pay_code_format?: components["schemas"]["SurfacePayrollCodeFormat"];
             pay_code_hint?: string;
-            /** @description Allowed pay types mapped to provider file columns/earning codes. */
+            pay_code_max_len?: number | null;
+            pay_code_safe_prefix?: boolean;
+            /**
+             * @description Allowed pay types mapped to provider file columns/earning codes. Empty
+             *     means the provider accepts account-specific free-text codes (ADP).
+             */
             pay_types?: components["schemas"]["SurfacePayrollPayType"][];
             /**
              * @description Credential field names the provider reads. Empty for a file-only
              *     provider (for example Gusto Smart Import).
              */
             secret_fields?: string[];
+            /** @description Non-secret connection setup fields rendered and validated generically. */
+            settings_fields?: components["schemas"]["SurfacePayrollSettingField"][];
             setup_guidance?: string;
             supports_connection_test?: boolean;
             supports_mapping_validation?: boolean;
@@ -40385,12 +40444,35 @@ export interface components {
             worker_identifier_format?: components["schemas"]["SurfacePayrollWorkerIdFormat"];
             worker_identifier_hint?: string;
             worker_identifier_label?: string;
+            worker_identifier_max_len?: number | null;
+            worker_identifier_safe_prefix?: boolean;
         };
+        /**
+         * @description One non-secret provider setup field declared by a payroll plugin manifest.
+         *     The shared payroll settings UI renders these fields and the core validates
+         *     their values before storing them on a connection.
+         */
+        SurfacePayrollSettingField: {
+            default?: string | null;
+            format?: components["schemas"]["SurfacePayrollSettingFormat"];
+            hint?: string;
+            key: string;
+            label: string;
+            max_len?: number;
+            min_len?: number;
+            required?: boolean;
+            uppercase?: boolean;
+        };
+        /**
+         * @description Format of one non-secret payroll provider setting.
+         * @enum {string}
+         */
+        SurfacePayrollSettingFormat: "text" | "alphanumeric" | "digits";
         /**
          * @description The shape a mapped provider worker id must have when saved.
          * @enum {string}
          */
-        SurfacePayrollWorkerIdFormat: "text" | "digits" | "alphanumeric";
+        SurfacePayrollWorkerIdFormat: "text" | "digits" | "alphanumeric" | "slug";
         /**
          * @description One declared READ node (ADR 0017 §5).
          *

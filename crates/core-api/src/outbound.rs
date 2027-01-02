@@ -74,8 +74,18 @@ impl Guarded {
     /// edges that use this are not hot paths (a link check, an oEmbed preview, a
     /// 20-second calendar poll).
     pub fn client(&self, timeout: Duration) -> Result<reqwest::Client, EgressDenial> {
+        self.client_with_timeouts(timeout, timeout)
+    }
+
+    /// A pinned client with explicit connect and total request timeouts.
+    pub fn client_with_timeouts(
+        &self,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<reqwest::Client, EgressDenial> {
         let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
             .redirect(Policy::none());
         if !self.target.is_ip_literal() {
             builder = builder.resolve_to_addrs(self.target.host(), &self.addrs);

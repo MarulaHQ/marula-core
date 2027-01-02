@@ -375,6 +375,7 @@ fn build_manifest(
         connector_surfaces: body.connector_surfaces.clone(),
     };
     manifest.validate().map_err(ApiError::from)?;
+    super::payroll_plugin::reject_reserved_payroll_provider_keys(&manifest)?;
     Ok(manifest)
 }
 

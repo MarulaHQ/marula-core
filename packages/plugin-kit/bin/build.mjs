@@ -234,13 +234,36 @@ for (const v of profile.field_validators ?? []) {
   checkSchema(v.schema, `field validator ${v.id}.schema`);
 }
 
-// Payroll provider surfaces (issue #486): the closed declaration the core
-// validates in `PluginSurfaceProfile::validate` and derives into
-// `plugin_surface_entries` under the `payroll.providers` grant.
-const HANDOFF_MODES = new Set(["file_artifact"]);
-const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric"]);
-const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api"]);
+// Payroll provider surfaces: the closed declaration the core validates in
+// `PluginSurfaceProfile::validate` and derives into `plugin_surface_entries`
+// under the `payroll.providers` grant.
+const HANDOFF_MODES = new Set(["file_artifact", "api_submission"]);
+const WORKER_ID_FORMATS = new Set(["text", "digits", "alphanumeric", "slug"]);
+const PAY_CODE_FORMATS = new Set(["text", "slug"]);
+const SETTING_FORMATS = new Set(["text", "alphanumeric", "digits"]);
+const CREDENTIAL_FORMATS = new Set(["header_value", "token"]);
+const RESERVED_PROVIDER_KEYS = new Set(["generic_csv", "stub_api", "adp", "deel", "gusto"]);
+const BUNDLED_DIR_PROVIDER_KEYS = new Map([
+  ["adp-payroll", new Set(["adp"])],
+  ["deel-payroll", new Set(["deel"])],
+  ["gusto-payroll", new Set(["gusto"])],
+]);
+const pluginDirName = basename(dir);
+const allowedReservedKeys = BUNDLED_DIR_PROVIDER_KEYS.get(pluginDirName) ?? new Set();
+const RESERVED_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+  "proxy-connection",
+  "te",
+  "trailer",
+]);
 const SECRET_FIELD_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SETTING_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const PROFILE_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const HEADER_NAME_RE = /^[a-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 const PAYROLL_PROVIDERS_MAX = 8;
 const PAY_TYPES_MAX = 32;
 const providers = profile.payroll_providers;
@@ -251,14 +274,16 @@ if (providers !== undefined) {
   if (providers.length > 0 && kind !== "wasm")
     fail("http_connector manifests may not declare payroll_providers (wasm-only surface)");
   const providerIds = new Set();
+  const boundProfiles = new Set();
+  let anyApi = false;
   for (const p of providers) {
     if (typeof p !== "object" || p === null || Array.isArray(p))
       fail("payroll provider declaration must be an object");
     if (!idOk(p.id) || p.id.length < 2 || p.id.length > 48)
       fail(`payroll provider id ${JSON.stringify(p.id)} must be 2..48 characters matching [a-z][a-z0-9_]{0,63}`);
     if (providerIds.has(p.id)) fail(`payroll provider id ${p.id} declared twice`);
-    if (RESERVED_PROVIDER_KEYS.has(p.id))
-      fail(`payroll provider id ${p.id} is reserved for a built-in provider`);
+    if (RESERVED_PROVIDER_KEYS.has(p.id) && !allowedReservedKeys.has(p.id))
+      fail(`payroll provider id ${p.id} is reserved for a core bundled provider`);
     providerIds.add(p.id);
     if (!labelOk(p.display_name)) fail(`payroll provider ${p.id}: display_name must be 1..120 bytes`);
     if (typeof p.description !== "string" || p.description.trim() === "" || Buffer.byteLength(p.description) > 400)
@@ -273,10 +298,24 @@ if (providers !== undefined) {
       }
     }
     if (!HANDOFF_MODES.has(p.handoff_mode))
-      fail(`payroll provider ${p.id}: handoff_mode must be file_artifact (plugin API submission is not implemented)`);
+      fail(`payroll provider ${p.id}: handoff_mode must be file_artifact or api_submission`);
     const format = p.worker_identifier_format === undefined ? "text" : p.worker_identifier_format;
     if (!WORKER_ID_FORMATS.has(format))
-      fail(`payroll provider ${p.id}: worker_identifier_format must be text, digits or alphanumeric`);
+      fail(`payroll provider ${p.id}: worker_identifier_format must be text, digits, alphanumeric or slug`);
+    if (p.worker_identifier_max_len !== undefined) {
+      if (!Number.isInteger(p.worker_identifier_max_len) || p.worker_identifier_max_len < 1 || p.worker_identifier_max_len > 200)
+        fail(`payroll provider ${p.id}: worker_identifier_max_len must be an integer 1..200`);
+    }
+    if (p.worker_identifier_safe_prefix !== undefined && typeof p.worker_identifier_safe_prefix !== "boolean")
+      fail(`payroll provider ${p.id}: worker_identifier_safe_prefix must be a boolean`);
+    if (p.pay_code_format !== undefined && !PAY_CODE_FORMATS.has(p.pay_code_format))
+      fail(`payroll provider ${p.id}: pay_code_format must be text or slug`);
+    if (p.pay_code_max_len !== undefined) {
+      if (!Number.isInteger(p.pay_code_max_len) || p.pay_code_max_len < 1 || p.pay_code_max_len > 120)
+        fail(`payroll provider ${p.id}: pay_code_max_len must be an integer 1..120`);
+    }
+    if (p.pay_code_safe_prefix !== undefined && typeof p.pay_code_safe_prefix !== "boolean")
+      fail(`payroll provider ${p.id}: pay_code_safe_prefix must be a boolean`);
     for (const field of ["supports_connection_test", "supports_mapping_validation", "supports_status_reconciliation", "supports_worker_refresh"]) {
       if (p[field] !== undefined && typeof p[field] !== "boolean")
         fail(`payroll provider ${p.id}: ${field} must be a boolean`);
@@ -291,9 +330,70 @@ if (providers !== undefined) {
       if (seenSecrets.has(name)) fail(`payroll provider ${p.id}: secret field ${name} declared twice`);
       seenSecrets.add(name);
     }
-    const payTypes = p.pay_types;
-    if (!Array.isArray(payTypes) || payTypes.length === 0)
-      fail(`payroll provider ${p.id}: pay_types must be a non-empty array`);
+    const settingsFields = p.settings_fields === undefined ? [] : p.settings_fields;
+    if (!Array.isArray(settingsFields) || settingsFields.length > 16)
+      fail(`payroll provider ${p.id}: settings_fields must be an array of at most 16 entries`);
+    const seenSettingKeys = new Set();
+    for (const f of settingsFields) {
+      if (typeof f !== "object" || f === null || Array.isArray(f))
+        fail(`payroll provider ${p.id}: setting field must be an object`);
+      if (typeof f.key !== "string" || !SETTING_KEY_RE.test(f.key))
+        fail(`payroll provider ${p.id}: setting key ${JSON.stringify(f.key)} must match [A-Za-z][A-Za-z0-9_-]{0,63}`);
+      if (seenSettingKeys.has(f.key)) fail(`payroll provider ${p.id}: setting ${f.key} declared twice`);
+      seenSettingKeys.add(f.key);
+      if (!labelOk(f.label)) fail(`payroll provider ${p.id}: setting ${f.key} label must be 1..120 bytes`);
+      if (f.hint !== undefined && (typeof f.hint !== "string" || Buffer.byteLength(f.hint) > 400 || /[\u0000-\u001f\u007f-\u009f]/.test(f.hint)))
+        fail(`payroll provider ${p.id}: setting ${f.key} hint must be at most 400 bytes without control characters`);
+      if (f.required !== undefined && typeof f.required !== "boolean")
+        fail(`payroll provider ${p.id}: setting ${f.key} required must be a boolean`);
+      if (f.uppercase !== undefined && typeof f.uppercase !== "boolean")
+        fail(`payroll provider ${p.id}: setting ${f.key} uppercase must be a boolean`);
+      const sformat = f.format === undefined ? "text" : f.format;
+      if (!SETTING_FORMATS.has(sformat)) fail(`payroll provider ${p.id}: setting ${f.key} format must be text, alphanumeric or digits`);
+      const minLen = f.min_len === undefined ? 1 : f.min_len;
+      const maxLen = f.max_len === undefined ? 120 : f.max_len;
+      if (!Number.isInteger(minLen) || !Number.isInteger(maxLen) || minLen < 1 || maxLen > 256 || minLen > maxLen)
+        fail(`payroll provider ${p.id}: setting ${f.key} bounds must satisfy 1 <= min_len <= max_len <= 256`);
+      if (f.default !== undefined && f.default !== null) {
+        if (typeof f.default !== "string") fail(`payroll provider ${p.id}: setting ${f.key} default must be a string`);
+        const len = [...f.default].length;
+        if (len < minLen || len > maxLen)
+          fail(`payroll provider ${p.id}: setting ${f.key} default length must be ${minLen}..${maxLen}`);
+        if (sformat === "alphanumeric" && ![...f.default].every((c) => /[A-Za-z0-9]/.test(c)))
+          fail(`payroll provider ${p.id}: setting ${f.key} default must be alphanumeric`);
+        if (sformat === "digits" && ![...f.default].every((c) => /[0-9]/.test(c)))
+          fail(`payroll provider ${p.id}: setting ${f.key} default must be digits`);
+        if (sformat === "text" && /[\u0000-\u001f\u007f]|,/.test(f.default))
+          fail(`payroll provider ${p.id}: setting ${f.key} default must not contain control characters or commas`);
+      }
+    }
+    const bindings = p.credential_bindings === undefined ? [] : p.credential_bindings;
+    if (!Array.isArray(bindings) || bindings.length > 8)
+      fail(`payroll provider ${p.id}: credential_bindings must be an array of at most 8 entries`);
+    for (const b of bindings) {
+      if (typeof b !== "object" || b === null || Array.isArray(b))
+        fail(`payroll provider ${p.id}: credential binding must be an object`);
+      if (typeof b.field !== "string" || !seenSecrets.has(b.field))
+        fail(`payroll provider ${p.id}: credential binding field ${JSON.stringify(b.field)} is not a declared secret field`);
+      if (typeof b.header_name !== "string" || !HEADER_NAME_RE.test(b.header_name) || RESERVED_HEADERS.has(b.header_name))
+        fail(`payroll provider ${p.id}: credential binding header_name must be a lowercase HTTP token not owned by the transport`);
+      if (b.prefix !== undefined && (typeof b.prefix !== "string" || Buffer.byteLength(b.prefix) > 32 || /[\u0000-\u001f\u007f]/.test(b.prefix)))
+        fail(`payroll provider ${p.id}: credential binding prefix must be at most 32 printable characters without control characters`);
+      if (b.value_format !== undefined && !CREDENTIAL_FORMATS.has(b.value_format))
+        fail(`payroll provider ${p.id}: credential binding value_format must be header_value or token`);
+      if (!Array.isArray(b.profiles) || b.profiles.length === 0 || b.profiles.length > 8)
+        fail(`payroll provider ${p.id}: credential binding profiles must name 1..=8 egress profiles`);
+      for (const name of b.profiles) {
+        if (typeof name !== "string" || !PROFILE_RE.test(name))
+          fail(`payroll provider ${p.id}: credential binding profile ${JSON.stringify(name)} must match [a-z][a-z0-9_-]{0,63}`);
+        if (boundProfiles.has(name))
+          fail(`payroll provider ${p.id}: egress profile ${name} is bound more than once`);
+        boundProfiles.add(name);
+      }
+    }
+    const payTypes = p.pay_types === undefined ? [] : p.pay_types;
+    if (!Array.isArray(payTypes))
+      fail(`payroll provider ${p.id}: pay_types must be an array`);
     if (payTypes.length > PAY_TYPES_MAX)
       fail(`payroll provider ${p.id}: pay_types max ${PAY_TYPES_MAX} entries`);
     const seenCodes = new Set();
@@ -301,7 +401,8 @@ if (providers !== undefined) {
     for (const t of payTypes) {
       if (typeof t !== "object" || t === null || Array.isArray(t))
         fail(`payroll provider ${p.id}: pay type declaration must be an object`);
-      if (typeof t.code !== "string" || !idOk(t.code)) fail(`payroll provider ${p.id}: pay type code ${JSON.stringify(t.code)} must match [a-z][a-z0-9_]{0,63}`);
+      if (typeof t.code !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(t.code))
+        fail(`payroll provider ${p.id}: pay type code ${JSON.stringify(t.code)} must match [A-Za-z][A-Za-z0-9_]{0,63}`);
       if (seenCodes.has(t.code)) fail(`payroll provider ${p.id}: pay type code ${t.code} declared twice`);
       seenCodes.add(t.code);
       if (!labelOk(t.label)) fail(`payroll provider ${p.id}/${t.code}: label must be 1..120 bytes`);
@@ -316,6 +417,26 @@ if (providers !== undefined) {
       if (seenColumns.has(column)) fail(`payroll provider ${p.id}: pay type column ${JSON.stringify(column)} declared twice`);
       seenColumns.add(column);
     }
+    if (p.handoff_mode === "api_submission") {
+      anyApi = true;
+      if (secrets.length === 0) fail(`payroll provider ${p.id}: api_submission must declare secret_fields`);
+      if (bindings.length === 0) fail(`payroll provider ${p.id}: api_submission must declare credential_bindings`);
+      for (const field of secrets) {
+        if (!bindings.some((b) => b.field === field))
+          fail(`payroll provider ${p.id}: secret field ${field} has no credential binding`);
+      }
+    }
+  }
+  const outbound = m.connector_profile?.outbound_scopes ?? {};
+  for (const name of boundProfiles) {
+    if (!Object.prototype.hasOwnProperty.call(outbound, name))
+      fail(`payroll credential binding names egress profile ${name}, which connector_profile.outbound_scopes does not declare`);
+  }
+  if (anyApi && Object.keys(outbound).length === 0)
+    fail("api_submission payroll providers require connector_profile.outbound_scopes");
+  for (const name of Object.keys(outbound)) {
+    if (!boundProfiles.has(name))
+      fail(`connector_profile.outbound_scopes profile ${name} is not bound by any payroll credential binding`);
   }
 }
 

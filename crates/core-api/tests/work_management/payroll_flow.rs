@@ -3272,3 +3272,1224 @@ async fn payroll_gusto_export_obeys_period_and_dst_boundaries() {
     let text = std::str::from_utf8(&bytes).expect("utf8");
     assert!(text.contains("Lopez,Maria,5G9934,1.25,,,,"), "csv: {text}");
 }
+
+fn fixed_utc(year: i32, month: u32, day: u32, hour: u32) -> chrono::DateTime<Utc> {
+    chrono::TimeZone::with_ymd_and_hms(&Utc, year, month, day, hour, 0, 0)
+        .single()
+        .expect("fixed instant")
+}
+
+async fn artifact_download(app: &Router, token: &str, run_id: &str) -> (String, String, Vec<u8>) {
+    let response = send(
+        app,
+        axum::http::Method::GET,
+        &format!("/api/v1/org/payroll/runs/{run_id}/artifact"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "download artifact");
+    let sha = response
+        .headers()
+        .get("x-content-sha256")
+        .and_then(|value| value.to_str().ok())
+        .expect("x-content-sha256 header")
+        .to_string();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("artifact bytes")
+        .to_vec();
+    (sha, content_type, bytes)
+}
+
+async fn secret_leak_count(state: &AppState, org_id: Uuid, needle: &str) -> i64 {
+    let pattern = format!("%{needle}%");
+    let audit = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM audit_events WHERE org_id = $1 AND detail::text LIKE $2",
+    )
+    .bind(org_id)
+    .bind(&pattern)
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit leak scan");
+    let events = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM outbox_events WHERE org_id = $1 AND payload::text LIKE $2",
+    )
+    .bind(org_id)
+    .bind(&pattern)
+    .fetch_one(&state.pool)
+    .await
+    .expect("event leak scan");
+    audit + events
+}
+
+#[tokio::test]
+async fn payroll_adp_paydata_file_export_end_to_end() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
+    let slug = format!("payroll-adp-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "ADP Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let period_from = "2026-03-02";
+    let period_to = "2026-03-06";
+
+    // --- provider catalog --------------------------------------------------
+    let providers = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/org/payroll/providers",
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let adp = providers["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["key"] == json!("adp"))
+        .expect("ADP provider listed");
+    assert_eq!(
+        adp["display_name"],
+        json!("ADP Workforce Now (Paydata file)")
+    );
+    assert_eq!(adp["handoff_mode"], json!("file_artifact"));
+    assert_eq!(adp["secret_fields"], json!([]));
+    assert_eq!(adp["worker_identifier_label"], json!("ADP File #"));
+    assert_eq!(adp["supports_connection_test"], json!(true));
+    assert_eq!(adp["supports_mapping_validation"], json!(true));
+    assert_eq!(adp["supports_status_reconciliation"], json!(false));
+    assert_eq!(adp["bundled"], json!(true));
+    let fields = adp["settings_fields"].as_array().expect("settings fields");
+    let field_keys: Vec<&str> = fields
+        .iter()
+        .map(|field| field["key"].as_str().expect("field key"))
+        .collect();
+    assert_eq!(field_keys, vec!["company_code", "batch_id", "pay_number"]);
+    assert_eq!(fields[0]["required"], json!(true));
+    assert_eq!(fields[0]["uppercase"], json!(true));
+    assert_eq!(fields[0]["min_len"], json!(3));
+    assert_eq!(fields[0]["max_len"], json!(3));
+    assert_eq!(fields[2]["default"], json!("1"));
+
+    // --- settings create validation and normalization ---------------------
+    let missing_company = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "adp",
+            "label": "ADP Workforce Now",
+            "settings": {},
+        })),
+    )
+    .await;
+    assert_eq!(missing_company.status(), 422, "company_code required");
+    let unknown_setting = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "adp",
+            "label": "ADP Workforce Now",
+            "settings": { "company_code": "ab1", "unknown": "x" },
+        })),
+    )
+    .await;
+    assert_eq!(unknown_setting.status(), 422, "unknown setting refused");
+    let short_company = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "adp",
+            "label": "ADP Workforce Now",
+            "settings": { "company_code": "ab" },
+        })),
+    )
+    .await;
+    assert_eq!(short_company.status(), 422, "company_code length checked");
+
+    let create_conn = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "adp",
+            "label": "ADP Workforce Now",
+            "settings": { "company_code": "ab1" },
+        })),
+    )
+    .await;
+    assert_eq!(create_conn.status(), 200, "create ADP connection");
+    let conn = body_json(create_conn).await;
+    let conn_id = conn["id"].as_str().expect("connection id").to_string();
+    assert_eq!(conn["provider_key"], json!("adp"));
+    assert_eq!(
+        conn["provider_name"],
+        json!("ADP Workforce Now (Paydata file)")
+    );
+    assert_eq!(conn["settings"]["company_code"], json!("AB1"));
+    assert_eq!(conn["settings"]["pay_number"], json!("1"));
+    assert_eq!(conn["secrets_set"], json!([]));
+    assert_eq!(conn["secrets_unreadable"], json!(false));
+    let adp_installs: Vec<String> =
+        sqlx::query_scalar(
+            "SELECT c.slug FROM plugin_installs i JOIN plugin_catalog c ON c.id = i.catalog_id WHERE i.org_id = $1",
+        )
+            .bind(org_id)
+            .fetch_all(&state.pool)
+            .await
+            .expect("ADP plugin installs");
+    assert_eq!(
+        adp_installs,
+        vec!["adp-payroll".to_string()],
+        "the first ADP connection provisions only the bundled ADP plugin"
+    );
+
+    let test_conn = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/test"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(test_conn.status(), 200, "test ADP connection");
+    let tested = body_json(test_conn).await;
+    assert_eq!(tested["ok"], json!(true));
+    assert_eq!(tested["status"], json!("connected"));
+    assert_eq!(tested["account"], json!(null));
+    assert!(
+        tested["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("no network call"),
+        "test: {tested}"
+    );
+
+    let bad_update = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({ "settings": { "company_code": "ABCD" } })),
+    )
+    .await;
+    assert_eq!(bad_update.status(), 422, "update validation runs");
+    let update_conn = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/org/payroll/connections/{conn_id}"),
+        Some(&owner),
+        Some(json!({
+            "settings": {
+                "company_code": "ab1",
+                "batch_id": "pb01",
+                "pay_number": "2",
+            },
+        })),
+    )
+    .await;
+    assert_eq!(update_conn.status(), 200, "update ADP settings");
+    let updated = body_json(update_conn).await;
+    assert_eq!(updated["settings"]["company_code"], json!("AB1"));
+    assert_eq!(updated["settings"]["batch_id"], json!("pb01"));
+    assert_eq!(updated["settings"]["pay_number"], json!("2"));
+
+    // --- approved entries: 90 min regular + 45 min extra code -------------
+    let _regular = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 2, 9),
+        90,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+    let _extra = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 3, 9),
+        45,
+        true,
+        Some("afterhours"),
+        "approved",
+    )
+    .await;
+
+    // --- no mappings -> held with itemised refusal -------------------------
+    let held = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let held_id = held["id"].as_str().expect("held run id").to_string();
+    assert_eq!(held["status"], json!("held"));
+    assert_eq!(held["error_code"], json!("mapping_incomplete"));
+    assert_eq!(held["has_artifact"], json!(false));
+    assert_eq!(
+        held["refusal"]["unmapped_workers"][0]["user_id"],
+        json!(owner_user_id.to_string())
+    );
+    assert_eq!(
+        held["refusal"]["unmapped_workers"][0]["minutes"],
+        json!(135)
+    );
+    let unmapped_codes: Vec<&str> = held["refusal"]["unmapped_pay_codes"]
+        .as_array()
+        .expect("unmapped codes")
+        .iter()
+        .map(|code| code["source_key"].as_str().expect("source key"))
+        .collect();
+    assert!(unmapped_codes.contains(&"remote"));
+    assert!(unmapped_codes.contains(&"afterhours"));
+    assert_eq!(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{held_id}/submit"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await
+        .status(),
+        409,
+        "file-only held run cannot be submitted"
+    );
+    assert_eq!(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{held_id}/artifact"),
+            Some(&owner),
+            None,
+        )
+        .await
+        .status(),
+        404,
+        "held run has no artifact"
+    );
+
+    // --- mapping save validation ------------------------------------------
+    let bad_file_number = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "=1+1" })),
+    )
+    .await;
+    assert_eq!(
+        bad_file_number.status(),
+        422,
+        "unsafe File # refused on save"
+    );
+    let bad_earning_code = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+        Some(&owner),
+        Some(json!({ "provider_pay_code": "=1+1" })),
+    )
+    .await;
+    assert_eq!(
+        bad_earning_code.status(),
+        422,
+        "unsafe earning code refused on save"
+    );
+
+    // --- duplicate File # holds the run in provider validation ------------
+    let (_tech_token, tech_id) = invite_with_role_and_id(&app, &owner, "technician").await;
+    for (path, body) in [
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+            json!({ "provider_worker_id": "000104" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{tech_id}"),
+            json!({ "provider_worker_id": "000104" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+            json!({ "provider_pay_code": "R" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/afterhours"),
+            json!({ "provider_pay_code": "TRAVEL" }),
+        ),
+    ] {
+        let response = send(
+            &app,
+            axum::http::Method::PUT,
+            &path,
+            Some(&owner),
+            Some(body),
+        )
+        .await;
+        assert_eq!(response.status(), 200, "mapping save {path}");
+    }
+    let duplicate = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{held_id}/retry"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    let duplicate_id = duplicate["id"]
+        .as_str()
+        .expect("duplicate run id")
+        .to_string();
+    assert_eq!(duplicate["status"], json!("held"));
+    assert_eq!(duplicate["error_code"], json!("provider_mapping_rejected"));
+    let duplicate_detail = duplicate["error_detail"].as_str().unwrap_or("");
+    assert!(
+        duplicate_detail.contains("assigned to multiple workers"),
+        "detail: {duplicate_detail}"
+    );
+    assert!(
+        duplicate_detail.contains("000104"),
+        "detail: {duplicate_detail}"
+    );
+
+    // Fix the duplicate mapping and retry into a ready run.
+    let fix_tech = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{tech_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "000105" })),
+    )
+    .await;
+    assert_eq!(fix_tech.status(), 200, "fix duplicate File #");
+    let ready = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{duplicate_id}/retry"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    let ready_id = ready["id"].as_str().expect("ready run id").to_string();
+    assert_eq!(ready["status"], json!("ready"), "ready: {ready}");
+    assert_eq!(ready["has_artifact"], json!(true));
+    assert_eq!(ready["artifact_filename"], json!("PRAB1EPI.csv"));
+    assert_eq!(ready["total_minutes"], json!(135));
+    assert_eq!(ready["total_entries"], json!(2));
+    let hash_one = ready["content_hash"]
+        .as_str()
+        .expect("content hash")
+        .to_string();
+    assert_eq!(hash_one.len(), 64);
+
+    // --- deterministic artifact + authenticated download -------------------
+    let (sha, content_type, bytes) = artifact_download(&app, &owner, &ready_id).await;
+    assert_eq!(sha, hash_one);
+    assert!(
+        content_type.starts_with("text/csv"),
+        "content type: {content_type}"
+    );
+    assert_eq!(core_payroll::artifact_sha256(&bytes), hash_one);
+    let expected_csv = concat!(
+        "Co Code,Batch ID,File #,Pay#,Regular Hours,O/T Hours,Hours 3 Code,Hours 3 Amount,Hours 4 Code,Hours 4 Amount\n",
+        "AB1,pb01,000104,2,1.50,,TRAVEL,0.75,,\n"
+    );
+    assert_eq!(
+        String::from_utf8(bytes.clone()).expect("utf8"),
+        expected_csv
+    );
+    assert_eq!(
+        count_audit(&state, org_id, "payroll.export_downloaded").await,
+        1
+    );
+    assert_eq!(
+        count_event(&state, org_id, "payroll.export_downloaded").await,
+        1
+    );
+    assert!(count_audit(&state, org_id, "payroll.export_created").await >= 3);
+    assert!(count_event(&state, org_id, "payroll.export_created").await >= 3);
+    assert!(count_audit(&state, org_id, "payroll.mapping_updated").await >= 4);
+
+    // --- permissions and cross-org refusal ---------------------------------
+    let technician = invite_with_role(&app, &owner, "technician").await;
+    for (method, url, body) in [
+        (
+            axum::http::Method::GET,
+            format!("/api/v1/org/payroll/runs/{ready_id}/artifact"),
+            None,
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs".to_string(),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        ),
+    ] {
+        let response = send(&app, method, &url, Some(&technician), body).await;
+        assert_eq!(response.status(), 403, "technician refused {url}");
+    }
+    let slug_b = format!("payroll-adp-b-{}", Uuid::now_v7().simple());
+    let owner_b = register_org(&app, "Other ADP Co", &slug_b).await["access_token"]
+        .as_str()
+        .expect("token b")
+        .to_string();
+    for url in [
+        format!("/api/v1/org/payroll/runs/{ready_id}"),
+        format!("/api/v1/org/payroll/runs/{ready_id}/artifact"),
+        format!(
+            "/api/v1/org/payroll/preview?connection_id={conn_id}&period_from={period_from}&period_to={period_to}"
+        ),
+    ] {
+        let response = send(&app, axum::http::Method::GET, &url, Some(&owner_b), None).await;
+        assert_eq!(response.status(), 404, "cross-org read refused {url}");
+    }
+    let cross_write = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner_b),
+        Some(json!({ "provider_worker_id": "HIJACK" })),
+    )
+    .await;
+    assert_eq!(cross_write.status(), 404, "cross-org mapping write refused");
+
+    // --- re-export creates a new version with a diff -----------------------
+    let _more = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 4, 9),
+        30,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+    let reexport = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let reexport_id = reexport["id"].as_str().expect("reexport id").to_string();
+    assert_eq!(reexport["status"], json!("ready"));
+    assert_eq!(
+        reexport["run_version"],
+        json!(ready["run_version"].as_i64().unwrap() + 1)
+    );
+    assert_eq!(reexport["previous_run_id"], json!(ready_id));
+    assert_eq!(reexport["total_minutes"], json!(165));
+    assert_eq!(reexport["diff"]["added_entries"], json!(1));
+    assert_eq!(reexport["diff"]["minutes_delta"], json!(30));
+    assert_eq!(reexport["diff"]["before_total_minutes"], json!(135));
+    assert_eq!(reexport["diff"]["after_total_minutes"], json!(165));
+    assert_ne!(reexport["content_hash"], json!(hash_one));
+
+    let old_run = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{ready_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(old_run["total_minutes"], json!(135));
+    assert_eq!(old_run["content_hash"], json!(hash_one));
+    let (old_sha, _, old_bytes) = artifact_download(&app, &owner, &ready_id).await;
+    assert_eq!(old_sha, hash_one);
+    assert_eq!(old_bytes, bytes, "old artifact stays immutable");
+
+    let (new_sha, _, new_bytes) = artifact_download(&app, &owner, &reexport_id).await;
+    let new_hash = reexport["content_hash"].as_str().expect("new hash");
+    assert_eq!(new_sha, new_hash);
+    assert_eq!(core_payroll::artifact_sha256(&new_bytes), new_hash);
+    let expected_reexport = concat!(
+        "Co Code,Batch ID,File #,Pay#,Regular Hours,O/T Hours,Hours 3 Code,Hours 3 Amount,Hours 4 Code,Hours 4 Amount\n",
+        "AB1,pb01,000104,2,2.00,,TRAVEL,0.75,,\n"
+    );
+    assert_eq!(
+        String::from_utf8(new_bytes).expect("utf8"),
+        expected_reexport
+    );
+}
+
+#[tokio::test]
+async fn payroll_deel_api_export_with_dev_stub_end_to_end() {
+    let (state, app) = test_state_with(|config| config.dev_tools = true).await;
+    init_in_process_plugin_pool(&state).await;
+    let slug = format!("payroll-deel-{}", Uuid::now_v7().simple());
+    let owner = register_org(&app, "Deel Co", &slug).await["access_token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let (org_id, owner_user_id) = me_org_and_user(&app, &owner).await;
+    let ticket_id = create_ticket(&app, &owner).await;
+    let period_from = "2026-03-02";
+    let period_to = "2026-03-06";
+    let token = "deel-test-token-value-9f3a";
+
+    // --- provider catalog --------------------------------------------------
+    let providers = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/org/payroll/providers",
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let deel = providers["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|p| p["key"] == json!("deel"))
+        .expect("Deel provider listed");
+    assert_eq!(deel["display_name"], json!("Deel"));
+    assert_eq!(deel["handoff_mode"], json!("api_submission"));
+    assert_eq!(deel["secret_fields"], json!(["api_token"]));
+    assert_eq!(deel["worker_identifier_label"], json!("Deel contract ID"));
+    assert_eq!(deel["supports_connection_test"], json!(true));
+    assert_eq!(deel["supports_mapping_validation"], json!(true));
+    assert_eq!(deel["supports_status_reconciliation"], json!(true));
+    assert_eq!(deel["bundled"], json!(true));
+    assert_eq!(deel["settings_fields"], json!([]));
+    let pay_types: Vec<&str> = deel["pay_types"]
+        .as_array()
+        .expect("pay types")
+        .iter()
+        .map(|pay_type| pay_type["code"].as_str().expect("pay type code"))
+        .collect();
+    assert_eq!(
+        pay_types,
+        vec![
+            "REGULAR",
+            "OVERTIME",
+            "ON_CALL",
+            "KEEP_IN_TOUCH",
+            "DAY_TRACKING"
+        ]
+    );
+
+    // --- connection create, secret sealing and validation ------------------
+    let unknown_secret = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "deel",
+            "label": "Deel",
+            "settings": { "fixture_mode": "succeed" },
+            "secrets": { "api_token": token, "extra": "nope" },
+        })),
+    )
+    .await;
+    assert_eq!(unknown_secret.status(), 422, "unknown secret field refused");
+    let create_conn = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/org/payroll/connections",
+        Some(&owner),
+        Some(json!({
+            "provider_key": "deel",
+            "label": "Deel sandbox",
+            "base_url": "https://api-staging.letsdeel.com/rest",
+            "settings": { "fixture_mode": "succeed" },
+            "secrets": { "api_token": token },
+        })),
+    )
+    .await;
+    assert_eq!(create_conn.status(), 200, "create Deel connection");
+    let conn = body_json(create_conn).await;
+    let conn_id = conn["id"].as_str().expect("connection id").to_string();
+    assert_eq!(conn["provider_key"], json!("deel"));
+    assert_eq!(conn["provider_name"], json!("Deel"));
+    assert_eq!(conn["secrets_set"], json!(["api_token"]));
+    assert_eq!(conn["secrets_unreadable"], json!(false));
+    assert_eq!(
+        conn["base_url"],
+        json!("https://api-staging.letsdeel.com/rest")
+    );
+    assert!(
+        !conn.to_string().contains(token),
+        "connection view must not leak api_token"
+    );
+    let deel_installs: Vec<String> =
+        sqlx::query_scalar(
+            "SELECT c.slug FROM plugin_installs i JOIN plugin_catalog c ON c.id = i.catalog_id WHERE i.org_id = $1",
+        )
+            .bind(org_id)
+            .fetch_all(&state.pool)
+            .await
+            .expect("Deel plugin installs");
+    assert_eq!(
+        deel_installs,
+        vec!["deel-payroll".to_string()],
+        "the first Deel connection provisions only the bundled Deel plugin"
+    );
+
+    let test_conn = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/test"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(test_conn.status(), 200, "test Deel connection");
+    let tested = body_json(test_conn).await;
+    assert_eq!(tested["ok"], json!(true), "tested: {tested}");
+    assert_eq!(tested["status"], json!("connected"));
+    assert_eq!(
+        tested["account"],
+        json!("Deel stub organization (org-deel-stub)")
+    );
+    assert!(
+        !tested.to_string().contains(token),
+        "connection test must not leak api_token"
+    );
+
+    // --- mapping save validation ------------------------------------------
+    let bad_contract = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "contract/bad" })),
+    )
+    .await;
+    assert_eq!(
+        bad_contract.status(),
+        422,
+        "unsafe contract ID refused on save"
+    );
+    let bad_shift_type = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+        Some(&owner),
+        Some(json!({ "provider_pay_code": "DOUBLE" })),
+    )
+    .await;
+    assert_eq!(
+        bad_shift_type.status(),
+        422,
+        "unsupported shift type refused"
+    );
+
+    // --- approved entries --------------------------------------------------
+    let _owner_regular = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 2, 9),
+        90,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+    let _owner_overtime = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 2, 14),
+        30,
+        true,
+        Some("afterhours"),
+        "approved",
+    )
+    .await;
+    let (_tech_token, tech_id) = invite_with_role_and_id(&app, &owner, "technician").await;
+    let _tech_regular = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        tech_id,
+        fixed_utc(2026, 3, 2, 10),
+        30,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+
+    // --- no mappings -> held with itemised refusal -------------------------
+    let held = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let held_id = held["id"].as_str().expect("held run id").to_string();
+    assert_eq!(held["status"], json!("held"));
+    assert_eq!(held["error_code"], json!("mapping_incomplete"));
+    assert_eq!(held["has_artifact"], json!(false));
+    assert_eq!(
+        held["refusal"]["unmapped_workers"]
+            .as_array()
+            .expect("unmapped workers")
+            .len(),
+        2
+    );
+    let unmapped_codes: Vec<&str> = held["refusal"]["unmapped_pay_codes"]
+        .as_array()
+        .expect("unmapped codes")
+        .iter()
+        .map(|code| code["source_key"].as_str().expect("source key"))
+        .collect();
+    assert!(unmapped_codes.contains(&"remote"));
+    assert!(unmapped_codes.contains(&"afterhours"));
+
+    // --- duplicate contract holds the run in provider validation ----------
+    for (path, body) in [
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+            json!({ "provider_worker_id": "contract-ada-01" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{tech_id}"),
+            json!({ "provider_worker_id": "contract-ada-01" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/remote"),
+            json!({ "provider_pay_code": "REGULAR" }),
+        ),
+        (
+            format!("/api/v1/org/payroll/connections/{conn_id}/pay-code-mappings/afterhours"),
+            json!({ "provider_pay_code": "OVERTIME" }),
+        ),
+    ] {
+        let response = send(
+            &app,
+            axum::http::Method::PUT,
+            &path,
+            Some(&owner),
+            Some(body),
+        )
+        .await;
+        assert_eq!(response.status(), 200, "mapping save {path}");
+    }
+    let duplicate = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{held_id}/retry"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    let duplicate_id = duplicate["id"]
+        .as_str()
+        .expect("duplicate run id")
+        .to_string();
+    assert_eq!(duplicate["status"], json!("held"));
+    assert_eq!(duplicate["error_code"], json!("provider_mapping_rejected"));
+    let duplicate_detail = duplicate["error_detail"].as_str().unwrap_or("");
+    assert!(
+        duplicate_detail.contains("mapped to 2 workers"),
+        "detail: {duplicate_detail}"
+    );
+    assert!(
+        duplicate_detail.contains("contract-ada-01"),
+        "detail: {duplicate_detail}"
+    );
+
+    let fix_tech = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{tech_id}"),
+        Some(&owner),
+        Some(json!({ "provider_worker_id": "contract-bob-02" })),
+    )
+    .await;
+    assert_eq!(fix_tech.status(), 200, "fix duplicate contract");
+    let ready = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{duplicate_id}/retry"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    let ready_id = ready["id"].as_str().expect("ready run id").to_string();
+    assert_eq!(ready["status"], json!("ready"), "ready: {ready}");
+    assert_eq!(ready["has_artifact"], json!(true));
+    assert_eq!(
+        ready["artifact_filename"],
+        json!("deel-payroll-2026-03-02-to-2026-03-06.json")
+    );
+    assert_eq!(ready["total_minutes"], json!(150));
+    assert_eq!(ready["total_entries"], json!(3));
+    let hash_one = ready["content_hash"]
+        .as_str()
+        .expect("content hash")
+        .to_string();
+    assert_eq!(hash_one.len(), 64);
+
+    // --- deterministic request-plan artifact and download ------------------
+    let (sha, content_type, bytes) = artifact_download(&app, &owner, &ready_id).await;
+    assert_eq!(sha, hash_one);
+    assert!(
+        content_type.starts_with("application/json"),
+        "content type: {content_type}"
+    );
+    assert_eq!(core_payroll::artifact_sha256(&bytes), hash_one);
+    let artifact_text = String::from_utf8(bytes.clone()).expect("utf8 artifact");
+    assert!(
+        !artifact_text.contains(token),
+        "artifact must not contain api_token"
+    );
+    let plan: serde_json::Value = serde_json::from_str(&artifact_text).expect("json plan");
+    assert_eq!(plan["provider"], json!("deel"));
+    assert_eq!(plan["api_version"], json!("2026-01-01"));
+    assert_eq!(plan["period"]["from"], json!(period_from));
+    assert_eq!(plan["period"]["to"], json!(period_to));
+    assert_eq!(plan["period"]["timezone"], json!("UTC"));
+    let requests = plan["requests"].as_array().expect("requests");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0]["data"]["contract_id"], json!("contract-ada-01"));
+    assert_eq!(requests[0]["data"]["date"], json!("2026-03-02"));
+    assert_eq!(requests[0]["data"]["type"], json!("OVERTIME"));
+    assert_eq!(requests[0]["data"]["worked_hours"], json!(0.5));
+    assert_eq!(requests[1]["data"]["contract_id"], json!("contract-ada-01"));
+    assert_eq!(requests[1]["data"]["type"], json!("REGULAR"));
+    assert_eq!(requests[1]["data"]["worked_hours"], json!(1.5));
+    assert_eq!(requests[2]["data"]["contract_id"], json!("contract-bob-02"));
+    assert_eq!(requests[2]["data"]["type"], json!("REGULAR"));
+    assert_eq!(requests[2]["data"]["worked_hours"], json!(0.5));
+    for request in requests {
+        assert_eq!(request["data"]["status"], json!("APPROVED"));
+    }
+    assert_eq!(
+        count_audit(&state, org_id, "payroll.export_downloaded").await,
+        1
+    );
+    assert_eq!(
+        count_event(&state, org_id, "payroll.export_downloaded").await,
+        1
+    );
+
+    let connections = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/v1/org/payroll/connections",
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        !connections.to_string().contains(token),
+        "connection list must not leak api_token"
+    );
+
+    // --- stub submit, succeeded status and provider reference --------------
+    let submit = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{ready_id}/submit"),
+        Some(&owner),
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(submit.status(), 200, "submit Deel run");
+    let submitted = body_json(submit).await;
+    assert_eq!(
+        submitted["status"],
+        json!("succeeded"),
+        "submitted: {submitted}"
+    );
+    assert_eq!(submitted["content_hash"], json!(hash_one));
+    assert!(submitted["submitted_at"].is_string());
+    let reference = submitted["provider_reference"]
+        .as_str()
+        .expect("provider reference")
+        .to_string();
+    let shift_ids: Vec<&str> = reference.split(',').collect();
+    assert_eq!(shift_ids.len(), 3, "reference: {reference}");
+    for shift_id in &shift_ids {
+        assert!(shift_id.starts_with("stub-"), "shift id: {shift_id}");
+    }
+    assert!(
+        !submitted.to_string().contains(token),
+        "submission response must not leak api_token"
+    );
+    assert!(count_audit(&state, org_id, "payroll.export_submitted").await >= 1);
+    assert!(count_event(&state, org_id, "payroll.export_state_changed").await >= 1);
+
+    // A fresh key on a succeeded run is a no-op and does not submit again.
+    let resubmit = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{ready_id}/submit"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(resubmit["status"], json!("succeeded"));
+    assert_eq!(resubmit["provider_reference"], json!(reference));
+    assert_eq!(
+        count_audit(&state, org_id, "payroll.export_submitted").await,
+        1,
+        "succeeded resubmit does not call submit again"
+    );
+
+    // Same-run reconciliation: a submitted run with a reference fetches shift
+    // status through the dev stub and settles to succeeded without a new POST.
+    sqlx::query(
+        "UPDATE payroll_export_runs SET status = 'submitted' WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(Uuid::parse_str(&ready_id).expect("run uuid"))
+    .execute(&state.pool)
+    .await
+    .expect("simulate submitted run");
+    let reconciled = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            &format!("/api/v1/org/payroll/runs/{ready_id}/submit"),
+            Some(&owner),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        reconciled["status"],
+        json!("succeeded"),
+        "reconciled: {reconciled}"
+    );
+    assert_eq!(reconciled["provider_reference"], json!(reference));
+
+    // --- permissions and cross-org refusal ---------------------------------
+    let technician = invite_with_role(&app, &owner, "technician").await;
+    for (method, url, body) in [
+        (
+            axum::http::Method::GET,
+            format!("/api/v1/org/payroll/runs/{ready_id}/artifact"),
+            None,
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/org/payroll/runs/{ready_id}/submit"),
+            Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs".to_string(),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        ),
+    ] {
+        let response = send(&app, method, &url, Some(&technician), body).await;
+        assert_eq!(response.status(), 403, "technician refused {url}");
+    }
+    let slug_b = format!("payroll-deel-b-{}", Uuid::now_v7().simple());
+    let owner_b = register_org(&app, "Other Deel Co", &slug_b).await["access_token"]
+        .as_str()
+        .expect("token b")
+        .to_string();
+    for url in [
+        format!("/api/v1/org/payroll/runs/{ready_id}"),
+        format!("/api/v1/org/payroll/runs/{ready_id}/artifact"),
+        format!(
+            "/api/v1/org/payroll/preview?connection_id={conn_id}&period_from={period_from}&period_to={period_to}"
+        ),
+    ] {
+        let response = send(&app, axum::http::Method::GET, &url, Some(&owner_b), None).await;
+        assert_eq!(response.status(), 404, "cross-org read refused {url}");
+    }
+    let cross_submit = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/org/payroll/runs/{ready_id}/submit"),
+        Some(&owner_b),
+        Some(json!({ "idempotency_key": Uuid::now_v7().to_string() })),
+    )
+    .await;
+    assert_eq!(cross_submit.status(), 404, "cross-org submit refused");
+    let cross_write = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/org/payroll/connections/{conn_id}/worker-mappings/{owner_user_id}"),
+        Some(&owner_b),
+        Some(json!({ "provider_worker_id": "contract-hijack" })),
+    )
+    .await;
+    assert_eq!(cross_write.status(), 404, "cross-org mapping write refused");
+
+    // --- re-export creates a new version with a diff -----------------------
+    let _more = insert_entry(
+        &state,
+        org_id,
+        ticket_id,
+        owner_user_id,
+        fixed_utc(2026, 3, 3, 9),
+        60,
+        true,
+        Some("remote"),
+        "approved",
+    )
+    .await;
+    let reexport = body_json(
+        send(
+            &app,
+            axum::http::Method::POST,
+            "/api/v1/org/payroll/runs",
+            Some(&owner),
+            Some(json!({
+                "connection_id": conn_id,
+                "period_from": period_from,
+                "period_to": period_to,
+                "timezone": "UTC",
+                "idempotency_key": Uuid::now_v7().to_string(),
+            })),
+        )
+        .await,
+    )
+    .await;
+    let reexport_id = reexport["id"].as_str().expect("reexport id").to_string();
+    assert_eq!(reexport["status"], json!("ready"));
+    assert_eq!(
+        reexport["run_version"],
+        json!(ready["run_version"].as_i64().unwrap() + 1)
+    );
+    assert_eq!(reexport["previous_run_id"], json!(ready_id));
+    assert_eq!(reexport["total_minutes"], json!(210));
+    assert_eq!(reexport["diff"]["added_entries"], json!(1));
+    assert_eq!(reexport["diff"]["minutes_delta"], json!(60));
+    assert_eq!(reexport["diff"]["before_total_minutes"], json!(150));
+    assert_eq!(reexport["diff"]["after_total_minutes"], json!(210));
+    assert_ne!(reexport["content_hash"], json!(hash_one));
+
+    let old_run = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            &format!("/api/v1/org/payroll/runs/{ready_id}"),
+            Some(&owner),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(old_run["total_minutes"], json!(150));
+    assert_eq!(old_run["content_hash"], json!(hash_one));
+    let (old_sha, _, old_bytes) = artifact_download(&app, &owner, &ready_id).await;
+    assert_eq!(old_sha, hash_one);
+    assert_eq!(old_bytes, bytes, "old artifact stays immutable");
+
+    let (new_sha, _, new_bytes) = artifact_download(&app, &owner, &reexport_id).await;
+    let new_hash = reexport["content_hash"].as_str().expect("new hash");
+    assert_eq!(new_sha, new_hash);
+    assert_eq!(core_payroll::artifact_sha256(&new_bytes), new_hash);
+    let new_plan: serde_json::Value =
+        serde_json::from_slice(&new_bytes).expect("reexport json plan");
+    let new_requests = new_plan["requests"].as_array().expect("requests");
+    assert_eq!(new_requests.len(), 4);
+    assert!(new_requests.iter().any(|request| {
+        request["data"]["contract_id"] == json!("contract-ada-01")
+            && request["data"]["date"] == json!("2026-03-03")
+            && request["data"]["type"] == json!("REGULAR")
+            && request["data"]["worked_hours"] == json!(1)
+    }));
+
+    // --- no credential value in audit rows or domain events ----------------
+    assert_eq!(
+        secret_leak_count(&state, org_id, token).await,
+        0,
+        "api_token must not appear in audit detail or outbox payloads"
+    );
+}

@@ -210,13 +210,18 @@ export function ConnectorProfileBlock({
   connectorProfile?: unknown;
 }) {
   const profile = connectorProfile as
-    | { webhook_endpoints?: string[]; scopes?: string[] }
+    | {
+        webhook_endpoints?: string[];
+        scopes?: string[];
+        outbound_scopes?: Record<string, string[]>;
+      }
     | null
     | undefined;
   if (!profile) return null;
   const endpoints = profile.webhook_endpoints ?? [];
   const scopes = profile.scopes ?? [];
-  if (endpoints.length === 0 && scopes.length === 0) return null;
+  const outbound = Object.entries(profile.outbound_scopes ?? {});
+  if (endpoints.length === 0 && scopes.length === 0 && outbound.length === 0) return null;
   return (
     <div className="rounded-md border border-dashed p-3" style={{ borderColor: "var(--m-border)" }}>
       <p
@@ -236,10 +241,16 @@ export function ConnectorProfileBlock({
             scope → {scope}
           </li>
         ))}
+        {outbound.map(([name, allowlist]) => (
+          <li key={name} className="font-mono text-[12px]">
+            egress {name} → {allowlist.join(", ")}
+          </li>
+        ))}
       </ul>
       <p className="mt-2 text-[12px]" style={{ color: "var(--m-text-secondary)" }}>
         Declared webhook endpoints seed the connector&apos;s outbound posture;
-        scopes are the upstream SaaS permissions the connector asks for.
+        scopes are the upstream SaaS permissions the connector asks for;
+        outbound scopes are the exact https hosts the plugin may call.
         Consenting approves exactly what is declared above.
       </p>
     </div>
@@ -269,6 +280,8 @@ const CAPABILITY_NOTES: Record<string, string> = {
     "Report renders — the plugin may contribute render kinds to the report builder. Rendering stays in Marula's trusted component set.",
   "fields.validate":
     "Field validators — the plugin may contribute JSON-Schema validators for board custom fields. Marula runs the checks; the plugin never sees field values.",
+  "payroll.providers":
+    "Payroll providers — the plugin maps approved time to provider worker ids and pay codes, and generates an export artifact or submits approved time within its declared outbound hosts. Connection credentials are injected by the host on those hosts and never enter the plugin sandbox; the plugin never calculates pay, taxes, deductions or payments.",
 };
 
 /** The capability notes block — prints the vault:ingress posture under
@@ -327,6 +340,13 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
           setup_guidance?: string;
           handoff_mode: string;
           secret_fields?: string[];
+          credential_bindings?: {
+            field: string;
+            header_name: string;
+            prefix?: string;
+            profiles?: string[];
+          }[];
+          settings_fields?: { key: string; label: string; required?: boolean }[];
           pay_types?: { code: string; label: string; column: string }[];
         }[];
       }
@@ -378,7 +398,14 @@ export function SurfaceProfileBlock({ surfaceProfile }: { surfaceProfile?: unkno
           (p.secret_fields ?? []).length === 0
             ? "no credentials"
             : `credentials: ${(p.secret_fields ?? []).join(", ")}`;
-        return `${p.display_name} (${p.handoff_mode}, ${secrets})${payTypes ? ` — ${payTypes}` : ""}`;
+        const bindings = (p.credential_bindings ?? [])
+          .map(
+            (binding) =>
+              `${binding.field} → ${binding.header_name} on ${(binding.profiles ?? []).join(", ")}`,
+          )
+          .join("; ");
+        const settings = (p.settings_fields ?? []).map((field) => field.key).join(", ");
+        return `${p.display_name} (${p.handoff_mode}, ${secrets})${bindings ? ` — host-injected ${bindings}` : ""}${settings ? ` — settings: ${settings}` : ""}${payTypes ? ` — ${payTypes}` : ""}`;
       }),
     ]);
   }

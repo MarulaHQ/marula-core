@@ -14,7 +14,7 @@ description: "A plugin is a signed WebAssembly module with no WASI and three exp
 - Node 20 or newer, for the build and signing scripts in `packages/plugin-kit`.
 - A stack where an admin can install your bundle, if you want to see it run.
 - Read one of the reference plugins in `plugins/wasm/` before writing your own. They are
-  deliberately small.
+  deliberately small. For a payroll provider specifically, see [Write a payroll provider plugin](write-a-payroll-plugin.md).
 
 ## 1. Know what the host will accept
 
