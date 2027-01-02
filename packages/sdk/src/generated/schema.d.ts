@@ -18052,6 +18052,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/patch-window/clients/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/workflows/patch-window/clients/{client_id} */
+        get: operations["patch_window_client"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/plugin-nodes": {
         parameters: {
             query?: never;
@@ -22187,6 +22204,18 @@ export interface components {
             state: string;
             updated_at: string;
             value: Record<string, never> | null;
+        };
+        ClientPatchWindowQuery: {
+            /** Format: int64 */
+            limit?: number | null;
+        };
+        ClientPatchWindowView: {
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            history: components["schemas"]["PatchWindowView"][];
+            last_outcome?: components["schemas"]["PatchWindowView"] | null;
+            upcoming: components["schemas"]["PatchWindowView"][];
         };
         ClientSettingsRecord: {
             /** Format: uuid */
@@ -31046,6 +31075,7 @@ export interface components {
             subject_kind?: string | null;
         };
         ManualRunResponse: {
+            invite?: components["schemas"]["InviteInfo"] | null;
             /** Format: uuid */
             job_id?: string | null;
             mutation: components["schemas"]["MutationMeta"];
@@ -32732,6 +32762,98 @@ export interface components {
             is_default?: boolean | null;
             name?: string | null;
             spec?: unknown;
+        };
+        PatchWindowNotificationView: {
+            /** Format: uuid */
+            contact_id?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            detail?: string | null;
+            email: string;
+            /** Format: uuid */
+            email_message_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description `queued`, `held` or `failed`. */
+            status: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        PatchWindowView: {
+            /** Format: uuid */
+            client_id: string;
+            confirm_notes?: string | null;
+            conflict_acknowledged: boolean;
+            /** Format: date-time */
+            conflict_acknowledged_at?: string | null;
+            /** Format: uuid */
+            conflict_acknowledged_by?: string | null;
+            conflicts: unknown;
+            /** Format: date-time */
+            created_at: string;
+            follow_up_needed: boolean;
+            /** Format: uuid */
+            follow_up_task_id?: string | null;
+            has_conflicts: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            lead_time_hours: number;
+            maintenance_note?: string | null;
+            notice_detail?: string | null;
+            /** Format: date-time */
+            notice_sent_at?: string | null;
+            /** @description `not_sent`, `queued`, `held` or `failed`. */
+            notice_state: string;
+            notifications: components["schemas"]["PatchWindowNotificationView"][];
+            /** @description `went_ahead`, `blocked` or `cancelled` once recorded. */
+            outcome?: string | null;
+            outcome_evidence?: string | null;
+            outcome_notes?: string | null;
+            /** Format: date-time */
+            outcome_recorded_at?: string | null;
+            /** Format: uuid */
+            outcome_recorded_by?: string | null;
+            /** @description Task completion summary for the run's required human steps. */
+            prep_state: unknown;
+            responsible_team?: string | null;
+            /** Format: uuid */
+            responsible_user_id?: string | null;
+            risk_links?: string | null;
+            risk_notes?: string | null;
+            risks: unknown;
+            /** Format: date-time */
+            risks_reviewed_at?: string | null;
+            /** Format: uuid */
+            risks_reviewed_by?: string | null;
+            /** Format: uuid */
+            run_id?: string | null;
+            /** Format: date-time */
+            schedule_confirmed_at?: string | null;
+            /** Format: uuid */
+            schedule_confirmed_by?: string | null;
+            scope?: string | null;
+            site_ids: unknown;
+            /** Format: date-time */
+            slot?: string | null;
+            status: string;
+            timezone: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            window_end: string;
+            window_key: string;
+            /** Format: date-time */
+            window_start: string;
+            /** Format: date-time */
+            work_lined_up_at?: string | null;
+            /** Format: uuid */
+            work_lined_up_by?: string | null;
+            /** Format: uuid */
+            work_project_id?: string | null;
+            work_task_ids: unknown;
+            /** Format: uuid */
+            workflow_id?: string | null;
         };
         /** @description Weight moved by one pathway, in the organisation unit. */
         PathwayWeightView: {
@@ -85217,6 +85339,39 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    patch_window_client: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientPatchWindowView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description client not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };
