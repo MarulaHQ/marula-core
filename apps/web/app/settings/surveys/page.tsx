@@ -95,7 +95,6 @@ function workflowSupportsPolicyEditor(doc: WorkflowDocumentView): boolean {
   if (!POLICY_BINDINGS.every(({ input }) => inputKeys.has(input))) return false;
   const nodes = doc.definition.nodes;
   if (!Array.isArray(nodes)) return false;
-  if (!Array.isArray(nodes)) return false;
   const csatNodes = nodes.filter((node) => node.node_type === "csat.request");
   if (csatNodes.length === 0) return false;
   return csatNodes.every((node) => {
@@ -150,6 +149,7 @@ export default function SurveysSettingsPage() {
   const isAdmin = (auth.me?.permissions ?? []).includes("admin:edit");
 
   const [workflow, setWorkflow] = useState<WorkflowDocumentView | null>(null);
+  const [choices, setChoices] = useState<WorkflowDocumentView[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [send, setSend] = useState(false);
@@ -191,12 +191,17 @@ export default function SurveysSettingsPage() {
       const matches = docs.filter(
         (d) => d.template_key === TEMPLATE_KEY && d.lifecycle_state !== "archived",
       );
-      const doc =
-        matches.find((d) => d.name === "CSAT survey on close") ?? matches[0] ?? null;
+      setChoices(matches);
+      // Names are editable and multiple installs can share the template key,
+      // so only a single match identifies the seeded workflow on its own.
+      // More than one requires an explicit choice below.
+      const doc = matches.length === 1 ? (matches[0] ?? null) : null;
       setWorkflow(doc);
       if (doc) {
         setSend(doc.enabled);
         fillFromDocument(doc);
+      } else {
+        setSend(false);
       }
       const registryRows =
         (transportRes.data as { settings?: Array<{ key: string; default?: unknown }> } | undefined)
@@ -223,6 +228,18 @@ export default function SurveysSettingsPage() {
     void load();
   }, [load]);
 
+  function chooseWorkflow(id: string) {
+    const doc = choices.find((choice) => choice.id === id) ?? null;
+    setWorkflow(doc);
+    if (doc) {
+      setSend(doc.enabled);
+      fillFromDocument(doc);
+    }
+    setErrors({});
+    setDirty(false);
+    setNotice(null);
+  }
+
   async function save() {
     if (!workflow) return;
     // Turning sending off (or editing a workflow that no longer binds its
@@ -230,6 +247,13 @@ export default function SurveysSettingsPage() {
     // definition: disabling has to work even when the draft is invalid or the
     // workflow was customized in Workflow Studio.
     const definitionUnchanged = !send || !workflowSupportsPolicyEditor(workflow);
+    const enabledChanged = send !== workflow.enabled;
+    if (definitionUnchanged && !enabledChanged) {
+      setErrors({});
+      setNotice(null);
+      setDirty(false);
+      return;
+    }
     let intervalNumber = Number(interval.trim());
     let ttlNumber = Number(ttl.trim());
     if (!definitionUnchanged) {
@@ -280,7 +304,7 @@ export default function SurveysSettingsPage() {
       let saved: WorkflowDocumentView;
       if (definitionUnchanged) {
         saved = await updateWorkflowDocument(workflow.id, {
-          enabled: send,
+          ...(enabledChanged ? { enabled: send } : {}),
           expected_revision: workflow.revision,
         });
       } else {
@@ -300,7 +324,7 @@ export default function SurveysSettingsPage() {
         setInputDefault(next, INPUT_KEYS.delay, delay);
         saved = await updateWorkflowDocument(workflow.id, {
           definition: next.definition,
-          enabled: send,
+          ...(enabledChanged ? { enabled: send } : {}),
           expected_revision: workflow.revision,
         });
       }
@@ -369,11 +393,44 @@ export default function SurveysSettingsPage() {
               </Button>
             </div>
           </div>
-        ) : (
+        ) : choices.length <= 1 ? (
           <p role="status" className="text-[13px]" style={{ color: "var(--m-text-muted)" }}>
             The {TEMPLATE_KEY} default workflow is not installed for this
             workspace yet. Reload after the upgrade sync completes.
           </p>
+        ) : null}
+        {!loading && !loadError && choices.length > 1 && (
+          <div
+            role="status"
+            data-testid="csat-workflow-choose"
+            className="grid gap-2 rounded-[var(--m-radius-control)] border p-3 text-[13px]"
+            style={{ borderColor: "var(--m-border)", color: "var(--m-text-muted)" }}
+          >
+            <p>
+              More than one {TEMPLATE_KEY} workflow is installed. Choose the
+              one this page edits.
+            </p>
+            <select
+              aria-label="Survey workflow to edit"
+              data-testid="csat-workflow-select"
+              value={workflow?.id ?? ""}
+              onChange={(e) => chooseWorkflow(e.target.value)}
+              style={{
+                border: "1px solid var(--m-border)",
+                background: "var(--m-surface)",
+                color: "var(--m-text)",
+              }}
+              className="rounded-[var(--m-radius-control)] px-2 py-1.5 text-[13px]"
+            >
+              <option value="">Choose a workflow…</option>
+              {choices.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.name} — {choice.enabled ? "sending on" : "sending off"}
+                  {choice.lifecycle_state ? ` (${choice.lifecycle_state})` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
         )}
         {policyReadOnly && (
           <div

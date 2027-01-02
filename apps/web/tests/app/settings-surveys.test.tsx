@@ -456,4 +456,94 @@ describe("/settings/surveys", () => {
     expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(2);
     cleanup();
   });
+
+  it("omits enabled when saving policy edits without a toggle change", async () => {
+    const mock = new MockApi();
+    const active = { ...DOC, enabled: true, lifecycle_state: "active" };
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["admin:view", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [active] } }));
+    let patchBody: Record<string, unknown> | null = null;
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", ({ body }) => {
+      patchBody = body as Record<string, unknown>;
+      return {
+        json: { ...active, ...patchBody, revision: 4, lifecycle_state: "active" },
+      };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    fireEvent.change(screen.getByTestId("csat-min-interval"), { target: { value: "48" } });
+    fireEvent.click(screen.getByTestId("csat-save"));
+
+    await waitFor(() =>
+      expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(1),
+    );
+    expect(patchBody).not.toBeNull();
+    expect(patchBody).not.toHaveProperty("enabled");
+    expect(patchBody).toMatchObject({ expected_revision: 3 });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("requires an explicit choice when multiple installs share the template key", async () => {
+    const mock = setupApi();
+    const draft = {
+      ...DOC,
+      id: "wf-draft",
+      name: "CSAT survey on close",
+      enabled: false,
+      lifecycle_state: "draft",
+    };
+    const active = {
+      ...DOC,
+      id: "wf-active",
+      name: "CSAT follow-up",
+      enabled: true,
+      lifecycle_state: "active",
+      revision: 7,
+      definition: {
+        ...DOC.definition,
+        inputs: DOC.definition.inputs.map((input) =>
+          input.key === "min_interval_hours" ? { ...input, default: 48 } : input,
+        ),
+      },
+    };
+    mock.on("GET", "/api/v1/workflows/documents", () => ({
+      json: { documents: [draft, active] },
+    }));
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByTestId("csat-workflow-choose")).toHaveTextContent(/More than one/);
+    expect(screen.queryByText("Open in Workflow Studio")).not.toBeInTheDocument();
+    const select = screen.getByTestId("csat-workflow-select") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(screen.getByTestId("csat-send-on-resolve")).toBeDisabled();
+
+    fireEvent.change(select, { target: { value: "wf-active" } });
+    expect(await screen.findByText("Open in Workflow Studio")).toBeInTheDocument();
+    expect((screen.getByTestId("csat-send-on-resolve") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("csat-min-interval") as HTMLInputElement).value).toBe("48");
+    cleanup();
+  });
 });

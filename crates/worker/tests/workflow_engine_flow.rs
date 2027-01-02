@@ -46,6 +46,11 @@ async fn test_pool() -> PgPool {
     core_db::connect(&url).await.expect("pool")
 }
 
+struct LegacyStepRow {
+    step_index: i32,
+    node_id: String,
+}
+
 struct Fixture {
     org: Uuid,
     author: Uuid,
@@ -723,15 +728,20 @@ async fn legacy_succeeded_step_without_recovery_continues_the_run() {
             .await
             .expect("run");
     assert_eq!(run.status, RunStatus::Succeeded);
-    let steps: Vec<(i32, String)> = sqlx::query_as(
+    let steps = sqlx::query_as!(
+        LegacyStepRow,
         "SELECT step_index, node_id FROM workflow_run_steps \
          WHERE org_id = $1 AND run_id = $2 ORDER BY step_index, attempt",
+        fx.org,
+        run_id
     )
-    .bind(fx.org)
-    .bind(run_id)
     .fetch_all(&pool)
     .await
     .expect("steps");
+    let steps: Vec<(i32, String)> = steps
+        .into_iter()
+        .map(|step| (step.step_index, step.node_id))
+        .collect();
     assert_eq!(
         steps,
         vec![
@@ -766,13 +776,14 @@ async fn succeeded_nonterminal_step_without_recovery_or_output_fails_clearly() {
             .expect("run");
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.error_code.as_deref(), Some("step_recovery_missing"));
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlx::query_scalar!(
         "SELECT count(*)::bigint FROM workflow_run_steps WHERE org_id = $1 AND run_id = $2",
+        fx.org,
+        run_id
     )
-    .bind(fx.org)
-    .bind(run_id)
     .fetch_one(&pool)
     .await
-    .expect("step count");
+    .expect("step count")
+    .unwrap_or(0);
     assert_eq!(count, 1, "no later step runs after a missing continuation");
 }
