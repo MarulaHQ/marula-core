@@ -41,7 +41,7 @@ pub async fn list_links(
     from_id: Uuid,
     scope: &LinkViewScope,
 ) -> DbResult<Vec<ResolvedLink>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT l.id, l.org_id, l.from_kind, l.from_id, l.to_kind, l.to_id,
                   l.created_by, l.created_at,
                   CASE l.to_kind
@@ -100,40 +100,39 @@ pub async fn list_links(
                      AND t.archived_at IS NOT NULL))
              )
            ORDER BY l.created_at DESC"#,
+        org_id,
+        from_kind.as_str(),
+        from_id,
     )
-    .bind(org_id)
-    .bind(from_kind.as_str())
-    .bind(from_id)
     .fetch_all(&mut *conn)
     .await?;
 
     let mut resolved: Vec<ResolvedRow> = rows
         .into_iter()
-        .map(|r| {
-            let to_kind = LinkKind::parse(r.get::<String, _>("to_kind").as_str())
-                .unwrap_or(LinkKind::Document);
-            let label: Option<String> = r.get("target_label");
+        .map(|row| {
+            let to_kind = LinkKind::parse(row.to_kind.as_str()).unwrap_or(LinkKind::Document);
+            let label = row.target_label;
             let deleted = label.is_none();
             ResolvedRow {
                 link: ResolvedLink {
                     link: DocumentLink {
-                        id: r.get("id"),
-                        org_id: r.get("org_id"),
+                        id: row.id,
+                        org_id: row.org_id,
                         from_kind,
-                        from_id: r.get("from_id"),
+                        from_id: row.from_id,
                         to_kind,
-                        to_id: r.get("to_id"),
-                        created_by: r.get("created_by"),
-                        created_at: r.get("created_at"),
+                        to_id: row.to_id,
+                        created_by: row.created_by,
+                        created_at: row.created_at,
                     },
                     target_label: label,
-                    target_client_id: r.get("target_client_id"),
+                    target_client_id: row.target_client_id,
                     target_deleted: deleted,
                     target_denied: false,
                 },
                 label_kind: to_kind,
-                secret_folder_id: r.get("target_secret_folder_id"),
-                ticket_board_id: r.get("target_ticket_board_id"),
+                secret_folder_id: row.target_secret_folder_id,
+                ticket_board_id: row.target_ticket_board_id,
             }
         })
         .collect();
@@ -377,18 +376,18 @@ pub async fn ensure_link<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO document_links (id, org_id, from_kind, from_id, to_kind, to_id, created_by)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (from_kind, from_id, to_kind, to_id) DO NOTHING"#,
+        id,
+        org_id,
+        from_kind.as_str(),
+        from_id,
+        to_kind.as_str(),
+        to_id,
+        created_by,
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(from_kind.as_str())
-    .bind(from_id)
-    .bind(to_kind.as_str())
-    .bind(to_id)
-    .bind(created_by)
     .execute(executor)
     .await?;
     Ok(())

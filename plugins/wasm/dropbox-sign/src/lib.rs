@@ -1446,6 +1446,22 @@ mod tests {
         assert_eq!(out["status"], "signed");
         assert_eq!(out["recipients"][0]["status"], "signed");
         assert_eq!(out["recipients"][1]["status"], "signed");
+
+        // A signer who opened the document but has not signed yet reports
+        // awaiting_signature with last_viewed_at; both the request and the
+        // recipient advance to viewed.
+        let host = FakeCalls::default();
+        host.respond_raw(
+            "/signature_request/env-view",
+            r#"{"signature_request":{"signature_request_id":"env-view","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature","last_viewed_at":"1700000000"}]}}"#,
+        );
+        let out = call(
+            serde_json::json!({"method": "fetch_status", "context": {}, "envelope_id": "env-view"}),
+            &host,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["status"], "viewed");
+        assert_eq!(out["recipients"][0]["status"], "viewed");
     }
 
     #[test]
@@ -1460,7 +1476,7 @@ mod tests {
         assert!(host.http_request.lock().unwrap()[0].1.contains("signature_request/cancel/env-9"));
 
         let host = FakeCalls::default();
-        host.respond_raw("/signature_request/env-9", r#"{"signature_request":{"signature_request_id":"env-9","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature"}]}}"#);
+        host.respond_raw("/signature_request/env-9", r#"{"signature_request":{"signature_request_id":"env-9","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature"},{"signer_email_address":"done@example.com","status_code":"signed"}]}}"#);
         host.respond("/signature_request/remind/env-9", serde_json::json!({"status": 200, "headers": {}, "body": "{}"}));
         let out = call(
             serde_json::json!({"method": "resend_envelope", "context": {}, "envelope_id": "env-9"}),
@@ -1468,8 +1484,11 @@ mod tests {
         );
         assert_eq!(out["ok"], true, "{out}");
         let calls = host.http_request.lock().unwrap();
+        assert_eq!(calls.len(), 2, "one status read and one reminder: {calls:?}");
         assert!(calls[1].1.contains("signature_request/remind/env-9"));
+        assert!(calls[1].1.contains("email_address"));
         assert!(calls[1].1.contains("ana@example.com"));
+        assert!(!calls[1].1.contains("done@example.com"));
         drop(calls);
 
         let host = FakeCalls::default();
@@ -1493,6 +1512,26 @@ mod tests {
         assert!(downloads[0].1.contains("files/env-9?file_type=pdf"));
         assert_eq!(downloads[1].2, "certificate");
         assert!(downloads[1].1.contains("files_as_pdf_with_certificate/env-9"));
+
+        // Dropbox Sign answers 409 while the final PDF is still being
+        // prepared; that is a retryable wait, not an invalid response.
+        let host = FakeCalls::default();
+        host.respond(
+            "/files",
+            serde_json::json!({"status": 409, "headers": {}, "body": "{}"}),
+        );
+        let out = call(
+            serde_json::json!({
+                "method": "download_signed_copy",
+                "context": {},
+                "envelope_id": "env-9",
+                "signed_pdf_slot": "signed_pdf",
+                "certificate_slot": "certificate"
+            }),
+            &host,
+        );
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["error"]["code"], "provider_unavailable");
     }
 
     #[test]
@@ -1511,6 +1550,18 @@ mod tests {
         let hmac = host.hmac.lock().unwrap();
         assert_eq!(hmac[0].0, "dropbox_sign_webhook");
         assert_eq!(hmac[0].1, "1700000000signature_request_all_signed");
+        drop(hmac);
+
+        let downloadable = r#"{"event":{"event_type":"signature_request_downloadable","event_time":"1700000100","event_hash":"h2"},"signature_request":{"signature_request_id":"env-complete","is_complete":true,"signatures":[]}}"#;
+        let host = FakeCalls::default();
+        *host.hmac_valid.lock().unwrap() = true;
+        let out = call(
+            serde_json::json!({"method": "verify_webhook", "raw_body": downloadable}),
+            &host,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["events"][0]["status"], "signed");
+        assert_eq!(out["events"][0]["envelope_id"], "env-complete");
 
         let host = FakeCalls::default();
         *host.hmac_valid.lock().unwrap() = false;

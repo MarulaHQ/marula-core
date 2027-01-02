@@ -69,9 +69,9 @@ pub async fn sweep_once(
     effects: &impl EffectApi,
     shutdown: Option<&watch::Receiver<bool>>,
 ) -> anyhow::Result<usize> {
-    // Runtime SQL: catalog-style deployment sweep over orgs; each reconcile
-    // call is scoped to the org inside core-api.
-    let org_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM orgs ORDER BY created_at")
+    // Catalog-style deployment sweep over orgs; each reconcile call is
+    // scoped to the org inside core-api.
+    let org_ids: Vec<Uuid> = sqlx::query_scalar!(r#"SELECT id FROM orgs ORDER BY created_at"#)
         .fetch_all(pool)
         .await?;
     Ok(dispatch_sweep(&org_ids, effects, shutdown).await)

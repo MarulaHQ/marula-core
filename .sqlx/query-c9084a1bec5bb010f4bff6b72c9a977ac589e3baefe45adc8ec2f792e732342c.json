@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r_id AS \"r_id!\", r_org_id AS \"r_org_id!\", r_provider_key AS \"r_provider_key!\", r_provider_entry_key AS \"r_provider_entry_key!\", r_enabled AS \"r_enabled!\", r_sealed_secrets, r_config_version AS \"r_config_version!\" FROM esign_connection_by_webhook_token_hash($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "r_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "r_org_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "r_provider_key!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "r_provider_entry_key!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "r_enabled!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "r_sealed_secrets",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 6,
+        "name": "r_config_version!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c9084a1bec5bb010f4bff6b72c9a977ac589e3baefe45adc8ec2f792e732342c"
+}

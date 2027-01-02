@@ -97,12 +97,14 @@ async fn send_raw(
 }
 
 async fn count_audit(state: &AppState, org_id: Uuid, action: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = $2")
-        .bind(org_id)
-        .bind(action)
-        .fetch_one(&state.pool)
-        .await
-        .expect("audit count")
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM audit_events WHERE org_id = $1 AND action = $2"#,
+        org_id,
+        action,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit count")
 }
 
 async fn create_connection(app: &Router, owner: &str, label: &str) -> Value {
@@ -400,12 +402,13 @@ async fn esign_foundation_flow() {
 
     // Sending requires a tested connected connection; force the stored state
     // for a test that is about request creation, not the provider test.
-    sqlx::query(
-        "UPDATE esign_provider_connections
+    sqlx::query!(
+        r#"UPDATE esign_provider_connections
             SET status = 'connected', tested_config_version = config_version, enabled = true
-          WHERE id = $1",
+          WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&connection_id).expect("uuid"),
     )
-    .bind(Uuid::parse_str(&connection_id).expect("uuid"))
     .execute(&state.pool)
     .await
     .expect("mark connection ready");
@@ -425,12 +428,13 @@ async fn esign_foundation_flow() {
         "snapshot file row recorded"
     );
     // The temp upload row is gone; the snapshot file owns the object.
-    let temp_left: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM esign_temp_uploads WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("temp count");
+    let temp_left: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM esign_temp_uploads WHERE org_id = $1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("temp count");
     assert_eq!(temp_left, 0);
 
     // Repeating the same idempotency key returns the same request.
@@ -532,11 +536,12 @@ async fn esign_foundation_flow() {
     )
     .await;
     let request2_id = req2["id"].as_str().expect("request id").to_string();
-    sqlx::query(
-        "UPDATE esign_requests SET status = 'sent', provider_envelope_id = 'env-1',
-                sent_at = now() WHERE id = $1",
+    sqlx::query!(
+        r#"UPDATE esign_requests SET status = 'sent', provider_envelope_id = 'env-1',
+                sent_at = now() WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
     )
-    .bind(Uuid::parse_str(&request2_id).expect("uuid"))
     .execute(&state.pool)
     .await
     .expect("seed sent request");
@@ -564,14 +569,16 @@ async fn esign_foundation_flow() {
         core_api::routes::esign::SendJobOutcome::Done,
         "a configuration error is terminal, not retried"
     );
-    let (status3, code3): (String, Option<String>) =
-        sqlx::query_as("SELECT status, error_code FROM esign_requests WHERE id = $1")
-            .bind(request3_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("request 3 row");
-    assert_eq!(status3, "error");
-    assert_eq!(code3.as_deref(), Some("configuration_error"));
+    let row3 = sqlx::query!(
+        r#"SELECT status, error_code FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        request3_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("request 3 row");
+    assert_eq!(row3.status, "error");
+    assert_eq!(row3.error_code.as_deref(), Some("configuration_error"));
 
     // The signed-copy download also travels through http_download and a
     // minted output slot. The blocked host refuses before any socket and the
@@ -584,12 +591,14 @@ async fn esign_foundation_flow() {
     )
     .await;
     assert!(signed_copy.is_err(), "blocked download fails safely");
-    let still_signed: String =
-        sqlx::query_scalar("SELECT status FROM esign_requests WHERE id = $1")
-            .bind(Uuid::parse_str(&request2_id).expect("uuid"))
-            .fetch_one(&state.pool)
-            .await
-            .expect("status after failed download");
+    let still_signed: String = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("status after failed download");
     assert_eq!(still_signed, "sent", "status was not advanced by the scan");
 
     let event_time = "1700000000";
@@ -675,18 +684,23 @@ async fn esign_foundation_flow() {
         "Hello API Event Received",
         "Dropbox Sign acknowledgement body"
     );
-    let after = sqlx::query_scalar::<_, String>("SELECT status FROM esign_requests WHERE id = $1")
-        .bind(Uuid::parse_str(&request2_id).expect("uuid"))
-        .fetch_one(&state.pool)
-        .await
-        .expect("status");
+    let after = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("status");
     assert_eq!(after, "viewed");
-    let recipient_status: String =
-        sqlx::query_scalar("SELECT status FROM esign_request_recipients WHERE request_id = $1")
-            .bind(Uuid::parse_str(&request2_id).expect("uuid"))
-            .fetch_one(&state.pool)
-            .await
-            .expect("recipient status");
+    let recipient_status: String = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_request_recipients WHERE org_id = $1 AND request_id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("recipient status");
     assert_eq!(recipient_status, "viewed");
 
     // Duplicate delivery is idempotent (replay fence).
@@ -699,20 +713,24 @@ async fn esign_foundation_flow() {
     )
     .await;
     assert_eq!(duplicate.status(), 200, "duplicate accepted as no-op");
-    let event_rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM esign_webhook_events WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("webhook events");
+    let event_rows: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM esign_webhook_events WHERE org_id = $1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("webhook events");
     assert_eq!(event_rows, 1, "one event row for the replay");
 
     // A conflicting terminal state is recorded, never applied over signed.
-    sqlx::query("UPDATE esign_requests SET status = 'signed', signed_at = now() WHERE id = $1")
-        .bind(Uuid::parse_str(&request2_id).expect("uuid"))
-        .execute(&state.pool)
-        .await
-        .expect("mark signed");
+    sqlx::query!(
+        r#"UPDATE esign_requests SET status = 'signed', signed_at = now() WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("mark signed");
     let decline_time = "1700000100";
     let decline_hash = core_mail::hmac::sign(
         b"whsec-test-value",
@@ -744,17 +762,20 @@ async fn esign_foundation_flow() {
         200,
         "conflict recorded as accepted delivery"
     );
-    let final_status: String =
-        sqlx::query_scalar("SELECT status FROM esign_requests WHERE id = $1")
-            .bind(Uuid::parse_str(&request2_id).expect("uuid"))
-            .fetch_one(&state.pool)
-            .await
-            .expect("status");
-    assert_eq!(final_status, "signed", "terminal state never regressed");
-    let conflict_rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM esign_request_events WHERE request_id = $1 AND conflict = true",
+    let final_status: String = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
     )
-    .bind(Uuid::parse_str(&request2_id).expect("uuid"))
+    .fetch_one(&state.pool)
+    .await
+    .expect("status");
+    assert_eq!(final_status, "signed", "terminal state never regressed");
+    let conflict_rows: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM esign_request_events WHERE org_id = $1 AND request_id = $2 AND conflict = true"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
     .fetch_one(&state.pool)
     .await
     .expect("conflict events");
@@ -809,16 +830,16 @@ async fn esign_foundation_flow() {
     // Rate limit: fill the one-minute window and prove the next delivery is
     // refused before provider work runs.
     for index in 0..120 {
-        sqlx::query(
-            "INSERT INTO esign_webhook_events
+        sqlx::query!(
+            r#"INSERT INTO esign_webhook_events
                (id, org_id, connection_id, provider_event_id, payload_sha256, outcome, received_at)
-             VALUES ($1, $2, $3, $4, $5, 'applied', now())",
+             VALUES ($1, $2, $3, $4, $5, 'applied', now())"#,
+            Uuid::now_v7(),
+            org_id,
+            Uuid::parse_str(&connection_id).expect("uuid"),
+            format!("rate-{index}"),
+            "c".repeat(64),
         )
-        .bind(Uuid::now_v7())
-        .bind(org_id)
-        .bind(Uuid::parse_str(&connection_id).expect("uuid"))
-        .bind(format!("rate-{index}"))
-        .bind("c".repeat(64))
         .execute(&state.pool)
         .await
         .expect("seed rate row");
@@ -932,12 +953,15 @@ async fn esign_foundation_flow() {
     );
 
     // --- fail-closed sealed credentials -------------------------------------
-    sqlx::query("UPDATE esign_provider_connections SET sealed_secrets = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&connection_id).expect("uuid"))
-        .bind(vec![0u8; 32])
-        .execute(&state.pool)
-        .await
-        .expect("corrupt sealed secrets");
+    sqlx::query!(
+        r#"UPDATE esign_provider_connections SET sealed_secrets = $3 WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&connection_id).expect("uuid"),
+        vec![0u8; 32],
+    )
+    .execute(&state.pool)
+    .await
+    .expect("corrupt sealed secrets");
     let listed = body_json(
         send(
             &app,

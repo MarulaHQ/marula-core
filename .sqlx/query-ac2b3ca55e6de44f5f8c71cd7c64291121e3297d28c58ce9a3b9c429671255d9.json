@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_webhook_events (id, org_id, connection_id, provider_event_id, envelope_id, request_id, payload_sha256, outcome) VALUES ($1, $2, $3, $4, 'envelope-1', $5, $6, 'applied')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac2b3ca55e6de44f5f8c71cd7c64291121e3297d28c58ce9a3b9c429671255d9"
+}

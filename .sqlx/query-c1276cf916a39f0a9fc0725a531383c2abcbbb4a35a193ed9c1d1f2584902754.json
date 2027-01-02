@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_temp_uploads (id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at) VALUES ($1, $2, $3, 'draft.pdf', 'application/pdf', 1024, $4, $5, 'clean', now() + interval '1 hour')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c1276cf916a39f0a9fc0725a531383c2abcbbb4a35a193ed9c1d1f2584902754"
+}

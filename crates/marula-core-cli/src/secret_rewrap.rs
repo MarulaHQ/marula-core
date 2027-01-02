@@ -351,22 +351,27 @@ async fn scan_column(
                     .collect()
             }
             AadKind::EsignConnection => {
-                let sql = "SELECT id, sealed_secrets, org_id, provider_key \
-                           FROM esign_provider_connections \
-                           WHERE sealed_secrets IS NOT NULL \
-                             AND ($1::uuid IS NULL OR id > $1) \
-                           ORDER BY id LIMIT $2";
-                let rows: Vec<(Uuid, Vec<u8>, Uuid, String)> = sqlx::query_as(sql)
-                    .bind(cursor)
-                    .bind(batch_size)
-                    .fetch_all(pool)
-                    .await?;
+                let rows = sqlx::query!(
+                    r#"SELECT id, sealed_secrets AS "sealed_secrets!", org_id, provider_key
+                       FROM esign_provider_connections
+                       WHERE sealed_secrets IS NOT NULL
+                         AND ($1::uuid IS NULL OR id > $1)
+                       ORDER BY id LIMIT $2"#,
+                    cursor,
+                    batch_size,
+                )
+                .fetch_all(pool)
+                .await?;
                 rows.into_iter()
-                    .map(|(id, ciphertext, org_id, provider_key)| {
+                    .map(|row| {
                         (
-                            id,
-                            ciphertext,
-                            core_api::routes::esign::connection_aad(org_id, id, &provider_key),
+                            row.id,
+                            row.sealed_secrets,
+                            core_api::routes::esign::connection_aad(
+                                row.org_id,
+                                row.id,
+                                &row.provider_key,
+                            ),
                         )
                     })
                     .collect()

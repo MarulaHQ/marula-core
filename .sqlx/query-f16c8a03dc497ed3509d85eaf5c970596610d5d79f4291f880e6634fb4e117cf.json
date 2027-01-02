@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.id, l.org_id, l.from_kind, l.from_id, l.to_kind, l.to_id,\n                  l.created_by, l.created_at,\n                  CASE l.to_kind\n                    WHEN 'document' THEN (SELECT title FROM documents d WHERE d.org_id = l.org_id AND d.id = l.to_id)\n                    WHEN 'password' THEN (SELECT title FROM passwords p WHERE p.org_id = l.org_id AND p.id = l.to_id)\n                    WHEN 'client'   THEN (SELECT name FROM clients c WHERE c.org_id = l.org_id AND c.id = l.to_id)\n                    WHEN 'ticket'   THEN (SELECT t.number || ' ' || t.title FROM tickets t WHERE t.org_id = l.org_id AND t.id = l.to_id)\n                    WHEN 'kb_article' THEN (SELECT title FROM kb_articles k WHERE k.org_id = l.org_id AND k.id = l.to_id)\n                    WHEN 'asset' THEN (SELECT a.tag || ' ' || a.name FROM device_assets a WHERE a.org_id = l.org_id AND a.id = l.to_id)\n                    WHEN 'quote' THEN (SELECT q.number FROM quotes q WHERE q.org_id = l.org_id AND q.id = l.to_id)\n                    WHEN 'contract' THEN (SELECT ct.number || ' ' || ct.name FROM contracts ct WHERE ct.org_id = l.org_id AND ct.id = l.to_id)\n                    WHEN 'secret' THEN (SELECT sr.title FROM secret_records sr\n                        WHERE sr.id = l.to_id\n                          AND (sr.org_id = l.org_id\n                               OR (sr.org_id IS NULL AND sr.client_id IN (\n                                   SELECT c.id FROM clients c\n                                   WHERE c.org_id = l.org_id))))\n                  END AS target_label,\n                  CASE l.to_kind\n                    WHEN 'document' THEN (SELECT client_id FROM documents d WHERE d.org_id = l.org_id AND d.id = l.to_id)\n                    WHEN 'password' THEN (SELECT client_id FROM passwords p WHERE p.org_id = l.org_id AND p.id = l.to_id)\n                    WHEN 'ticket'   THEN (SELECT client_id FROM tickets t WHERE t.org_id = l.org_id AND t.id = l.to_id)\n                    WHEN 'client'   THEN l.to_id\n                    WHEN 'asset'    THEN (SELECT a.client_id FROM device_assets a WHERE a.org_id = l.org_id AND a.id = l.to_id)\n                    WHEN 'quote'    THEN (SELECT q.client_id FROM quotes q WHERE q.org_id = l.org_id AND q.id = l.to_id)\n                    WHEN 'contract' THEN (SELECT ct.client_id FROM contracts ct WHERE ct.org_id = l.org_id AND ct.id = l.to_id)\n                    WHEN 'secret'   THEN (SELECT sr.client_id FROM secret_records sr\n                        WHERE sr.id = l.to_id\n                          AND (sr.org_id = l.org_id\n                               OR (sr.org_id IS NULL AND sr.client_id IN (\n                                   SELECT c.id FROM clients c\n                                   WHERE c.org_id = l.org_id))))\n                    ELSE NULL\n                  END AS target_client_id,\n                  CASE l.to_kind\n                    WHEN 'secret' THEN (SELECT sr.folder_id FROM secret_records sr\n                        WHERE sr.id = l.to_id\n                          AND (sr.org_id = l.org_id\n                               OR (sr.org_id IS NULL AND sr.client_id IN (\n                                   SELECT c.id FROM clients c\n                                   WHERE c.org_id = l.org_id))))\n                  END AS target_secret_folder_id,\n                  CASE l.to_kind\n                    WHEN 'ticket' THEN (SELECT t.board_id FROM tickets t WHERE t.org_id = l.org_id AND t.id = l.to_id)\n                  END AS target_ticket_board_id\n           FROM document_links l\n           WHERE l.org_id = $1 AND l.from_kind = $2 AND l.from_id = $3\n             AND NOT (\n               (l.to_kind = 'document' AND EXISTS (\n                  SELECT 1 FROM documents d\n                   WHERE d.org_id = l.org_id AND d.id = l.to_id\n                     AND d.archived_at IS NOT NULL))\n               OR (l.to_kind = 'ticket' AND EXISTS (\n                  SELECT 1 FROM tickets t\n                   WHERE t.org_id = l.org_id AND t.id = l.to_id\n                     AND t.archived_at IS NOT NULL))\n             )\n           ORDER BY l.created_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "from_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "from_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "to_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "to_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "created_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "target_label",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "target_client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "target_secret_folder_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 11,
+        "name": "target_ticket_board_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f16c8a03dc497ed3509d85eaf5c970596610d5d79f4291f880e6634fb4e117cf"
+}

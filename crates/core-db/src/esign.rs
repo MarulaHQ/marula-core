@@ -8,11 +8,10 @@
 //!
 //! # Query style
 //!
-//! Plain `sqlx::query` / `query_as` with explicit `FromRow` structs, like
-//! [`crate::plugin_credentials`], rather than the compile-time `query!` macro:
-//! this module ships with no offline-cache entry, and all identifiers are
-//! static SQL text. The one runtime-SQL spot is the pre-auth webhook lookup,
-//! which calls the narrow SECURITY DEFINER function created in migration 0343.
+//! Every statement is a compile-time checked `sqlx::query!` / `query_as!` /
+//! `query_scalar!` macro with offline-cache entries in `.sqlx/`. The pre-auth
+//! webhook lookup calls the narrow SECURITY DEFINER function created in
+//! migration 0343 through the same checked macros.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -57,11 +56,6 @@ pub struct EsignConnectionRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const CONNECTION_COLS: &str = "id, org_id, provider_key, provider_entry_key, display_label, \
-     base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, \
-     status, status_detail, last_tested_at, enabled, webhook_token_hash, \
-     webhook_token_rotated_at, created_by, created_at, updated_at";
-
 /// The narrow row the public webhook URL resolves before authentication.
 #[derive(Debug, Clone, FromRow)]
 pub struct EsignWebhookConnectionRow {
@@ -81,12 +75,11 @@ pub async fn lookup_webhook_connection(
     pool: &PgPool,
     token_hash: &str,
 ) -> DbResult<Option<EsignWebhookConnectionRow>> {
-    let row = sqlx::query_as::<_, EsignWebhookConnectionRow>(
-        "SELECT r_id, r_org_id, r_provider_key, r_provider_entry_key, r_enabled, \
-                r_sealed_secrets, r_config_version \
-         FROM esign_connection_by_webhook_token_hash($1)",
+    let row = sqlx::query_as!(
+        EsignWebhookConnectionRow,
+        r#"SELECT r_id AS "r_id!", r_org_id AS "r_org_id!", r_provider_key AS "r_provider_key!", r_provider_entry_key AS "r_provider_entry_key!", r_enabled AS "r_enabled!", r_sealed_secrets, r_config_version AS "r_config_version!" FROM esign_connection_by_webhook_token_hash($1)"#,
+        token_hash,
     )
-    .bind(token_hash)
     .fetch_optional(pool)
     .await?;
     Ok(row)
@@ -108,13 +101,12 @@ pub async fn list_connections(
     conn: &mut PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<EsignConnectionRow>> {
-    let sql = format!(
-        "SELECT {CONNECTION_COLS} FROM esign_provider_connections \
-         WHERE org_id = $1 ORDER BY provider_key"
-    );
-    let rows = sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .fetch_all(&mut *conn)
+    let rows = sqlx::query_as!(
+        EsignConnectionRow,
+        r#"SELECT id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at FROM esign_provider_connections WHERE org_id = $1 ORDER BY provider_key"#,
+        org_id,
+    )
+    .fetch_all(&mut *conn)
         .await?;
     Ok(rows)
 }
@@ -124,13 +116,13 @@ pub async fn get_connection(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "SELECT {CONNECTION_COLS} FROM esign_provider_connections WHERE org_id = $1 AND id = $2"
-    );
-    sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"SELECT id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at FROM esign_provider_connections WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -139,24 +131,20 @@ pub async fn create_connection(
     conn: &mut PgConnection,
     new: NewEsignConnection<'_>,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "INSERT INTO esign_provider_connections \
-           (id, org_id, provider_key, provider_entry_key, display_label, base_url, \
-            settings, sealed_secrets, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-         RETURNING {CONNECTION_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(new.id)
-        .bind(new.org_id)
-        .bind(new.provider_key)
-        .bind(new.provider_entry_key)
-        .bind(new.display_label)
-        .bind(new.base_url)
-        .bind(new.settings)
-        .bind(new.sealed_secrets)
-        .bind(new.created_by)
-        .fetch_one(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignConnectionRow,
+        r#"INSERT INTO esign_provider_connections (id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at"#,
+        new.id,
+        new.org_id,
+        new.provider_key,
+        new.provider_entry_key,
+        new.display_label,
+        new.base_url,
+        new.settings,
+        new.sealed_secrets,
+        new.created_by,
+    )
+    .fetch_one(&mut *conn)
         .await
         .map_err(map_conflict)?;
     Ok(row)
@@ -175,34 +163,20 @@ pub async fn update_connection_config(
     settings: Option<&Value>,
     sealed_secrets: Option<Option<&[u8]>>,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "UPDATE esign_provider_connections \
-            SET display_label = $3, \
-                base_url = $4, \
-                settings = COALESCE($5, settings), \
-                sealed_secrets = CASE WHEN $6::boolean THEN $7 ELSE sealed_secrets END, \
-                secret_version = CASE WHEN $6::boolean AND $7 IS NOT NULL \
-                                      THEN secret_version + 1 ELSE secret_version END, \
-                config_version = config_version + 1, \
-                tested_config_version = NULL, \
-                status = 'unconfigured', \
-                status_detail = NULL, \
-                enabled = false, \
-                updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-          RETURNING {CONNECTION_COLS}"
-    );
     let replace_secrets = sealed_secrets.is_some();
     let secrets_bytes = sealed_secrets.flatten();
-    sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(display_label)
-        .bind(base_url)
-        .bind(settings)
-        .bind(replace_secrets)
-        .bind(secrets_bytes)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"UPDATE esign_provider_connections SET display_label = $3, base_url = $4, settings = COALESCE($5, settings), sealed_secrets = CASE WHEN $6::boolean THEN $7 ELSE sealed_secrets END, secret_version = CASE WHEN $6::boolean AND $7 IS NOT NULL THEN secret_version + 1 ELSE secret_version END, config_version = config_version + 1, tested_config_version = NULL, status = 'unconfigured', status_detail = NULL, enabled = false, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        display_label,
+        base_url,
+        settings,
+        replace_secrets,
+        secrets_bytes,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -216,24 +190,16 @@ pub async fn record_connection_test(
     ok: bool,
     detail: Option<&str>,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "UPDATE esign_provider_connections \
-            SET status = CASE WHEN $4 THEN 'connected' ELSE 'error' END, \
-                status_detail = $5, \
-                last_tested_at = now(), \
-                tested_config_version = CASE WHEN $4 THEN $3 ELSE NULL END, \
-                enabled = CASE WHEN $4 THEN enabled ELSE false END, \
-                updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-          RETURNING {CONNECTION_COLS}"
-    );
-    sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(tested_config_version)
-        .bind(ok)
-        .bind(detail)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"UPDATE esign_provider_connections SET status = CASE WHEN $4::boolean THEN 'connected' ELSE 'error' END, status_detail = $5, last_tested_at = now(), tested_config_version = CASE WHEN $4::boolean THEN $3::integer ELSE NULL END, enabled = CASE WHEN $4::boolean THEN enabled ELSE false END, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        tested_config_version,
+        ok,
+        detail,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -244,15 +210,14 @@ pub async fn set_connection_enabled(
     id: Uuid,
     enabled: bool,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "UPDATE esign_provider_connections SET enabled = $3, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 RETURNING {CONNECTION_COLS}"
-    );
-    sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(enabled)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"UPDATE esign_provider_connections SET enabled = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        enabled,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -263,16 +228,14 @@ pub async fn set_webhook_token_hash(
     id: Uuid,
     token_hash: &str,
 ) -> DbResult<EsignConnectionRow> {
-    let sql = format!(
-        "UPDATE esign_provider_connections \
-            SET webhook_token_hash = $3, webhook_token_rotated_at = now(), updated_at = now() \
-          WHERE org_id = $1 AND id = $2 RETURNING {CONNECTION_COLS}"
-    );
-    sqlx::query_as::<_, EsignConnectionRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(token_hash)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignConnectionRow,
+        r#"UPDATE esign_provider_connections SET webhook_token_hash = $3, webhook_token_rotated_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        token_hash,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -285,23 +248,24 @@ pub async fn connection_has_requests(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<bool> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM esign_requests WHERE org_id = $1 AND connection_id = $2)",
+    let exists: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM esign_requests WHERE org_id = $1 AND connection_id = $2) AS "exists!""#,
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(exists)
 }
 
 pub async fn delete_connection(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
-    let result =
-        sqlx::query("DELETE FROM esign_provider_connections WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .execute(&mut *conn)
-            .await?;
+    let result = sqlx::query!(
+        r#"DELETE FROM esign_provider_connections WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
+    .execute(&mut *conn)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }
@@ -357,14 +321,6 @@ pub struct EsignRequestRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const REQUEST_COLS: &str = "id, org_id, connection_id, provider_key, provider_entry_key, \
-     status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, \
-     snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, \
-     source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, \
-     subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, \
-     error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, \
-     send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count,      last_reconciled_at, created_by, created_at, updated_at";
-
 pub struct NewEsignRequest<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -392,38 +348,31 @@ pub async fn create_request(
     conn: &mut PgConnection,
     new: NewEsignRequest<'_>,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!(
-        "INSERT INTO esign_requests \
-           (id, org_id, connection_id, provider_key, provider_entry_key, idempotency_key, \
-            snapshot_filename, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, \
-            source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, \
-            client_id, quote_id, contract_id, subject, message, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-                 $18, $19, $20) \
-         RETURNING {REQUEST_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(new.id)
-        .bind(new.org_id)
-        .bind(new.connection_id)
-        .bind(new.provider_key)
-        .bind(new.provider_entry_key)
-        .bind(new.idempotency_key)
-        .bind(new.snapshot_filename)
-        .bind(new.snapshot_sha256)
-        .bind(new.snapshot_size_bytes)
-        .bind(new.snapshot_storage_key)
-        .bind(new.source_kind)
-        .bind(new.source_document_id)
-        .bind(new.source_document_attachment_id)
-        .bind(new.source_temp_upload_id)
-        .bind(new.client_id)
-        .bind(new.quote_id)
-        .bind(new.contract_id)
-        .bind(new.subject)
-        .bind(new.message)
-        .bind(new.created_by)
-        .fetch_one(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"INSERT INTO esign_requests (id, org_id, connection_id, provider_key, provider_entry_key, idempotency_key, snapshot_filename, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        new.id,
+        new.org_id,
+        new.connection_id,
+        new.provider_key,
+        new.provider_entry_key,
+        new.idempotency_key,
+        new.snapshot_filename,
+        new.snapshot_sha256,
+        new.snapshot_size_bytes,
+        new.snapshot_storage_key,
+        new.source_kind,
+        new.source_document_id,
+        new.source_document_attachment_id,
+        new.source_temp_upload_id,
+        new.client_id,
+        new.quote_id,
+        new.contract_id,
+        new.subject,
+        new.message,
+        new.created_by,
+    )
+    .fetch_one(&mut *conn)
         .await
         .map_err(map_conflict)?;
     Ok(row)
@@ -434,11 +383,13 @@ pub async fn get_request(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!("SELECT {REQUEST_COLS} FROM esign_requests WHERE org_id = $1 AND id = $2");
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -451,13 +402,13 @@ pub async fn lock_request(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests WHERE org_id = $1 AND id = $2 FOR UPDATE"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -468,15 +419,14 @@ pub async fn find_request_by_envelope(
     provider_key: &str,
     envelope_id: &str,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests \
-         WHERE org_id = $1 AND provider_key = $2 AND provider_envelope_id = $3"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(provider_key)
-        .bind(envelope_id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND provider_key = $2 AND provider_envelope_id = $3"#,
+        org_id,
+        provider_key,
+        envelope_id,
+    )
+    .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -491,21 +441,14 @@ pub async fn claim_request_for_send(
     id: Uuid,
 ) -> DbResult<Option<EsignRequestRow>> {
     let claim_id = Uuid::now_v7();
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET send_claimed_at = now(), send_claim_id = $3, \
-                send_attempts = send_attempts + 1, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-            AND status = 'created' \
-            AND provider_envelope_id IS NULL \
-            AND (send_claimed_at IS NULL OR send_claimed_at < now() - interval '5 minutes') \
-          RETURNING {REQUEST_COLS}"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(claim_id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND (send_claimed_at IS NULL OR send_claimed_at < now() - interval '5 minutes') RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        claim_id,
+    )
+    .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -520,22 +463,15 @@ pub async fn mark_request_sent(
     claim_id: Uuid,
     envelope_id: &str,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = 'sent', provider_envelope_id = $4, sent_at = COALESCE(sent_at, now()), \
-                send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, \
-                error_detail = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-            AND status = 'created' AND provider_envelope_id IS NULL \
-            AND send_claim_id = $3 \
-          RETURNING {REQUEST_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(claim_id)
-        .bind(envelope_id)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = 'sent', provider_envelope_id = $4, sent_at = COALESCE(sent_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, error_detail = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        claim_id,
+        envelope_id,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -549,13 +485,12 @@ pub async fn release_send_claim(
     id: Uuid,
     claim_id: Uuid,
 ) -> DbResult<bool> {
-    let result = sqlx::query(
-        "UPDATE esign_requests SET send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 AND status = 'created' AND send_claim_id = $3",
+    let result = sqlx::query!(
+        r#"UPDATE esign_requests SET send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND send_claim_id = $3"#,
+        org_id,
+        id,
+        claim_id,
     )
-    .bind(org_id)
-    .bind(id)
-    .bind(claim_id)
     .execute(&mut *conn)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -566,14 +501,13 @@ pub async fn find_request_by_idempotency(
     org_id: Uuid,
     idempotency_key: &str,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests \
-         WHERE org_id = $1 AND idempotency_key = $2"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(idempotency_key)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND idempotency_key = $2"#,
+        org_id,
+        idempotency_key,
+    )
+    .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -586,22 +520,16 @@ pub async fn mark_request_uncertain(
     error_code: Option<&str>,
     error_detail: Option<&str>,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, now()), \
-                send_claimed_at = NULL, send_claim_id = NULL, error_code = $4, error_detail = $5, \
-                updated_at = now() \
-          WHERE org_id = $1 AND id = $2 AND status = 'created' \
-            AND provider_envelope_id IS NULL AND send_claim_id = $3 \
-          RETURNING {REQUEST_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(claim_id)
-        .bind(error_code)
-        .bind(error_detail)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = $4, error_detail = $5, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        claim_id,
+        error_code,
+        error_detail,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -614,21 +542,16 @@ pub async fn mark_request_error(
     error_code: &str,
     error_detail: Option<&str>,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $4, \
-                error_detail = $5, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 AND status = 'created' \
-            AND provider_envelope_id IS NULL AND send_claim_id = $3 \
-          RETURNING {REQUEST_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(claim_id)
-        .bind(error_code)
-        .bind(error_detail)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $4, error_detail = $5, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claim_id = $3 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        claim_id,
+        error_code,
+        error_detail,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -644,23 +567,15 @@ pub async fn attach_uncertain_envelope(
     envelope_id: &str,
     status: &str,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = $4, provider_envelope_id = $3, \
-                sent_at = CASE WHEN $4 IN ('sent','viewed','signed','declined','voided','expired') \
-                               THEN COALESCE(sent_at, now()) ELSE sent_at END, \
-                send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, \
-                error_detail = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-            AND status = 'submission_uncertain' AND provider_envelope_id IS NULL \
-          RETURNING {REQUEST_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(envelope_id)
-        .bind(status)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = $4, provider_envelope_id = $3, sent_at = CASE WHEN $4 IN ('sent','viewed','signed','declined','voided','expired') THEN COALESCE(sent_at, now()) ELSE sent_at END, send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, error_detail = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'submission_uncertain' AND provider_envelope_id IS NULL RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        envelope_id,
+        status,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -671,11 +586,11 @@ pub async fn mark_request_reconciled(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<()> {
-    sqlx::query(
-        "UPDATE esign_requests SET last_reconciled_at = now() WHERE org_id = $1 AND id = $2",
+    sqlx::query!(
+        r#"UPDATE esign_requests SET last_reconciled_at = now() WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -688,29 +603,14 @@ pub async fn apply_request_status(
     id: Uuid,
     status: &str,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = $3, \
-                sent_at = CASE WHEN $3 IN ('sent','viewed','signed','declined','voided','expired') \
-                               THEN COALESCE(sent_at, now()) ELSE sent_at END, \
-                viewed_at = CASE WHEN $3 IN ('viewed','signed') THEN COALESCE(viewed_at, now()) ELSE viewed_at END, \
-                signed_at = CASE WHEN $3 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, \
-                declined_at = CASE WHEN $3 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, \
-                voided_at = CASE WHEN $3 = 'voided' THEN COALESCE(voided_at, now()) ELSE voided_at END, \
-                expired_at = CASE WHEN $3 = 'expired' THEN COALESCE(expired_at, now()) ELSE expired_at END, \
-                error_at = CASE WHEN $3 = 'error' THEN COALESCE(error_at, now()) ELSE error_at END, \
-                submission_uncertain_at = CASE WHEN $3 = 'submission_uncertain' \
-                                               THEN COALESCE(submission_uncertain_at, now()) \
-                                               ELSE submission_uncertain_at END, \
-                updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-          RETURNING {REQUEST_COLS}"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(status)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = $3, sent_at = CASE WHEN $3 IN ('sent','viewed','signed','declined','voided','expired') THEN COALESCE(sent_at, now()) ELSE sent_at END, viewed_at = CASE WHEN $3 IN ('viewed','signed') THEN COALESCE(viewed_at, now()) ELSE viewed_at END, signed_at = CASE WHEN $3 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, declined_at = CASE WHEN $3 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, voided_at = CASE WHEN $3 = 'voided' THEN COALESCE(voided_at, now()) ELSE voided_at END, expired_at = CASE WHEN $3 = 'expired' THEN COALESCE(expired_at, now()) ELSE expired_at END, error_at = CASE WHEN $3 = 'error' THEN COALESCE(error_at, now()) ELSE error_at END, submission_uncertain_at = CASE WHEN $3 = 'submission_uncertain' THEN COALESCE(submission_uncertain_at, now()) ELSE submission_uncertain_at END, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        status,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -722,19 +622,15 @@ pub async fn mark_request_voided(
     voided_by: Option<Uuid>,
     reason: Option<&str>,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, \
-                void_reason = $4, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
-          RETURNING {REQUEST_COLS}"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .bind(voided_by)
-        .bind(reason)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, void_reason = $4, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+        voided_by,
+        reason,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -744,15 +640,13 @@ pub async fn record_request_resend(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<EsignRequestRow> {
-    let sql = format!(
-        "UPDATE esign_requests \
-            SET last_resent_at = now(), resend_count = resend_count + 1, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 RETURNING {REQUEST_COLS}"
-    );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET last_resent_at = now(), resend_count = resend_count + 1, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)
 }
@@ -771,23 +665,17 @@ pub async fn list_requests(
     filter: RequestFilter,
     limit: i64,
 ) -> DbResult<Vec<EsignRequestRow>> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests \
-          WHERE org_id = $1 \
-            AND ($2::uuid IS NULL OR source_document_id = $2) \
-            AND ($3::uuid IS NULL OR quote_id = $3) \
-            AND ($4::uuid IS NULL OR contract_id = $4) \
-            AND ($5::uuid IS NULL OR client_id = $5) \
-          ORDER BY created_at DESC, id DESC LIMIT $6"
-    );
-    let rows = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(filter.document_id)
-        .bind(filter.quote_id)
-        .bind(filter.contract_id)
-        .bind(filter.client_id)
-        .bind(limit.clamp(1, 200))
-        .fetch_all(&mut *conn)
+    let rows = sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND ($2::uuid IS NULL OR source_document_id = $2) AND ($3::uuid IS NULL OR quote_id = $3) AND ($4::uuid IS NULL OR contract_id = $4) AND ($5::uuid IS NULL OR client_id = $5) ORDER BY created_at DESC, id DESC LIMIT $6"#,
+        org_id,
+        filter.document_id,
+        filter.quote_id,
+        filter.contract_id,
+        filter.client_id,
+        limit.clamp(1, 200),
+    )
+    .fetch_all(&mut *conn)
         .await?;
     Ok(rows)
 }
@@ -798,21 +686,12 @@ pub async fn requests_for_reconcile(
     conn: &mut PgConnection,
     limit: i64,
 ) -> DbResult<Vec<EsignRequestRow>> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests r \
-          WHERE r.provider_envelope_id IS NOT NULL \
-            AND (\
-              (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') \
-              OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') \
-              OR (r.status = 'signed' AND NOT EXISTS (\
-                    SELECT 1 FROM esign_request_files f \
-                     WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) \
-            ) \
-          ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $1"
-    );
-    let rows = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(limit.clamp(1, 200))
-        .fetch_all(&mut *conn)
+    let rows = sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests r WHERE r.provider_envelope_id IS NOT NULL AND ( (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') OR (r.status = 'signed' AND NOT EXISTS ( SELECT 1 FROM esign_request_files f WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) ) ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $1"#,
+        limit.clamp(1, 200),
+    )
+    .fetch_all(&mut *conn)
         .await?;
     Ok(rows)
 }
@@ -826,14 +705,14 @@ pub async fn latest_request_for_quote_client(
     client_id: Uuid,
     quote_id: Uuid,
 ) -> DbResult<Option<EsignRequestRow>> {
-    let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests          WHERE org_id = $1 AND client_id = $2 AND quote_id = $3          ORDER BY created_at DESC, id DESC LIMIT 1"
-    );
-    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
-        .bind(org_id)
-        .bind(client_id)
-        .bind(quote_id)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 AND client_id = $2 AND quote_id = $3 ORDER BY created_at DESC, id DESC LIMIT 1"#,
+        org_id,
+        client_id,
+        quote_id,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -858,9 +737,6 @@ pub struct EsignRecipientRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const RECIPIENT_COLS: &str = "id, org_id, request_id, name, email, role, routing_order, status, \
-     sent_at, viewed_at, signed_at, declined_at, created_at, updated_at";
-
 pub async fn insert_recipient(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -870,20 +746,18 @@ pub async fn insert_recipient(
     role: &str,
     routing_order: i32,
 ) -> DbResult<EsignRecipientRow> {
-    let sql = format!(
-        "INSERT INTO esign_request_recipients \
-           (id, org_id, request_id, name, email, role, routing_order) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {RECIPIENT_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRecipientRow>(&sql)
-        .bind(Uuid::now_v7())
-        .bind(org_id)
-        .bind(request_id)
-        .bind(name)
-        .bind(email)
-        .bind(role)
-        .bind(routing_order)
-        .fetch_one(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRecipientRow,
+        r#"INSERT INTO esign_request_recipients (id, org_id, request_id, name, email, role, routing_order) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, org_id, request_id, name, email, role, routing_order, status, sent_at, viewed_at, signed_at, declined_at, created_at, updated_at"#,
+        Uuid::now_v7(),
+        org_id,
+        request_id,
+        name,
+        email,
+        role,
+        routing_order,
+    )
+    .fetch_one(&mut *conn)
         .await
         .map_err(map_conflict)?;
     Ok(row)
@@ -894,14 +768,13 @@ pub async fn list_recipients(
     org_id: Uuid,
     request_id: Uuid,
 ) -> DbResult<Vec<EsignRecipientRow>> {
-    let sql = format!(
-        "SELECT {RECIPIENT_COLS} FROM esign_request_recipients \
-         WHERE org_id = $1 AND request_id = $2 ORDER BY routing_order, id"
-    );
-    sqlx::query_as::<_, EsignRecipientRow>(&sql)
-        .bind(org_id)
-        .bind(request_id)
-        .fetch_all(&mut *conn)
+    sqlx::query_as!(
+        EsignRecipientRow,
+        r#"SELECT id, org_id, request_id, name, email, role, routing_order, status, sent_at, viewed_at, signed_at, declined_at, created_at, updated_at FROM esign_request_recipients WHERE org_id = $1 AND request_id = $2 ORDER BY routing_order, id"#,
+        org_id,
+        request_id,
+    )
+    .fetch_all(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -915,29 +788,15 @@ pub async fn advance_recipient_status(
     email: &str,
     status: &str,
 ) -> DbResult<Option<EsignRecipientRow>> {
-    let sql = format!(
-        "UPDATE esign_request_recipients \
-            SET status = $4, \
-                sent_at = CASE WHEN $4 = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END, \
-                viewed_at = CASE WHEN $4 = 'viewed' THEN COALESCE(viewed_at, now()) ELSE viewed_at END, \
-                signed_at = CASE WHEN $4 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, \
-                declined_at = CASE WHEN $4 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, \
-                updated_at = now() \
-          WHERE org_id = $1 AND request_id = $2 AND email = $3 \
-            AND (CASE $4 \
-                   WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 \
-                   WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) \
-                > (CASE status \
-                   WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 \
-                   WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) \
-          RETURNING {RECIPIENT_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignRecipientRow>(&sql)
-        .bind(org_id)
-        .bind(request_id)
-        .bind(crate::esign::normalize_email(email))
-        .bind(status)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignRecipientRow,
+        r#"UPDATE esign_request_recipients SET status = $4, sent_at = CASE WHEN $4 = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END, viewed_at = CASE WHEN $4 = 'viewed' THEN COALESCE(viewed_at, now()) ELSE viewed_at END, signed_at = CASE WHEN $4 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, declined_at = CASE WHEN $4 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, updated_at = now() WHERE org_id = $1 AND request_id = $2 AND email = $3 AND (CASE $4 WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) > (CASE status WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) RETURNING id, org_id, request_id, name, email, role, routing_order, status, sent_at, viewed_at, signed_at, declined_at, created_at, updated_at"#,
+        org_id,
+        request_id,
+        crate::esign::normalize_email(email),
+        status,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -964,9 +823,6 @@ pub struct EsignFileRow {
     pub created_at: DateTime<Utc>,
 }
 
-const FILE_COLS: &str = "id, org_id, request_id, kind, filename, content_type, size_bytes, \
-     sha256, storage_key, uploaded_by, created_at";
-
 pub struct NewEsignFile<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -984,26 +840,21 @@ pub async fn insert_file(
     conn: &mut PgConnection,
     new: NewEsignFile<'_>,
 ) -> DbResult<Option<EsignFileRow>> {
-    let sql = format!(
-        "INSERT INTO esign_request_files \
-           (id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, \
-            storage_key, uploaded_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-         ON CONFLICT (request_id, kind) DO NOTHING \
-         RETURNING {FILE_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignFileRow>(&sql)
-        .bind(new.id)
-        .bind(new.org_id)
-        .bind(new.request_id)
-        .bind(new.kind)
-        .bind(new.filename)
-        .bind(new.content_type)
-        .bind(new.size_bytes)
-        .bind(new.sha256)
-        .bind(new.storage_key)
-        .bind(new.uploaded_by)
-        .fetch_optional(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignFileRow,
+        r#"INSERT INTO esign_request_files (id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (request_id, kind) DO NOTHING RETURNING id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at"#,
+        new.id,
+        new.org_id,
+        new.request_id,
+        new.kind,
+        new.filename,
+        new.content_type,
+        new.size_bytes,
+        new.sha256,
+        new.storage_key,
+        new.uploaded_by,
+    )
+    .fetch_optional(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -1013,14 +864,13 @@ pub async fn list_files(
     org_id: Uuid,
     request_id: Uuid,
 ) -> DbResult<Vec<EsignFileRow>> {
-    let sql = format!(
-        "SELECT {FILE_COLS} FROM esign_request_files \
-         WHERE org_id = $1 AND request_id = $2 ORDER BY created_at, kind"
-    );
-    sqlx::query_as::<_, EsignFileRow>(&sql)
-        .bind(org_id)
-        .bind(request_id)
-        .fetch_all(&mut *conn)
+    sqlx::query_as!(
+        EsignFileRow,
+        r#"SELECT id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at FROM esign_request_files WHERE org_id = $1 AND request_id = $2 ORDER BY created_at, kind"#,
+        org_id,
+        request_id,
+    )
+    .fetch_all(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -1035,14 +885,13 @@ pub async fn list_files_for_requests(
     if request_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let sql = format!(
-        "SELECT {FILE_COLS} FROM esign_request_files \
-         WHERE org_id = $1 AND request_id = ANY($2) ORDER BY request_id, kind"
-    );
-    sqlx::query_as::<_, EsignFileRow>(&sql)
-        .bind(org_id)
-        .bind(request_ids)
-        .fetch_all(&mut *conn)
+    sqlx::query_as!(
+        EsignFileRow,
+        r#"SELECT id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at FROM esign_request_files WHERE org_id = $1 AND request_id = ANY($2) ORDER BY request_id, kind"#,
+        org_id,
+        request_ids,
+    )
+    .fetch_all(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -1053,15 +902,14 @@ pub async fn get_file(
     request_id: Uuid,
     kind: &str,
 ) -> DbResult<Option<EsignFileRow>> {
-    let sql = format!(
-        "SELECT {FILE_COLS} FROM esign_request_files \
-         WHERE org_id = $1 AND request_id = $2 AND kind = $3"
-    );
-    sqlx::query_as::<_, EsignFileRow>(&sql)
-        .bind(org_id)
-        .bind(request_id)
-        .bind(kind)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignFileRow,
+        r#"SELECT id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by, created_at FROM esign_request_files WHERE org_id = $1 AND request_id = $2 AND kind = $3"#,
+        org_id,
+        request_id,
+        kind,
+    )
+    .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -1084,9 +932,6 @@ pub struct EsignEventRow {
     pub created_at: DateTime<Utc>,
 }
 
-const EVENT_COLS: &str = "id, org_id, request_id, event_type, source, provider_event_id, \
-     status, conflict, detail, actor_user_id, occurred_at, created_at";
-
 pub struct NewEsignEvent<'a> {
     pub org_id: Uuid,
     pub request_id: Uuid,
@@ -1103,24 +948,21 @@ pub async fn insert_event(
     conn: &mut PgConnection,
     new: NewEsignEvent<'_>,
 ) -> DbResult<EsignEventRow> {
-    let sql = format!(
-        "INSERT INTO esign_request_events \
-           (id, org_id, request_id, event_type, source, provider_event_id, status, conflict, \
-            detail, actor_user_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING {EVENT_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignEventRow>(&sql)
-        .bind(Uuid::now_v7())
-        .bind(new.org_id)
-        .bind(new.request_id)
-        .bind(new.event_type)
-        .bind(new.source)
-        .bind(new.provider_event_id)
-        .bind(new.status)
-        .bind(new.conflict)
-        .bind(new.detail)
-        .bind(new.actor_user_id)
-        .fetch_one(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignEventRow,
+        r#"INSERT INTO esign_request_events (id, org_id, request_id, event_type, source, provider_event_id, status, conflict, detail, actor_user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, org_id, request_id, event_type, source, provider_event_id, status, conflict, detail, actor_user_id, occurred_at, created_at"#,
+        Uuid::now_v7(),
+        new.org_id,
+        new.request_id,
+        new.event_type,
+        new.source,
+        new.provider_event_id,
+        new.status,
+        new.conflict,
+        new.detail,
+        new.actor_user_id,
+    )
+    .fetch_one(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -1130,14 +972,13 @@ pub async fn list_events(
     org_id: Uuid,
     request_id: Uuid,
 ) -> DbResult<Vec<EsignEventRow>> {
-    let sql = format!(
-        "SELECT {EVENT_COLS} FROM esign_request_events \
-         WHERE org_id = $1 AND request_id = $2 ORDER BY occurred_at, id"
-    );
-    sqlx::query_as::<_, EsignEventRow>(&sql)
-        .bind(org_id)
-        .bind(request_id)
-        .fetch_all(&mut *conn)
+    sqlx::query_as!(
+        EsignEventRow,
+        r#"SELECT id, org_id, request_id, event_type, source, provider_event_id, status, conflict, detail, actor_user_id, occurred_at, created_at FROM esign_request_events WHERE org_id = $1 AND request_id = $2 ORDER BY occurred_at, id"#,
+        org_id,
+        request_id,
+    )
+    .fetch_all(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -1159,19 +1000,15 @@ pub async fn claim_webhook_event(
     new: NewWebhookEvent<'_>,
 ) -> DbResult<Option<Uuid>> {
     let id = Uuid::now_v7();
-    let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO esign_webhook_events \
-           (id, org_id, connection_id, provider_event_id, envelope_id, payload_sha256, outcome) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'ignored') \
-         ON CONFLICT (org_id, connection_id, provider_event_id) DO NOTHING \
-         RETURNING id",
+    let inserted: Option<Uuid> = sqlx::query_scalar!(
+        r#"INSERT INTO esign_webhook_events (id, org_id, connection_id, provider_event_id, envelope_id, payload_sha256, outcome) VALUES ($1, $2, $3, $4, $5, $6, 'ignored') ON CONFLICT (org_id, connection_id, provider_event_id) DO NOTHING RETURNING id"#,
+        id,
+        new.org_id,
+        new.connection_id,
+        new.provider_event_id,
+        new.envelope_id,
+        new.payload_sha256,
     )
-    .bind(id)
-    .bind(new.org_id)
-    .bind(new.connection_id)
-    .bind(new.provider_event_id)
-    .bind(new.envelope_id)
-    .bind(new.payload_sha256)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(inserted)
@@ -1184,12 +1021,11 @@ pub async fn recent_webhook_count(
     org_id: Uuid,
     connection_id: Uuid,
 ) -> DbResult<i64> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM esign_webhook_events \
-          WHERE org_id = $1 AND connection_id = $2 AND received_at > now() - interval '1 minute'",
+    let count: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM esign_webhook_events WHERE org_id = $1 AND connection_id = $2 AND received_at > now() - interval '1 minute'"#,
+        org_id,
+        connection_id,
     )
-    .bind(org_id)
-    .bind(connection_id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(count)
@@ -1205,18 +1041,16 @@ pub async fn finalize_webhook_event(
     outcome: &str,
     detail: &Value,
 ) -> DbResult<()> {
-    sqlx::query(
-        "UPDATE esign_webhook_events \
-            SET request_id = $4, envelope_id = COALESCE($5, envelope_id), outcome = $6, detail = $7 \
-          WHERE org_id = $1 AND connection_id = $2 AND provider_event_id = $3",
+    sqlx::query!(
+        r#"UPDATE esign_webhook_events SET request_id = $4, envelope_id = COALESCE($5, envelope_id), outcome = $6, detail = $7 WHERE org_id = $1 AND connection_id = $2 AND provider_event_id = $3"#,
+        org_id,
+        connection_id,
+        provider_event_id,
+        request_id,
+        envelope_id,
+        outcome,
+        detail,
     )
-    .bind(org_id)
-    .bind(connection_id)
-    .bind(provider_event_id)
-    .bind(request_id)
-    .bind(envelope_id)
-    .bind(outcome)
-    .bind(detail)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -1239,9 +1073,6 @@ pub struct EsignTempUploadRow {
     pub created_at: DateTime<Utc>,
 }
 
-const TEMP_COLS: &str = "id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, \
-     storage_key, scan_status, expires_at, created_at";
-
 pub struct NewEsignTempUpload<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -1258,24 +1089,20 @@ pub async fn insert_temp_upload(
     conn: &mut PgConnection,
     new: NewEsignTempUpload<'_>,
 ) -> DbResult<EsignTempUploadRow> {
-    let sql = format!(
-        "INSERT INTO esign_temp_uploads \
-           (id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, \
-            storage_key, scan_status, expires_at) \
-         VALUES ($1, $2, $3, $4, 'application/pdf', $5, $6, $7, $8, $9) \
-         RETURNING {TEMP_COLS}"
-    );
-    let row = sqlx::query_as::<_, EsignTempUploadRow>(&sql)
-        .bind(new.id)
-        .bind(new.org_id)
-        .bind(new.uploaded_by)
-        .bind(new.filename)
-        .bind(new.size_bytes)
-        .bind(new.sha256)
-        .bind(new.storage_key)
-        .bind(new.scan_status)
-        .bind(new.expires_at)
-        .fetch_one(&mut *conn)
+    let row = sqlx::query_as!(
+        EsignTempUploadRow,
+        r#"INSERT INTO esign_temp_uploads (id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at) VALUES ($1, $2, $3, $4, 'application/pdf', $5, $6, $7, $8, $9) RETURNING id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at"#,
+        new.id,
+        new.org_id,
+        new.uploaded_by,
+        new.filename,
+        new.size_bytes,
+        new.sha256,
+        new.storage_key,
+        new.scan_status,
+        new.expires_at,
+    )
+    .fetch_one(&mut *conn)
         .await?;
     Ok(row)
 }
@@ -1285,21 +1112,25 @@ pub async fn get_temp_upload(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<Option<EsignTempUploadRow>> {
-    let sql = format!("SELECT {TEMP_COLS} FROM esign_temp_uploads WHERE org_id = $1 AND id = $2");
-    sqlx::query_as::<_, EsignTempUploadRow>(&sql)
-        .bind(org_id)
-        .bind(id)
-        .fetch_optional(&mut *conn)
+    sqlx::query_as!(
+        EsignTempUploadRow,
+        r#"SELECT id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at FROM esign_temp_uploads WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
 
 pub async fn delete_temp_upload(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
-    sqlx::query("DELETE FROM esign_temp_uploads WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query!(
+        r#"DELETE FROM esign_temp_uploads WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -1311,16 +1142,13 @@ pub async fn delete_expired_temp_uploads(
     org_id: Uuid,
     limit: i64,
 ) -> DbResult<Vec<EsignTempUploadRow>> {
-    let sql = format!(
-        "DELETE FROM esign_temp_uploads WHERE id IN (\
-             SELECT id FROM esign_temp_uploads \
-              WHERE org_id = $1 AND expires_at < now() \
-              ORDER BY expires_at LIMIT $2) RETURNING {TEMP_COLS}"
-    );
-    sqlx::query_as::<_, EsignTempUploadRow>(&sql)
-        .bind(org_id)
-        .bind(limit.clamp(1, 500))
-        .fetch_all(&mut *conn)
+    sqlx::query_as!(
+        EsignTempUploadRow,
+        r#"DELETE FROM esign_temp_uploads WHERE id IN ( SELECT id FROM esign_temp_uploads WHERE org_id = $1 AND expires_at < now() ORDER BY expires_at LIMIT $2) RETURNING id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at, created_at"#,
+        org_id,
+        limit.clamp(1, 500),
+    )
+    .fetch_all(&mut *conn)
         .await
         .map_err(Into::into)
 }
@@ -1334,11 +1162,11 @@ pub async fn export_esign_requests(
     org_id: Uuid,
 ) -> DbResult<Vec<core_domain::entities::export::ExportEsignRequest>> {
     use core_domain::entities::export::{ExportEsignFile, ExportEsignRequest};
-    let requests = sqlx::query_as::<_, EsignRequestRow>(&format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests WHERE org_id = $1 \
-         ORDER BY created_at, id"
-    ))
-    .bind(org_id)
+    let requests = sqlx::query_as!(
+        EsignRequestRow,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests WHERE org_id = $1 ORDER BY created_at, id"#,
+        org_id,
+    )
     .fetch_all(&mut *conn)
     .await?;
     let ids: Vec<Uuid> = requests.iter().map(|request| request.id).collect();

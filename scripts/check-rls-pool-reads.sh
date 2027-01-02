@@ -152,7 +152,7 @@ allowlist=(
   # session and must enumerate org ids to open one org-bound transaction per
   # tenant. The list reads only ids from the orgs catalog; every delete rides
   # set_org.
-  'esign.rs:sqlx::query_scalar("SELECT id FROM orgs")'
+  'esign.rs:sqlx::query_scalar!(r#"SELECT id FROM orgs"#)'
   # Presence heartbeat cross-replica relay: publish_heartbeat_notify is
   # `SELECT pg_notify($1, $2)` — a channel notification, NOT a tenant
   # read; nothing here touches an RLS-gated table. Fire-and-forget after

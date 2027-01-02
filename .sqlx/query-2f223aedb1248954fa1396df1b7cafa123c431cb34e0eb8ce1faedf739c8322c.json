@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_requests SET status = 'sent', provider_envelope_id = 'env-1',\n                sent_at = now() WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f223aedb1248954fa1396df1b7cafa123c431cb34e0eb8ce1faedf739c8322c"
+}

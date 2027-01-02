@@ -1,0 +1,276 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND (send_claimed_at IS NULL OR send_claimed_at < now() - interval '5 minutes') RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "connection_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "provider_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "provider_entry_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "idempotency_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "provider_envelope_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "snapshot_filename",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "snapshot_content_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "snapshot_sha256",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "snapshot_size_bytes",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "snapshot_storage_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "source_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "source_document_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 15,
+        "name": "source_document_attachment_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 16,
+        "name": "source_temp_upload_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 17,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "quote_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 19,
+        "name": "contract_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 20,
+        "name": "subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "message",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 22,
+        "name": "sent_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 23,
+        "name": "viewed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 24,
+        "name": "signed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 25,
+        "name": "declined_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 26,
+        "name": "voided_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 27,
+        "name": "expired_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 28,
+        "name": "error_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 29,
+        "name": "submission_uncertain_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 30,
+        "name": "voided_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 31,
+        "name": "void_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 32,
+        "name": "error_code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 33,
+        "name": "error_detail",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 34,
+        "name": "send_claimed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 35,
+        "name": "send_claim_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 36,
+        "name": "send_attempts",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 37,
+        "name": "last_resent_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 38,
+        "name": "resend_count",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 39,
+        "name": "last_reconciled_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 40,
+        "name": "created_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 41,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 42,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "8488d621d5bd45b1d6d7e45ddad42a503d8092b9979c591b924409e20dcbf63a"
+}

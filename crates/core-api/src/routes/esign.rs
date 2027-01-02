@@ -26,10 +26,8 @@
 //!
 //! # Query style
 //!
-//! Runtime `sqlx::query_scalar` appears only for small existence and
-//! cross-record lookups in the create-envelope request path, following the
-//! link-target checks in `routes/documents.rs`; these statements are static
-//! text and the module ships no offline-cache entry.
+//! All SQL in this module uses compile-time checked SQLx macros with the
+//! offline cache in `.sqlx/`.
 
 pub use super::esign_bridge::connection_aad;
 use super::esign_bridge::{self, PluginEsignProvider};
@@ -1949,16 +1947,15 @@ pub async fn create_request(
                 )
             })?;
 
-        // Related record existence + client derivation. Runtime SQL: static
-        // org-scoped existence lookup, no offline-cache entry for this route.
+        // Related record existence + client derivation.
         let mut client_id = req.client_id;
         if let Some(quote_id) = req.quote_id {
-            let quote_client: Option<Uuid> = sqlx::query_scalar(
-                "SELECT client_id FROM quotes WHERE org_id = $1 AND id = $2",
+            let quote_client: Option<Uuid> = sqlx::query_scalar!(
+                r#"SELECT client_id FROM quotes WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                quote_id,
             )
-            .bind(org_id)
-            .bind(quote_id)
-            .fetch_optional(&mut *ctx.tx)
+    .fetch_optional(&mut *ctx.tx)
             .await?;
             let Some(quote_client) = quote_client else {
                 return Err(ApiError::NotFound);
@@ -1974,13 +1971,12 @@ pub async fn create_request(
             }
         }
         if let Some(contract_id) = req.contract_id {
-            // Runtime SQL: static org-scoped existence lookup (see module note).
-            let contract_client: Option<Uuid> = sqlx::query_scalar(
-                "SELECT client_id FROM contracts WHERE org_id = $1 AND id = $2",
+            let contract_client: Option<Uuid> = sqlx::query_scalar!(
+                r#"SELECT client_id FROM contracts WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                contract_id,
             )
-            .bind(org_id)
-            .bind(contract_id)
-            .fetch_optional(&mut *ctx.tx)
+    .fetch_optional(&mut *ctx.tx)
             .await?;
             let Some(contract_client) = contract_client else {
                 return Err(ApiError::NotFound);
@@ -1996,13 +1992,12 @@ pub async fn create_request(
             }
         }
         if let Some(client_id) = client_id {
-            // Runtime SQL: static org-scoped existence lookup (see module note).
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM clients WHERE org_id = $1 AND id = $2)",
+            let exists: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM clients WHERE org_id = $1 AND id = $2) AS "exists!""#,
+                org_id,
+                client_id,
             )
-            .bind(org_id)
-            .bind(client_id)
-            .fetch_one(&mut *ctx.tx)
+    .fetch_one(&mut *ctx.tx)
             .await?;
             if !exists {
                 return Err(ApiError::NotFound);
@@ -4200,9 +4195,9 @@ pub async fn process_reconcile_request(
 /// Internal cleanup: delete expired temp upload rows (objects are reclaimed by
 /// the object GC sweep once no owner references them). Returns the count.
 pub async fn process_temp_cleanup(state: &AppState) -> ApiResult<usize> {
-    // Runtime SQL: catalog-style deployment sweep over orgs (not org-scoped
-    // user data), then each org's deletes run inside its own org transaction.
-    let org_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM orgs")
+    // Catalog-style deployment sweep over orgs (not org-scoped user data),
+    // then each org's deletes run inside its own org transaction.
+    let org_ids: Vec<Uuid> = sqlx::query_scalar!(r#"SELECT id FROM orgs"#)
         .fetch_all(&state.pool)
         .await
         .map_err(ApiError::from)?;

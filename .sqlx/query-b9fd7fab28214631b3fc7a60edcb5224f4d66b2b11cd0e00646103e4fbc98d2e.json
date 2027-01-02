@@ -1,0 +1,103 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_request_recipients SET status = $4, sent_at = CASE WHEN $4 = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END, viewed_at = CASE WHEN $4 = 'viewed' THEN COALESCE(viewed_at, now()) ELSE viewed_at END, signed_at = CASE WHEN $4 = 'signed' THEN COALESCE(signed_at, now()) ELSE signed_at END, declined_at = CASE WHEN $4 = 'declined' THEN COALESCE(declined_at, now()) ELSE declined_at END, updated_at = now() WHERE org_id = $1 AND request_id = $2 AND email = $3 AND (CASE $4 WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) > (CASE status WHEN 'sent' THEN 1 WHEN 'viewed' THEN 2 WHEN 'signed' THEN 3 WHEN 'declined' THEN 3 ELSE 0 END) RETURNING id, org_id, request_id, name, email, role, routing_order, status, sent_at, viewed_at, signed_at, declined_at, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "request_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "role",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "routing_order",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "sent_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "viewed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "signed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "declined_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 13,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "b9fd7fab28214631b3fc7a60edcb5224f4d66b2b11cd0e00646103e4fbc98d2e"
+}

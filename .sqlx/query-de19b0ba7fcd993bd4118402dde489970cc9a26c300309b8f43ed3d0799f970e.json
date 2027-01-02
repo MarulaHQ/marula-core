@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_provider_connections\n            SET status = 'connected', tested_config_version = config_version, enabled = true\n          WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "de19b0ba7fcd993bd4118402dde489970cc9a26c300309b8f43ed3d0799f970e"
+}

@@ -36,23 +36,24 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         (org_a, "Esign A", "esign-rls-a"),
         (org_b, "Esign B", "esign-rls-b"),
     ] {
-        sqlx::query("INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)")
-            .bind(org)
-            .bind(name)
-            .bind(slug)
-            .execute(&db.admin)
-            .await
-            .expect("seed org");
+        sqlx::query!(
+            r#"INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)"#,
+            org,
+            name,
+            slug,
+        )
+        .execute(&db.admin)
+        .await
+        .expect("seed org");
     }
     for (org, user) in [(org_a, user_a), (org_b, user_b)] {
-        sqlx::query(
-            "INSERT INTO users (id, org_id, email, display_name, password_hash)
-             VALUES ($1, $2, $3, 'Signer Staff', 'hash')",
-        )
-        .bind(user)
-        .bind(org)
-        .bind(format!("staff-{user}@esign.test"))
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO users (id, org_id, email, display_name, password_hash) VALUES ($1, $2, $3, 'Signer Staff', 'hash')"#,
+        user,
+        org,
+        format!("staff-{user}@esign.test"),
+    )
+    .execute(&db.admin)
         .await
         .expect("seed user");
     }
@@ -60,18 +61,14 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         (org_a, conn_a, user_a, &token_hash_a),
         (org_b, conn_b, user_b, &token_hash_b),
     ] {
-        sqlx::query(
-            "INSERT INTO esign_provider_connections
-               (id, org_id, provider_key, provider_entry_key, display_label, enabled,
-                webhook_token_hash, created_by)
-             VALUES ($1, $2, 'dropbox_sign', 'plugin.dropbox-sign.dropbox_sign',
-                     'Dropbox Sign', true, $3, $4)",
-        )
-        .bind(conn)
-        .bind(org)
-        .bind(token_hash)
-        .bind(user)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_provider_connections (id, org_id, provider_key, provider_entry_key, display_label, enabled, webhook_token_hash, created_by) VALUES ($1, $2, 'dropbox_sign', 'plugin.dropbox-sign.dropbox_sign', 'Dropbox Sign', true, $3, $4)"#,
+        conn,
+        org,
+        token_hash,
+        user,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed connection");
     }
@@ -80,94 +77,72 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         (org_b, conn_b, req_b, user_b),
     ] {
         let temp_id = if org == org_a { id(0x41) } else { id(0x42) };
-        sqlx::query(
-            "INSERT INTO esign_temp_uploads
-               (id, org_id, uploaded_by, filename, content_type, size_bytes, sha256,
-                storage_key, scan_status, expires_at)
-             VALUES ($1, $2, $3, 'draft.pdf', 'application/pdf', 1024, $4, $5, 'clean',
-                     now() + interval '1 hour')",
-        )
-        .bind(temp_id)
-        .bind(org)
-        .bind(user)
-        .bind(&sha)
-        .bind(format!("org/{org}/attachments/{sha}"))
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_temp_uploads (id, org_id, uploaded_by, filename, content_type, size_bytes, sha256, storage_key, scan_status, expires_at) VALUES ($1, $2, $3, 'draft.pdf', 'application/pdf', 1024, $4, $5, 'clean', now() + interval '1 hour')"#,
+        temp_id,
+        org,
+        user,
+        &sha,
+        format!("org/{org}/attachments/{sha}"),
+    )
+    .execute(&db.admin)
         .await
         .expect("seed temp upload");
-        sqlx::query(
-            "INSERT INTO esign_requests
-               (id, org_id, connection_id, provider_key, provider_entry_key,
-                idempotency_key, snapshot_filename, snapshot_sha256, snapshot_size_bytes,
-                snapshot_storage_key, source_kind, source_temp_upload_id, subject, message,
-                created_by)
-             VALUES ($1, $2, $3, 'dropbox_sign', 'plugin.dropbox-sign.dropbox_sign',
-                     $4, 'snapshot.pdf', $5, 1024, $6, 'temp_upload', $7, 'Please sign',
-                     'Sign the quote', $8)",
-        )
-        .bind(req)
-        .bind(org)
-        .bind(conn)
-        .bind(format!("idem-{req}"))
-        .bind(&sha)
-        .bind(format!("org/{org}/attachments/{sha}"))
-        .bind(temp_id)
-        .bind(user)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_requests (id, org_id, connection_id, provider_key, provider_entry_key, idempotency_key, snapshot_filename, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_temp_upload_id, subject, message, created_by) VALUES ($1, $2, $3, 'dropbox_sign', 'plugin.dropbox-sign.dropbox_sign', $4, 'snapshot.pdf', $5, 1024, $6, 'temp_upload', $7, 'Please sign', 'Sign the quote', $8)"#,
+        req,
+        org,
+        conn,
+        format!("idem-{req}"),
+        &sha,
+        format!("org/{org}/attachments/{sha}"),
+        temp_id,
+        user,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed request");
-        sqlx::query(
-            "INSERT INTO esign_request_recipients
-               (id, org_id, request_id, name, email, role, routing_order)
-             VALUES ($1, $2, $3, 'Client Signer', 'signer@example.com', 'signer', 1)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(org)
-        .bind(req)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_request_recipients (id, org_id, request_id, name, email, role, routing_order) VALUES ($1, $2, $3, 'Client Signer', 'signer@example.com', 'signer', 1)"#,
+        Uuid::now_v7(),
+        org,
+        req,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed recipient");
-        sqlx::query(
-            "INSERT INTO esign_request_files
-               (id, org_id, request_id, kind, filename, content_type, size_bytes, sha256,
-                storage_key, uploaded_by)
-             VALUES ($1, $2, $3, 'snapshot', 'snapshot.pdf', 'application/pdf', 1024, $4,
-                     $5, $6)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(org)
-        .bind(req)
-        .bind(&sha)
-        .bind(format!("org/{org}/attachments/{sha}"))
-        .bind(user)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_request_files (id, org_id, request_id, kind, filename, content_type, size_bytes, sha256, storage_key, uploaded_by) VALUES ($1, $2, $3, 'snapshot', 'snapshot.pdf', 'application/pdf', 1024, $4, $5, $6)"#,
+        Uuid::now_v7(),
+        org,
+        req,
+        &sha,
+        format!("org/{org}/attachments/{sha}"),
+        user,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed request file");
-        sqlx::query(
-            "INSERT INTO esign_request_events
-               (id, org_id, request_id, event_type, source, status, detail, actor_user_id)
-             VALUES ($1, $2, $3, 'created', 'staff', 'created', '{}'::jsonb, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(org)
-        .bind(req)
-        .bind(user)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_request_events (id, org_id, request_id, event_type, source, status, detail, actor_user_id) VALUES ($1, $2, $3, 'created', 'staff', 'created', '{}'::jsonb, $4)"#,
+        Uuid::now_v7(),
+        org,
+        req,
+        user,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed request event");
-        sqlx::query(
-            "INSERT INTO esign_webhook_events
-               (id, org_id, connection_id, provider_event_id, envelope_id, request_id,
-                payload_sha256, outcome)
-             VALUES ($1, $2, $3, $4, 'envelope-1', $5, $6, 'applied')",
-        )
-        .bind(Uuid::now_v7())
-        .bind(org)
-        .bind(conn)
-        .bind(format!("event-{req}"))
-        .bind(req)
-        .bind(&sha)
-        .execute(&db.admin)
+        sqlx::query!(
+        r#"INSERT INTO esign_webhook_events (id, org_id, connection_id, provider_event_id, envelope_id, request_id, payload_sha256, outcome) VALUES ($1, $2, $3, $4, 'envelope-1', $5, $6, 'applied')"#,
+        Uuid::now_v7(),
+        org,
+        conn,
+        format!("event-{req}"),
+        req,
+        &sha,
+    )
+    .execute(&db.admin)
         .await
         .expect("seed webhook event");
     }
@@ -206,13 +181,11 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
     }
 
     // A write claiming another org is refused by WITH CHECK.
-    let cross = sqlx::query(
-        "INSERT INTO esign_provider_connections
-           (id, org_id, provider_key, provider_entry_key, display_label)
-         VALUES ($1, $2, 'second_provider', 'plugin.other.second_provider', 'Hijack')",
+    let cross = sqlx::query!(
+        r#"INSERT INTO esign_provider_connections (id, org_id, provider_key, provider_entry_key, display_label) VALUES ($1, $2, 'second_provider', 'plugin.other.second_provider', 'Hijack')"#,
+        Uuid::now_v7(),
+        org_b,
     )
-    .bind(Uuid::now_v7())
-    .bind(org_b)
     .execute(&mut *app_tx)
     .await;
     let err = cross.expect_err("cross-org insert refused");
@@ -236,47 +209,48 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
     fresh_tx.rollback().await.expect("rollback fresh tx");
 
     // Append-only trigger: UPDATE and standalone DELETE are refused.
-    let update = sqlx::query(
-        "UPDATE esign_request_events SET detail = '{\"tampered\":true}'::jsonb
-          WHERE org_id = $1 AND request_id = $2",
+    let update = sqlx::query!(
+        r#"UPDATE esign_request_events SET detail = '{"tampered":true}'::jsonb WHERE org_id = $1 AND request_id = $2"#,
+        org_a,
+        req_a,
     )
-    .bind(org_a)
-    .bind(req_a)
     .execute(&db.admin)
     .await;
     assert!(
         update.is_err(),
         "esign_request_events must refuse UPDATE: {update:?}"
     );
-    let delete =
-        sqlx::query("DELETE FROM esign_request_events WHERE org_id = $1 AND request_id = $2")
-            .bind(org_a)
-            .bind(req_a)
-            .execute(&db.admin)
-            .await;
+    let delete = sqlx::query!(
+        r#"DELETE FROM esign_request_events WHERE org_id = $1 AND request_id = $2"#,
+        org_a,
+        req_a,
+    )
+    .execute(&db.admin)
+    .await;
     assert!(
         delete.is_err(),
         "esign_request_events must refuse standalone DELETE: {delete:?}"
     );
 
     // Public webhook lookup is narrow and works pre-auth by token hash.
-    let lookup: Option<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT r_id, r_org_id, r_provider_key FROM esign_connection_by_webhook_token_hash($1)",
+    let lookup = sqlx::query!(
+        r#"SELECT r_id AS "r_id!", r_org_id AS "r_org_id!", r_provider_key AS "r_provider_key!" FROM esign_connection_by_webhook_token_hash($1)"#,
+        &token_hash_a,
     )
-    .bind(&token_hash_a)
     .fetch_optional(&db.app)
     .await
     .expect("lookup by webhook token hash as the app role");
-    let (found_conn, found_org, found_key) = lookup.expect("lookup returns the connection");
-    assert_eq!(found_conn, conn_a);
-    assert_eq!(found_org, org_a);
-    assert_eq!(found_key, "dropbox_sign");
-    let unknown: Option<(Uuid,)> =
-        sqlx::query_as("SELECT r_id FROM esign_connection_by_webhook_token_hash($1)")
-            .bind("d".repeat(64))
-            .fetch_optional(&db.app)
-            .await
-            .expect("unknown hash");
+    let lookup = lookup.expect("lookup returns the connection");
+    assert_eq!(lookup.r_id, conn_a);
+    assert_eq!(lookup.r_org_id, org_a);
+    assert_eq!(lookup.r_provider_key, "dropbox_sign");
+    let unknown = sqlx::query_scalar!(
+        r#"SELECT r_id AS "r_id!" FROM esign_connection_by_webhook_token_hash($1)"#,
+        "d".repeat(64),
+    )
+    .fetch_optional(&db.app)
+    .await
+    .expect("unknown hash");
     assert!(unknown.is_none(), "an unknown token hash returns nothing");
 
     // The shared attachment backfill query includes both esign tables and
@@ -299,10 +273,11 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         .expect("first claim")
         .expect("request is claimable");
     let old_claim = first.send_claim_id.expect("claim id");
-    sqlx::query(
-        "UPDATE esign_requests SET send_claimed_at = now() - interval '10 minutes' WHERE id = $1",
+    sqlx::query!(
+        r#"UPDATE esign_requests SET send_claimed_at = now() - interval '10 minutes' WHERE org_id = $1 AND id = $2"#,
+        org_a,
+        req_a,
     )
-    .bind(req_a)
     .execute(&mut *claim_tx)
     .await
     .expect("age the claim");
@@ -333,16 +308,19 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
 
     // Deleting a user clears actor_user_id on append-only events through the
     // foreign-key action without allowing other event edits.
-    sqlx::query("DELETE FROM users WHERE id = $1")
-        .bind(user_a)
-        .execute(&db.admin)
-        .await
-        .expect("deleting a referenced user succeeds");
-    let event_actor: Option<Uuid> = sqlx::query_scalar(
-        "SELECT actor_user_id FROM esign_request_events WHERE org_id = $1 AND request_id = $2 LIMIT 1",
+    sqlx::query!(
+        r#"DELETE FROM users WHERE org_id = $1 AND id = $2"#,
+        org_a,
+        user_a,
     )
-    .bind(org_a)
-    .bind(req_a)
+    .execute(&db.admin)
+    .await
+    .expect("deleting a referenced user succeeds");
+    let event_actor: Option<Uuid> = sqlx::query_scalar!(
+        r#"SELECT actor_user_id FROM esign_request_events WHERE org_id = $1 AND request_id = $2 LIMIT 1"#,
+        org_a,
+        req_a,
+    )
     .fetch_one(&db.admin)
     .await
     .expect("event still present after actor delete");
@@ -350,16 +328,18 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
 
     // A connection with signature history cannot be deleted while the org
     // survives, but deleting the org cascades both tables in one statement.
-    let standalone = sqlx::query("DELETE FROM esign_provider_connections WHERE id = $1")
-        .bind(conn_a)
-        .execute(&db.admin)
-        .await;
+    let standalone = sqlx::query!(
+        r#"DELETE FROM esign_provider_connections WHERE org_id = $1 AND id = $2"#,
+        org_a,
+        conn_a,
+    )
+    .execute(&db.admin)
+    .await;
     assert!(
         standalone.is_err(),
         "deleting a connection that still has requests must be refused: {standalone:?}"
     );
-    sqlx::query("DELETE FROM orgs WHERE id = $1")
-        .bind(org_a)
+    sqlx::query!(r#"DELETE FROM orgs WHERE id = $1"#, org_a,)
         .execute(&db.admin)
         .await
         .expect("org cascade erases esign rows despite the connection foreign key");

@@ -1205,13 +1205,11 @@ pub(crate) async fn links_for(
             core_db::kb::get_article(&mut *tx, org_id, from_id).await?;
         }
         LinkKind::Quote => {
-            // Runtime SQL: static org-scoped existence check, matching the
-            // sibling link-target arms in this match.
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)",
+            let exists: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2) AS "exists!""#,
+                org_id,
+                from_id,
             )
-            .bind(org_id)
-            .bind(from_id)
             .fetch_one(&mut *tx)
             .await?;
             if !exists {
@@ -1219,14 +1217,12 @@ pub(crate) async fn links_for(
             }
         }
         LinkKind::Contract => {
-            // Runtime SQL: static org-scoped existence check, matching the
-            // sibling link-target arms in this match.
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
+            let exists: bool = sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2) AS "exists!""#,
+                org_id,
+                from_id,
             )
-            .bind(org_id)
-            .bind(from_id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?;
             if !exists {
                 return Err(ApiError::NotFound);
@@ -1377,7 +1373,7 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::Client => Some(
@@ -1386,7 +1382,7 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::Ticket => Some(
@@ -1395,7 +1391,7 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::KbArticle => Some(
@@ -1404,7 +1400,7 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::Asset => Some(
@@ -1413,7 +1409,7 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::Secret => Some(
@@ -1427,27 +1423,25 @@ pub(crate) async fn link_target_exists(
             )
             .bind(org_id)
             .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
         LinkKind::Quote => Some(
-            // Runtime SQL: static org-scoped existence check, matching the
-            // sibling link-target arms in this match.
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)")
-                .bind(org_id)
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?,
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2) AS "exists!""#,
+                org_id,
+                id,
+            )
+    .fetch_one(&mut *tx)
+            .await?,
         ),
         LinkKind::Contract => Some(
-            // Runtime SQL: static org-scoped existence check, matching the
-            // sibling link-target arms in this match.
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2) AS "exists!""#,
+                org_id,
+                id,
             )
-            .bind(org_id)
-            .bind(id)
-            .fetch_one(&mut *tx)
+    .fetch_one(&mut *tx)
             .await?,
         ),
     };

@@ -1615,11 +1615,12 @@ async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
     core_db::esign::apply_request_status(&mut tx, org.org_id, request_id, "signed")
         .await
         .expect("mark signed");
-    sqlx::query(
-        "UPDATE esign_requests SET signed_at = now(), provider_envelope_id = 'env-portal-1'
-          WHERE id = $1",
+    sqlx::query!(
+        r#"UPDATE esign_requests SET signed_at = now(), provider_envelope_id = 'env-portal-1'
+          WHERE org_id = $1 AND id = $2"#,
+        org.org_id,
+        request_id,
     )
-    .bind(request_id)
     .execute(&mut *tx)
     .await
     .expect("stamp signed request");
@@ -1740,11 +1741,11 @@ async fn portal_quote_esign_summary_and_signed_copy_are_client_scoped() {
         &pdf[..],
         "streamed bytes are the stored signed PDF"
     );
-    let audit_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_events
-          WHERE org_id = $1 AND action = 'portal.esign_signed_copy_downloaded'",
+    let audit_count: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM audit_events
+          WHERE org_id = $1 AND action = 'portal.esign_signed_copy_downloaded'"#,
+        org.org_id,
     )
-    .bind(org.org_id)
     .fetch_one(&state.pool)
     .await
     .expect("portal download audit");

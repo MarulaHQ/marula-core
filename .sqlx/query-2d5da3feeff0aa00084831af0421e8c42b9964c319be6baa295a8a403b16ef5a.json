@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_provider_connections (id, org_id, provider_key, provider_entry_key, display_label) VALUES ($1, $2, 'second_provider', 'plugin.other.second_provider', 'Hijack')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2d5da3feeff0aa00084831af0421e8c42b9964c319be6baa295a8a403b16ef5a"
+}

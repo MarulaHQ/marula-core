@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_webhook_events SET request_id = $4, envelope_id = COALESCE($5, envelope_id), outcome = $6, detail = $7 WHERE org_id = $1 AND connection_id = $2 AND provider_event_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a21701c4179ac030570cc459dc1088c4bfa3d7809232fd405051f10a8c27307a"
+}

@@ -1,0 +1,137 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, provider_key, provider_entry_key, display_label, base_url, settings, sealed_secrets, secret_version, config_version, tested_config_version, status, status_detail, last_tested_at, enabled, webhook_token_hash, webhook_token_rotated_at, created_by, created_at, updated_at FROM esign_provider_connections WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "provider_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "provider_entry_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "display_label",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "base_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "settings",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "sealed_secrets",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 8,
+        "name": "secret_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "config_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "tested_config_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "status_detail",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "last_tested_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 15,
+        "name": "webhook_token_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "webhook_token_rotated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "created_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 19,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "159eb5f12c59c7146f8cc14d00522ca87befed25b163c4f837c1e7e9340e425b"
+}

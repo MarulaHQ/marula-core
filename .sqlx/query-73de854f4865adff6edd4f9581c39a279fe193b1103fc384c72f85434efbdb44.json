@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (id, org_id, email, display_name, password_hash) VALUES ($1, $2, $3, 'Signer Staff', 'hash')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73de854f4865adff6edd4f9581c39a279fe193b1103fc384c72f85434efbdb44"
+}

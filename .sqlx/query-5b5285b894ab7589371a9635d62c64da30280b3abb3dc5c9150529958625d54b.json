@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_request_events (id, org_id, request_id, event_type, source, status, detail, actor_user_id) VALUES ($1, $2, $3, 'created', 'staff', 'created', '{}'::jsonb, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5b5285b894ab7589371a9635d62c64da30280b3abb3dc5c9150529958625d54b"
+}

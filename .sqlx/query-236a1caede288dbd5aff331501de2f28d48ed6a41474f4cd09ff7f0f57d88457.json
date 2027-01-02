@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_requests (id, org_id, connection_id, provider_key, provider_entry_key, idempotency_key, snapshot_filename, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_temp_upload_id, subject, message, created_by) VALUES ($1, $2, $3, 'dropbox_sign', 'plugin.dropbox-sign.dropbox_sign', $4, 'snapshot.pdf', $5, 1024, $6, 'temp_upload', $7, 'Please sign', 'Sign the quote', $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "236a1caede288dbd5aff331501de2f28d48ed6a41474f4cd09ff7f0f57d88457"
+}
