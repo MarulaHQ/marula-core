@@ -4624,6 +4624,7 @@ mod tests {
             "ai.completion",
             "ai.transcription",
             "client.create",
+            "asset.create",
             "contact.create",
             "site.create",
             "email.send",

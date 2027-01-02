@@ -159,7 +159,14 @@ async fn prepare_start(
     let mut subject_id = if d.requires_id {
         match subject_id_raw {
             Some(id) => Some(id),
-            None if subject_kind == AutomationSubjectKind::Client && doc.allow_new_subject => None,
+            None if doc.allow_new_subject
+                && matches!(
+                    subject_kind,
+                    AutomationSubjectKind::Client | AutomationSubjectKind::Asset
+                ) =>
+            {
+                None
+            }
             None => {
                 return Err(ApiError::Validation(
                     "subject_id is required for this subject kind".into(),
@@ -176,7 +183,128 @@ async fn prepare_start(
     };
     let inputs = validate_inputs(&doc.inputs, inputs_raw).map_err(ApiError::Validation)?;
     let snapshot = if subject_id.is_none() && d.requires_id {
-        if create_missing_subject {
+        if create_missing_subject && subject_kind == AutomationSubjectKind::Asset {
+            let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) else {
+                return Err(ApiError::Validation(
+                    "starting this workflow for a new asset requires an idempotency_key so a retry cannot create a duplicate asset"
+                        .into(),
+                ));
+            };
+            let _ = key;
+            let inputs_value = Value::Object(
+                inputs
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
+            let existing_asset = inputs
+                .get("existing_asset_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if let Some(existing_raw) = existing_asset {
+                let existing_id = Uuid::parse_str(existing_raw)
+                    .map_err(|_| ApiError::Validation("existing_asset_id must be a UUID".into()))?;
+                let expected_client = match inputs
+                    .get("client_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    Some(raw) => Some(
+                        Uuid::parse_str(raw)
+                            .map_err(|_| ApiError::Validation("client_id must be a UUID".into()))?,
+                    ),
+                    None => None,
+                };
+                let asset = crate::services::asset_onboarding::link_existing_asset(
+                    &mut *conn,
+                    org_id,
+                    principal,
+                    existing_id,
+                    expected_client,
+                )
+                .await?;
+                subject_id = Some(asset.id);
+                core_db::audit::insert(
+                    &mut *conn,
+                    &core_domain::entities::AuditEvent {
+                        id: Uuid::now_v7(),
+                        org_id,
+                        actor: core_domain::entities::Actor::Human(principal.user.id),
+                        action: "asset.onboarding_linked".into(),
+                        entity_type: Some("asset".into()),
+                        entity_id: Some(asset.id.to_string()),
+                        detail: json!({
+                            "client_id": asset.client_id,
+                            "via_workflow_start": true,
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await?;
+            } else {
+                require_permission(
+                    principal,
+                    Permission::Matrix {
+                        module: Module::Clients,
+                        action: Action::Create,
+                    },
+                )?;
+                let spec =
+                    crate::services::asset_onboarding::spec_from_inputs(&inputs_value, None)?;
+                let asset = crate::services::asset_onboarding::create_asset(
+                    &mut *conn, org_id, principal, &spec,
+                )
+                .await?;
+                core_db::outbox::insert_with_conn(
+                    &mut *conn,
+                    Uuid::now_v7(),
+                    org_id,
+                    types::ASSET_CREATED,
+                    "asset",
+                    Some(&asset.id.to_string()),
+                    &json!({
+                        "asset_id": asset.id,
+                        "client_id": asset.client_id,
+                        "via_workflow_start": true,
+                    }),
+                )
+                .await?;
+                core_db::audit::insert(
+                    &mut *conn,
+                    &core_domain::entities::AuditEvent {
+                        id: Uuid::now_v7(),
+                        org_id,
+                        actor: core_domain::entities::Actor::Human(principal.user.id),
+                        action: "asset.created".into(),
+                        entity_type: Some("asset".into()),
+                        entity_id: Some(asset.id.to_string()),
+                        detail: json!({
+                            "client_id": asset.client_id,
+                            "site_id": asset.site_id,
+                            "tag": asset.tag,
+                            "kind": asset.kind,
+                            "via_workflow_start": true,
+                        }),
+                        ip: None,
+                        occurred_at: chrono::Utc::now(),
+                    },
+                )
+                .await?;
+                subject_id = Some(asset.id);
+            }
+            let resolved = core_db::workflow_subjects::resolve_subject(
+                &mut *conn,
+                org_id,
+                subject_kind,
+                subject_id,
+            )
+            .await
+            .map_err(|_| ApiError::NotFound)?;
+            resolved.snapshot
+        } else if create_missing_subject {
             let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) else {
                 return Err(ApiError::Validation(
                     "starting this workflow for a new client requires an idempotency_key so a retry cannot create a duplicate client"

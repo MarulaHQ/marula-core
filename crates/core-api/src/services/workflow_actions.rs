@@ -153,6 +153,9 @@ pub async fn execute(
     let actor_id = principal.user.id;
     match op {
         DomainOp::ClientCreate => client_create(ctx, org_id, actor_id, params, context).await,
+        DomainOp::AssetCreate => {
+            asset_create(ctx, org_id, actor_id, principal, params, context).await
+        }
         DomainOp::ContactCreate => {
             contact_create(ctx, org_id, actor_id, principal, params, context).await
         }
@@ -236,6 +239,116 @@ pub async fn execute(
             "workflow action {other:?} has no seam handler"
         ))),
     }
+}
+
+async fn asset_create(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    principal: &Principal,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let inputs = context.get("inputs");
+    let input_uuid = |key: &str| -> Option<Uuid> {
+        inputs
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+    };
+    let client_override = param_uuid(params, "clientId")
+        .or_else(|| context_subject_id(context, "client"))
+        .or_else(|| input_uuid("client_id"));
+    let existing_id = param_uuid(params, "assetId")
+        .or_else(|| context_subject_id(context, "asset"))
+        .or_else(|| input_uuid("existing_asset_id"));
+    if let Some(asset_id) = existing_id {
+        let asset = crate::services::asset_onboarding::link_existing_asset(
+            &mut ctx.tx,
+            org_id,
+            principal,
+            asset_id,
+            client_override,
+        )
+        .await?;
+        audit(
+            ctx,
+            org_id,
+            actor_id,
+            "asset.onboarding_linked",
+            "asset",
+            &asset.id.to_string(),
+            json!({
+                "client_id": asset.client_id,
+                "run_id": context.get("run_id").cloned().unwrap_or(Value::Null),
+                "via_workflow": true,
+            }),
+        )
+        .await?;
+        return Ok(crate::services::asset_onboarding::asset_output(
+            &asset, false,
+        ));
+    }
+    let spec = crate::services::asset_onboarding::spec_from_node(params, inputs)?;
+    let asset =
+        crate::services::asset_onboarding::create_asset(&mut ctx.tx, org_id, principal, &spec)
+            .await?;
+    let write_seq = crate::instant::entity_seq(
+        ctx,
+        crate::instant::SeqSpec {
+            entity: "asset",
+            entity_id: asset.id,
+            version: None,
+        },
+    )
+    .await?;
+    ctx.emit(
+        types::ASSET_CREATED,
+        "asset",
+        Some(asset.id.to_string().as_str()),
+        &json!({
+            "asset_id": asset.id,
+            "client_id": asset.client_id,
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    crate::instant::record(
+        ctx,
+        crate::instant::RecordSpec {
+            entity: "asset",
+            entity_id: asset.id,
+            op: "create",
+            seq: write_seq,
+            before: None,
+            after: serde_json::to_value(&asset).unwrap_or(Value::Null),
+            updated_at: asset.created_at,
+            key: None,
+            payload: &asset,
+            provenance: Default::default(),
+        },
+    )
+    .await?;
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "asset.created",
+        "asset",
+        &asset.id.to_string(),
+        json!({
+            "client_id": asset.client_id,
+            "site_id": asset.site_id,
+            "tag": asset.tag,
+            "kind": asset.kind,
+            "run_id": context.get("run_id").cloned().unwrap_or(Value::Null),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(crate::services::asset_onboarding::asset_output(
+        &asset, true,
+    ))
 }
 
 async fn client_create(

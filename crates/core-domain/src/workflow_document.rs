@@ -1308,14 +1308,15 @@ pub fn disabled_node_kinds_from_setting(raw: Option<&Value>) -> Vec<String> {
 ///
 /// [`DomainOp::entity`] is the code's own vocabulary for "what this operation
 /// touches", so the mapping reads it rather than restating the 68 operations.
-/// Entities with no module of their own — communication, assets, purchasing,
+/// Entities with no module of their own — communication, purchasing,
 /// field ops — answer to the org operator grant (`Module::Admin`): those nodes
-/// touch no module's records, they act on the org.
+/// touch no module's records, they act on the org. Device assets belong to
+/// the Clients module, matching the asset routes.
 fn module_for_entity(entity: &str) -> Module {
     match entity {
         "ticket" => Module::Tickets,
         "time_entry" | "timer" => Module::Time,
-        "client" | "contact" | "site" => Module::Clients,
+        "client" | "contact" | "site" | "asset" => Module::Clients,
         "quote" | "contract" => Module::Commercial,
         "invoice" | "credit_note" => Module::Invoicing,
         "appointment" | "dispatch" | "appointment_request" | "travel_draft" => Module::Scheduling,

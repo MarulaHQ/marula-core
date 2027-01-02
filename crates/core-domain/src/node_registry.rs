@@ -353,6 +353,7 @@ pub enum DomainOp {
     TravelDraftCreate,
     SignOffCapture,
     // assets
+    AssetCreate,
     StockItemCreate,
     StockItemMove,
     ToolCheckout,
@@ -387,7 +388,7 @@ pub enum DomainOp {
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 80] = [
+    pub const ALL: [DomainOp; 81] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -441,6 +442,7 @@ impl DomainOp {
         Self::AlertResolve,
         Self::TravelDraftCreate,
         Self::SignOffCapture,
+        Self::AssetCreate,
         Self::StockItemCreate,
         Self::StockItemMove,
         Self::ToolCheckout,
@@ -527,6 +529,7 @@ impl DomainOp {
             Self::AlertResolve => "alert.resolve",
             Self::TravelDraftCreate => "travel_draft.create",
             Self::SignOffCapture => "sign_off.capture",
+            Self::AssetCreate => "asset.create",
             Self::StockItemCreate => "stock_item.create",
             Self::StockItemMove => "stock_item.move",
             Self::ToolCheckout => "tool.checkout",
@@ -608,6 +611,7 @@ impl DomainOp {
             Self::AlertAcknowledge | Self::AlertResolve => "alert",
             Self::TravelDraftCreate => "travel_draft",
             Self::SignOffCapture => "sign_off",
+            Self::AssetCreate => "asset",
             Self::StockItemCreate | Self::StockItemMove => "stock_item",
             Self::ToolCheckout | Self::ToolCheckin => "tool",
             Self::LoanIssue | Self::LoanReturn => "loan",
@@ -686,6 +690,7 @@ impl DomainOp {
             Self::AlertAcknowledge => "alert.acknowledged",
             Self::AlertResolve => "alert.resolved",
             Self::TravelDraftCreate => "travel_draft.submitted",
+            Self::AssetCreate => "asset.created",
             Self::StockItemCreate => "stock.item_created",
             Self::StockItemMove => "stock.movement_recorded",
             Self::ToolCheckout => "tool.checkout_completed",
@@ -759,6 +764,7 @@ impl DomainOp {
                 | Self::PortalNotify
                 | Self::TravelDraftCreate
                 | Self::SignOffCapture
+                | Self::AssetCreate
                 | Self::StockItemCreate
                 | Self::StockItemMove
                 | Self::ToolCheckout
@@ -936,7 +942,7 @@ pub fn all() -> &'static [NodeType] {
 /// which release that was, and two builds claiming the same version must
 /// not be able to differ silently — [`catalogue_digest`] is what makes
 /// that detectable.
-pub const CATALOGUE_VERSION: &str = "1.1.0";
+pub const CATALOGUE_VERSION: &str = "1.2.0";
 
 /// A digest over every declaration, in declaration order. Covers every
 /// field that changes how a document validates or executes: id, label,
