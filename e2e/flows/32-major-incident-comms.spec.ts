@@ -1,4 +1,4 @@
-// Flow 31 — Major-incident comms (#418): start the built-in incident
+// Flow 32 — Major-incident comms (#418): start the built-in incident
 // communications workflow from an incident ticket with a linked member, walk
 // the audience confirmation, initial notice, status update, internal handoff,
 // resolution notice and post-incident review tasks, and confirm the incident
