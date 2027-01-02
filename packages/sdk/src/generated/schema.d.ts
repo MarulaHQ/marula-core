@@ -34098,7 +34098,7 @@ export interface components {
             /** @description Automation action kinds registered alongside the built-ins. */
             actions?: components["schemas"]["SurfaceAction"][];
             /**
-             * @description E-signature provider surfaces (issue #406): each declaration
+             * @description E-signature provider surfaces (issue 406): each declaration
              *     contributes one e-signature provider under the `esign.providers`
              *     grant. The declaration pins the secret fields and their parent-side
              *     header injection; the plugin is invoked through the plugin host to

@@ -676,11 +676,11 @@ async fn download_once(
 
 fn build_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, Refusal> {
     let mut builder = reqwest::Client::builder()
-        // The per-call bound is the caller's `timeout`; this is the ceiling a
-        // client can ever be asked for, so a caller cannot exceed the ABI's own
-        // number by passing a larger one.
-        .timeout(Duration::from_millis(abi::HTTP_TIMEOUT_MS))
-        .connect_timeout(Duration::from_millis(abi::HTTP_TIMEOUT_MS))
+        // The per-call bound is the caller's `timeout` inside send_with /
+        // upload_once / download_once. Do not set a client-level total timeout:
+        // it would cap slot transfers at the ordinary HTTP budget and could
+        // not be extended by the caller's larger slot timeout.
+        .connect_timeout(Duration::from_millis(abi::SLOT_HTTP_TIMEOUT_MS))
         .redirect(Policy::none())
         .user_agent(concat!("marula-plugin-host/", env!("CARGO_PKG_VERSION")));
     if !addrs.is_empty() {
@@ -1256,7 +1256,7 @@ mod tests {
             url: target.as_str().to_string(),
             headers: BTreeMap::new(),
             fields: BTreeMap::new(),
-            file_field: "file[0]".into(),
+            file_field: "files[0]".into(),
             filename: "doc.pdf".into(),
             content_type: "application/pdf".into(),
             slot: "document".into(),

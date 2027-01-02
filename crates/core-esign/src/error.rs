@@ -74,14 +74,16 @@ impl ProviderError {
     }
 
     /// Whether a later attempt could reasonably succeed (rate limits,
-    /// transient unavailability, ambiguous network failures). Validation and
-    /// authentication failures are terminal for the attempt.
+    /// transient unavailability, and transport timeouts/network failures).
+    /// Ambiguous failures are classified as `Ambiguous` before this is
+    /// consulted; a confirmed transport failure may retry the same
+    /// idempotency key. Validation and authentication failures are terminal.
     pub fn is_retryable(&self) -> bool {
         match self {
-            ProviderError::RateLimited { .. } | ProviderError::Unavailable { .. } => true,
-            ProviderError::Timeout { ambiguous, .. } | ProviderError::Network { ambiguous, .. } => {
-                *ambiguous
-            }
+            ProviderError::RateLimited { .. }
+            | ProviderError::Unavailable { .. }
+            | ProviderError::Timeout { .. }
+            | ProviderError::Network { .. } => true,
             _ => false,
         }
     }
@@ -90,7 +92,7 @@ impl ProviderError {
     /// 400/422 body that names a recipient is recipient-rejected; one that
     /// names the document is document-rejected.
     pub fn from_http_status(status: u16, detail: &str) -> Self {
-        let detail = truncate(detail, 600);
+        let detail = sanitize_detail(detail, 600);
         match status {
             400 | 422 => {
                 let lowered = detail.to_ascii_lowercase();
@@ -125,7 +127,7 @@ impl ProviderError {
     /// Maps a guest's typed error code and detail onto the seam's vocabulary.
     /// Unknown codes fail closed as `InvalidResponse`, never as success.
     pub fn from_guest_code(code: &str, detail: &str) -> Self {
-        let detail = truncate(detail, 600);
+        let detail = sanitize_detail(detail, 600);
         match code {
             "configuration_error" => ProviderError::Configuration { detail },
             "auth_failed" => ProviderError::Authentication { detail },
@@ -169,6 +171,65 @@ fn truncate(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_string()
+}
+
+/// Removes likely credentials and personal data from a provider-supplied
+/// detail string before it is stored, audited or returned. Provider error
+/// bodies can echo a key, an Authorization header or a recipient email; the
+/// detail keeps enough shape to debug, never those values.
+fn sanitize_detail(value: &str, max_bytes: usize) -> String {
+    let truncated = truncate(value, max_bytes);
+    let mut out: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for word in truncated.split_whitespace() {
+        let lowered = word.to_ascii_lowercase();
+        let trimmed = word
+            .trim_matches(|c: char| matches!(c, ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']'));
+        let trimmed_lower = trimmed.to_ascii_lowercase();
+        if redact_next {
+            out.push("[redacted]".to_string());
+            redact_next = false;
+            continue;
+        }
+        let is_auth_scheme = matches!(trimmed_lower.as_str(), "bearer" | "basic");
+        let is_sensitive_field = trimmed_lower.contains("api_key")
+            || trimmed_lower.contains("api-key")
+            || trimmed_lower.contains("apikey")
+            || trimmed_lower.contains("authorization")
+            || trimmed_lower.contains("password")
+            || trimmed_lower.contains("secret")
+            || trimmed_lower.contains("token");
+        let token_like = trimmed.len() >= 16
+            && trimmed.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':')
+            });
+        let email_like = trimmed.contains('@');
+        let known_prefix = trimmed_lower.starts_with("sk_")
+            || trimmed_lower.starts_with("sk-")
+            || trimmed_lower.starts_with("whsec_");
+        if is_auth_scheme {
+            out.push(word.to_string());
+            redact_next = true;
+        } else if is_sensitive_field || token_like || email_like || known_prefix {
+            // Keep a short key name when the word is `key=value`, else redact.
+            if let Some((key, _)) = word.split_once('=') {
+                if key.len() <= 32
+                    && (key.to_ascii_lowercase().contains("key")
+                        || key.to_ascii_lowercase().contains("secret")
+                        || key.to_ascii_lowercase().contains("token")
+                        || key.to_ascii_lowercase().contains("password"))
+                {
+                    out.push(format!("{key}=[redacted]"));
+                    continue;
+                }
+            }
+            out.push("[redacted]".to_string());
+        } else {
+            out.push(word.to_string());
+        }
+        let _ = lowered;
+    }
+    out.join(" ")
 }
 
 #[cfg(test)]
@@ -223,6 +284,47 @@ mod tests {
             detail: "401".into(),
         };
         assert!(!auth.is_retryable());
+    }
+
+    #[test]
+    fn retryable_covers_confirmed_transport_failures_but_ambiguity_stays_distinct() {
+        let confirmed_timeout = ProviderError::Timeout {
+            detail: "connect timed out".into(),
+            ambiguous: false,
+        };
+        assert!(!confirmed_timeout.is_ambiguous());
+        assert!(confirmed_timeout.is_retryable());
+        let confirmed_network = ProviderError::Network {
+            detail: "dns failed".into(),
+            ambiguous: false,
+        };
+        assert!(!confirmed_network.is_ambiguous());
+        assert!(confirmed_network.is_retryable());
+        let ambiguous = ProviderError::Network {
+            detail: "read failed".into(),
+            ambiguous: true,
+        };
+        assert!(ambiguous.is_ambiguous());
+    }
+
+    #[test]
+    fn provider_detail_redacts_credentials_and_emails() {
+        let sentinel = "sk-live-SENTINEL-credential-12345";
+        let mapped = ProviderError::from_http_status(
+            401,
+            &format!("bad key {sentinel} for signer@example.com Authorization: Bearer {sentinel}"),
+        );
+        let rendered = mapped.to_string();
+        assert!(!rendered.contains(sentinel), "{rendered}");
+        assert!(!rendered.contains("signer@example.com"), "{rendered}");
+        assert!(rendered.contains("[redacted]"), "{rendered}");
+        let guest = ProviderError::from_guest_code(
+            "auth_failed",
+            &format!("error api_key={sentinel} recipient=signer@example.com"),
+        );
+        let rendered = guest.to_string();
+        assert!(!rendered.contains(sentinel), "{rendered}");
+        assert!(!rendered.contains("signer@example.com"), "{rendered}");
     }
 
     #[test]

@@ -119,10 +119,13 @@ impl InvocationSlots {
     }
 
     /// Stores a downloaded body in a minted output slot. The cap is enforced
-    /// before the bytes are kept; an unminted slot or an oversized payload is
-    /// a typed refusal.
+    /// before the bytes are kept; an unminted slot, a slot already written in
+    /// this invocation, or an oversized payload is a typed refusal.
     pub(crate) fn write_output(&mut self, id: &str, bytes: Vec<u8>) -> Result<(), Refusal> {
-        if !self.outputs.contains_key(id) {
+        let Some(existing) = self.outputs.get(id) else {
+            return Err(Refusal::SlotUnavailable);
+        };
+        if existing.is_some() {
             return Err(Refusal::SlotUnavailable);
         }
         if bytes.len() > abi::SLOT_MAX_BYTES {
@@ -130,6 +133,11 @@ impl InvocationSlots {
         }
         self.outputs.insert(id.to_string(), Some(bytes));
         Ok(())
+    }
+
+    /// Whether an output slot is still empty, so a download may write it once.
+    pub fn output_available(&self, id: &str) -> bool {
+        matches!(self.outputs.get(id), Some(None))
     }
 }
 
@@ -256,12 +264,20 @@ mod tests {
         assert!(slots.write_output("signed_copy", vec![1, 2, 3]).is_ok());
         assert_eq!(slots.output("signed_copy"), Some(&[1u8, 2, 3][..]));
 
+        // An output slot accepts exactly one write per invocation.
+        assert_eq!(
+            slots.write_output("signed_copy", vec![9]),
+            Err(Refusal::SlotUnavailable)
+        );
+        assert_eq!(slots.output("signed_copy"), Some(&[1u8, 2, 3][..]));
+
         // Oversized input and output payloads are refused by the slot cap.
         assert!(slots
             .bind_input("huge", vec![0; abi::SLOT_MAX_BYTES + 1])
             .is_err());
+        assert!(slots.mint_output("huge_out").is_ok());
         assert_eq!(
-            slots.write_output("signed_copy", vec![0; abi::SLOT_MAX_BYTES + 1]),
+            slots.write_output("huge_out", vec![0; abi::SLOT_MAX_BYTES + 1]),
             Err(Refusal::SlotTooLarge)
         );
     }
@@ -307,5 +323,27 @@ mod tests {
         assert!(context.add_credential(credential()).is_ok());
         assert!(context.add_credential(credential()).is_err());
         assert_eq!(context.credentials().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn write_output_only_succeeds_once() {
+        let mut slots = InvocationSlots::new();
+        slots.mint_output("signed_pdf").expect("mint");
+        assert!(slots.output_available("signed_pdf"));
+        slots
+            .write_output("signed_pdf", b"first".to_vec())
+            .expect("first write");
+        assert!(!slots.output_available("signed_pdf"));
+        assert_eq!(
+            slots.write_output("signed_pdf", b"second".to_vec()),
+            Err(Refusal::SlotUnavailable),
+            "a second download cannot replace the first"
+        );
+        assert_eq!(slots.output("signed_pdf"), Some(b"first".as_slice()));
     }
 }

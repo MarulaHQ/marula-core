@@ -1130,7 +1130,7 @@ impl TransactionHostCalls<'_> {
         if self.slot_budget.is_zero() {
             return refused_host(HostCallRefusal::BudgetExhausted);
         }
-        if !self.context.slots.is_output(&request.slot) {
+        if !self.context.slots.output_available(&request.slot) {
             return refused_host(HostCallRefusal::SlotUnavailable);
         }
         let credential = match self.resolve_profile_credential(profile).await {

@@ -14,7 +14,7 @@ Open **Quotes** in the portal, then open the quote. The **Signing** card explain
 
 - **Preparing to send** — the service desk has snapshotted the quote and has not handed it to the provider yet.
 - **Out for signature** — the provider emailed the signing link. Check the signer's inbox for that email.
-- **Viewed** — a signer opened the document and the provider is waiting for every signer.
+- **Viewed** — the signing document has been opened and the provider is waiting for every signer.
 - **Signed** — every signer finished. The card shows the signing date.
 - **Declined**, **Cancelled** or **Expired** — the request stopped; your service desk follows up with a new request if needed.
 

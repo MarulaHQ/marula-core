@@ -192,7 +192,7 @@ pub enum PluginCapability {
     /// capability resolves onto the existing `payroll:manage` permission;
     /// holding it never grants payroll calculation, tax filing or payments.
     PayrollProviders,
-    /// E-signature provider surface (issue #406): a plugin declares an
+    /// E-signature provider surface (issue 406): a plugin declares an
     /// e-signature provider connection — API credential injection, webhook
     /// signature profile and setup guidance — and runs connection tests,
     /// envelope create/void/status/download and webhook verification through
@@ -1238,7 +1238,7 @@ pub struct PluginSurfaceProfile {
     /// export on the payroll export foundation seam.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub payroll_providers: Vec<SurfacePayrollProvider>,
-    /// E-signature provider surfaces (issue #406): each declaration
+    /// E-signature provider surfaces (issue 406): each declaration
     /// contributes one e-signature provider under the `esign.providers`
     /// grant. The declaration pins the secret fields and their parent-side
     /// header injection; the plugin is invoked through the plugin host to
@@ -5354,7 +5354,7 @@ mod tests {
                 "artifact_kind": "wasm",
                 "connector_profile": {
                     "outbound_scopes": {
-                        "dropbox_sign": ["https://api.hellosign.com/v1"]
+                        "dropbox_sign": ["https://api.hellosign.com/v3"]
                     }
                 },
                 "surface_profile": {

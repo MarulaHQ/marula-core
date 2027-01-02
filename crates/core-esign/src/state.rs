@@ -35,7 +35,14 @@ pub fn apply_status(current: EsignRequestStatus, incoming: EsignRequestStatus) -
         return StatusDecision::Unchanged;
     }
     if current.is_terminal() {
-        return StatusDecision::Conflict;
+        // Delayed non-terminal progress after a terminal outcome is stale
+        // history, not a disagreement; only a different terminal outcome is a
+        // conflict.
+        return if incoming.is_terminal() {
+            StatusDecision::Conflict
+        } else {
+            StatusDecision::Stale
+        };
     }
 
     // The ambiguous create outcome can resolve to any provider-reported state
@@ -140,7 +147,8 @@ mod tests {
     #[test]
     fn older_events_never_regress_status() {
         assert_eq!(apply_status(S::Viewed, S::Sent), StatusDecision::Stale);
-        assert_eq!(apply_status(S::Signed, S::Viewed), StatusDecision::Conflict);
+        assert_eq!(apply_status(S::Signed, S::Viewed), StatusDecision::Stale);
+        assert_eq!(apply_status(S::Declined, S::Sent), StatusDecision::Stale);
         assert_eq!(apply_status(S::Sent, S::Created), StatusDecision::Stale);
         assert_eq!(apply_status(S::Viewed, S::Created), StatusDecision::Stale);
     }
@@ -152,10 +160,7 @@ mod tests {
             StatusDecision::Conflict
         );
         assert_eq!(apply_status(S::Voided, S::Signed), StatusDecision::Conflict);
-        assert_eq!(
-            apply_status(S::Expired, S::Viewed),
-            StatusDecision::Conflict
-        );
+        assert_eq!(apply_status(S::Expired, S::Viewed), StatusDecision::Stale);
         assert_eq!(
             apply_status(S::Declined, S::Voided),
             StatusDecision::Conflict
@@ -211,9 +216,9 @@ mod tests {
         for terminal in [S::Signed, S::Declined, S::Voided, S::Expired, S::Error] {
             assert_eq!(
                 apply_status(terminal, S::SubmissionUncertain),
-                StatusDecision::Conflict
+                StatusDecision::Stale
             );
-            assert_eq!(apply_status(terminal, S::Sent), StatusDecision::Conflict);
+            assert_eq!(apply_status(terminal, S::Sent), StatusDecision::Stale);
         }
     }
 

@@ -114,7 +114,7 @@ async fn create_connection(app: &Router, owner: &str, label: &str) -> Value {
         Some(json!({
             "provider_key": "dropbox_sign",
             "label": label,
-            "base_url": "https://blocked.invalid/v1",
+            "base_url": "https://blocked.invalid/v3",
             "settings": { "test_mode": true },
             "secrets": [
                 { "name": "api_key", "value": "sk-live-secret-value" },
@@ -602,13 +602,13 @@ async fn esign_foundation_flow() {
         "event": {
             "event_type": event_type,
             "event_time": event_time,
-            "event_hash": event_hash,
-            "signature_request": {
-                "signature_request_id": "env-1",
-                "signatures": [
-                    { "signer_email_address": "signer@example.test", "status_code": "viewed" }
-                ]
-            }
+            "event_hash": event_hash
+        },
+        "signature_request": {
+            "signature_request_id": "env-1",
+            "signatures": [
+                { "signer_email_address": "signer@example.test", "status_code": "viewed" }
+            ]
         }
     })
     .to_string();
@@ -667,6 +667,14 @@ async fn esign_foundation_flow() {
     )
     .await;
     assert_eq!(accepted.status(), 200, "valid webhook accepted");
+    let accepted_body = axum::body::to_bytes(accepted.into_body(), usize::MAX)
+        .await
+        .expect("accepted body");
+    assert_eq!(
+        String::from_utf8_lossy(&accepted_body),
+        "Hello API Event Received",
+        "Dropbox Sign acknowledgement body"
+    );
     let after = sqlx::query_scalar::<_, String>("SELECT status FROM esign_requests WHERE id = $1")
         .bind(Uuid::parse_str(&request2_id).expect("uuid"))
         .fetch_one(&state.pool)
@@ -714,12 +722,12 @@ async fn esign_foundation_flow() {
         "event": {
             "event_type": "signature_request_declined",
             "event_time": decline_time,
-            "event_hash": decline_hash,
-            "signature_request": {
-                "signature_request_id": "env-1",
-                "is_declined": true,
-                "signatures": []
-            }
+            "event_hash": decline_hash
+        },
+        "signature_request": {
+            "signature_request_id": "env-1",
+            "is_declined": true,
+            "signatures": []
         }
     })
     .to_string();
@@ -751,6 +759,52 @@ async fn esign_foundation_flow() {
     .await
     .expect("conflict events");
     assert_eq!(conflict_rows, 1, "conflict recorded on the timeline");
+
+    // Dropbox Sign delivers callbacks as multipart/form-data with a `json`
+    // field; the bridge extracts it and answers with the required ack.
+    let multi_time = "1700000200";
+    let multi_type = "signature_request_downloadable";
+    let multi_hash = core_mail::hmac::sign(
+        b"whsec-test-value",
+        format!("{multi_time}{multi_type}").as_bytes(),
+    );
+    let multi_json = json!({
+        "event": {
+            "event_type": multi_type,
+            "event_time": multi_time,
+            "event_hash": multi_hash
+        },
+        "signature_request": {
+            "signature_request_id": "env-1",
+            "is_complete": true,
+            "signatures": [
+                { "signer_email_address": "signer@example.test", "status_code": "signed" }
+            ]
+        }
+    })
+    .to_string();
+    let multipart_body = format!(
+        "--esignboundary\r\nContent-Disposition: form-data; name=\"json\"\r\n\r\n{multi_json}\r\n--esignboundary--\r\n"
+    );
+    let multipart = send_raw(
+        &app,
+        axum::http::Method::POST,
+        &webhook_path,
+        &[(
+            "content-type",
+            "multipart/form-data; boundary=esignboundary".into(),
+        )],
+        multipart_body.into_bytes(),
+    )
+    .await;
+    assert_eq!(multipart.status(), 200, "multipart callback accepted");
+    let multipart_body = axum::body::to_bytes(multipart.into_body(), usize::MAX)
+        .await
+        .expect("multipart ack");
+    assert_eq!(
+        String::from_utf8_lossy(&multipart_body),
+        "Hello API Event Received"
+    );
 
     // Rate limit: fill the one-minute window and prove the next delivery is
     // refused before provider work runs.

@@ -90,6 +90,36 @@ fn hmac_verify_call(
     reply_json(&abi::HmacVerifyResult { valid })
 }
 
+/// A multipart field name: plain identifier, optionally with one indexed or
+/// empty bracket suffix (`files[0]`, `files[]`, `file[0]`, `file`). This admits
+/// Dropbox Sign's documented `files[0]` part without admitting separators,
+/// quotes or control characters.
+fn legal_file_field(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let (base, suffix) = match name.split_once('[') {
+        Some((base, rest)) => {
+            let Some(index) = rest.strip_suffix(']') else {
+                return false;
+            };
+            if index.contains('[') || index.contains(']') {
+                return false;
+            }
+            if !index.is_empty() && !index.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            (base, true)
+        }
+        None => (name, false),
+    };
+    let _ = suffix;
+    !base.is_empty()
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn upload_call(
     _state: &mut crate::host_fns::InvocationState,
     memory: &dyn GuestMemory,
@@ -111,12 +141,7 @@ fn upload_call(
         || request.filename.chars().any(char::is_control)
         || request.content_type.len() > MAX_CONTENT_TYPE_BYTES
         || request.content_type.chars().any(char::is_control)
-        || request.file_field.is_empty()
-        || request.file_field.len() > 64
-        || !request
-            .file_field
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || !legal_file_field(&request.file_field)
         || request.fields.len() > MAX_FORM_FIELDS
     {
         return Err(Refusal::FrameInvalid);
@@ -153,4 +178,36 @@ fn download_call(
     let transport = current_transport().ok_or(Refusal::NotImplemented)?;
     let reply = transport.download(&profile, &request)?;
     reply_json(&reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::legal_file_field;
+
+    #[test]
+    fn indexed_multipart_field_names_are_admitted_and_hostile_ones_refused() {
+        for legal in [
+            "file",
+            "files",
+            "files[0]",
+            "files[]",
+            "file[0]",
+            "files[12]",
+        ] {
+            assert!(legal_file_field(legal), "{legal}");
+        }
+        for illegal in [
+            "",
+            "a b",
+            "files[0][1]",
+            "files[-1]",
+            "files[abc]",
+            "files[0",
+            "files]0[",
+            "files\"x",
+            "files\r\nx",
+        ] {
+            assert!(!legal_file_field(illegal), "{illegal}");
+        }
+    }
 }

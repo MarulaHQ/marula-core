@@ -263,7 +263,7 @@ export default function PortalQuotePage() {
                 ? "Your service desk is preparing this quote for signature."
                 : quote.esign.status === "sent" || quote.esign.status === "viewed"
                   ? quote.esign.status === "viewed"
-                    ? "You have opened the signing document. Waiting for every signer to finish."
+                    ? "The signing document has been opened. Waiting for every signer to finish."
                     : "This quote is out for signature. Check your email for the signing link."
                   : quote.esign.status === "signed"
                     ? quote.esign.signed_at !== null

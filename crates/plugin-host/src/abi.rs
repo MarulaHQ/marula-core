@@ -647,7 +647,7 @@ fn default_content_type() -> String {
 impl HttpUploadRequest {
     pub fn is_write(&self) -> bool {
         !matches!(
-            self.method.to_ascii_uppercase().as_str(),
+            self.method.trim().to_ascii_uppercase().as_str(),
             "GET" | "HEAD" | "OPTIONS"
         )
     }
@@ -676,7 +676,10 @@ fn default_download_method() -> String {
 impl HttpDownloadRequest {
     /// Only safe methods may write to an output slot.
     pub fn is_read(&self) -> bool {
-        matches!(self.method.to_ascii_uppercase().as_str(), "GET" | "HEAD")
+        matches!(
+            self.method.trim().to_ascii_uppercase().as_str(),
+            "GET" | "HEAD"
+        )
     }
 }
 

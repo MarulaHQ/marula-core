@@ -411,10 +411,12 @@ export const esignApi = {
         }
       }
       let body: unknown = null;
+      let parsed = false;
       try {
         body = await response.json();
+        parsed = true;
       } catch {
-        // leave null
+        // handled below: a successful status without readable JSON is a failure
       }
       if (!response.ok) {
         return {
@@ -422,6 +424,14 @@ export const esignApi = {
           status: response.status,
           forbidden: response.status === 403,
           message: errorMessage(body, `The PDF upload was rejected (${response.status}).`),
+        };
+      }
+      if (!parsed || body === null || typeof body !== "object") {
+        return {
+          ok: false,
+          status: response.status,
+          forbidden: false,
+          message: "The PDF upload response could not be read. Try again.",
         };
       }
       return { ok: true, data: body as EsignTempUploadView, status: response.status };

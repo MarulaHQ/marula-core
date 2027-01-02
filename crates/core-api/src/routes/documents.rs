@@ -1205,6 +1205,8 @@ pub(crate) async fn links_for(
             core_db::kb::get_article(&mut *tx, org_id, from_id).await?;
         }
         LinkKind::Quote => {
+            // Runtime SQL: static org-scoped existence check, matching the
+            // sibling link-target arms in this match.
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)",
             )
@@ -1217,6 +1219,8 @@ pub(crate) async fn links_for(
             }
         }
         LinkKind::Contract => {
+            // Runtime SQL: static org-scoped existence check, matching the
+            // sibling link-target arms in this match.
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
             )
@@ -1427,6 +1431,8 @@ pub(crate) async fn link_target_exists(
             .await?,
         ),
         LinkKind::Quote => Some(
+            // Runtime SQL: static org-scoped existence check, matching the
+            // sibling link-target arms in this match.
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quotes WHERE org_id = $1 AND id = $2)")
                 .bind(org_id)
                 .bind(id)
@@ -1434,6 +1440,8 @@ pub(crate) async fn link_target_exists(
                 .await?,
         ),
         LinkKind::Contract => Some(
+            // Runtime SQL: static org-scoped existence check, matching the
+            // sibling link-target arms in this match.
             sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM contracts WHERE org_id = $1 AND id = $2)",
             )

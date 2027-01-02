@@ -98,7 +98,8 @@
         "apps/web/components/money/**",
         "apps/web/components/money.tsx",
         "apps/web/components/money.css",
-        "apps/web/components/ticket-money.tsx"
+        "apps/web/components/ticket-money.tsx",
+        "apps/web/components/esign/**"
       ]
     },
     {
@@ -120,7 +121,8 @@
         "apps/web/app/settings/**",
         "apps/web/components/settings/**",
         "apps/web/components/settings-pending-panel.tsx",
-        "apps/web/components/ai/**"
+        "apps/web/components/ai/**",
+        "apps/web/components/esign/**"
       ]
     },
     {
@@ -259,6 +261,7 @@
         "apps/web/components/knowledge/**",
         "apps/web/components/portal/**",
         "apps/web/components/workflow-studio/**",
+        "apps/web/components/esign/**",
         "e2e/quality/**",
         "e2e/quarantine.json",
         "e2e/surface-map.json",

@@ -42,14 +42,14 @@ The **Signatures** panel lists requests for the record. Select one to see its re
 | **Not sent yet** | The snapshot exists and the send job has not reached the provider. | **Retry send** requeues it. |
 | **Sent for signature** | The provider accepted the envelope and emailed the signers. | **Sync status** polls the provider. **Resend** asks it to send the email again. |
 | **Viewed** | A signer opened the document. | Wait, or sync for a fresh status. |
-| **Signed** | Every signer finished. | Download the signed PDF and the certificate when they appear. |
+| **Signed** | Every signer finished. | Download the signed PDF and the certificate when they appear. **Sync status** retries a copy that is still being prepared. |
 | **Declined** | A signer declined. | Nothing is retried automatically. Void it if needed or send a new request. |
 | **Voided** | Staff or the provider cancelled the envelope. | Send a new request if the document still needs signatures. |
 | **Expired** | The provider expired the envelope. | Send a new request. |
 | **Could not send** | The provider definitively refused the send, and the detail names why. | Fix the connection, recipient or document, then send a new request. |
-| **Send outcome unknown** | A timeout or network failure left the provider's answer unknown. | Check Dropbox Sign before sending again. Marula never retries creating the envelope automatically. |
+| **Send outcome unknown** | A timeout or network failure left the provider's answer unknown. | **Sync status** resolves the request by re-submitting the same stored idempotency key, so an envelope Dropbox Sign already accepted is attached instead of creating a second one. Marula never retries creating the envelope automatically. |
 
-**Void** takes an optional reason (up to 500 characters). A signed, declined or expired request cannot be voided. Syncing or voiding while someone else changes the request answers with a conflict. Reload and try again.
+**Void** takes an optional reason (up to 500 characters). A signed, declined or expired request cannot be voided, and a request whose send is still in progress refuses voiding until that attempt finishes. Syncing or voiding while someone else changes the request answers with a conflict. Reload and try again.
 
 ## 4. Download files
 

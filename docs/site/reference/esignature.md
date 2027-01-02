@@ -31,11 +31,12 @@ Per-recipient statuses advance `pending → sent → viewed → signed`, with `d
 Creating a request enqueues one `esign.send` job (or leaves the request `created` when `send_now` is false). The worker claims the request with a conditional update and commits before calling the provider, so no row lock is held across the network. The provider idempotency key is derived from the request id.
 
 - A confirmed success moves the request to `sent`.
-- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically.
+- A confirmed timeout or network failure (the provider definitely did not accept the create) releases the claim and retries the create with the same idempotency key.
+- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result.
 - A non-ambiguous retryable failure (rate limit or provider unavailable) releases the claim and the queue retries with the same key.
 - A definitive refusal moves the request to `error` with a typed code and detail.
 
-A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) by polling provider status and deletes expired temporary PDF uploads. Staff can request a sync for one request or retry a `created` request whose send job never completed.
+A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) and signed requests whose signed copy is still missing, by polling provider status and retrying the file download, and deletes expired temporary PDF uploads. Each poll stamps a reconciliation timestamp so batches cycle fairly across every unsettled request. Staff can request a sync for one request, retry a `created` request whose send job never completed, resolve a `submission_uncertain` request with no envelope id by re-submitting its stored idempotency key, or retry a signed request whose copy or certificate is still being prepared.
 
 ## Webhook contract
 
@@ -45,6 +46,8 @@ The public endpoint is `POST /api/v1/webhooks/esign/{token}`. The unversioned `/
 - **Limits.** Bodies above 200 KiB are rejected. More than 120 deliveries per minute for one connection return `429` before signature work runs.
 - **Verification.** The provider plugin verifies the signature with `hmac_verify` against the connection's sealed event hash key in constant time. The secret never leaves the parent process and the plugin sees only a boolean. An invalid signature is `401`.
 - **Replay fence.** An event id is claimed once per connection (`esign_webhook_events`). A repeated delivery is recorded as a duplicate and changes nothing.
+- **Dropbox Sign delivery.** Callbacks arrive as `multipart/form-data`; the `json` field is extracted before verification. The `event_hash` is checked in constant time against the stored primary API key using `event_time + event_type`, `event` and `signature_request` are read as sibling fields at the payload root, and successful deliveries are acknowledged with `Hello API Event Received`.
+- **Signed copy readiness.** Dropbox Sign can report completion before the final PDF is ready (`409`). That is treated as a retryable wait; a later webhook, staff sync or reconciliation sweep retries the missing signed PDF and certificate independently, keeping any file already stored.
 - **Application.** The plugin returns zero or more events. An unknown event type is accepted with no events. Each known event is matched to a request by provider envelope id. An unmatched envelope is recorded as `unmatched`. Status application is monotonic, and conflicting terminal states are recorded as `conflict`.
 - **No side effects on commercial records.** A callback never changes a quote or contract status and never touches the ticket `sign_offs` witness feature.
 
@@ -83,7 +86,8 @@ The provider bridge maps failures onto a stable vocabulary:
 | `recipient_rejected` | No | Provider refused a recipient. |
 | `rate_limited` | Yes | Provider rate limit. The send job retries with the same key. |
 | `provider_unavailable` | Yes | Provider temporarily unavailable. The send job retries with the same key. |
-| `timeout` / `network_error` | Never automatically when ambiguous | Outcome unknown. The request moves to `submission_uncertain`. |
+| `timeout` / `network_error` (ambiguous) | Never automatically | Outcome unknown. The request moves to `submission_uncertain`; staff sync resolves it with the same idempotency key. |
+| `timeout_confirmed` / `network_confirmed` / `provider_unavailable` / `rate_limited` | Retries with the same idempotency key | The provider definitely did not accept the create; the claim is released for the next queue attempt. |
 | `invalid_response` | No | Provider reply was malformed or missing required fields. |
 | `webhook_signature_invalid` | — | Webhook signature did not verify (`401`). |
 | `webhook_malformed` | — | Webhook body could not be parsed (`400`). |
@@ -106,14 +110,14 @@ All staff routes require a bearer session. The webhook route is public by token.
 | `POST` | `/api/v1/esign/uploads` | Upload and scan a temporary PDF (`x-filename`, `application/pdf` octet stream). |
 | `GET`, `POST` | `/api/v1/esign/requests` | List requests by document/quote/contract/client or create one idempotently. |
 | `GET` | `/api/v1/esign/requests/{id}` | Request detail with recipients, files and timeline. |
-| `POST` | `/api/v1/esign/requests/{id}/void`, `/resend`, `/sync` | Void, resend or sync one request (sync also requeues a `created` request). |
+| `POST` | `/api/v1/esign/requests/{id}/void`, `/resend`, `/sync` | Void, resend or sync one request. Sync polls status, requeues a `created` request, resolves a `submission_uncertain` request without an envelope id using its stored idempotency key, and retries missing signed-copy files. |
 | `GET` | `/api/v1/esign/requests/{id}/files/{kind}` | Authenticated stream of `snapshot`, `signed_pdf` or `certificate`. |
 | `POST` | `/api/v1/webhooks/esign/{token}` | Public provider webhook. |
 | `GET` | `/api/v1/portal/quotes/{id}/esign/signed-copy` | Portal authenticated stream of the signed PDF for the caller's own quote. |
 
 ## Plugin surface
 
-The provider surface is `esign_provider`, derived from a manifest's `surface_profile.esign_providers` under the `esign.providers` capability. Declared secret fields name an egress profile and an optional injection style (`raw`, `bearer`, `basic`) for headers. A field without an injection is verify-only and is usable only by `hmac_verify`. The bundled Dropbox Sign plugin declares `api_key` (Basic auth) and `webhook_secret` (verify-only, event hash key). The guest receives no credentials and no PDF bytes: the snapshot travels through an invocation-bound input slot, and downloads write into minted output slots. Plugin host entries and limits are documented in [plugin-host-functions.md](../../reference/plugin-host-functions.md).
+The provider surface is `esign_provider`, derived from a manifest's `surface_profile.esign_providers` under the `esign.providers` capability. Declared secret fields name an egress profile and an optional injection style (`raw`, `bearer`, `basic`) for headers. A field without an injection is verify-only and is usable only by `hmac_verify`. The bundled Dropbox Sign plugin declares `api_key` (Basic auth) and `webhook_secret` (verify-only, the account's primary API key used for `event_hash`). It targets Dropbox Sign's `/v3` API base, sends `files[0]` as the multipart document field, and sends the request's idempotency key in the `Idempotency-Key` header. The guest receives no credentials and no PDF bytes: the snapshot travels through an invocation-bound input slot, and downloads write into minted output slots. Plugin host entries and limits are documented in [plugin-host-functions.md](../../reference/plugin-host-functions.md).
 
 ## Related
 

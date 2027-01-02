@@ -101,7 +101,9 @@ CREATE TABLE esign_requests (
   source_kind text NOT NULL CHECK (source_kind IN ('document_attachment', 'temp_upload')),
   source_document_id uuid REFERENCES documents(id) ON DELETE SET NULL,
   source_document_attachment_id uuid REFERENCES documents_attachments(id) ON DELETE SET NULL,
-  source_temp_upload_id uuid REFERENCES esign_temp_uploads(id) ON DELETE SET NULL,
+  -- No FK: the temp-upload row is consumed (deleted) at snapshot time, while
+  -- the request keeps the original upload id for idempotency fingerprinting.
+  source_temp_upload_id uuid,
   -- The related records the request was sent from. Soft references: deleting a
   -- quote or contract later never deletes the legal request history.
   client_id uuid REFERENCES clients(id) ON DELETE SET NULL,
@@ -125,9 +127,15 @@ CREATE TABLE esign_requests (
   -- and commits before any provider HTTP call, so no row lock is held across
   -- the network. A stale claim expires after five minutes.
   send_claimed_at timestamptz,
+  -- Per-attempt identity: completion writes require it so an expired worker
+  -- attempt can never clear a newer claim or overwrite its result.
+  send_claim_id uuid,
   send_attempts integer NOT NULL DEFAULT 0 CHECK (send_attempts >= 0),
   last_resent_at timestamptz,
   resend_count integer NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
+  -- Last scheduled/worker poll, so reconciliation cycles fairly across more
+  -- requests than one batch.
+  last_reconciled_at timestamptz,
   created_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -217,6 +225,24 @@ CREATE OR REPLACE FUNCTION esign_request_events_append_only() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
+    -- The actor_user_id foreign key uses ON DELETE SET NULL; PostgreSQL runs
+    -- that action as an UPDATE, so allow exactly that clear while refusing
+    -- every other mutation of an event row.
+    IF OLD.actor_user_id IS NOT NULL
+       AND NEW.actor_user_id IS NULL
+       AND NEW.id = OLD.id
+       AND NEW.org_id = OLD.org_id
+       AND NEW.request_id = OLD.request_id
+       AND NEW.event_type = OLD.event_type
+       AND NEW.source = OLD.source
+       AND NEW.provider_event_id IS NOT DISTINCT FROM OLD.provider_event_id
+       AND NEW.status IS NOT DISTINCT FROM OLD.status
+       AND NEW.conflict = OLD.conflict
+       AND NEW.detail = OLD.detail
+       AND NEW.occurred_at = OLD.occurred_at
+       AND NEW.created_at = OLD.created_at THEN
+      RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'esign request events are append-only';
   END IF;
   IF current_setting('app.dev_reset_bypass', true) = 'on'

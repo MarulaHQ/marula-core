@@ -24,7 +24,7 @@ function seedPortalTokens(): void {
   );
 }
 
-function quote(esign: Record<string, unknown>): Record<string, unknown> {
+function quote(esign: Record<string, unknown> | null): Record<string, unknown> {
   return {
     id: "q1",
     number: "Q-1001",
@@ -111,6 +111,48 @@ describe("/portal/quotes/[id] e-signature summary", () => {
     expect(screen.queryByTestId("portal-quote-signed-copy")).toBeNull();
   });
 
+  it("no e-signature summary: shows the quote without a signing card", async () => {
+    setupApi(quote(null));
+    render(
+      <PortalAuthProvider>
+        <PortalQuotePage />
+      </PortalAuthProvider>,
+    );
+    expect(await screen.findByTestId("portal-quote-lines")).toBeInTheDocument();
+    expect(screen.queryByTestId("portal-quote-esign")).toBeNull();
+  });
+
+  it("failed quote read: shows the page error state and no download action", async () => {
+    const mock = new MockApi();
+    mock.on("POST", "/api/v1/portal/refresh", () => ({
+      json: { access_token: "a", expires_in: 3600 },
+    }));
+    mock.on("GET", "/api/v1/portal/me", () => ({
+      json: {
+        id: "u1",
+        org_id: "o1",
+        client_id: "c1",
+        email: "ops@acme.com",
+        display_name: "Ops User",
+        role: "contact",
+      },
+    }));
+    mock.on("GET", "/api/v1/portal/quotes/q1", () => ({
+      status: 404,
+      json: { error: { message: "Quote not found" } },
+    }));
+    mock.install();
+    render(
+      <PortalAuthProvider>
+        <PortalQuotePage />
+      </PortalAuthProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /couldn't open this quote/i,
+    );
+    expect(screen.queryByTestId("portal-quote-signed-copy")).toBeNull();
+  });
+
   it("sent for signature: tells the client to check email without internal details", async () => {
     setupApi(
       quote({
@@ -128,5 +170,24 @@ describe("/portal/quotes/[id] e-signature summary", () => {
     const card = await screen.findByTestId("portal-quote-esign");
     expect(card).toHaveTextContent(/Check your email for the signing link/);
     expect(card.textContent ?? "").not.toMatch(/dropbox|envelope|provider/i);
+  });
+
+  it("viewed: neutral wording does not attribute the open to the portal user", async () => {
+    setupApi(
+      quote({
+        status: "viewed",
+        signed_copy_available: false,
+        certificate_available: false,
+        signed_at: null,
+      }),
+    );
+    render(
+      <PortalAuthProvider>
+        <PortalQuotePage />
+      </PortalAuthProvider>,
+    );
+    const card = await screen.findByTestId("portal-quote-esign");
+    expect(card).toHaveTextContent("The signing document has been opened.");
+    expect(card.textContent ?? "").not.toContain("You have opened");
   });
 });

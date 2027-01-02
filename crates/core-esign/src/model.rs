@@ -309,10 +309,7 @@ pub fn validate_subject(subject: &str) -> Result<(), ValidationError> {
             "subject must be 1..={MAX_SUBJECT_CHARS} characters"
         )));
     }
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() && c != '\n' && c != '\t')
-    {
+    if trimmed.chars().any(char::is_control) {
         return Err(ValidationError(
             "subject must not contain control characters".into(),
         ));
@@ -510,5 +507,19 @@ mod tests {
         let id = Uuid::now_v7();
         assert_eq!(idempotency_key(id), idempotency_key(id));
         assert!(idempotency_key(id).starts_with("esign-request-"));
+    }
+}
+
+#[cfg(test)]
+mod control_char_tests {
+    use super::*;
+
+    #[test]
+    fn subject_rejects_newline_and_tab_while_message_allows_line_breaks() {
+        assert!(validate_subject("Please\nsign").is_err());
+        assert!(validate_subject("Please\tsign").is_err());
+        assert!(validate_subject("Please sign").is_ok());
+        assert!(validate_message("Please\nsign\nnow").is_ok());
+        assert!(validate_message("Please\u{0007}sign").is_err());
     }
 }

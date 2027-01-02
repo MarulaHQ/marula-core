@@ -54,7 +54,7 @@ pub const BUNDLED_DROPBOX_PROVIDER_KEY: &str = "dropbox_sign";
 pub const BUNDLED_DROPBOX_VERSION: &str = "1.0.0";
 /// Pinned SHA-256 of `plugins/wasm/dropbox-sign/plugin.wasm`.
 pub const BUNDLED_DROPBOX_MODULE_SHA256: &str =
-    "3f12aa3d36bf546fb9fb4798efc39e1ae7ec3d2d1278f65f941462b8d593ffe2";
+    "f37404d8fc20f5502fc9b97dd23b2b53275fc0e14eb4fee3c97537dcdfe56069";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0002;
@@ -1159,15 +1159,16 @@ impl EsignProvider for PluginEsignProvider {
         headers: &WebhookHeaders,
         raw_body: &[u8],
     ) -> Result<WebhookParseResult, ProviderError> {
-        let _ = headers;
         if raw_body.is_empty() || raw_body.len() > 200 * 1024 {
             return Err(ProviderError::WebhookMalformed {
                 detail: "webhook body is empty or above the 200 KiB limit".into(),
             });
         }
-        let body = std::str::from_utf8(raw_body).map_err(|_| ProviderError::WebhookMalformed {
-            detail: "webhook body is not UTF-8".into(),
-        })?;
+        let payload_bytes = extract_webhook_json(headers, raw_body)?;
+        let body =
+            std::str::from_utf8(&payload_bytes).map_err(|_| ProviderError::WebhookMalformed {
+                detail: "webhook body is not UTF-8".into(),
+            })?;
         let context = self.build_context(None, &[])?;
         let mut extra = Map::new();
         extra.insert("raw_body".into(), Value::String(body.to_string()));
@@ -1224,6 +1225,86 @@ impl EsignProvider for PluginEsignProvider {
 /// pre-auth lookup row. The row's sealed document is AAD-bound to its real org
 /// and connection coordinates, so the bridge is constructed with the same
 /// connection shape the authenticated path uses.
+/// The acknowledgement body a provider expects on a successful webhook. Any
+/// other provider keeps the default JSON acknowledgement.
+pub fn webhook_acknowledgement(provider_key: &str) -> Option<&'static str> {
+    if provider_key == BUNDLED_DROPBOX_PROVIDER_KEY {
+        Some("Hello API Event Received")
+    } else {
+        None
+    }
+}
+
+/// Extracts the JSON payload from a Dropbox Sign `multipart/form-data` callback
+/// (`json` form field), or passes a plain JSON body through unchanged. The raw
+/// body stays the replay-fence digest; only the extracted JSON is parsed.
+fn extract_webhook_json(
+    headers: &WebhookHeaders,
+    raw_body: &[u8],
+) -> Result<Vec<u8>, ProviderError> {
+    let content_type = headers.get("content-type").unwrap_or("");
+    let content_type_lower = content_type.to_ascii_lowercase();
+    if !content_type_lower.starts_with("multipart/form-data") {
+        return Ok(raw_body.to_vec());
+    }
+    let boundary = content_type
+        .split(';')
+        .filter_map(|part| part.trim().strip_prefix("boundary="))
+        .map(|value| value.trim().trim_matches('"'))
+        .find(|value| !value.is_empty() && value.len() <= 70)
+        .ok_or_else(|| ProviderError::WebhookMalformed {
+            detail: "multipart webhook has no boundary".into(),
+        })?;
+    let delimiter = format!("--{boundary}");
+    let delimiter = delimiter.as_bytes();
+    let mut cursor = 0usize;
+    while let Some(start) = find_bytes(raw_body, delimiter, cursor) {
+        let after = start + delimiter.len();
+        if raw_body.get(after..after + 2) == Some(b"--") {
+            break;
+        }
+        let mut part_start = after;
+        if raw_body.get(part_start..part_start + 2) == Some(b"\r\n") {
+            part_start += 2;
+        }
+        let next = find_bytes(raw_body, delimiter, part_start).unwrap_or(raw_body.len());
+        let part_end = next;
+        let part = &raw_body[part_start..part_end];
+        if let Some(header_split) = find_bytes(part, b"\r\n\r\n", 0) {
+            let part_headers = String::from_utf8_lossy(&part[..header_split]);
+            let name_is_json = part_headers.lines().any(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower.starts_with("content-disposition:")
+                    && (lower.contains("name=\"json\"") || lower.contains("name=json"))
+            });
+            if name_is_json {
+                let mut value = &part[header_split + 4..];
+                // Strip the CRLF that precedes the next boundary.
+                if value.ends_with(b"\r\n") {
+                    value = &value[..value.len() - 2];
+                } else if value.ends_with(b"\n") {
+                    value = &value[..value.len() - 1];
+                }
+                return Ok(value.to_vec());
+            }
+        }
+        cursor = next;
+    }
+    Err(ProviderError::WebhookMalformed {
+        detail: "multipart webhook has no json field".into(),
+    })
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from >= haystack.len() || haystack.len() - from < needle.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
+}
+
 pub fn webhook_provider_from_lookup(
     state: &AppState,
     row: &EsignWebhookConnectionRow,
@@ -1257,6 +1338,45 @@ pub fn webhook_provider_from_lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipart_webhook_extracts_only_the_json_field_and_accepts_plain_json() {
+        let body = r#"{"event":{"event_type":"signature_request_all_signed"},"signature_request":{"signature_request_id":"env-1"}}"#;
+        let headers = WebhookHeaders::new([(
+            "Content-Type".to_string(),
+            "multipart/form-data; boundary=bound-123".to_string(),
+        )]);
+        let multipart = format!(
+            "--bound-123\r\nContent-Disposition: form-data; name=\"json\"\r\n\r\n{body}\r\n--bound-123--\r\n"
+        );
+        let extracted =
+            extract_webhook_json(&headers, multipart.as_bytes()).expect("multipart json");
+        assert_eq!(std::str::from_utf8(&extracted).expect("utf8"), body);
+        let plain =
+            WebhookHeaders::new([("content-type".to_string(), "application/json".to_string())]);
+        assert_eq!(
+            extract_webhook_json(&plain, body.as_bytes()).expect("plain json"),
+            body.as_bytes()
+        );
+        let empty = WebhookHeaders::default();
+        assert_eq!(
+            extract_webhook_json(&empty, b"not json").expect("plain body passes"),
+            b"not json"
+        );
+        let missing_field = WebhookHeaders::new([(
+            "content-type".to_string(),
+            "multipart/form-data; boundary=bound-123".to_string(),
+        )]);
+        assert!(matches!(
+            extract_webhook_json(&missing_field, b"--bound-123\r\n\r\nx\r\n--bound-123--"),
+            Err(ProviderError::WebhookMalformed { .. })
+        ));
+        assert_eq!(
+            webhook_acknowledgement("dropbox_sign"),
+            Some("Hello API Event Received")
+        );
+        assert_eq!(webhook_acknowledgement("other"), None);
+    }
 
     #[test]
     fn bundled_dropbox_module_matches_pin_and_manifest_declares_esign_providers() {

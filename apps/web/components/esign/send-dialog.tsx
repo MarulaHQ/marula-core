@@ -1,4 +1,4 @@
-// Send-for-signature dialog (issue #406).
+// Send-for-signature dialog (issue 406).
 //
 // Purpose: collect the connection, the immutable PDF snapshot source, the
 // ordered recipients and the message, then POST one idempotent signature
@@ -173,6 +173,9 @@ export function EsignSendDialog({
   );
 
   useEffect(() => {
+    // Every open/close starts a new upload session; a completion from an
+    // earlier session (e.g. closed while uploading) is rejected.
+    uploadSeq.current += 1;
     if (!open) return;
     // Fresh dialog: one idempotency key for every retry of this open.
     setIdempotencyKey(newEsignKey());
@@ -349,7 +352,11 @@ export function EsignSendDialog({
       source:
         sourceMode === "document_attachment"
           ? { kind: "document_attachment", document_id: documentId ?? null, attachment_id: attachmentId }
-          : { kind: "temp_upload", temp_upload_id: tempUpload?.id ?? null },
+          : {
+              kind: "temp_upload",
+              document_id: documentId ?? null,
+              temp_upload_id: tempUpload?.id ?? null,
+            },
       subject: subject.trim(),
       message,
       recipients: payloadRecipients,
@@ -484,7 +491,7 @@ export function EsignSendDialog({
                 </div>
 
                 <div className="grid gap-2">
-                  <Label>PDF to send</Label>
+                  <Label htmlFor="esign-send-attachment">PDF to send</Label>
                   {pdfAttachments.length > 0 ? (
                     <div className="grid gap-1">
                       <label className="flex items-center gap-2 text-[13px]">
@@ -499,6 +506,7 @@ export function EsignSendDialog({
                       </label>
                       {sourceMode === "document_attachment" ? (
                         <FieldSelect
+                          id="esign-send-attachment"
                           value={attachmentId}
                           onChange={setAttachmentId}
                           disabled={submitting || uploading}

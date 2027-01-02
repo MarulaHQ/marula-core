@@ -10,7 +10,7 @@
   "connector_profile": {
     "outbound_scopes": {
       "dropbox_sign": [
-        "https://api.hellosign.com/v1"
+        "https://api.hellosign.com/v3"
       ]
     }
   },
@@ -20,7 +20,7 @@
         "id": "dropbox_sign",
         "display_name": "Dropbox Sign",
         "description": "Send a PDF snapshot for signature through Dropbox Sign. Dropbox Sign captures signatures and owns the legal envelope; Marula stores the snapshot it sent, records status, and keeps the completed signed copy.",
-        "setup_guidance": "In Dropbox Sign open Settings, API and copy the API key and the event hash key. Create the connection here with both values (they are stored write-only), optionally enable test mode, test the connection, rotate the webhook token, and paste the shown webhook URL into Dropbox Sign's callback settings. Testing creates no live envelope when test mode is on.",
+        "setup_guidance": "In Dropbox Sign open Settings, API, and copy your primary API key. Enter an active API key in the API key field (the primary key, or another active key) and enter the primary API key in the Primary API key (event hash key) field: Dropbox Sign signs webhook event_hash values with the account's primary API key. Both values are stored write-only. Optionally turn on Test mode, test the connection, create the webhook URL, and paste it into Dropbox Sign's callback settings. Testing creates no live envelope when test mode is on.",
         "provider_boundary": "Dropbox Sign captures signatures, sends signer email, holds the legal envelope and applies its own retention. Marula never renders a signature pad and never changes a quote or contract status from a Dropbox Sign callback.",
         "secret_fields": [
           {
@@ -32,7 +32,7 @@
           },
           {
             "name": "webhook_secret",
-            "label": "Event hash key",
+            "label": "Primary API key (event hash key)",
             "required": true,
             "profile": "dropbox_sign_webhook"
           }

@@ -764,7 +764,7 @@ mod tests {
                 routing: None,
                 outbound_scopes: [(
                     "dropbox_sign".to_string(),
-                    vec!["https://api.hellosign.com/v1".to_string()],
+                    vec!["https://api.hellosign.com/v3".to_string()],
                 )]
                 .into_iter()
                 .collect(),

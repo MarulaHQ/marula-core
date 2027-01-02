@@ -1,4 +1,4 @@
-// /settings/esign — e-signature provider settings (issue #406).
+// /settings/esign — e-signature provider settings (issue 406).
 //
 // Purpose: the admin surface for e-signature connections: provider catalogue,
 // connections with write-only sealed credentials, connection test, enable /
@@ -147,9 +147,11 @@ export default function EsignSettingsPage() {
   const [savingExport, setSavingExport] = useState(false);
 
   const loadSeq = useRef(0);
+  const exportMutationSeq = useRef(0);
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
+    const exportSeq = exportMutationSeq.current;
     setLoadError(null);
     const [providersResult, connectionsResult, exportResult] = await Promise.all([
       esignApi.listProviders(),
@@ -167,10 +169,12 @@ export default function EsignSettingsPage() {
     }
     setProviders(providersResult.data.providers);
     setConnections(connectionsResult.data);
-    if (exportResult.ok) {
-      setExportEnabled(exportResult.data.enabled);
-    } else {
-      setExportEnabled(null);
+    if (exportMutationSeq.current === exportSeq) {
+      if (exportResult.ok) {
+        setExportEnabled(exportResult.data.enabled);
+      } else {
+        setExportEnabled(null);
+      }
     }
     setProviderKey((current) => {
       if (current !== "" && providersResult.data.providers.some((p) => p.key === current)) {
@@ -403,6 +407,7 @@ export default function EsignSettingsPage() {
 
   async function toggleExport() {
     if (exportEnabled === null) return;
+    exportMutationSeq.current += 1;
     setSavingExport(true);
     setActionError(null);
     setNotice(null);

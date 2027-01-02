@@ -264,9 +264,9 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         "SELECT r_id, r_org_id, r_provider_key FROM esign_connection_by_webhook_token_hash($1)",
     )
     .bind(&token_hash_a)
-    .fetch_optional(&db.admin)
+    .fetch_optional(&db.app)
     .await
-    .expect("lookup by webhook token hash");
+    .expect("lookup by webhook token hash as the app role");
     let (found_conn, found_org, found_key) = lookup.expect("lookup returns the connection");
     assert_eq!(found_conn, conn_a);
     assert_eq!(found_org, org_a);
@@ -274,10 +274,79 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
     let unknown: Option<(Uuid,)> =
         sqlx::query_as("SELECT r_id FROM esign_connection_by_webhook_token_hash($1)")
             .bind("d".repeat(64))
-            .fetch_optional(&db.admin)
+            .fetch_optional(&db.app)
             .await
             .expect("unknown hash");
     assert!(unknown.is_none(), "an unknown token hash returns nothing");
+
+    // The shared attachment backfill query includes both esign tables and
+    // exposes every column it selects from them.
+    let unverdict = core_db::attachments::list_unverdict_objects(&db.admin, Some(org_a), None, 50)
+        .await
+        .expect("unverdict objects query covers the esign tables");
+    assert!(
+        unverdict
+            .iter()
+            .any(|row| row.org_id == org_a && row.sha256 == sha),
+        "the esign object appears in the backfill walk: {unverdict:?}"
+    );
+
+    // Send claim ownership: an expired attempt cannot clear a newer attempt's
+    // claim or overwrite its result.
+    let mut claim_tx = db.admin.begin().await.expect("claim tx");
+    let first = core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
+        .await
+        .expect("first claim")
+        .expect("request is claimable");
+    let old_claim = first.send_claim_id.expect("claim id");
+    sqlx::query(
+        "UPDATE esign_requests SET send_claimed_at = now() - interval '10 minutes' WHERE id = $1",
+    )
+    .bind(req_a)
+    .execute(&mut *claim_tx)
+    .await
+    .expect("age the claim");
+    let second = core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
+        .await
+        .expect("reclaim")
+        .expect("stale claim is reclaimable");
+    let new_claim = second.send_claim_id.expect("new claim id");
+    assert_ne!(old_claim, new_claim);
+    assert!(
+        core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, old_claim, "env-old")
+            .await
+            .expect("stale sent attempt")
+            .is_none()
+    );
+    assert!(
+        !core_db::esign::release_send_claim(&mut claim_tx, org_a, req_a, old_claim)
+            .await
+            .expect("stale release")
+    );
+    let sent = core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, new_claim, "env-new")
+        .await
+        .expect("current sent attempt")
+        .expect("current attempt wins");
+    assert_eq!(sent.status, "sent");
+    assert_eq!(sent.provider_envelope_id.as_deref(), Some("env-new"));
+    claim_tx.commit().await.expect("commit claim tx");
+
+    // Deleting a user clears actor_user_id on append-only events through the
+    // foreign-key action without allowing other event edits.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_a)
+        .execute(&db.admin)
+        .await
+        .expect("deleting a referenced user succeeds");
+    let event_actor: Option<Uuid> = sqlx::query_scalar(
+        "SELECT actor_user_id FROM esign_request_events WHERE org_id = $1 AND request_id = $2 LIMIT 1",
+    )
+    .bind(org_a)
+    .bind(req_a)
+    .fetch_one(&db.admin)
+    .await
+    .expect("event still present after actor delete");
+    assert!(event_actor.is_none());
 
     // A connection with signature history cannot be deleted while the org
     // survives, but deleting the org cascades both tables in one statement.

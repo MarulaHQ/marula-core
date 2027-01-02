@@ -1,4 +1,4 @@
-// Signature-request status and timeline panel (issue #406).
+// Signature-request status and timeline panel (issue 406).
 //
 // Purpose: the one component mounted on a document, quote, contract or client
 // record. It lists the e-signature requests attached to that record, opens one
@@ -94,6 +94,7 @@ export function EsignStatusPanel({
 
   const loadSeq = useRef(0);
   const detailSeq = useRef(0);
+  const selectedIdRef = useRef<string | null>(null);
 
   const targetKey = `${documentId ?? ""}|${quoteId ?? ""}|${contractId ?? ""}|${clientId ?? ""}`;
 
@@ -134,16 +135,20 @@ export function EsignStatusPanel({
 
   useEffect(() => {
     if (auth.status !== "authed" || !canRead || targetKey === "|||") return;
+    selectedIdRef.current = null;
     setRequests(null);
     setDetail(null);
     setSelectedId(null);
     setActionError(null);
     setNotice(null);
+    setVoiding(false);
+    setVoidReason("");
     void (async () => {
       const rows = await loadList();
       if (loadSeq.current === 0) return;
       const first = rows[0];
       if (first !== undefined) {
+        selectedIdRef.current = first.id;
         setSelectedId(first.id);
         void loadDetail(first.id);
       }
@@ -151,27 +156,34 @@ export function EsignStatusPanel({
     return () => {
       loadSeq.current += 1;
       detailSeq.current += 1;
+      selectedIdRef.current = null;
     };
   }, [auth.status, canRead, targetKey]);
 
   if (auth.status !== "authed" || !canRead) return null;
 
   const select = (id: string) => {
+    selectedIdRef.current = id;
     setSelectedId(id);
+    setVoiding(false);
+    setVoidReason("");
     setActionError(null);
     setNotice(null);
     setDetail(null);
     void loadDetail(id);
   };
 
-  const refresh = async (id: string | null) => {
+  const refresh = async () => {
     const rows = await loadList();
-    if (id !== null && rows.some((row) => row.id === id)) {
-      await loadDetail(id);
+    const current = selectedIdRef.current;
+    if (current !== null && rows.some((row) => row.id === current)) {
+      await loadDetail(current);
     } else if (rows[0] !== undefined) {
+      selectedIdRef.current = rows[0].id;
       setSelectedId(rows[0].id);
       await loadDetail(rows[0].id);
     } else {
+      selectedIdRef.current = null;
       setSelectedId(null);
       setDetail(null);
     }
@@ -188,8 +200,15 @@ export function EsignStatusPanel({
           ? await esignApi.resendRequest(id)
           : await esignApi.voidRequest(id, reason);
     setBusy(null);
+    const stillSelected = selectedIdRef.current === id;
     if (!result.ok) {
-      setActionError(result.message);
+      if (stillSelected) setActionError(result.message);
+      return;
+    }
+    if (!stillSelected) {
+      // The user selected another request while this action ran: refresh the
+      // list but never replace the newer selection's detail.
+      await loadList();
       return;
     }
     setVoiding(false);
@@ -201,7 +220,7 @@ export function EsignStatusPanel({
           ? "The provider was asked to resend the signature request."
           : "The request was voided.",
     );
-    await refresh(id);
+    await refresh();
   }
 
   async function download(
@@ -247,7 +266,7 @@ export function EsignStatusPanel({
               {loadError}
             </p>
             <div>
-              <Button variant="secondary" size="sm" onClick={() => void refresh(null)}>
+              <Button variant="secondary" size="sm" onClick={() => void refresh()}>
                 Try again
               </Button>
             </div>
@@ -378,8 +397,8 @@ export function EsignStatusPanel({
                       ) : null}
                       {(detail.status === "sent" ||
                         detail.status === "viewed" ||
-                        (detail.status === "submission_uncertain" &&
-                          detail.provider_envelope_id !== null)) &&
+                        detail.status === "submission_uncertain" ||
+                        (detail.status === "signed" && !detail.signed_copy_available)) &&
                       canManage ? (
                         <Button
                           size="sm"
@@ -580,10 +599,11 @@ export function EsignStatusPanel({
         open={sendOpen}
         onClose={() => setSendOpen(false)}
         onCreated={(created) => {
+          selectedIdRef.current = created.id;
           setSelectedId(created.id);
           setDetail(created);
           setNotice("Signature request snapshotted and queued for sending.");
-          void refresh(created.id);
+          void refresh();
         }}
         documentId={documentId}
         quoteId={quoteId}

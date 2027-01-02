@@ -142,6 +142,17 @@ allowlist=(
   # app_resolve_edge_source SECURITY DEFINER bridge before any session
   # exists; every read after the exchange rides an org-bound tx.
   'edge.rs:resolve_enabled_source(&state.pool'
+  # E-signature public webhook (migration 0343): the unguessable URL token
+  # hash selects one connection through the narrow
+  # esign_connection_by_webhook_token_hash SECURITY DEFINER bridge before any
+  # session exists. The provider signature check runs first; every read/write
+  # after rides an org-bound tx.
+  'esign.rs:lookup_webhook_connection(&state.pool'
+  # E-signature internal cleanup sweep: the worker seam carries no user
+  # session and must enumerate org ids to open one org-bound transaction per
+  # tenant. The list reads only ids from the orgs catalog; every delete rides
+  # set_org.
+  'esign.rs:sqlx::query_scalar("SELECT id FROM orgs")'
   # Presence heartbeat cross-replica relay: publish_heartbeat_notify is
   # `SELECT pg_notify($1, $2)` — a channel notification, NOT a tenant
   # read; nothing here touches an RLS-gated table. Fire-and-forget after

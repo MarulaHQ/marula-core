@@ -216,8 +216,8 @@ describe("EsignStatusPanel + send dialog", () => {
       .install();
     renderPanel();
     expect(await screen.findByTestId("esign-detail-status")).toHaveTextContent("Signed");
-    expect(screen.getByTestId("esign-download-signed")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Download certificate" })).toBeInTheDocument();
+    expect(screen.getByTestId("esign-download-signed")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Download certificate" })).toBeEnabled();
     expect(screen.queryByTestId("esign-action-void")).toBeNull();
     expect(screen.queryByTestId("esign-action-resend")).toBeNull();
     expect(screen.queryByTestId("esign-action-sync")).toBeNull();
@@ -371,6 +371,65 @@ describe("EsignStatusPanel + send dialog", () => {
     expect(second.recipients).toEqual([
       { name: "Client Signer", email: "signer@example.test", role: "signer", routing_order: 1 },
     ]);
+  });
+
+  it("a temp upload started from a document record keeps its document association", async () => {
+    mock = new MockApi();
+    mock
+      .on("GET", "/api/v1/me", () => ({ json: OWNER_ME }))
+      .on("GET", "/api/v1/esign/requests", () => ({ json: { requests: [] } }))
+      .on("GET", "/api/v1/esign/providers", () => ({ json: PROVIDERS }))
+      .on("GET", "/api/v1/esign/connections", () => ({ json: [connection()] }))
+      .on("POST", "/api/v1/esign/uploads", () => ({
+        json: {
+          id: "88000000-0000-4000-8000-000000000001",
+          filename: "upload.pdf",
+          size_bytes: 1024,
+          sha256: "b".repeat(64),
+          scan_status: "clean",
+          expires_at: "2027-01-03T00:00:00Z",
+        },
+      }))
+      .on("POST", "/api/v1/esign/requests", () => ({
+        json: requestDetail({
+          status: "created",
+          provider_envelope_id: null,
+          source_kind: "temp_upload",
+          source_document_id: "doc-1",
+          source_document_attachment_id: null,
+        }),
+      }))
+      .install();
+    renderPanel();
+    fireEvent.click(await screen.findByTestId("esign-open-send"));
+    await screen.findByTestId("esign-send-submit");
+    fireEvent.click(screen.getByLabelText("Upload a PDF from this computer"));
+    const fileInput = screen.getByLabelText("Choose a PDF to upload") as HTMLInputElement;
+    const file = new File(["%PDF-1.7"], "upload.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    expect(await screen.findByTestId("esign-temp-upload-ready")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("esign-send-subject"), {
+      target: { value: "Please sign the upload" },
+    });
+    const dialog = screen.getByTestId("esign-send-dialog");
+    fireEvent.change(
+      dialog.querySelector('input[id^="esign-recipient-name-"]') as HTMLInputElement,
+      { target: { value: "Client Signer" } },
+    );
+    fireEvent.change(
+      dialog.querySelector('input[id^="esign-recipient-email-"]') as HTMLInputElement,
+      { target: { value: "signer@example.test" } },
+    );
+    fireEvent.click(screen.getByTestId("esign-send-submit"));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/esign/requests")).toHaveLength(1);
+    });
+    const body = mock.callsTo("POST", "/api/v1/esign/requests")[0]?.body as Record<string, unknown>;
+    expect(body.source).toEqual({
+      kind: "temp_upload",
+      document_id: "doc-1",
+      temp_upload_id: "88000000-0000-4000-8000-000000000001",
+    });
   });
 
   it("a read-only esign:read member sees the request list but no send or mutation controls", async () => {

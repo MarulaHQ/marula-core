@@ -261,6 +261,55 @@ async function portalFetch<T>(
   return await readJson<T>(response);
 }
 
+/**
+ * Authenticated binary fetch for portal downloads: attaches the bearer,
+ * includes credentials for the cookie session, rotates once on a 401 and
+ * retries, then returns the successful Response for blob/filename handling.
+ */
+async function portalFetchBinary(
+  path: PortalPath,
+  init: RequestInit & { tokens?: PortalTokens | null } = {},
+): Promise<Response> {
+  const { tokens, ...rest } = init;
+  const stored = tokens ?? loadTokens();
+  const headersFor = (accessToken?: string): Record<string, string> => ({
+    ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+    ...(rest.headers as Record<string, string> | undefined),
+  });
+  const send = (accessToken?: string) =>
+    fetch(`${API_BASE}${path}`, {
+      ...rest,
+      credentials: "include",
+      headers: headersFor(accessToken),
+    });
+  let response = await send(stored?.access_token);
+  if (response.status === 401) {
+    try {
+      const next = await rotateSession(stored);
+      const retry = await send(next.access_token);
+      if (retry.ok) return retry;
+      response = retry;
+    } catch {
+      // fall through to the hard logout below
+    }
+    clearPortalTokens();
+    throw new PortalError("unauthorized", 401);
+  }
+  if (!response.ok) {
+    let message = "The signed copy is not available yet.";
+    try {
+      const body = (await response.json()) as { error?: { message?: string } };
+      if (typeof body?.error?.message === "string" && body.error.message.length > 0) {
+        message = body.error.message;
+      }
+    } catch {
+      // keep generic
+    }
+    throw new PortalError(message, response.status);
+  }
+  return response;
+}
+
 export class PortalError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -506,22 +555,9 @@ export const portalApi = {
   /** Streams the fully signed PDF for this client's quote (bearer-fetched;
    * the server enforces client scope and scan admission). No presigned URL. */
   async downloadQuoteSignedCopy(id: string, fallbackFilename: string): Promise<void> {
-    const response = await fetch(
-      `${API_BASE}/api/v1/portal/quotes/${encodeURIComponent(id)}/esign/signed-copy`,
-      { headers: { authorization: `Bearer ${loadTokens()?.access_token ?? ""}` } },
+    const response = await portalFetchBinary(
+      `/api/v1/portal/quotes/${encodeURIComponent(id)}/esign/signed-copy`,
     );
-    if (!response.ok) {
-      let message = "The signed copy is not available yet.";
-      try {
-        const body = (await response.json()) as { error?: { message?: string } };
-        if (typeof body?.error?.message === "string" && body.error.message.length > 0) {
-          message = body.error.message;
-        }
-      } catch {
-        // keep generic
-      }
-      throw new PortalError(message, response.status);
-    }
     const disposition = response.headers.get("content-disposition") ?? "";
     const match = /filename="([^"]+)"/.exec(disposition);
     const filename = match?.[1] ?? fallbackFilename;

@@ -167,6 +167,7 @@ describe("/settings/esign", () => {
       { name: "webhook_secret", value: "whsec-secret" },
     ]);
     expect(screen.getByTestId("esign-secret-api_key")).toHaveValue("");
+    expect(screen.getByTestId("esign-secret-webhook_secret")).toHaveValue("");
     expect(document.body.textContent ?? "").not.toContain("sk-live-secret");
     expect(document.body.textContent ?? "").not.toContain("whsec-secret");
   });

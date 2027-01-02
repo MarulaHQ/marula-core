@@ -99,9 +99,10 @@ erase are operator actions, documented in the data-lifecycle reference.
   the file field name, the file name and the MIME type. If it also names a slot that differs from the argument the call is
   refused as `plugin_abi_frame_invalid`. The guest never sees the bytes.
 - **`http_download(profile, request, slot)`** streams a GET/HEAD response into a minted OUTPUT slot
-  (max 16 MiB) and returns `{status, headers, slot, bytes, sha256}` metadata only. A slot not minted
-  for this invocation is `plugin_slot_unavailable`. A body over the cap is
-  `plugin_slot_too_large`. A redirect is never followed.
+  (max 16 MiB) and returns `{status, headers, slot, bytes, sha256}` metadata only. Each output slot
+  accepts exactly one write per invocation; a second write is `plugin_slot_unavailable` and leaves
+  the first body intact. A slot not minted for this invocation is `plugin_slot_unavailable`. A body
+  over the cap is `plugin_slot_too_large`. A redirect is never followed.
 
 Both streamed entries share `SLOT_TRANSPORT_BUDGET` and still obey the per-call slot timeout and the
 invocation's fuel/wall-clock bounds. The parent re-screens the URL against the consented egress
@@ -112,7 +113,9 @@ scope and presents the credential itself.
 The gate has three questions, asked in this order:
 
 1. **The capability.** A `GET`, `HEAD` or `OPTIONS` needs `automation.reads`. Anything else needs
-   `automation.actions`. Absent grant, `plugin_capability_not_granted` before the profile is read.
+   `automation.actions`. An e-signature provider surface may instead hold `esign.providers`, which
+   authorizes its declared ordinary provider calls as well as `http_upload`, `http_download` and
+   `hmac_verify`. Absent grant, `plugin_capability_not_granted` before the profile is read.
 2. **The profile.** The name must appear in the install's consented egress scopes. Absent,
    `plugin_egress_profile_missing`.
 3. **The URL.** Scheme must be `https` and the host must match the profile's allowlist, matched by

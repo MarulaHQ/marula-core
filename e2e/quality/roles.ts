@@ -48,6 +48,9 @@ const MANAGER_ONLY = ["/settings/export", "/settings/team", "/settings/self-host
 // Tax settings read `tax:read`. Bookkeeper and Auditor hold it; Dispatcher,
 // Technician, Senior Tech and Read-only do not.
 const TAX_SETTINGS = ["/settings/tax"];
+// E-signature settings read `esign:read`; the migration backfills it onto the
+// Owner and Admin presets only.
+const ESIGN_SETTINGS = ["/settings/esign"];
 // The run ledger reads `admin:view`, so every role without the Admin module
 // gets its typed refusal while the authoring list above it still opens.
 const AUTOMATION_RUNS = ["/automations/runs"];
@@ -78,6 +81,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/reporting",
     "/settings/payroll",
     ...TAX_SETTINGS,
+    ...ESIGN_SETTINGS,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
   ],
@@ -86,6 +90,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...MANAGER_ONLY,
     "/settings/reporting",
     ...TAX_SETTINGS,
+    ...ESIGN_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -95,6 +100,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...MANAGER_ONLY,
     "/settings/reporting",
     ...TAX_SETTINGS,
+    ...ESIGN_SETTINGS,
     ...COMMERCIAL_SURFACES,
     ...AUTOMATION_RUNS,
     ...REPORTS_AUTHOR,
@@ -105,6 +111,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     ...ADMIN_MODULE,
     ...MANAGER_ONLY,
     "/settings/reporting",
+    ...ESIGN_SETTINGS,
     ...AUTOMATION_RUNS,
     "/kb",
     "/kb/domains",
@@ -117,6 +124,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/self-host",
     "/settings/reporting",
     "/settings/payroll",
+    ...ESIGN_SETTINGS,
     ...REPORTS_AUTHOR,
   ],
   read_only: [
@@ -126,6 +134,7 @@ export const DENIED_ROUTES: Record<string, string[]> = {
     "/settings/reporting",
     "/settings/payroll",
     ...TAX_SETTINGS,
+    ...ESIGN_SETTINGS,
     ...REPORTS_AUTHOR,
   ],
 };

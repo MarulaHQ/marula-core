@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
 /// Default Dropbox Sign API base; a connection may override it within the
 /// manifest's consented egress allowlist.
-pub const DEFAULT_BASE_URL: &str = "https://api.hellosign.com/v1";
+pub const DEFAULT_BASE_URL: &str = "https://api.hellosign.com/v3";
 const API_PROFILE: &str = "dropbox_sign";
 const WEBHOOK_PROFILE: &str = "dropbox_sign_webhook";
 
@@ -67,6 +67,15 @@ impl Json {
     fn as_i64(&self) -> Option<i64> {
         match self {
             Json::Num(text) => text.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// String or numeric scalar as text (Dropbox Sign sends some ids and
+    /// timestamps as JSON numbers).
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Json::Str(text) | Json::Num(text) => Some(text),
             _ => None,
         }
     }
@@ -565,12 +574,18 @@ fn signature_request_from_body(body: &str) -> Result<Json, String> {
         .ok_or_else(|| err("invalid_response", "provider response has no signature_request"))
 }
 
-fn recipient_status(code: &str) -> &'static str {
+fn recipient_status(code: &str, last_viewed_at: Option<&str>) -> &'static str {
     match code.trim().to_ascii_lowercase().as_str() {
         "signed" | "completed" => "signed",
         "declined" => "declined",
         "viewed" => "viewed",
-        "sent" | "awaiting_signature" | "awaiting" => "sent",
+        "sent" | "awaiting_signature" | "awaiting" => {
+            if last_viewed_at.is_some_and(|value| !value.trim().is_empty()) {
+                "viewed"
+            } else {
+                "sent"
+            }
+        }
         _ => "pending",
     }
 }
@@ -588,11 +603,13 @@ fn recipients_json(out: &mut String, sr: &Json) {
             if email.is_empty() {
                 continue;
             }
+            let last_viewed = signature.get("last_viewed_at").and_then(Json::as_text);
             let status = recipient_status(
                 signature
                     .get("status_code")
                     .and_then(Json::as_str)
                     .unwrap_or(""),
+                last_viewed,
             );
             if !first {
                 out.push(',');
@@ -620,8 +637,13 @@ fn sr_status(sr: &Json) -> &'static str {
     let mut saw_progress = false;
     if let Some(signatures) = sr.get("signatures").and_then(Json::as_array) {
         for signature in signatures {
+            let viewed_timestamp = signature
+                .get("last_viewed_at")
+                .and_then(Json::as_text)
+                .is_some_and(|value| !value.trim().is_empty());
             match signature.get("status_code").and_then(Json::as_str).unwrap_or("") {
                 "viewed" | "signed" | "declined" => saw_progress = true,
+                _ if viewed_timestamp => saw_progress = true,
                 _ => {}
             }
         }
@@ -746,7 +768,6 @@ fn build_upload_request(
         fields.push(("message".to_string(), message.to_string()));
     }
     fields.push(("title".to_string(), truncate(subject, 200)));
-    fields.push(("client_id".to_string(), idempotency_key.to_string()));
     signers_fields(root, ctx, &mut fields)?;
 
     let mut out = String::from("{\"method\":\"POST\",\"url\":\"");
@@ -754,7 +775,13 @@ fn build_upload_request(
         "{}/signature_request/send",
         ctx.base_url
     )));
-    out.push_str("\",\"headers\":{},\"fields\":{");
+    out.push_str("\",\"headers\":{");
+    if !idempotency_key.is_empty() {
+        write_json_string(&mut out, "Idempotency-Key");
+        out.push(':');
+        write_json_string(&mut out, idempotency_key);
+    }
+    out.push_str("},\"fields\":{");
     for (index, (key, value)) in fields.iter().enumerate() {
         if index > 0 {
             out.push(',');
@@ -764,7 +791,7 @@ fn build_upload_request(
         write_json_string(&mut out, value);
     }
     out.push('}');
-    field_str(&mut out, "file_field", "file[0]", true);
+    field_str(&mut out, "file_field", "files[0]", true);
     field_str(&mut out, "filename", filename, true);
     field_str(&mut out, "content_type", "application/pdf", true);
     out.push('}');
@@ -853,21 +880,66 @@ fn resend_envelope(root: &Json, host: &dyn HostCalls) -> String {
         Ok(id) => id,
         Err(e) => return e,
     };
-    let url = format!("{}/signature_request/remind/{envelope_id}", ctx.base_url);
-    let request = format!(
-        "{{\"method\":\"POST\",\"url\":\"{}\",\"headers\":{{}},\"body\":\"{{}}\"}}",
-        escape_url_component_for_json(&url)
+    // Dropbox Sign requires the signer's email address on each reminder.
+    // Resolve the outstanding signers from the current signature request first.
+    let status_url = format!("{}/signature_request/{envelope_id}", ctx.base_url);
+    let status_request = format!(
+        "{{\"method\":\"GET\",\"url\":\"{}\",\"headers\":{{}},\"body\":null}}",
+        escape_url_component_for_json(&status_url)
     );
-    match host.http_request(API_PROFILE, &request) {
+    let sr = match host.http_request(API_PROFILE, &status_request) {
         Ok(bytes) => match parse_host_response(&bytes) {
-            Ok(response) if (200..300).contains(&response.status) => {
-                "{\"ok\":true}".to_string()
-            }
-            Ok(response) => status_error(response.status, &response.body),
-            Err(e) => e,
+            Ok(response) if response.status == 200 => match signature_request_from_body(&response.body) {
+                Ok(sr) => sr,
+                Err(e) => return e,
+            },
+            Ok(response) => return status_error(response.status, &response.body),
+            Err(e) => return e,
         },
-        Err(refusal) => host_refusal_error(refusal, false),
+        Err(refusal) => return host_refusal_error(refusal, false),
+    };
+    let mut emails = Vec::new();
+    if let Some(signatures) = sr.get("signatures").and_then(Json::as_array) {
+        for signature in signatures {
+            let code = signature
+                .get("status_code")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(code.as_str(), "signed" | "completed" | "declined") {
+                continue;
+            }
+            if let Some(email) = signature
+                .get("signer_email_address")
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+            {
+                emails.push(email.to_string());
+            }
+        }
     }
+    let remind_url = format!("{}/signature_request/remind/{envelope_id}", ctx.base_url);
+    for email in emails {
+        let mut body = String::from("{\"email_address\":");
+        write_json_string(&mut body, &email);
+        body.push('}');
+        let mut request = String::from("{\"method\":\"POST\",\"url\":\"");
+        request.push_str(&escape_url_component_for_json(&remind_url));
+        request.push_str("\",\"headers\":{\"Content-Type\":\"application/json\"},\"body\":");
+        write_json_string(&mut request, &body);
+        request.push('}');
+        match host.http_request(API_PROFILE, &request) {
+            Ok(bytes) => match parse_host_response(&bytes) {
+                Ok(response) if (200..300).contains(&response.status) => {}
+                Ok(response) => return status_error(response.status, &response.body),
+                Err(e) => return e,
+            },
+            Err(refusal) => return host_refusal_error(refusal, false),
+        }
+    }
+    "{\"ok\":true}".to_string()
 }
 
 fn fetch_status(root: &Json, host: &dyn HostCalls) -> String {
@@ -936,11 +1008,22 @@ fn download_signed_copy(root: &Json, host: &dyn HostCalls) -> String {
         .get("status")
         .and_then(Json::as_i64)
         .unwrap_or(0);
-    if pdf_status != 200 {
-        return err(
-            "invalid_response",
-            &format!("signed copy download returned HTTP {pdf_status}"),
-        );
+    match pdf_status {
+        200 => {}
+        // Dropbox Sign answers 409 while the completed PDF is still being
+        // generated; that is a retryable wait, not a bad provider response.
+        409 | 425 | 503 => {
+            return err(
+                "provider_unavailable",
+                &format!("signed copy is not ready yet (HTTP {pdf_status})"),
+            )
+        }
+        _ => {
+            return err(
+                "invalid_response",
+                &format!("signed copy download returned HTTP {pdf_status}"),
+            )
+        }
     }
 
     let mut certificate: Option<String> = None;
@@ -992,6 +1075,13 @@ fn webhook_status(event_type: &str, sr: &Json) -> Option<&'static str> {
             }
         }
         "signature_request_all_signed" => Some("signed"),
+        "signature_request_downloadable" => {
+            if sr.get("is_complete").and_then(Json::as_bool) == Some(true) {
+                Some("signed")
+            } else {
+                None
+            }
+        }
         "signature_request_declined" => Some("declined"),
         "signature_request_canceled" | "signature_request_cancelled" => Some("voided"),
         "signature_request_expired" => Some("expired"),
@@ -1012,9 +1102,9 @@ fn verify_webhook(root: &Json, host: &dyn HostCalls) -> String {
     let Some(event) = payload.get("event") else {
         return err("webhook_malformed", "webhook body has no event object");
     };
-    let event_type = event.get("event_type").and_then(Json::as_str).unwrap_or("");
-    let event_time = event.get("event_time").and_then(Json::as_str).unwrap_or("");
-    let event_hash = event.get("event_hash").and_then(Json::as_str).unwrap_or("");
+    let event_type = event.get("event_type").and_then(Json::as_text).unwrap_or("");
+    let event_time = event.get("event_time").and_then(Json::as_text).unwrap_or("");
+    let event_hash = event.get("event_hash").and_then(Json::as_text).unwrap_or("");
     if event_type.is_empty() || event_time.is_empty() || event_hash.is_empty() {
         return err(
             "webhook_malformed",
@@ -1038,11 +1128,13 @@ fn verify_webhook(root: &Json, host: &dyn HostCalls) -> String {
         return err("webhook_signature_invalid", "signature did not match");
     }
 
-    let Some(status) = webhook_status(event_type, event.get("signature_request").unwrap_or(&Json::Null))
-    else {
+    // Dropbox Sign places event and signature_request side by side at the
+    // callback payload root; the JSON field is extracted from the multipart
+    // body before this method runs.
+    let sr = payload.get("signature_request").unwrap_or(&Json::Null);
+    let Some(status) = webhook_status(event_type, sr) else {
         return "{\"ok\":true,\"events\":[]}".to_string();
     };
-    let sr = event.get("signature_request").unwrap_or(&Json::Null);
     let envelope_id = sr_id(sr).unwrap_or("");
     if envelope_id.is_empty() {
         return err("webhook_malformed", "signature_request_id is missing");
@@ -1147,7 +1239,7 @@ mod tests {
             let key = serde_json::from_str::<serde_json::Value>(request)
                 .ok()
                 .and_then(|v| v["url"].as_str().map(str::to_string))
-                .map(|url| url.replace("https://api.hellosign.com/v1", ""))
+                .map(|url| url.replace("https://api.hellosign.com/v3", ""))
                 .unwrap_or_default();
             self.responses
                 .lock()
@@ -1231,7 +1323,7 @@ mod tests {
         serde_json::json!({
             "method": "create_envelope",
             "context": {
-                "base_url": "https://api.hellosign.com/v1",
+                "base_url": "https://api.hellosign.com/v3",
                 "settings": {"test_mode": true}
             },
             "subject": "Sign quote Q-1001",
@@ -1274,13 +1366,14 @@ mod tests {
         assert_eq!(uploads[0].0, "dropbox_sign");
         assert_eq!(uploads[0].2, "document");
         let upload: serde_json::Value = serde_json::from_str(&uploads[0].1).unwrap();
-        assert_eq!(upload["url"], "https://api.hellosign.com/v1/signature_request/send");
+        assert_eq!(upload["url"], "https://api.hellosign.com/v3/signature_request/send");
         assert_eq!(upload["fields"]["signers[0][email_address]"], "ana@example.com");
         assert_eq!(upload["fields"]["signers[0][order]"], "1");
         assert_eq!(upload["fields"]["cc_email_addresses[0]"], "cc@example.com");
-        assert_eq!(upload["fields"]["client_id"], "esign-request-abc");
+        assert!(upload["fields"].get("client_id").is_none());
+        assert_eq!(upload["headers"]["Idempotency-Key"], "esign-request-abc");
         assert_eq!(upload["fields"]["test_mode"], "1");
-        assert_eq!(upload["file_field"], "file[0]");
+        assert_eq!(upload["file_field"], "files[0]");
         assert_eq!(upload["filename"], "quote.pdf");
         assert!(!uploads[0].1.contains("Authorization"));
     }
@@ -1367,13 +1460,17 @@ mod tests {
         assert!(host.http_request.lock().unwrap()[0].1.contains("signature_request/cancel/env-9"));
 
         let host = FakeCalls::default();
+        host.respond_raw("/signature_request/env-9", r#"{"signature_request":{"signature_request_id":"env-9","signatures":[{"signer_email_address":"ana@example.com","status_code":"awaiting_signature"}]}}"#);
         host.respond("/signature_request/remind/env-9", serde_json::json!({"status": 200, "headers": {}, "body": "{}"}));
         let out = call(
             serde_json::json!({"method": "resend_envelope", "context": {}, "envelope_id": "env-9"}),
             &host,
         );
         assert_eq!(out["ok"], true, "{out}");
-        assert!(host.http_request.lock().unwrap()[0].1.contains("signature_request/remind/env-9"));
+        let calls = host.http_request.lock().unwrap();
+        assert!(calls[1].1.contains("signature_request/remind/env-9"));
+        assert!(calls[1].1.contains("ana@example.com"));
+        drop(calls);
 
         let host = FakeCalls::default();
         host.respond("/files", serde_json::json!({"status": 200, "headers": {}, "slot": "signed_pdf", "bytes": 12, "sha256": "aa"}));
@@ -1413,7 +1510,7 @@ mod tests {
         assert_eq!(out["events"][0]["event_id"], "event-hash-1");
         let hmac = host.hmac.lock().unwrap();
         assert_eq!(hmac[0].0, "dropbox_sign_webhook");
-        assert_eq!(hmac[0].1, "2027-01-02T10:00:00Zsignature_request_all_signed");
+        assert_eq!(hmac[0].1, "1700000000signature_request_all_signed");
 
         let host = FakeCalls::default();
         *host.hmac_valid.lock().unwrap() = false;

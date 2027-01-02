@@ -50,38 +50,49 @@ impl FixtureEsignProvider {
         }
     }
 
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     pub fn with_webhook_secret(secret: &str) -> Self {
         let provider = Self::new();
-        provider.state.lock().expect("fixture state").webhook_secret = Some(secret.to_string());
+        provider.lock_state().webhook_secret = Some(secret.to_string());
         provider
     }
 
     /// Makes the next provider call fail with `error`.
     pub fn fail_next(&self, error: ProviderError) {
-        self.state.lock().expect("fixture state").next_error = Some(error);
+        self.lock_state().next_error = Some(error);
     }
 
     pub fn set_status(&self, status: EsignRequestStatus) {
-        self.state.lock().expect("fixture state").status_override = Some(status);
+        self.lock_state().status_override = Some(status);
     }
 
     pub fn create_calls(&self) -> usize {
-        self.state.lock().expect("fixture state").create_calls
+        self.lock_state().create_calls
     }
 
     pub fn void_calls(&self) -> usize {
-        self.state.lock().expect("fixture state").void_calls
+        self.lock_state().void_calls
     }
 
     fn take_error(&self) -> Option<ProviderError> {
-        self.state.lock().expect("fixture state").next_error.take()
+        self.lock_state().next_error.take()
     }
 
     /// Builds a signed webhook payload + signature for tests.
     pub fn signed_webhook(secret: &str, body: &str) -> (WebhookHeaders, Vec<u8>) {
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("any key length");
-        mac.update(body.as_bytes());
-        let signature = hex::encode(mac.finalize().into_bytes());
+        let signature = match HmacSha256::new_from_slice(secret.as_bytes()) {
+            Ok(mut mac) => {
+                mac.update(body.as_bytes());
+                hex::encode(mac.finalize().into_bytes())
+            }
+            Err(_) => String::new(),
+        };
         let headers = WebhookHeaders::new([("x-marula-fixture-signature".to_string(), signature)]);
         (headers, body.as_bytes().to_vec())
     }
@@ -121,10 +132,15 @@ impl EsignProvider for FixtureEsignProvider {
         if let Some(error) = self.take_error() {
             return Err(error);
         }
-        let mut state = self.state.lock().expect("fixture state");
+        let mut state = self.lock_state();
         state.create_calls += 1;
-        // Idempotent by request id: a retry returns the same envelope.
-        let key = request.request_id.to_string();
+        // Idempotent by the stored idempotency key: a retry returns the same
+        // envelope. Empty keys fall back to the request id.
+        let key = if request.idempotency_key.is_empty() {
+            request.request_id.to_string()
+        } else {
+            request.idempotency_key.clone()
+        };
         if let Some((envelope_id, _)) = state.envelopes.get(&key) {
             return Ok(CreatedEnvelope {
                 envelope_id: envelope_id.clone(),
@@ -150,7 +166,7 @@ impl EsignProvider for FixtureEsignProvider {
         if let Some(error) = self.take_error() {
             return Err(error);
         }
-        self.state.lock().expect("fixture state").void_calls += 1;
+        self.lock_state().void_calls += 1;
         Ok(())
     }
 
@@ -165,7 +181,7 @@ impl EsignProvider for FixtureEsignProvider {
         if let Some(error) = self.take_error() {
             return Err(error);
         }
-        let state = self.state.lock().expect("fixture state");
+        let state = self.lock_state();
         let status = state.status_override.unwrap_or(EsignRequestStatus::Viewed);
         Ok(EnvelopeStatus {
             envelope_id: envelope_id.to_string(),
@@ -193,12 +209,10 @@ impl EsignProvider for FixtureEsignProvider {
         headers: &WebhookHeaders,
         raw_body: &[u8],
     ) -> Result<WebhookParseResult, ProviderError> {
-        let secret = self
-            .state
-            .lock()
-            .expect("fixture state")
-            .webhook_secret
-            .clone();
+        if let Some(error) = self.take_error() {
+            return Err(error);
+        }
+        let secret = self.lock_state().webhook_secret.clone();
         if let Some(secret) = secret {
             let presented = headers
                 .get("x-marula-fixture-signature")
@@ -355,5 +369,23 @@ mod tests {
                 .await,
             Err(ProviderError::WebhookSignatureInvalid)
         );
+    }
+
+    #[tokio::test]
+    async fn webhook_failure_injection_is_one_shot() {
+        let provider = FixtureEsignProvider::new();
+        provider.fail_next(ProviderError::Unavailable {
+            detail: "temporary".into(),
+        });
+        let body = r#"{"event_id":"e1","envelope_id":"env-1","status":"viewed"}"#;
+        let (headers, bytes) = FixtureEsignProvider::signed_webhook("s3cret", body);
+        assert!(matches!(
+            provider.verify_and_parse_webhook(&headers, &bytes).await,
+            Err(ProviderError::Unavailable { .. })
+        ));
+        assert!(provider
+            .verify_and_parse_webhook(&headers, &bytes)
+            .await
+            .is_ok());
     }
 }

@@ -347,9 +347,11 @@ pub struct EsignRequestRow {
     pub error_code: Option<String>,
     pub error_detail: Option<String>,
     pub send_claimed_at: Option<DateTime<Utc>>,
+    pub send_claim_id: Option<Uuid>,
     pub send_attempts: i32,
     pub last_resent_at: Option<DateTime<Utc>>,
     pub resend_count: i32,
+    pub last_reconciled_at: Option<DateTime<Utc>>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -361,7 +363,7 @@ const REQUEST_COLS: &str = "id, org_id, connection_id, provider_key, provider_en
      source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, \
      subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, \
      error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, \
-     send_claimed_at, send_attempts, last_resent_at, resend_count, created_by, created_at, updated_at";
+     send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count,      last_reconciled_at, created_by, created_at, updated_at";
 
 pub struct NewEsignRequest<'a> {
     pub id: Uuid,
@@ -488,9 +490,11 @@ pub async fn claim_request_for_send(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<Option<EsignRequestRow>> {
+    let claim_id = Uuid::now_v7();
     let sql = format!(
         "UPDATE esign_requests \
-            SET send_claimed_at = now(), send_attempts = send_attempts + 1, updated_at = now() \
+            SET send_claimed_at = now(), send_claim_id = $3, \
+                send_attempts = send_attempts + 1, updated_at = now() \
           WHERE org_id = $1 AND id = $2 \
             AND status = 'created' \
             AND provider_envelope_id IS NULL \
@@ -500,31 +504,36 @@ pub async fn claim_request_for_send(
     sqlx::query_as::<_, EsignRequestRow>(&sql)
         .bind(org_id)
         .bind(id)
+        .bind(claim_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
 }
 
 /// Records a successful provider create/send. Conditional on the request still
-/// being `created` with no envelope so two racing attempts can never overwrite
-/// an established envelope id; `None` means the other attempt won.
+/// being `created`, having no envelope and still carrying THIS attempt's claim
+/// id, so a stale attempt can never overwrite a newer attempt's result.
 pub async fn mark_request_sent(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
+    claim_id: Uuid,
     envelope_id: &str,
 ) -> DbResult<Option<EsignRequestRow>> {
     let sql = format!(
         "UPDATE esign_requests \
-            SET status = 'sent', provider_envelope_id = $3, sent_at = COALESCE(sent_at, now()), \
-                send_claimed_at = NULL, error_code = NULL, error_detail = NULL, updated_at = now() \
+            SET status = 'sent', provider_envelope_id = $4, sent_at = COALESCE(sent_at, now()), \
+                send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, \
+                error_detail = NULL, updated_at = now() \
           WHERE org_id = $1 AND id = $2 \
             AND status = 'created' AND provider_envelope_id IS NULL \
+            AND send_claim_id = $3 \
           RETURNING {REQUEST_COLS}"
     );
     let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
         .bind(org_id)
         .bind(id)
+        .bind(claim_id)
         .bind(envelope_id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -532,18 +541,24 @@ pub async fn mark_request_sent(
 }
 
 /// Clears a transient send claim so a later queue attempt may retry the same
-/// idempotency key. The request stays `created`; an ambiguous outcome never
-/// calls this.
-pub async fn release_send_claim(conn: &mut PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
-    sqlx::query(
-        "UPDATE esign_requests SET send_claimed_at = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 AND status = 'created'",
+/// idempotency key. Returns false when another attempt has already taken over
+/// the claim, so the caller must not treat the request as released.
+pub async fn release_send_claim(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    claim_id: Uuid,
+) -> DbResult<bool> {
+    let result = sqlx::query(
+        "UPDATE esign_requests SET send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
+          WHERE org_id = $1 AND id = $2 AND status = 'created' AND send_claim_id = $3",
     )
     .bind(org_id)
     .bind(id)
+    .bind(claim_id)
     .execute(&mut *conn)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn find_request_by_idempotency(
@@ -567,48 +582,103 @@ pub async fn mark_request_uncertain(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
+    claim_id: Uuid,
     error_code: Option<&str>,
     error_detail: Option<&str>,
-) -> DbResult<EsignRequestRow> {
+) -> DbResult<Option<EsignRequestRow>> {
     let sql = format!(
         "UPDATE esign_requests \
             SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, now()), \
-                send_claimed_at = NULL, error_code = $3, error_detail = $4, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
+                send_claimed_at = NULL, send_claim_id = NULL, error_code = $4, error_detail = $5, \
+                updated_at = now() \
+          WHERE org_id = $1 AND id = $2 AND status = 'created' \
+            AND provider_envelope_id IS NULL AND send_claim_id = $3 \
           RETURNING {REQUEST_COLS}"
     );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
+    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
         .bind(org_id)
         .bind(id)
+        .bind(claim_id)
         .bind(error_code)
         .bind(error_detail)
         .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(DbError::NotFound)
+        .await?;
+    Ok(row)
 }
 
 pub async fn mark_request_error(
     conn: &mut PgConnection,
     org_id: Uuid,
     id: Uuid,
+    claim_id: Uuid,
     error_code: &str,
     error_detail: Option<&str>,
-) -> DbResult<EsignRequestRow> {
+) -> DbResult<Option<EsignRequestRow>> {
     let sql = format!(
         "UPDATE esign_requests \
-            SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $3, \
-                error_detail = $4, send_claimed_at = NULL, updated_at = now() \
-          WHERE org_id = $1 AND id = $2 \
+            SET status = 'error', error_at = COALESCE(error_at, now()), error_code = $4, \
+                error_detail = $5, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
+          WHERE org_id = $1 AND id = $2 AND status = 'created' \
+            AND provider_envelope_id IS NULL AND send_claim_id = $3 \
           RETURNING {REQUEST_COLS}"
     );
-    sqlx::query_as::<_, EsignRequestRow>(&sql)
+    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
         .bind(org_id)
         .bind(id)
+        .bind(claim_id)
         .bind(error_code)
         .bind(error_detail)
         .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(DbError::NotFound)
+        .await?;
+    Ok(row)
+}
+
+/// Attaches the envelope returned by an explicitly requested manual recovery
+/// of a `submission_uncertain` request (staff Sync retries create with the
+/// same idempotency key). Only fills an uncertain request that still has no
+/// envelope; `None` means another path resolved it first.
+pub async fn attach_uncertain_envelope(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+    envelope_id: &str,
+    status: &str,
+) -> DbResult<Option<EsignRequestRow>> {
+    let sql = format!(
+        "UPDATE esign_requests \
+            SET status = $4, provider_envelope_id = $3, \
+                sent_at = CASE WHEN $4 IN ('sent','viewed','signed','declined','voided','expired') \
+                               THEN COALESCE(sent_at, now()) ELSE sent_at END, \
+                send_claimed_at = NULL, send_claim_id = NULL, error_code = NULL, \
+                error_detail = NULL, updated_at = now() \
+          WHERE org_id = $1 AND id = $2 \
+            AND status = 'submission_uncertain' AND provider_envelope_id IS NULL \
+          RETURNING {REQUEST_COLS}"
+    );
+    let row = sqlx::query_as::<_, EsignRequestRow>(&sql)
+        .bind(org_id)
+        .bind(id)
+        .bind(envelope_id)
+        .bind(status)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row)
+}
+
+/// Stamps the last reconciliation poll so the batch cycles fairly.
+pub async fn mark_request_reconciled(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE esign_requests SET last_reconciled_at = now() WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Applies a monotonic status decided by `core_esign::apply_status`.
@@ -655,7 +725,7 @@ pub async fn mark_request_voided(
     let sql = format!(
         "UPDATE esign_requests \
             SET status = 'voided', voided_at = COALESCE(voided_at, now()), voided_by = $3, \
-                void_reason = $4, updated_at = now() \
+                void_reason = $4, send_claimed_at = NULL, send_claim_id = NULL, updated_at = now() \
           WHERE org_id = $1 AND id = $2 \
           RETURNING {REQUEST_COLS}"
     );
@@ -729,10 +799,16 @@ pub async fn requests_for_reconcile(
     limit: i64,
 ) -> DbResult<Vec<EsignRequestRow>> {
     let sql = format!(
-        "SELECT {REQUEST_COLS} FROM esign_requests \
-          WHERE (status IN ('sent', 'viewed') AND updated_at < now() - interval '10 minutes') \
-             OR (status = 'submission_uncertain' AND updated_at < now() - interval '2 minutes') \
-          ORDER BY updated_at ASC LIMIT $1"
+        "SELECT {REQUEST_COLS} FROM esign_requests r \
+          WHERE r.provider_envelope_id IS NOT NULL \
+            AND (\
+              (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') \
+              OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') \
+              OR (r.status = 'signed' AND NOT EXISTS (\
+                    SELECT 1 FROM esign_request_files f \
+                     WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) \
+            ) \
+          ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $1"
     );
     let rows = sqlx::query_as::<_, EsignRequestRow>(&sql)
         .bind(limit.clamp(1, 200))
