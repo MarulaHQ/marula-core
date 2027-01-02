@@ -448,7 +448,7 @@ pub fn template() -> WorkflowTemplate {
         external_side_effects: true,
         document: json!({
             "version": "1",
-            "loop_max_depth": 4,
+            "loop_max_depth": 6,
             "execution_mode": "deterministic",
             "subject_kinds": ["user"],
             "duplicate_policy": "refuse_active",

@@ -517,15 +517,25 @@ pub async fn record_outcome(
 
 /// Task completion summary for the run that opened a window.
 pub async fn prep_state(conn: &mut PgConnection, org_id: Uuid, run_id: Uuid) -> DbResult<Value> {
+    // A parked workflow resumes into a NEW run row whose resumed_from points
+    // at the run it continues, so the window's task rows span the run chain.
     let row = sqlx::query(
-        r#"SELECT
+        r#"WITH RECURSIVE run_chain(id) AS (
+             SELECT $2::uuid
+             UNION
+             SELECT r.id FROM workflow_runs r
+               JOIN run_chain c ON r.resumed_from = c.id OR r.retry_of = c.id
+              WHERE r.org_id = $1
+           )
+           SELECT
              COUNT(*)::bigint AS total,
              COUNT(*) FILTER (WHERE status = 'open')::bigint AS open,
              COUNT(*) FILTER (WHERE status = 'completed')::bigint AS completed,
              COUNT(*) FILTER (WHERE status = 'waived')::bigint AS waived,
              COUNT(*) FILTER (WHERE status = 'expired')::bigint AS expired,
              COUNT(*) FILTER (WHERE status = 'cancelled')::bigint AS cancelled
-           FROM workflow_tasks WHERE org_id = $1 AND run_id = $2"#,
+           FROM workflow_tasks
+          WHERE org_id = $1 AND run_id IN (SELECT id FROM run_chain)"#,
     )
     .bind(org_id)
     .bind(run_id)
