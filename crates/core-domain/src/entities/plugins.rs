@@ -1756,6 +1756,11 @@ pub struct SurfaceEsignProvider {
     pub supports_connection_test: bool,
     #[serde(default)]
     pub supports_webhook: bool,
+    /// Whether the provider can download a separate audit certificate file.
+    /// Defaults off: only providers with a documented certificate endpoint set
+    /// it in their manifest.
+    #[serde(default)]
+    pub supports_certificate: bool,
     /// The verify-only secret field used for webhook HMAC verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_secret_field: Option<String>,

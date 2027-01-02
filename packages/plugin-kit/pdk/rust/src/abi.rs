@@ -65,6 +65,7 @@ pub enum Refusal {
     EgressHostDenied,
     EgressSchemeDenied,
     EgressResponseTooLarge,
+    EgressResponseRefused,
     EventTypeNotDeclared,
     QueryUnknown,
     WorkerFailed,
@@ -95,7 +96,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub const ALL: [Refusal; 27] = [
+    pub const ALL: [Refusal; 28] = [
         Refusal::CapabilityNotGranted,
         Refusal::LogBudgetExceeded,
         Refusal::KvNamespaceDenied,
@@ -123,6 +124,7 @@ impl Refusal {
         Refusal::CredentialRefused,
         Refusal::SlotUnavailable,
         Refusal::SlotTooLarge,
+        Refusal::EgressResponseRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -136,6 +138,7 @@ impl Refusal {
             Refusal::EgressHostDenied => "plugin_egress_host_denied",
             Refusal::EgressSchemeDenied => "plugin_egress_scheme_denied",
             Refusal::EgressResponseTooLarge => "plugin_egress_response_too_large",
+            Refusal::EgressResponseRefused => "plugin_egress_response_refused",
             Refusal::EventTypeNotDeclared => "plugin_event_type_not_declared",
             Refusal::QueryUnknown => "plugin_query_unknown",
             Refusal::WorkerFailed => "plugin_worker_failed",
@@ -168,6 +171,7 @@ impl Refusal {
             Refusal::EgressHostDenied => 7,
             Refusal::EgressSchemeDenied => 8,
             Refusal::EgressResponseTooLarge => 9,
+            Refusal::EgressResponseRefused => 28,
             Refusal::EventTypeNotDeclared => 10,
             Refusal::QueryUnknown => 11,
             Refusal::WorkerFailed => 12,

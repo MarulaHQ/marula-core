@@ -431,7 +431,7 @@ async fn the_refcount_inventory_matches_every_table_that_holds_a_key() {
                ON t.table_schema = c.table_schema
               AND t.table_name = c.table_name
             WHERE c.table_schema = 'public'
-              AND c.column_name = 'storage_key'
+              AND c.column_name IN ('storage_key', 'snapshot_storage_key')
               AND t.table_type = 'BASE TABLE'
             ORDER BY c.table_name"#,
     )
@@ -484,7 +484,7 @@ async fn every_referencing_table_has_the_columns_the_refcount_binds() {
         .await
         .unwrap_or_else(|e| panic!("catalogue read for {table}: {e}"));
 
-        for required in ["id", "org_id", "storage_key"] {
+        for required in ["id", "org_id", entry.key_column] {
             assert!(
                 columns.iter().any(|c| c == required),
                 "{table} is counted by the refcount but has no {required} column"

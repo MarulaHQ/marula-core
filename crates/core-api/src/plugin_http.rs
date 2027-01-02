@@ -225,7 +225,7 @@ impl ParentEgress {
             request,
             &headers,
             credentials.as_ref(),
-            credential.map(|credential| credential.header_name.as_str()),
+            credential.map(effective_header_name),
             timeout,
         )
         .await
@@ -377,7 +377,7 @@ impl ParentEgress {
                 builder = builder.header(name.as_str(), value.as_str());
             }
         }
-        let bound_header = credential.map(|credential| credential.header_name.as_str());
+        let bound_header = credential.map(effective_header_name);
         upload_once(builder, bound_header, timeout).await
     }
 
@@ -411,7 +411,7 @@ impl ParentEgress {
                 builder = builder.header(name.as_str(), value.as_str());
             }
         }
-        let bound_header = credential.map(|credential| credential.header_name.as_str());
+        let bound_header = credential.map(effective_header_name);
         let (reply, body) =
             download_once(builder, request.slot.clone(), bound_header, timeout).await?;
         Ok((reply, body))
@@ -524,53 +524,63 @@ async fn send_with(
         builder = builder.body(body.clone());
     }
 
-    // The caller's budget is at most `HTTP_TIMEOUT_MS`; this is the bound, not
-    // the client's own, so a caller with less left gets less.
-    let mut response = tokio::time::timeout(timeout, builder.send())
-        .await
-        .map_err(|_| Refusal::EgressHostDenied)?
-        .map_err(|_| Refusal::EgressHostDenied)?;
+    // The caller's budget covers the complete exchange: connection, headers
+    // and the bounded body read. A shorter client-level timeout would cap the
+    // ordinary budget at the slot value, so the whole exchange is wrapped here.
+    let exchange = async {
+        let mut response = builder
+            .send()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?;
 
-    let status = response.status().as_u16();
-    // `Policy::none` means a redirect arrives here as a response. It is not
-    // followed: the target is a host the install never consented to.
-    if egress::is_redirect(status) {
-        return Err(Refusal::EgressHostDenied);
-    }
-    if response
-        .content_length()
-        .is_some_and(|len| len > abi::HTTP_RESPONSE_MAX_BYTES as u64)
-    {
-        return Err(Refusal::EgressResponseTooLarge);
-    }
-    let mut headers = response_headers(&response);
-    // A vendor that echoes the credential back must not have it forwarded to
-    // the guest: the guest never had the value, and a reply header is a reply
-    // field. Cheap to close, and a header is the likely shape of an echo.
-    if let Some(bound) = bound_header {
-        headers.remove(bound);
-    }
-    let mut body = Vec::new();
-    // Read one chunk at a time and stop at the cap, so a body that lies about
-    // its length is refused while it is read rather than after it is buffered.
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| Refusal::EgressHostDenied)?
-    {
-        body.extend_from_slice(&chunk);
-        if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
+        let status = response.status().as_u16();
+        // `Policy::none` means a redirect arrives here as a response. It is not
+        // followed: the target is a host the install never consented to.
+        if egress::is_redirect(status) {
+            return Err(Refusal::EgressHostDenied);
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > abi::HTTP_RESPONSE_MAX_BYTES as u64)
+        {
             return Err(Refusal::EgressResponseTooLarge);
         }
-    }
-    Ok(HttpResponse {
-        status,
-        headers,
-        // v1 bodies are UTF-8 (the ABI's `body: String`). A binary body is
-        // replaced rather than refused, and a `body_b64` field is the additive
-        // fix the ABI comment already names.
-        body: String::from_utf8_lossy(&body).into_owned(),
-    })
+        let mut headers = response_headers(&response);
+        // A vendor that echoes the credential back must not have it forwarded
+        // to the guest: the guest never had the value, and a reply header is a
+        // reply field. Cheap to close, and a header is the likely shape of an
+        // echo.
+        if let Some(bound) = bound_header {
+            if !bound.is_empty() {
+                headers.remove(&bound.to_ascii_lowercase());
+            }
+        }
+        let mut body = Vec::new();
+        // Read one chunk at a time and stop at the cap, so a body that lies
+        // about its length is refused while it is read rather than after it is
+        // buffered.
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| Refusal::EgressHostDenied)?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > abi::HTTP_RESPONSE_MAX_BYTES {
+                return Err(Refusal::EgressResponseTooLarge);
+            }
+        }
+        Ok(HttpResponse {
+            status,
+            headers,
+            // v1 bodies are UTF-8 (the ABI's `body: String`). A binary body is
+            // replaced rather than refused, and a `body_b64` field is the
+            // additive fix the ABI comment already names.
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| Refusal::EgressHostDenied)?
 }
 
 async fn upload_once(
@@ -596,7 +606,7 @@ async fn upload_once(
         let mut response_headers = response_headers(&response);
         if let Some(bound) = bound_header {
             if !bound.is_empty() {
-                response_headers.remove(bound);
+                response_headers.remove(&bound.to_ascii_lowercase());
             }
         }
         let mut body = Vec::new();
@@ -645,7 +655,7 @@ async fn download_once(
         let mut response_headers = response_headers(&response);
         if let Some(bound) = bound_header {
             if !bound.is_empty() {
-                response_headers.remove(bound);
+                response_headers.remove(&bound.to_ascii_lowercase());
             }
         }
         let mut body = Vec::new();
@@ -723,7 +733,9 @@ fn judge_guest_headers(
         if HOST_OWNED_HEADERS.contains(&name.as_str()) {
             return Err(Refusal::FrameInvalid);
         }
-        if credential.is_some_and(|credential| credential.header_name.eq_ignore_ascii_case(&name)) {
+        if credential
+            .is_some_and(|credential| effective_header_name(credential).eq_ignore_ascii_case(&name))
+        {
             // The guest may not add a second value to the header its own
             // credential is injected as.
             return Err(Refusal::FrameInvalid);
@@ -767,6 +779,17 @@ pub fn is_header_name(name: &str) -> bool {
 fn is_header_value(value: &str) -> bool {
     value.len() <= MAX_HEADER_VALUE_BYTES
         && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+/// The header a credential is actually injected as, independent of the
+/// binding name. Bearer and Basic always present `Authorization`; collision
+/// checks and response filtering must use the effective name, not the stored
+/// label.
+pub(crate) fn effective_header_name(credential: &SealedCredential) -> &str {
+    match credential.injection {
+        CredentialInjection::Raw => credential.header_name.as_str(),
+        CredentialInjection::Bearer | CredentialInjection::Basic => "authorization",
+    }
 }
 
 /// Truncates on a character boundary, so a multi-byte character straddling the
@@ -950,6 +973,38 @@ mod tests {
             .headers
             .insert("x-test".into(), "a\r\nHost: evil".into());
         assert_eq!(egress.prepare(&smuggled, None), Err(Refusal::FrameInvalid));
+    }
+
+    #[test]
+    fn bearer_and_basic_credentials_use_the_effective_authorization_header() {
+        let aad = b"esign:test:aad".to_vec();
+        let sealed = crypto::seal_with_aad(&key(), b"api-key-value", &aad).expect("seal");
+        let credential = SealedCredential {
+            aad: CredentialAad::Explicit(aad),
+            // A manifest binding name that differs from the fixed injection
+            // header must not let a guest spoof Authorization.
+            header_name: "x-wrong-name".into(),
+            injection: CredentialInjection::Basic,
+            sealed,
+        };
+        let egress = ParentEgress::new(key());
+        let mut extra = request("https://api.acme.test/v1");
+        extra
+            .headers
+            .insert("Authorization".into(), "Basic guest".into());
+        assert_eq!(
+            egress.prepare(&extra, Some(&credential)),
+            Err(Refusal::FrameInvalid),
+            "the guest cannot add a second Authorization value"
+        );
+        let (_headers, credentials) = egress
+            .prepare(&request("https://api.acme.test/v1"), Some(&credential))
+            .expect("presentable");
+        let credentials = credentials.expect("presented");
+        assert_eq!(effective_header_name(&credential), "authorization");
+        let rendered = format!("{credentials:?}");
+        assert!(rendered.contains("authorization"), "{rendered}");
+        assert!(!rendered.contains("api-key-value"), "{rendered}");
     }
 
     /// A sealed credential the key cannot open refuses with code 25's refusal.

@@ -324,6 +324,11 @@ pub const ATTACHMENT_REF_TABLES: &[AttachmentRefTable] = &[
     AttachmentRefTable {
         table: "attachments",
         why: "0024 — ticket, ticket-comment and inbound-email files",
+        key_column: "storage_key",
+        sha256_column: "sha256",
+        content_type_column: "content_type",
+        filename_column: "filename",
+        size_bytes_column: "size_bytes",
         ticket_id: "t.ticket_id",
         uploaded_by: "t.uploaded_by_user_id",
         uploaded_by_portal_user: "t.uploaded_by_portal_user_id",
@@ -331,6 +336,11 @@ pub const ATTACHMENT_REF_TABLES: &[AttachmentRefTable] = &[
     AttachmentRefTable {
         table: "documents_attachments",
         why: "0089 — document files",
+        key_column: "storage_key",
+        sha256_column: "sha256",
+        content_type_column: "content_type",
+        filename_column: "filename",
+        size_bytes_column: "size_bytes",
         ticket_id: "NULL::uuid",
         uploaded_by: "t.uploaded_by",
         uploaded_by_portal_user: "NULL::uuid",
@@ -338,13 +348,35 @@ pub const ATTACHMENT_REF_TABLES: &[AttachmentRefTable] = &[
     AttachmentRefTable {
         table: "esign_request_files",
         why: "0343 — signature-request snapshots, signed PDFs and certificates",
+        key_column: "storage_key",
+        sha256_column: "sha256",
+        content_type_column: "content_type",
+        filename_column: "filename",
+        size_bytes_column: "size_bytes",
         ticket_id: "NULL::uuid",
         uploaded_by: "t.uploaded_by",
         uploaded_by_portal_user: "NULL::uuid",
     },
     AttachmentRefTable {
+        table: "esign_requests",
+        why: "0343 — the request row's snapshot key (and content-addressed bytes)",
+        key_column: "snapshot_storage_key",
+        sha256_column: "snapshot_sha256",
+        content_type_column: "snapshot_content_type",
+        filename_column: "snapshot_filename",
+        size_bytes_column: "snapshot_size_bytes",
+        ticket_id: "NULL::uuid",
+        uploaded_by: "t.created_by",
+        uploaded_by_portal_user: "NULL::uuid",
+    },
+    AttachmentRefTable {
         table: "esign_temp_uploads",
         why: "0343 — scanned PDF uploads awaiting snapshot",
+        key_column: "storage_key",
+        sha256_column: "sha256",
+        content_type_column: "content_type",
+        filename_column: "filename",
+        size_bytes_column: "size_bytes",
         ticket_id: "NULL::uuid",
         uploaded_by: "t.uploaded_by",
         uploaded_by_portal_user: "NULL::uuid",
@@ -364,13 +396,23 @@ pub const ATTACHMENT_REF_TABLES: &[AttachmentRefTable] = &[
 pub struct AttachmentRefTable {
     /// Table holding the rows.
     pub table: &'static str,
-    /// Why the table is in the list, in the migration's words.
+    /// Why the table is an owner, in the refcount's own wording.
     pub why: &'static str,
-    /// The ticket column, or a `NULL::uuid` expression when it has none.
+    /// Column holding the stored object key.
+    pub key_column: &'static str,
+    /// Column holding the object sha256.
+    pub sha256_column: &'static str,
+    /// Column holding the content type.
+    pub content_type_column: &'static str,
+    /// Column holding the filename.
+    pub filename_column: &'static str,
+    /// Column holding the byte size.
+    pub size_bytes_column: &'static str,
+    /// The SQL expression for the ticket a row belongs to, if any.
     pub ticket_id: &'static str,
-    /// The uploader column, aliased as `t`.
+    /// The SQL expression for the uploading staff user, if any.
     pub uploaded_by: &'static str,
-    /// The portal-uploader column, or a `NULL::uuid` expression.
+    /// The SQL expression for the uploading portal user, if any.
     pub uploaded_by_portal_user: &'static str,
 }
 
@@ -426,7 +468,9 @@ pub fn other_refs_sql() -> String {
         }
         sql.push_str("SELECT 1 FROM ");
         sql.push_str(entry.table);
-        sql.push_str(" WHERE org_id = $1 AND storage_key = $2 AND id <> $3");
+        sql.push_str(" WHERE org_id = $1 AND ");
+        sql.push_str(entry.key_column);
+        sql.push_str(" = $2 AND id <> $3");
     }
     sql.push_str(") refs");
     sql
@@ -571,12 +615,17 @@ fn unverdict_objects_sql() -> String {
             arms.push_str(" UNION ALL\n");
         }
         arms.push_str(&format!(
-            "    SELECT t.org_id, t.sha256, t.storage_key, t.content_type, t.filename,
-                    t.size_bytes, {ticket}, {uploader},
+            "    SELECT t.org_id, t.{sha}, t.{key}, t.{content_type}, t.{filename},
+                    t.{size_bytes}, {ticket}, {uploader},
                     {portal}, t.created_at
                FROM {table} t
               WHERE ($1::uuid IS NULL OR t.org_id = $1)
 ",
+            sha = entry.sha256_column,
+            key = entry.key_column,
+            content_type = entry.content_type_column,
+            filename = entry.filename_column,
+            size_bytes = entry.size_bytes_column,
             ticket = entry.ticket_id,
             uploader = entry.uploaded_by,
             portal = entry.uploaded_by_portal_user,

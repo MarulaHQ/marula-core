@@ -92,10 +92,11 @@ impl ProviderError {
     /// 400/422 body that names a recipient is recipient-rejected; one that
     /// names the document is document-rejected.
     pub fn from_http_status(status: u16, detail: &str) -> Self {
+        // Classify from the raw provider text before redacting what is shown.
+        let lowered = detail.to_ascii_lowercase();
         let detail = sanitize_detail(detail, 600);
         match status {
             400 | 422 => {
-                let lowered = detail.to_ascii_lowercase();
                 if lowered.contains("email")
                     || lowered.contains("recipient")
                     || lowered.contains("signer")
@@ -119,7 +120,14 @@ impl ProviderError {
             429 => ProviderError::RateLimited {
                 retry_after_secs: None,
             },
-            500..=599 => ProviderError::Unavailable { detail },
+            // A 5xx after a provider call may have been returned after the
+            // provider accepted a create/envelope (Dropbox Sign documents a
+            // completed HTTP 500 as indeterminate), so it is ambiguous rather
+            // than an automatic retry.
+            500..=599 => ProviderError::Timeout {
+                detail,
+                ambiguous: true,
+            },
             _ => ProviderError::InvalidResponse { detail },
         }
     }
@@ -179,57 +187,106 @@ fn truncate(value: &str, max_bytes: usize) -> String {
 /// detail keeps enough shape to debug, never those values.
 fn sanitize_detail(value: &str, max_bytes: usize) -> String {
     let truncated = truncate(value, max_bytes);
-    let mut out: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut token = String::new();
+    let mut pending = String::new();
     let mut redact_next = false;
-    for word in truncated.split_whitespace() {
-        let lowered = word.to_ascii_lowercase();
-        let trimmed = word
-            .trim_matches(|c: char| matches!(c, ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']'));
-        let trimmed_lower = trimmed.to_ascii_lowercase();
-        if redact_next {
-            out.push("[redacted]".to_string());
-            redact_next = false;
-            continue;
+
+    let is_separator = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '{' | '}' | '[' | ']' | '(' | ')' | '<' | '>' | ',' | ';' | '"' | '\''
+            )
+    };
+
+    fn flush(token: &mut String, pending: &mut String, _out: &mut String, redact_next: &mut bool) {
+        if token.is_empty() {
+            return;
         }
-        let is_auth_scheme = matches!(trimmed_lower.as_str(), "bearer" | "basic");
-        let is_sensitive_field = trimmed_lower.contains("api_key")
-            || trimmed_lower.contains("api-key")
-            || trimmed_lower.contains("apikey")
-            || trimmed_lower.contains("authorization")
-            || trimmed_lower.contains("password")
-            || trimmed_lower.contains("secret")
-            || trimmed_lower.contains("token");
-        let token_like = trimmed.len() >= 16
-            && trimmed.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':')
-            });
-        let email_like = trimmed.contains('@');
-        let known_prefix = trimmed_lower.starts_with("sk_")
-            || trimmed_lower.starts_with("sk-")
-            || trimmed_lower.starts_with("whsec_");
-        if is_auth_scheme {
-            out.push(word.to_string());
-            redact_next = true;
-        } else if is_sensitive_field || token_like || email_like || known_prefix {
-            // Keep a short key name when the word is `key=value`, else redact.
-            if let Some((key, _)) = word.split_once('=') {
-                if key.len() <= 32
-                    && (key.to_ascii_lowercase().contains("key")
-                        || key.to_ascii_lowercase().contains("secret")
-                        || key.to_ascii_lowercase().contains("token")
-                        || key.to_ascii_lowercase().contains("password"))
-                {
-                    out.push(format!("{key}=[redacted]"));
-                    continue;
+        let lowered = token.to_ascii_lowercase();
+        let is_auth_scheme = matches!(lowered.as_str(), "bearer" | "basic");
+        let is_sensitive_key = lowered.contains("api_key")
+            || lowered.contains("api-key")
+            || lowered.contains("apikey")
+            || lowered.contains("authorization")
+            || lowered.contains("password")
+            || lowered.contains("secret")
+            || lowered.contains("token")
+            || lowered.contains("signature");
+        let credential_chars = token.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | ':')
+        });
+        let token_like = token.chars().count() >= 16 && credential_chars;
+        let email_like = token.contains('@');
+        let known_prefix = lowered.starts_with("sk_")
+            || lowered.starts_with("sk-")
+            || lowered.starts_with("whsec_");
+        let keyed = !is_sensitive_key && (token.contains('=') || token.contains(':')) && {
+            let key = token
+                .split(['=', ':'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            key.contains("key")
+                || key.contains("secret")
+                || key.contains("token")
+                || key.contains("password")
+                || key.contains("authorization")
+        };
+        if *redact_next || token_like || email_like || known_prefix || keyed {
+            if is_auth_scheme && *redact_next {
+                pending.push_str(token);
+                pending.push(' ');
+            } else if keyed {
+                if let Some((key, _)) = token.split_once(['=', ':']) {
+                    pending.push_str(key);
+                    pending.push_str("=[redacted] ");
+                } else {
+                    pending.push_str("[redacted] ");
                 }
+            } else {
+                pending.push_str("[redacted] ");
             }
-            out.push("[redacted]".to_string());
+            *redact_next = is_auth_scheme;
+        } else if is_sensitive_key {
+            pending.push_str(token);
+            pending.push(' ');
+            *redact_next = true;
         } else {
-            out.push(word.to_string());
+            pending.push_str(token);
+            pending.push(' ');
         }
-        let _ = lowered;
+        token.clear();
     }
-    out.join(" ")
+
+    for ch in truncated.chars() {
+        if is_separator(ch) {
+            flush(&mut token, &mut pending, &mut out, &mut redact_next);
+            if ch == ':' || ch == '=' {
+                // A JSON key/value separator keeps the pending prompt (the
+                // key was just emitted) and starts the value next.
+                pending.push(ch);
+                pending.push(' ');
+            } else if !pending.is_empty() {
+                out.push_str(pending.trim_end());
+                out.push(' ');
+                pending.clear();
+            }
+        } else if ch == ':' || ch == '=' {
+            flush(&mut token, &mut pending, &mut out, &mut redact_next);
+            pending.push(ch);
+            pending.push(' ');
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut pending, &mut out, &mut redact_next);
+    if !pending.is_empty() {
+        out.push_str(pending.trim_end());
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate(&joined, max_bytes)
 }
 
 #[cfg(test)]
@@ -248,7 +305,10 @@ mod tests {
         ));
         assert!(matches!(
             ProviderError::from_http_status(503, "down"),
-            ProviderError::Unavailable { .. }
+            ProviderError::Timeout {
+                ambiguous: true,
+                ..
+            }
         ));
         assert!(matches!(
             ProviderError::from_http_status(408, "timeout"),
@@ -325,6 +385,27 @@ mod tests {
         let rendered = guest.to_string();
         assert!(!rendered.contains(sentinel), "{rendered}");
         assert!(!rendered.contains("signer@example.com"), "{rendered}");
+
+        // JSON-shaped bodies with no whitespace around key and value leak
+        // nothing either.
+        let json = ProviderError::from_http_status(
+            401,
+            &format!(
+                "{{\"error\":{{\"message\":\"bad key\",\"api_key\":\"{sentinel}\",\"email\":\"signer@example.com\"}}}}"
+            ),
+        );
+        let rendered = json.to_string();
+        assert!(!rendered.contains(sentinel), "{rendered}");
+        assert!(!rendered.contains("signer@example.com"), "{rendered}");
+        let classified = ProviderError::from_http_status(
+            400,
+            &format!("{{\"message\":\"invalid signer email for {sentinel}\"}}"),
+        );
+        assert!(matches!(
+            classified,
+            ProviderError::RecipientRejected { .. }
+        ));
+        assert!(!classified.to_string().contains(sentinel));
     }
 
     #[test]

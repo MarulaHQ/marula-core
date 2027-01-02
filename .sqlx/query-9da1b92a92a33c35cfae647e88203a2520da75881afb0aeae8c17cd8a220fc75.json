@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests r WHERE r.provider_envelope_id IS NOT NULL AND ( (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') OR (r.status = 'signed' AND NOT EXISTS ( SELECT 1 FROM esign_request_files f WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) ) ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $1",
+  "query": "UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claimed_at IS NULL RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -221,7 +221,9 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Uuid",
+        "Uuid",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -270,5 +272,5 @@
       false
     ]
   },
-  "hash": "63e1a316c7e079926fb3ee62cd0b55c2163f23bd534c7f867de0023dd65fb0b9"
+  "hash": "9da1b92a92a33c35cfae647e88203a2520da75881afb0aeae8c17cd8a220fc75"
 }

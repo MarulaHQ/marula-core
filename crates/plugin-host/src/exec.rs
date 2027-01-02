@@ -947,7 +947,15 @@ impl TransactionHostCalls<'_> {
             .await;
         self.transport_budget = self.transport_budget.saturating_sub(started.elapsed());
         match sent {
-            Ok(response) => HostCallOutcome::Ok(HostCallValue::Http(response)),
+            Ok(response) => {
+                if self.esign_granted() && response_is_pdf(&response) {
+                    // E-signature provider document bytes travel only through
+                    // invocation-bound upload/download slots; ordinary
+                    // `http_request` is for JSON API calls.
+                    return refused_host(HostCallRefusal::EgressResponseRefused);
+                }
+                HostCallOutcome::Ok(HostCallValue::Http(response))
+            }
             Err(refusal) => refused_host(host_refusal(refusal)),
         }
     }
@@ -1166,6 +1174,23 @@ impl TransactionHostCalls<'_> {
     }
 }
 
+/// A PDF body must not reach the guest through ordinary `http_request`; an
+/// e-signature provider moves document bytes through invocation slots.
+fn response_is_pdf(response: &abi::HttpResponse) -> bool {
+    let content_type = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.to_ascii_lowercase());
+    if content_type
+        .as_deref()
+        .is_some_and(|value| value.contains("application/pdf"))
+    {
+        return true;
+    }
+    response.body.trim_start().starts_with("%PDF-")
+}
+
 /// A refusal the parent decided, in the shape the bridge carries.
 fn refused_host(refusal: HostCallRefusal) -> HostCallOutcome {
     HostCallOutcome::Refused(refusal)
@@ -1186,6 +1211,7 @@ fn host_refusal(refusal: abi::Refusal) -> HostCallRefusal {
         Refusal::EgressHostDenied => HostCallRefusal::EgressHostDenied,
         Refusal::EgressSchemeDenied => HostCallRefusal::EgressSchemeDenied,
         Refusal::EgressResponseTooLarge => HostCallRefusal::EgressResponseTooLarge,
+        Refusal::EgressResponseRefused => HostCallRefusal::EgressResponseRefused,
         Refusal::FrameInvalid => HostCallRefusal::FrameInvalid,
         Refusal::CredentialRefused => HostCallRefusal::CredentialRefused,
         Refusal::SlotUnavailable => HostCallRefusal::SlotUnavailable,
@@ -1463,6 +1489,10 @@ mod tests {
             (
                 Refusal::EgressResponseTooLarge,
                 HostCallRefusal::EgressResponseTooLarge,
+            ),
+            (
+                Refusal::EgressResponseRefused,
+                HostCallRefusal::EgressResponseRefused,
             ),
             (Refusal::FrameInvalid, HostCallRefusal::FrameInvalid),
             (

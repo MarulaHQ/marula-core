@@ -308,6 +308,7 @@ function makeJsonResponse(json: unknown, status: number, extraHeaders?: Record<s
     }),
     json: async () => json,
     text: async () => body,
+    blob: async () => new Blob([body], { type: "application/json" }),
   } as unknown as Response;
 }
 

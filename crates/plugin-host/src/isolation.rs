@@ -372,6 +372,23 @@ impl Sandbox {
         (module, evicted)
     }
 
+    /// The per-invocation sandbox limits. A guest's epoch deadline must cover
+    /// the transport window the parent allows, or a legitimate slow HTTP or
+    /// slot upload/download would finish parent-side but trap the guest on the
+    /// next wasm instruction. Fuel remains the CPU bound; this only widens the
+    /// wall clock to the same envelope the parent waits for.
+    fn effective_limits(&self, request: &InvocationRequest) -> SandboxLimits {
+        let mut limits = self.limits;
+        if !request.egress.is_empty() {
+            let mut extra = abi::HTTP_TIMEOUT_MS;
+            if request.granted.iter().any(|cap| cap == "esign.providers") {
+                extra = extra.saturating_add(abi::SLOT_HTTP_TIMEOUT_MS);
+            }
+            limits.wall_clock_ms = limits.wall_clock_ms.saturating_add(extra);
+        }
+        limits
+    }
+
     /// Runs one authorized invocation. The request is the parent's resolved
     /// frame; this function refuses it whole if it does not validate, and never
     /// adds a grant.
@@ -380,6 +397,7 @@ impl Sandbox {
         module: &Module,
         request: &InvocationRequest,
     ) -> Result<GuestOutput, GuestFailure> {
+        let limits = self.effective_limits(request);
         let invocation = match InvocationState::from_request(request) {
             Ok(state) => state,
             Err(refusal) => {
@@ -391,19 +409,19 @@ impl Sandbox {
             }
         };
 
-        let mut store = Store::new(&self.engine, StoreData::new(invocation, self.limits));
+        let mut store = Store::new(&self.engine, StoreData::new(invocation, limits));
         store.limiter(|data| &mut data.limits);
         // Both of these are configuration invariants, not guest outcomes: the
         // engine has fuel metering and epoch interruption on, so a failure here
         // is a bug in this module and is reported as a trap rather than a panic.
-        if store.set_fuel(self.limits.fuel).is_err() {
+        if store.set_fuel(limits.fuel).is_err() {
             return Err(GuestFailure {
                 refusal: Refusal::GuestTrap,
                 fuel_used: 0,
                 logs: Vec::new(),
             });
         }
-        store.set_epoch_deadline(self.limits.epoch_ticks());
+        store.set_epoch_deadline(limits.epoch_ticks());
 
         let instance = match self.linker.instantiate(&mut store, module) {
             Ok(instance) => instance,
@@ -1172,6 +1190,28 @@ mod tests {
             (loop $spin (br $spin))
             (i64.const 0)))
     "#;
+
+    #[test]
+    fn egress_invocations_widen_the_epoch_deadline_to_the_transport_window() {
+        let sandbox = default_sandbox();
+        let mut plain = request();
+        assert_eq!(
+            sandbox.effective_limits(&plain).wall_clock_ms,
+            abi::WALL_CLOCK_MS
+        );
+        plain
+            .egress
+            .insert("api".into(), vec!["https://api.example".into()]);
+        assert_eq!(
+            sandbox.effective_limits(&plain).wall_clock_ms,
+            abi::WALL_CLOCK_MS + abi::HTTP_TIMEOUT_MS
+        );
+        plain.granted = vec!["esign.providers".into()];
+        assert_eq!(
+            sandbox.effective_limits(&plain).wall_clock_ms,
+            abi::WALL_CLOCK_MS + abi::HTTP_TIMEOUT_MS + abi::SLOT_HTTP_TIMEOUT_MS
+        );
+    }
 
     #[test]
     fn a_module_runs_and_its_output_and_logs_come_back() {

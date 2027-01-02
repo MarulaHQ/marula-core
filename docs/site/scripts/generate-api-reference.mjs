@@ -89,10 +89,21 @@ for (const [seg, ops] of [...groups.entries()].sort((a, b) => a[0].localeCompare
   lines.push("| Method | Path | Operation | Statuses | Request body |");
   lines.push("|---|---|---|---|---|");
   for (const { method, path, op } of ops) {
-    const body = op.requestBody?.content?.["application/json"]?.schema;
+    const content = op.requestBody?.content ?? {};
+    const jsonBody = content["application/json"]?.schema;
+    let bodyLabel = "—";
+    if (jsonBody !== undefined) {
+      bodyLabel = schemaLabel(jsonBody);
+    } else {
+      const [contentType, media] = Object.entries(content)[0] ?? [];
+      if (contentType !== undefined) {
+        const schema = media?.schema;
+        bodyLabel = schema ? `${contentType} · ${schemaLabel(schema)}` : contentType;
+      }
+    }
     const anchor = op.operationId ? ` <a id="${op.operationId}"></a>` : "";
     const summary = tableCell(op.summary || op.operationId || "—");
-    lines.push(`| \`${method}\` | \`${path}\`${anchor} | ${summary} | ${statusLabel(op)} | ${schemaLabel(body)} |`);
+    lines.push(`| \`${method}\` | \`${path}\`${anchor} | ${summary} | ${statusLabel(op)} | ${bodyLabel} |`);
   }
   lines.push("");
 }

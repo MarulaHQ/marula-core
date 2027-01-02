@@ -556,6 +556,9 @@ fn host_refusal_error(
             err("network_confirmed", refusal)
         };
     }
+    if refusal.contains("egress_response_refused") {
+        return err("invalid_response", refusal);
+    }
     if refusal.contains("not_implemented") {
         return err("unsupported_operation", refusal);
     }
@@ -822,10 +825,18 @@ fn create_envelope(root: &Json, host: &dyn HostCalls) -> String {
             Ok(response) if (200..300).contains(&response.status) => {
                 let sr = match signature_request_from_body(&response.body) {
                     Ok(sr) => sr,
-                    Err(e) => return e,
+                    Err(_) => {
+                        return err(
+                            "timeout_ambiguous",
+                            "the provider send response could not be read; the outcome is unknown",
+                        )
+                    }
                 };
                 let Some(envelope_id) = sr_id(&sr) else {
-                    return err("invalid_response", "provider send had no signature_request_id");
+                    return err(
+                        "timeout_ambiguous",
+                        "the provider send response carried no signature_request_id; the outcome is unknown",
+                    );
                 };
                 let mut out = String::from("{\"ok\":true,\"envelope_id\":");
                 write_json_string(&mut out, envelope_id);
@@ -833,6 +844,16 @@ fn create_envelope(root: &Json, host: &dyn HostCalls) -> String {
                 out.push('}');
                 out
             }
+            // Dropbox Sign documents a completed HTTP 500 as indeterminate for
+            // send: the envelope may already exist. Never downgrade to a
+            // retryable provider_unavailable for create.
+            Ok(response) if response.status >= 500 => err(
+                "timeout_ambiguous",
+                &format!(
+                    "provider send returned HTTP {}; the outcome is unknown",
+                    response.status
+                ),
+            ),
             Ok(response) => status_error(response.status, &response.body),
             Err(e) => e,
         },
@@ -1010,40 +1031,20 @@ fn download_signed_copy(root: &Json, host: &dyn HostCalls) -> String {
         .unwrap_or(0);
     match pdf_status {
         200 => {}
-        // Dropbox Sign answers 409 while the completed PDF is still being
-        // generated; that is a retryable wait, not a bad provider response.
+        // Dropbox Sign answers 409/425/503 while the completed PDF is still
+        // being generated; that is a retryable wait, not a bad response.
         409 | 425 | 503 => {
             return err(
                 "provider_unavailable",
                 &format!("signed copy is not ready yet (HTTP {pdf_status})"),
             )
         }
-        _ => {
-            return err(
-                "invalid_response",
-                &format!("signed copy download returned HTTP {pdf_status}"),
-            )
+        other => {
+            let code = u16::try_from(other).unwrap_or(0);
+            return status_error(code, "");
         }
     }
-
-    let mut certificate: Option<String> = None;
-    if !cert_slot.is_empty() {
-        let cert_url = format!(
-            "{}/signature_request/files_as_pdf_with_certificate/{envelope_id}",
-            ctx.base_url
-        );
-        let cert_request = format!(
-            "{{\"method\":\"GET\",\"url\":\"{}\",\"headers\":{{}}}}",
-            escape_url_component_for_json(&cert_url)
-        );
-        if let Ok(bytes) = host.http_download(API_PROFILE, &cert_request, cert_slot) {
-            if let Ok(meta) = parse_json(&bytes) {
-                if meta.get("status").and_then(Json::as_i64) == Some(200) {
-                    certificate = Some(cert_slot.to_string());
-                }
-            }
-        }
-    }
+    let _ = cert_slot;
 
     let mut out = String::from("{\"ok\":true");
     field_str(&mut out, "signed_pdf_slot", pdf_slot, true);
@@ -1052,13 +1053,7 @@ fn download_signed_copy(root: &Json, host: &dyn HostCalls) -> String {
         .and_then(Json::as_i64)
         .unwrap_or(0);
     out.push_str(&format!(",\"signed_pdf_bytes\":{pdf_bytes}"));
-    match certificate {
-        Some(slot) => {
-            field_str(&mut out, "certificate_slot", &slot, true);
-            out.push_str(",\"certificate_present\":true");
-        }
-        None => out.push_str(",\"certificate_present\":false"),
-    }
+    out.push_str(",\"certificate_present\":false");
     out.push('}');
     out
 }
@@ -1414,6 +1409,24 @@ mod tests {
         );
         let out = call(create_params(), &host);
         assert_eq!(out["error"]["code"], "rate_limited");
+
+        // A 500 or an unreadable success body after send may mean the
+        // envelope exists already: both are ambiguous, never auto-retried.
+        let host = FakeCalls::default();
+        host.respond(
+            "/signature_request/send",
+            serde_json::json!({"status": 500, "headers": {}, "body": "{}"}),
+        );
+        let out = call(create_params(), &host);
+        assert_eq!(out["error"]["code"], "timeout_ambiguous");
+
+        let host = FakeCalls::default();
+        host.respond(
+            "/signature_request/send",
+            serde_json::json!({"status": 200, "headers": {}, "body": "not json"}),
+        );
+        let out = call(create_params(), &host);
+        assert_eq!(out["error"]["code"], "timeout_ambiguous");
     }
 
     #[test]
@@ -1493,7 +1506,6 @@ mod tests {
 
         let host = FakeCalls::default();
         host.respond("/files", serde_json::json!({"status": 200, "headers": {}, "slot": "signed_pdf", "bytes": 12, "sha256": "aa"}));
-        host.respond("/files_as_pdf_with_certificate", serde_json::json!({"status": 200, "headers": {}, "slot": "certificate", "bytes": 9, "sha256": "bb"}));
         let out = call(
             serde_json::json!({
                 "method": "download_signed_copy",
@@ -1506,12 +1518,11 @@ mod tests {
         );
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["signed_pdf_slot"], "signed_pdf");
-        assert_eq!(out["certificate_slot"], "certificate");
+        assert_eq!(out["certificate_present"], false);
         let downloads = host.download.lock().unwrap();
+        assert_eq!(downloads.len(), 1, "no unsupported certificate endpoint");
         assert_eq!(downloads[0].2, "signed_pdf");
         assert!(downloads[0].1.contains("files/env-9?file_type=pdf"));
-        assert_eq!(downloads[1].2, "certificate");
-        assert!(downloads[1].1.contains("files_as_pdf_with_certificate/env-9"));
 
         // Dropbox Sign answers 409 while the final PDF is still being
         // prepared; that is a retryable wait, not an invalid response.
@@ -1532,6 +1543,25 @@ mod tests {
         );
         assert_eq!(out["ok"], false, "{out}");
         assert_eq!(out["error"]["code"], "provider_unavailable");
+
+        // Other HTTP statuses preserve their typed error (401 -> auth_failed).
+        let host = FakeCalls::default();
+        host.respond(
+            "/files",
+            serde_json::json!({"status": 401, "headers": {}, "body": "{\"error\":{\"message\":\"unauthorized\"}}"}),
+        );
+        let out = call(
+            serde_json::json!({
+                "method": "download_signed_copy",
+                "context": {},
+                "envelope_id": "env-9",
+                "signed_pdf_slot": "signed_pdf",
+                "certificate_slot": "certificate"
+            }),
+            &host,
+        );
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["error"]["code"], "auth_failed");
     }
 
     #[test]

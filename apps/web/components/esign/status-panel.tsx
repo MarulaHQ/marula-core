@@ -97,8 +97,10 @@ export function EsignStatusPanel({
   const selectedIdRef = useRef<string | null>(null);
 
   const targetKey = `${documentId ?? ""}|${quoteId ?? ""}|${contractId ?? ""}|${clientId ?? ""}`;
+  const targetKeyRef = useRef(targetKey);
+  targetKeyRef.current = targetKey;
 
-  const loadList = useCallback(async (): Promise<EsignRequestSummary[]> => {
+  const loadList = useCallback(async (): Promise<EsignRequestSummary[] | null> => {
     const seq = ++loadSeq.current;
     const result = await esignApi.listRequests({
       document_id: documentId,
@@ -107,7 +109,8 @@ export function EsignStatusPanel({
       client_id: clientId,
       limit: 50,
     });
-    if (loadSeq.current !== seq) return [];
+    // null means this response is stale, distinct from a genuine empty list.
+    if (loadSeq.current !== seq) return null;
     if (!result.ok) {
       setLoadError(result.message);
       setRequests(null);
@@ -143,9 +146,11 @@ export function EsignStatusPanel({
     setNotice(null);
     setVoiding(false);
     setVoidReason("");
+    setBusy(null);
+    setDownloadBusy(null);
     void (async () => {
       const rows = await loadList();
-      if (loadSeq.current === 0) return;
+      if (rows === null || loadSeq.current === 0) return;
       const first = rows[0];
       if (first !== undefined) {
         selectedIdRef.current = first.id;
@@ -175,6 +180,7 @@ export function EsignStatusPanel({
 
   const refresh = async () => {
     const rows = await loadList();
+    if (rows === null) return;
     const current = selectedIdRef.current;
     if (current !== null && rows.some((row) => row.id === current)) {
       await loadDetail(current);
@@ -190,6 +196,7 @@ export function EsignStatusPanel({
   };
 
   async function act(id: string, action: "sync" | "resend" | "void", reason?: string) {
+    const recordAtStart = targetKeyRef.current;
     setBusy(action);
     setActionError(null);
     setNotice(null);
@@ -199,6 +206,11 @@ export function EsignStatusPanel({
         : action === "resend"
           ? await esignApi.resendRequest(id)
           : await esignApi.voidRequest(id, reason);
+    if (targetKeyRef.current !== recordAtStart) {
+      // The panel moved to another record while this action ran: discard the
+      // completion entirely, including any list reload bound to the old record.
+      return;
+    }
     setBusy(null);
     const stillSelected = selectedIdRef.current === id;
     if (!result.ok) {
@@ -228,14 +240,16 @@ export function EsignStatusPanel({
     kind: "snapshot" | "signed_pdf" | "certificate",
     filename: string,
   ) {
+    const recordAtStart = targetKeyRef.current;
     setDownloadBusy(`${id}-${kind}`);
     setActionError(null);
     try {
       await esignApi.downloadRequestFile(id, kind, filename);
     } catch (error) {
+      if (targetKeyRef.current !== recordAtStart || selectedIdRef.current !== id) return;
       setActionError(error instanceof Error ? error.message : "The download did not complete.");
     } finally {
-      setDownloadBusy(null);
+      if (targetKeyRef.current === recordAtStart) setDownloadBusy(null);
     }
   }
 
@@ -599,6 +613,11 @@ export function EsignStatusPanel({
         open={sendOpen}
         onClose={() => setSendOpen(false)}
         onCreated={(created) => {
+          // Invalidate any pending detail read for the prior selection before
+          // installing the new request.
+          detailSeq.current += 1;
+          setDetailLoading(false);
+          setDetailError(null);
           selectedIdRef.current = created.id;
           setSelectedId(created.id);
           setDetail(created);

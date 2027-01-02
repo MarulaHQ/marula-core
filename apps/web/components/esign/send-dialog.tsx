@@ -137,7 +137,15 @@ export function EsignSendDialog({
   const auth = useRequireAuth();
   const permissions = auth.me?.permissions ?? [];
   const canManage = permissions.includes("esign:manage");
-  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  submittingRef.current = submitting;
+  const requestClose = () => {
+    // Escape/backdrop/close must not dismiss a pending create: reopening
+    // would start a second submission with a different idempotency key.
+    if (!submittingRef.current) onClose();
+  };
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, requestClose);
 
   const [providers, setProviders] = useState<EsignProviderView[] | null>(null);
   const [connections, setConnections] = useState<EsignConnectionView[] | null>(null);
@@ -160,11 +168,11 @@ export function EsignSendDialog({
     { key: "r0", name: "", email: "", role: "signer" },
   ]);
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState("");
 
   const loadSeq = useRef(0);
   const uploadSeq = useRef(0);
+  const submitSeq = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const pdfAttachments = useMemo(
@@ -176,6 +184,7 @@ export function EsignSendDialog({
     // Every open/close starts a new upload session; a completion from an
     // earlier session (e.g. closed while uploading) is rejected.
     uploadSeq.current += 1;
+    submitSeq.current += 1;
     if (!open) return;
     // Fresh dialog: one idempotency key for every retry of this open.
     setIdempotencyKey(newEsignKey());
@@ -366,7 +375,9 @@ export function EsignSendDialog({
       idempotency_key: idempotencyKey || newEsignKey(),
       send_now: true,
     };
+    const submitToken = submitSeq.current;
     const result = await esignApi.createRequest(body);
+    if (submitSeq.current !== submitToken) return;
     setSubmitting(false);
     if (!result.ok) {
       setFormError(result.message);

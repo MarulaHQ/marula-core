@@ -66,14 +66,10 @@ pub fn apply_status(current: EsignRequestStatus, incoming: EsignRequestStatus) -
     }
 
     if incoming.is_terminal() {
-        // A terminal decision may arrive directly (provider already signed or
-        // declined before we observed sent/viewed). It is never valid from
-        // `created`: a created request has no provider envelope.
-        return if current == S::Created {
-            StatusDecision::Conflict
-        } else {
-            StatusDecision::Apply(incoming)
-        };
+        // A terminal decision may arrive directly (provider already signed,
+        // declined or errored before we observed sent/viewed, including in the
+        // immediate response to create). It is never a backwards move.
+        return StatusDecision::Apply(incoming);
     }
 
     // Both are non-terminal progress states (Created/Sent/Viewed).
@@ -168,10 +164,14 @@ mod tests {
     }
 
     #[test]
-    fn created_never_jumps_straight_to_a_provider_terminal() {
+    fn created_can_jump_straight_to_a_provider_terminal() {
         assert_eq!(
             apply_status(S::Created, S::Signed),
-            StatusDecision::Conflict
+            StatusDecision::Apply(S::Signed)
+        );
+        assert_eq!(
+            apply_status(S::Created, S::Error),
+            StatusDecision::Apply(S::Error)
         );
         assert_eq!(
             apply_status(S::Created, S::Sent),

@@ -576,6 +576,7 @@ mod tests {
                 }],
                 supports_connection_test: true,
                 supports_webhook: true,
+                supports_certificate: false,
                 webhook_secret_field: None,
             }],
         }

@@ -4409,7 +4409,9 @@ pub async fn esign_reconcile(
         core_db::set_org(&mut tx, req.org_id)
             .await
             .map_err(ApiError::from)?;
-        let rows = core_db::esign::requests_for_reconcile(&mut tx, req.limit.unwrap_or(50)).await?;
+        let rows =
+            core_db::esign::requests_for_reconcile(&mut tx, req.org_id, req.limit.unwrap_or(50))
+                .await?;
         tx.commit().await.map_err(ApiError::from)?;
         rows.into_iter().map(|row| row.id).collect()
     };

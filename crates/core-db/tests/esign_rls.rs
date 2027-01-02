@@ -29,6 +29,7 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
     let req_a = id(0x31);
     let req_b = id(0x32);
     let sha = "a".repeat(64);
+    let temp_sha = "e".repeat(64);
     let token_hash_a = "b".repeat(64);
     let token_hash_b = "c".repeat(64);
 
@@ -82,8 +83,8 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         temp_id,
         org,
         user,
-        &sha,
-        format!("org/{org}/attachments/{sha}"),
+        &temp_sha,
+        format!("org/{org}/attachments/{temp_sha}"),
     )
     .execute(&db.admin)
         .await
@@ -262,11 +263,18 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         unverdict
             .iter()
             .any(|row| row.org_id == org_a && row.sha256 == sha),
-        "the esign object appears in the backfill walk: {unverdict:?}"
+        "the request snapshot object appears in the backfill walk: {unverdict:?}"
+    );
+    assert!(
+        unverdict
+            .iter()
+            .any(|row| row.org_id == org_a && row.sha256 == temp_sha),
+        "the temp upload object appears independently in the backfill walk: {unverdict:?}"
     );
 
-    // Send claim ownership: an expired attempt cannot clear a newer attempt's
-    // claim or overwrite its result.
+    // Send claim ownership: an expired attempt is never reclaimed into a
+    // second automatic create; it becomes submission_uncertain, and a stale
+    // completion attempt cannot clear or overwrite a newer claim's result.
     let mut claim_tx = db.admin.begin().await.expect("claim tx");
     let first = core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
         .await
@@ -281,12 +289,19 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
     .execute(&mut *claim_tx)
     .await
     .expect("age the claim");
-    let second = core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
+    assert!(
+        core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
+            .await
+            .expect("stale claim lookup")
+            .is_none(),
+        "a stale claim must never be reclaimed into an automatic second create"
+    );
+    let expired = core_db::esign::expire_stale_send_claim(&mut claim_tx, org_a, req_a)
         .await
-        .expect("reclaim")
-        .expect("stale claim is reclaimable");
-    let new_claim = second.send_claim_id.expect("new claim id");
-    assert_ne!(old_claim, new_claim);
+        .expect("expire stale claim")
+        .expect("stale claim becomes uncertain");
+    assert_eq!(expired.status, "submission_uncertain");
+    assert_eq!(expired.send_claim_id, None);
     assert!(
         core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, old_claim, "env-old")
             .await
@@ -297,6 +312,26 @@ async fn esign_tables_are_org_scoped_and_events_are_append_only() {
         !core_db::esign::release_send_claim(&mut claim_tx, org_a, req_a, old_claim)
             .await
             .expect("stale release")
+    );
+    sqlx::query!(
+        r#"UPDATE esign_requests SET status = 'created', submission_uncertain_at = NULL, error_code = NULL, error_detail = NULL WHERE org_id = $1 AND id = $2"#,
+        org_a,
+        req_a,
+    )
+    .execute(&mut *claim_tx)
+    .await
+    .expect("reset request for a fresh claim");
+    let second = core_db::esign::claim_request_for_send(&mut claim_tx, org_a, req_a)
+        .await
+        .expect("reclaim")
+        .expect("released request is claimable");
+    let new_claim = second.send_claim_id.expect("new claim id");
+    assert_ne!(old_claim, new_claim);
+    assert!(
+        core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, old_claim, "env-stale")
+            .await
+            .expect("old attempt cannot overwrite")
+            .is_none()
     );
     let sent = core_db::esign::mark_request_sent(&mut claim_tx, org_a, req_a, new_claim, "env-new")
         .await

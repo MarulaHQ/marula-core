@@ -59,6 +59,7 @@ pub const KEY_COLUMNS: &[&str] = &[
     "module_digest",
     "object_key",
     "previous_module_digest",
+    "snapshot_storage_key",
     "storage_key",
 ];
 
@@ -147,6 +148,16 @@ pub const ENTRIES: &[KeyEntry] = &[
         scope: KeyScope::Org,
         why: "0089 — document files on the same content address, which is why a \
               ticket-side delete must count this table before reclaiming bytes",
+    },
+    KeyEntry {
+        table: "esign_requests",
+        column: "snapshot_storage_key",
+        shape: KeyShape::Stored,
+        role: KeyRole::Owner,
+        scope: KeyScope::Org,
+        why: "0343 — the request row names its immutable snapshot bytes directly \
+              as well as through the snapshot file row, so the object inventory, \
+              refcount and sweep must never reclaim bytes the request still needs",
     },
     KeyEntry {
         table: "esign_request_files",

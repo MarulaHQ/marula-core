@@ -284,16 +284,24 @@ async function portalFetchBinary(
     });
   let response = await send(stored?.access_token);
   if (response.status === 401) {
+    let retry: Response;
     try {
       const next = await rotateSession(stored);
-      const retry = await send(next.access_token);
-      if (retry.ok) return retry;
-      response = retry;
+      retry = await send(next.access_token);
     } catch {
-      // fall through to the hard logout below
+      // Rotation failed: the session is genuinely gone, so clear tokens and
+      // report unauthorized.
+      clearPortalTokens();
+      throw new PortalError("unauthorized", 401);
     }
-    clearPortalTokens();
-    throw new PortalError("unauthorized", 401);
+    if (retry.ok) return retry;
+    if (retry.status === 401) {
+      clearPortalTokens();
+      throw new PortalError("unauthorized", 401);
+    }
+    // A non-auth failure after rotation (409 held for review, 404, 503)
+    // belongs to the normal error handler below; keep the valid tokens.
+    response = retry;
   }
   if (!response.ok) {
     let message = "The signed copy is not available yet.";

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_requests\n            SET status = 'submission_uncertain',\n                submission_uncertain_at = now() - interval '25 hours',\n                updated_at = now()\n          WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0b7a6765b5c50d9f25b2e809b63215f1100e647e4fa7398f0fadd13dea60de2"
+}

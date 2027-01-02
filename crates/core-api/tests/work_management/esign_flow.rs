@@ -467,6 +467,35 @@ async fn esign_foundation_flow() {
         body_json(reused).await["error"]["reason"],
         json!("idempotency_key_reused")
     );
+    // The same key with an edited recipient is also refused rather than
+    // reporting the first request as the edited attempt's success.
+    let reused_recipient = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/esign/requests",
+        Some(&owner),
+        Some(json!({
+            "connection_id": connection_id,
+            "source": { "kind": "temp_upload", "temp_upload_id": upload_id },
+            "subject": "Please sign the quote",
+            "message": "Review and sign.",
+            "recipients": [
+                { "name": "Other Signer", "email": "other@example.test", "role": "signer", "routing_order": 1 }
+            ],
+            "idempotency_key": idem,
+            "send_now": false,
+        })),
+    )
+    .await;
+    assert_eq!(
+        reused_recipient.status(),
+        409,
+        "same key with edited recipients refused"
+    );
+    assert_eq!(
+        body_json(reused_recipient).await["error"]["reason"],
+        json!("idempotency_key_reused")
+    );
 
     // Snapshot is immutable: editing nothing changes its storage record, and
     // the request keeps its recorded sha256 and filename.
@@ -579,6 +608,104 @@ async fn esign_foundation_flow() {
     .expect("request 3 row");
     assert_eq!(row3.status, "error");
     assert_eq!(row3.error_code.as_deref(), Some("configuration_error"));
+
+    // --- uncertain sync guards ---------------------------------------------
+    // An uncertain request with no envelope cannot be resubmitted past the
+    // provider's 24-hour idempotency window, and cannot be submitted while the
+    // connection is disabled or untested.
+    let uploaded4 = upload_pdf(&app, &owner).await;
+    let upload4 = uploaded4["id"].as_str().expect("upload id").to_string();
+    let (_, req4) = create_request(
+        &app,
+        &owner,
+        &connection_id,
+        &upload4,
+        Some(&format!("idem-{}", Uuid::now_v7())),
+    )
+    .await;
+    let request4_id = Uuid::parse_str(req4["id"].as_str().expect("request id")).expect("uuid");
+    sqlx::query!(
+        r#"UPDATE esign_requests
+            SET status = 'submission_uncertain',
+                submission_uncertain_at = now() - interval '25 hours',
+                updated_at = now()
+          WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        request4_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("seed expired uncertain request");
+    let expired_sync = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/esign/requests/{request4_id}/sync"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        expired_sync.status(),
+        409,
+        "expired idempotency window refused"
+    );
+    let expired_sync = body_json(expired_sync).await;
+    assert!(
+        expired_sync["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("24-hour"),
+        "the refusal explains the expired window: {expired_sync}"
+    );
+    sqlx::query!(
+        r#"UPDATE esign_requests SET submission_uncertain_at = now()
+          WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        request4_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("refresh uncertain timestamp");
+    sqlx::query!(
+        r#"UPDATE esign_provider_connections SET enabled = false
+          WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&connection_id).expect("uuid"),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("disable connection");
+    let disabled_sync = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/esign/requests/{request4_id}/sync"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        disabled_sync.status(),
+        409,
+        "disabled connection refuses sync"
+    );
+    let still_uncertain: String = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_requests WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        request4_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("status after refused sync");
+    assert_eq!(still_uncertain, "submission_uncertain");
+    sqlx::query!(
+        r#"UPDATE esign_provider_connections SET enabled = true
+          WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        Uuid::parse_str(&connection_id).expect("uuid"),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("re-enable connection");
 
     // The signed-copy download also travels through http_download and a
     // minted output slot. The blocked host refuses before any socket and the
@@ -721,6 +848,63 @@ async fn esign_foundation_flow() {
     .await
     .expect("webhook events");
     assert_eq!(event_rows, 1, "one event row for the replay");
+
+    // Recipient progress advances even when the aggregate request status is
+    // unchanged: a second signer views an already-viewed request.
+    sqlx::query!(
+        r#"INSERT INTO esign_request_recipients
+             (id, org_id, request_id, name, email, role, routing_order)
+           VALUES ($1, $2, $3, 'Second Signer', 'second@example.test', 'signer', 2)"#,
+        Uuid::now_v7(),
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("seed second recipient");
+    let progress_time = "1700000050";
+    let progress_hash = core_mail::hmac::sign(
+        b"whsec-test-value",
+        format!("{progress_time}signature_request_viewed").as_bytes(),
+    );
+    let progress_body = json!({
+        "event": {
+            "event_type": "signature_request_viewed",
+            "event_time": progress_time,
+            "event_hash": progress_hash
+        },
+        "signature_request": {
+            "signature_request_id": "env-1",
+            "signatures": [
+                { "signer_email_address": "signer@example.test", "status_code": "viewed" },
+                { "signer_email_address": "second@example.test", "status_code": "viewed" }
+            ]
+        }
+    })
+    .to_string();
+    let progress = send_raw(
+        &app,
+        axum::http::Method::POST,
+        &webhook_path,
+        &[("content-type", "application/json".into())],
+        progress_body.into_bytes(),
+    )
+    .await;
+    assert_eq!(progress.status(), 200, "progress callback accepted");
+    let second_status: String = sqlx::query_scalar!(
+        r#"SELECT status FROM esign_request_recipients
+            WHERE org_id = $1 AND request_id = $2 AND email = $3"#,
+        org_id,
+        Uuid::parse_str(&request2_id).expect("uuid"),
+        "second@example.test",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("second recipient status");
+    assert_eq!(
+        second_status, "viewed",
+        "recipient progress applies when aggregate status is unchanged"
+    );
 
     // A conflicting terminal state is recorded, never applied over signed.
     sqlx::query!(

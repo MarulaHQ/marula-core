@@ -6394,6 +6394,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Upload a scanned PDF (raw application/pdf body with x-filename header) */
         post: operations["esign_temp_upload"];
         delete?: never;
         options?: never;
@@ -17795,6 +17796,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Dropbox Sign webhook (multipart/form-data with a json field) */
         post: operations["esign_webhook"];
         delete?: never;
         options?: never;
@@ -27965,6 +27967,14 @@ export interface components {
         };
         EsignVoidRequest: {
             reason?: string | null;
+        };
+        /**
+         * @description The multipart form body Dropbox Sign posts to the public webhook: a single
+         *     form field named `json` carrying the event JSON.
+         */
+        EsignWebhookForm: {
+            /** @description JSON event payload carried in the multipart `json` field. */
+            json: string;
         };
         EsignWebhookTokenResponse: {
             /** Format: uuid */
@@ -40996,6 +41006,12 @@ export interface components {
             /** @description The secret fields a connection stores. At least one. */
             secret_fields: components["schemas"]["SurfaceEsignSecret"][];
             setup_guidance?: string;
+            /**
+             * @description Whether the provider can download a separate audit certificate file.
+             *     Defaults off: only providers with a documented certificate endpoint set
+             *     it in their manifest.
+             */
+            supports_certificate?: boolean;
             supports_connection_test?: boolean;
             supports_webhook?: boolean;
             /** @description The verify-only secret field used for webhook HMAC verification. */
@@ -58776,6 +58792,12 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
             503: {
                 headers: {
@@ -58823,13 +58845,16 @@ export interface operations {
     esign_temp_upload: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Filename for the uploaded PDF */
+                "x-filename": string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/octet-stream": number[];
+                "application/pdf": number[];
             };
         };
         responses: {
@@ -85465,7 +85490,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": number[];
+                "multipart/form-data": components["schemas"]["EsignWebhookForm"];
             };
         };
         responses: {
@@ -85497,7 +85522,6 @@ export interface operations {
                 };
                 content?: never;
             };
-            415: components["responses"]["UnsupportedMediaType"];
             /** @description body too large or malformed */
             422: {
                 headers: {

@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.9.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**910 paths · 1197 operations · 1928 schemas.**
+**910 paths · 1197 operations · 1929 schemas.**
 
 ## accounting
 
@@ -442,10 +442,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/connectors/{kind}` <a id="connectors_install"></a> | POST /api/v1/connectors/{kind} — the admin installs / re-consents. | `200`, `400`, `401`, `415`, `422` | [ConnectorInstallRequest](#schema-connectorinstallrequest) |
 | `POST` | `/api/v1/connectors/{kind}/test` <a id="connectors_test"></a> | POST /api/v1/connectors/{kind}/test — a provisioned canary through the adapter (slack/teams notifications; rewst trigger). | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/connectors/roster` <a id="connectors_roster"></a> | GET /api/connectors/roster — every installed HTTP connector with its connections. | `200`, `401` | — |
-| `POST` | `/api/v1/connectors/slack/commands` <a id="connectors_slack_commands"></a> | POST /api/v1/connectors/slack/commands — `/marula T-1042`. | `200`, `400`, `401`, `422` | — |
-| `POST` | `/api/v1/connectors/slack/interactive` <a id="connectors_slack_interactive"></a> | POST /api/v1/connectors/slack/interactive — a button press. | `200`, `400`, `401`, `422` | — |
-| `POST` | `/api/v1/connectors/teams/interactive` <a id="connectors_teams_interactive"></a> | POST /api/v1/connectors/teams/interactive — an Adaptive Card press. | `200`, `400`, `401`, `422` | — |
-| `POST` | `/api/v1/connectors/teams/messages` <a id="connectors_teams_messages"></a> | POST /api/v1/connectors/teams/messages — the messaging-extension query. | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/connectors/slack/commands` <a id="connectors_slack_commands"></a> | POST /api/v1/connectors/slack/commands — `/marula T-1042`. | `200`, `400`, `401`, `422` | text/plain · string |
+| `POST` | `/api/v1/connectors/slack/interactive` <a id="connectors_slack_interactive"></a> | POST /api/v1/connectors/slack/interactive — a button press. | `200`, `400`, `401`, `422` | text/plain · string |
+| `POST` | `/api/v1/connectors/teams/interactive` <a id="connectors_teams_interactive"></a> | POST /api/v1/connectors/teams/interactive — an Adaptive Card press. | `200`, `400`, `401`, `422` | text/plain · string |
+| `POST` | `/api/v1/connectors/teams/messages` <a id="connectors_teams_messages"></a> | POST /api/v1/connectors/teams/messages — the messaging-extension query. | `200`, `400`, `401`, `422` | text/plain · string |
 | `POST` | `/api/v1/connectors/voip/call-logs` <a id="connectors_voip_ingest"></a> | POST /api/v1/connectors/voip/call-logs — machine ingest of one call record (idempotent per provider call id). Requires the consents + the `calls.ingest` scope. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoipCallLogRequest](#schema-voipcalllogrequest) |
 
 ## contacts
@@ -581,7 +581,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `PATCH` | `/api/v1/documents/{id}` <a id="documents_update"></a> | PATCH /api/documents/{id} — instant-first (IF1/IF2); an edit APPENDS the next immutable version and moves the document's head to it. No existing version row is touched. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [UpdateDocumentRequest](#schema-updatedocumentrequest) |
 | `POST` | `/api/v1/documents/{id}/archive` <a id="documents_archive"></a> | POST /api/documents/{id}/archive — hide the document from lists and search without deleting its immutable version history. The 200 body is the updated document row, `archived_at` included. | `200`, `400`, `401`, `404`, `415`, `422` | [ArchiveDocumentRequest](#schema-archivedocumentrequest) |
 | `GET` | `/api/v1/documents/{id}/attachments` <a id="document_attachments_list"></a> | GET /api/documents/{id}/attachments — newest-first list for one doc. | `200`, `400`, `401`, `404`, `422` | — |
-| `POST` | `/api/v1/documents/{id}/attachments` <a id="document_attachments_upload"></a> | POST /api/documents/{id}/attachments — raw octet-stream upload (same header contract as the ticket surface: `x-filename` + declared content-type verified against sniffed magic bytes). | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/documents/{id}/attachments` <a id="document_attachments_upload"></a> | POST /api/documents/{id}/attachments — raw octet-stream upload (same header contract as the ticket surface: `x-filename` + declared content-type verified against sniffed magic bytes). | `200`, `400`, `401`, `404`, `422` | application/octet-stream · array |
 | `DELETE` | `/api/v1/documents/{id}/attachments/{attachment_id}` <a id="document_attachments_delete"></a> | DELETE /api/documents/{id}/attachments/{attachment_id} — author-gated (the uploader, or an org owner/admin). The stored object is reclaimed only when NO row in EITHER attachments table still references the same content-addressed key. | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/documents/{id}/attachments/{attachment_id}/download` <a id="document_attachments_download"></a> | GET /api/documents/{id}/attachments/{attachment_id}/download — streams the stored object behind documents authz, or answers with a presigned URL when the caller asks for one (`?presign=true`) and the store can sign it. | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `GET` | `/api/v1/documents/{id}/links` <a id="documents_list_links"></a> | documents_list_links | `200`, `400`, `401`, `404`, `422` | — |
@@ -643,9 +643,9 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/esign/requests/{id}` <a id="esign_requests_get"></a> | esign_requests_get | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/esign/requests/{id}/files/{kind}` <a id="esign_requests_file_download"></a> | esign_requests_file_download | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `POST` | `/api/v1/esign/requests/{id}/resend` <a id="esign_requests_resend"></a> | esign_requests_resend | `200`, `400`, `401`, `409`, `422` | — |
-| `POST` | `/api/v1/esign/requests/{id}/sync` <a id="esign_requests_sync"></a> | esign_requests_sync | `200`, `400`, `401`, `404`, `422`, `503` | — |
+| `POST` | `/api/v1/esign/requests/{id}/sync` <a id="esign_requests_sync"></a> | esign_requests_sync | `200`, `400`, `401`, `404`, `409`, `422`, `503` | — |
 | `POST` | `/api/v1/esign/requests/{id}/void` <a id="esign_requests_void"></a> | esign_requests_void | `200`, `400`, `401`, `409`, `415`, `422` | [EsignVoidRequest](#schema-esignvoidrequest) |
-| `POST` | `/api/v1/esign/uploads` <a id="esign_temp_upload"></a> | esign_temp_upload | `200`, `400`, `401`, `422` | — |
+| `POST` | `/api/v1/esign/uploads` <a id="esign_temp_upload"></a> | Upload a scanned PDF (raw application/pdf body with x-filename header) | `200`, `400`, `401`, `422` | application/pdf · array |
 
 ## event-types
 
@@ -1039,7 +1039,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/plugins/distribution/staged/github` <a id="plugin_distribution_stage_github"></a> | POST /api/plugins/distribution/staged/github — the pinned GitHub pull: the manifest is fetched AT THE PINNED COMMIT (never HEAD), the digest is computed over the fetched bytes, the pin is recorded on the staged row; a no-pin call is refused. | `201`, `400`, `401`, `404`, `415`, `422` | [StageFromGithubRequest](#schema-stagefromgithubrequest) |
 | `POST` | `/api/v1/plugins/distribution/staged/registry` <a id="plugin_distribution_stage_registry"></a> | POST /api/plugins/distribution/staged/registry — a public marketplace registry entry (static JSON, git-tag pinned, carrying a code signature and digest). The SERVER fetches and the adapter validates BEFORE anything registers. | `201`, `400`, `401`, `404`, `415`, `422` | [StageFromRegistryRequest](#schema-stagefromregistryrequest) |
 | `POST` | `/api/v1/plugins/distribution/staged/skill` <a id="plugin_distribution_stage_skill"></a> | POST /api/plugins/distribution/staged/skill — skills from free/open community marketplaces/repo APIs (`skill_community`: the server refetches the manifest and digest-verifies it before the row exists) and manual member uploads (`manual_upload`: inline manifest). Skill content is UNTRUSTED RAG-class data — staged, never executed. | `201`, `400`, `401`, `404`, `415`, `422` | [StageSkillRequest](#schema-stageskillrequest) |
-| `POST` | `/api/v1/plugins/distribution/staged/zip` <a id="plugin_distribution_stage_zip"></a> | POST /api/plugins/distribution/staged/zip — the local zip import. ALL the sandbox validation (manifest schema, artifact digest, size/entry caps, exactly one root manifest.json, traversal safety) runs BEFORE the row exists; the declared capability list rides into the SAME consent screen. | `201`, `400`, `401`, `413`, `422` | — |
+| `POST` | `/api/v1/plugins/distribution/staged/zip` <a id="plugin_distribution_stage_zip"></a> | POST /api/plugins/distribution/staged/zip — the local zip import. ALL the sandbox validation (manifest schema, artifact digest, size/entry caps, exactly one root manifest.json, traversal safety) runs BEFORE the row exists; the declared capability list rides into the SAME consent screen. | `201`, `400`, `401`, `413`, `422` | application/zip · array |
 | `GET` | `/api/v1/plugins/distribution/theme-packs` <a id="theme_packs_list"></a> | GET /api/plugins/distribution/theme-packs — the org's installed theme packs (ADR 0009 V1 distribution; restyle-only manifests). | `200`, `401` | — |
 | `DELETE` | `/api/v1/plugins/distribution/theme-packs/{slug}` <a id="theme_packs_delete"></a> | DELETE /api/plugins/distribution/theme-packs/{slug} — uninstall. Refused while the pack is the org's active theme (repoint the typed `appearance.theme` setting first). | `204`, `400`, `401`, `404`, `409`, `422` | — |
 | `GET` | `/api/v1/plugins/identity-bundles` <a id="plugin_identity_bundles_list"></a> | GET /api/plugins/identity-bundles — the org's installs, which is also the only way to learn the id the lifecycle verbs address. | `200`, `401` | — |
@@ -1442,7 +1442,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/secrets/records/{id}` <a id="secrets_records_get"></a> | GET /api/secrets/records/{id} — metadata only. | `200`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/secrets/records/{id}` <a id="secrets_records_update"></a> | PATCH /api/secrets/records/{id} — metadata + field rotation/clear (`value: null` clears — A5); instant-first envelope (IF1–IF3). | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [UpdateSecretRecordRequest](#schema-updatesecretrecordrequest) |
 | `GET` | `/api/v1/secrets/records/{id}/file` <a id="secrets_records_get_file"></a> | GET /api/secrets/records/{id}/file — the reveal-file path (document kind ONLY): requires `secrets:edit` + the category gate (the same posture as field reveal), decrypts the object-store ciphertext, and emits `secret.revealed` in-commit with the read. The response is the sole carrier of the plaintext bytes. | `200`, `400`, `401`, `403`, `404`, `409`, `422` | — |
-| `PUT` | `/api/v1/secrets/records/{id}/file` <a id="secrets_records_put_file"></a> | PUT /api/secrets/records/{id}/file — document-kind ONLY. Seals the uploaded bytes (AAD-bound to the record coordinate), PUTs the ciphertext to the object store behind the core-store S3/local seam, and pins the pointer + hash + byte length on the record in the same tx (event emitted in-commit). | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `PUT` | `/api/v1/secrets/records/{id}/file` <a id="secrets_records_put_file"></a> | PUT /api/secrets/records/{id}/file — document-kind ONLY. Seals the uploaded bytes (AAD-bound to the record coordinate), PUTs the ciphertext to the object store behind the core-store S3/local seam, and pins the pointer + hash + byte length on the record in the same tx (event emitted in-commit). | `200`, `400`, `401`, `403`, `404`, `422` | application/octet-stream · string |
 | `GET` | `/api/v1/secrets/records/{id}/links` <a id="secrets_records_list_links"></a> | GET /api/secrets/records/{id}/links | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/secrets/records/{id}/links` <a id="secrets_records_add_link"></a> | POST /api/secrets/records/{id}/links — typed labels via the seam; broken targets ride the asset-docs semantic (never cascade-deleted). | `200`, `400`, `401`, `403`, `404`, `415`, `422` | [CreateLinkRequest](#schema-createlinkrequest) |
 | `POST` | `/api/v1/secrets/records/{id}/reveal` <a id="secrets_records_reveal"></a> | POST /api/secrets/records/{id}/reveal — the ONLY plaintext path, mirroring `/passwords/{id}/reveal`: requires `secrets:edit`, runs inside the org tx so the reveal event commits atomically with the read, decrypts with coordinate AAD first (falling back to the legacy seal for rows the deterministic importer forwarded) and the response is the sole carrier of the decrypted fields. | `200`, `400`, `401`, `403`, `404`, `422` | — |
@@ -1585,7 +1585,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/tax/exemptions` <a id="tax_exemptions_list"></a> | tax_exemptions_list | `200`, `400`, `401`, `422` | — |
 | `POST` | `/api/v1/tax/exemptions` <a id="tax_exemptions_create"></a> | tax_exemptions_create | `200`, `400`, `401`, `409`, `415`, `422` | [NewExemptionRequest](#schema-newexemptionrequest) |
 | `GET` | `/api/v1/tax/exemptions/{id}/attachment` <a id="tax_exemption_attachment_get"></a> | tax_exemption_attachment_get | `200`, `400`, `401`, `404`, `422` | — |
-| `POST` | `/api/v1/tax/exemptions/{id}/attachment` <a id="tax_exemption_attachment_upload"></a> | tax_exemption_attachment_upload | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/tax/exemptions/{id}/attachment` <a id="tax_exemption_attachment_upload"></a> | tax_exemption_attachment_upload | `200`, `400`, `401`, `404`, `422` | application/octet-stream · array |
 | `POST` | `/api/v1/tax/exemptions/{id}/verify` <a id="tax_exemptions_verify"></a> | tax_exemptions_verify | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
 | `POST` | `/api/v1/tax/exemptions/{id}/void` <a id="tax_exemptions_void"></a> | tax_exemptions_void | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExemptionActionRequest](#schema-exemptionactionrequest) |
 | `GET` | `/api/v1/tax/nexus` <a id="tax_nexus_list"></a> | tax_nexus_list | `200`, `401` | — |
@@ -1648,7 +1648,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `PATCH` | `/api/v1/tickets/{id}` <a id="tickets_patch"></a> | PATCH /api/tickets/{id} — partial update; validates + upserts any provided custom-field values; emits `ticket.updated`, `ticket.field_set` (per changed field), and `ticket.assigned` when the assignee changes. Instant-first (IF1/IF2): idempotency-keyed, version- gated, and returns prior + new values for undo. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [PatchTicketRequest](#schema-patchticketrequest) |
 | `POST` | `/api/v1/tickets/{id}/archive` <a id="tickets_archive"></a> | POST /api/tickets/{id}/archive — hide the ticket from lists, boards, pickers and search without deleting it. The 200 body is the updated ticket, `archived_at` included, so the caller can reconcile in place. | `200`, `400`, `401`, `404`, `415`, `422` | [ArchiveTicketRequest](#schema-archiveticketrequest) |
 | `GET` | `/api/v1/tickets/{id}/attachments` <a id="attachments_list_for_ticket"></a> | GET /api/tickets/{id}/attachments — every attachment on one ticket that the download door would also hand out. | `200`, `400`, `401`, `404`, `422` | — |
-| `POST` | `/api/v1/tickets/{id}/attachments` <a id="attachments_upload"></a> | POST /api/tickets/{id}/attachments — stores one file against a ticket (linked to a comment later by the composer submit). | `200`, `400`, `401`, `404`, `422` | — |
+| `POST` | `/api/v1/tickets/{id}/attachments` <a id="attachments_upload"></a> | POST /api/tickets/{id}/attachments — stores one file against a ticket (linked to a comment later by the composer submit). | `200`, `400`, `401`, `404`, `422` | application/octet-stream · array |
 | `GET` | `/api/v1/tickets/{id}/checklist` <a id="tickets_get_checklist"></a> | GET /api/tickets/{id}/checklist — lazily instantiates any template items the ticket has not picked up yet, then returns the full view. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/tickets/{id}/checklist` <a id="tickets_add_checklist_item"></a> | POST /api/tickets/{id}/checklist — appends an ad-hoc checklist item. Ad-hoc items never block closure; emits `ticket.checklist_updated`. Instant-first (IF1/IF2): idempotency-keyed and returns the read-your-write mutation metadata for the created item. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [AddChecklistItemRequest](#schema-addchecklistitemrequest) |
 | `POST` | `/api/v1/tickets/{id}/checklist/{item_id}` <a id="tickets_set_checklist_item"></a> | POST /api/tickets/{id}/checklist/{item_id} — toggles one checklist item; emits `ticket.checklist_updated` in the same transaction. Instant-first (IF1/IF2): idempotency-keyed and returns the read-your-write mutation metadata for the toggled item. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [SetChecklistItemRequest](#schema-setchecklistitemrequest) |
@@ -1815,7 +1815,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `PATCH` | `/api/v1/webhooks/{id}` <a id="webhooks_update"></a> | PATCH /api/webhooks/{id} — mutate URL / filter / enabled flag. | `200`, `400`, `401`, `404`, `415`, `422` | [UpdateWebhookRequest](#schema-updatewebhookrequest) |
 | `GET` | `/api/v1/webhooks/{id}/deliveries` <a id="webhooks_deliveries_list"></a> | GET /api/webhooks/{id}/deliveries — the in-app delivery log, newest first, keyset-cursor paged. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/webhooks/{id}/test` <a id="webhooks_test_fire"></a> | POST /api/webhooks/{id}/test — fires one `webhook.test` envelope into the real pipeline (outbox → relay → stream → signed delivery), then returns 202; poll the deliveries endpoint to watch attempts land. | `202`, `400`, `401`, `404`, `409`, `422` | — |
-| `POST` | `/api/v1/webhooks/esign/{token}` <a id="esign_webhook"></a> | esign_webhook | `200`, `400`, `401`, `404`, `415`, `422`, `429` | array |
+| `POST` | `/api/v1/webhooks/esign/{token}` <a id="esign_webhook"></a> | Dropbox Sign webhook (multipart/form-data with a json field) | `200`, `400`, `401`, `404`, `422`, `429` | multipart/form-data · [EsignWebhookForm](#schema-esignwebhookform) |
 | `POST` | `/api/v1/webhooks/stripe` <a id="stripe_webhook_receive"></a> | stripe_webhook_receive | `200`, `400`, `403`, `409`, `422` | array |
 
 ## workflow-overrides
@@ -2564,6 +2564,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-esigntempuploadview"></a>`EsignTempUploadView` | object |  |
 | <a id="schema-esignupdateconnectionrequest"></a>`EsignUpdateConnectionRequest` | object |  |
 | <a id="schema-esignvoidrequest"></a>`EsignVoidRequest` | object |  |
+| <a id="schema-esignwebhookform"></a>`EsignWebhookForm` | object | The multipart form body Dropbox Sign posts to the public webhook: a single form field named `json` carrying the event JSON. |
 | <a id="schema-esignwebhooktokenresponse"></a>`EsignWebhookTokenResponse` | object |  |
 | <a id="schema-eventregistryview"></a>`EventRegistryView` | object | The registry as one read. |
 | <a id="schema-eventslistresponse"></a>`EventsListResponse` | object |  |
@@ -3814,4 +3815,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 36 operation groups; schema count 1928 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 36 operation groups; schema count 1929 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

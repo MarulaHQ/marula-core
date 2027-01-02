@@ -74,6 +74,7 @@
         "plugin_egress_host_denied",
         "plugin_egress_scheme_denied",
         "plugin_egress_response_too_large",
+        "plugin_egress_response_refused",
         "plugin_abi_frame_invalid",
         "plugin_credential_refused"
       ]
@@ -221,6 +222,7 @@
     { "code": 24, "reason": "plugin_runtime_disabled", "scope": "executor" },
     { "code": 25, "reason": "plugin_credential_refused" },
     { "code": 26, "reason": "plugin_slot_unavailable" },
-    { "code": 27, "reason": "plugin_slot_too_large" }
+    { "code": 27, "reason": "plugin_slot_too_large" },
+    { "code": 28, "reason": "plugin_egress_response_refused" }
   ]
 }

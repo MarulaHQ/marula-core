@@ -85,7 +85,7 @@ wrong thing.
 Quota is enforced inside the write transaction, so a refused write did not happen. Export and
 erase are operator actions, documented in the data-lifecycle reference.
 
-## ## The e-signature entries: credentials and document slots
+## The e-signature entries: credentials and document slots
 
 `hmac_verify`, `http_upload` and `http_download` are gated by `esign.providers` (which resolves to
 `esign:manage`) and exist so an e-signature provider never holds a secret or a PDF.
@@ -105,8 +105,12 @@ erase are operator actions, documented in the data-lifecycle reference.
   over the cap is `plugin_slot_too_large`. A redirect is never followed.
 
 Both streamed entries share `SLOT_TRANSPORT_BUDGET` and still obey the per-call slot timeout and the
-invocation's fuel/wall-clock bounds. The parent re-screens the URL against the consented egress
-scope and presents the credential itself.
+invocation's fuel/wall-clock bounds. A slot invocation's sandbox epoch deadline is widened by the
+same transport allowance the parent waits for, so a completed slow upload or download returns its
+metadata to the guest instead of trapping after the host call. The parent re-screens the URL against
+the consented egress scope and presents the credential itself. Ordinary `http_request` for an
+e-signature provider is for JSON API calls and refuses a PDF response body as
+`plugin_egress_response_refused`; document bytes move only through the slots.
 
 `http_request` sends nothing the manifest did not declare
 
@@ -146,7 +150,7 @@ The four query ids the gate recognises, and the capability each needs, are in
 
 ## The refusal vocabulary
 
-Twenty-seven values, stable strings and append-only numeric codes. The string is what the audit row
+Twenty-eight values, stable strings and append-only numeric codes. The string is what the audit row
 and the API envelope carry. The code is what a `u32`-returning entry hands the guest.
 
 | Code | String | Raised by |
@@ -178,6 +182,7 @@ and the API envelope carry. The code is what a `u32`-returning entry hands the g
 | 25 | `plugin_credential_refused` | a profile needs a credential the parent could not present |
 | 26 | `plugin_slot_unavailable` | an e-signature download named a slot this invocation did not mint, or uploaded from an unbound slot |
 | 27 | `plugin_slot_too_large` | a slot payload would exceed the 16 MiB slot cap |
+| 28 | `plugin_egress_response_refused` | an e-signature `http_request` got a PDF response body; use the document slots instead |
 
 Codes 18 to 25 are decided by the sandbox, the pool or the executor around the guest, so a guest
 sees them only through the audit row — except 18, which also arrives in band when the host-call

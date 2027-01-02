@@ -2,7 +2,7 @@
   "name": "Dropbox Sign",
   "version": "1.0.0",
   "interface_version": 1,
-  "description": "Send PDF documents for signature through Dropbox Sign, track envelope status from signed webhooks, and download the completed signed copy and audit certificate.",
+  "description": "Send PDF documents for signature through Dropbox Sign, track envelope status from signed webhooks, and download the completed signed copy.",
   "artifact_kind": "wasm",
   "capabilities": [
     "esign.providers"

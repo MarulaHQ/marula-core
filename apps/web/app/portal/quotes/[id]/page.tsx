@@ -24,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { friendlyMutationText } from "../../../../lib/error-copy";
 import { Spinner } from "@marula-core/ui";
 import {
+  PortalError,
   portalApi,
   useRequirePortalAuth,
   type PortalQuoteDetail,
@@ -64,6 +65,7 @@ export default function PortalQuotePage() {
   const [declining, setDeclining] = useState(false);
   const [copyBusy, setCopyBusy] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const copySeq = useRef(0);
 
   const load = useCallback(async (): Promise<boolean> => {
     const token = requestId.current;
@@ -82,10 +84,14 @@ export default function PortalQuotePage() {
 
   useEffect(() => {
     // A new id clears the old quote before the read, and the token drops any
-    // answer that belongs to the id we just left.
+    // answer that belongs to the id we just left. Download state is scoped to
+    // the same id so a late failure from quote A never lands on quote B.
     requestId.current += 1;
+    copySeq.current += 1;
     setQuote(null);
     setError(null);
+    setCopyBusy(false);
+    setCopyError(null);
     void load();
   }, [load, reloadKey]);
 
@@ -285,6 +291,7 @@ export default function PortalQuotePage() {
                   disabled={copyBusy}
                   data-testid="portal-quote-signed-copy"
                   onClick={() => {
+                    const seq = ++copySeq.current;
                     setCopyBusy(true);
                     setCopyError(null);
                     void portalApi
@@ -293,14 +300,19 @@ export default function PortalQuotePage() {
                         `quote-${quote.number}-signed.pdf`,
                       )
                       .catch((err) => {
+                        if (copySeq.current !== seq) return;
                         setCopyError(
-                          friendlyMutationText(
-                            err,
-                            "The signed copy couldn't be downloaded. Try again in a moment.",
-                          ),
+                          err instanceof PortalError
+                            ? err.message
+                            : friendlyMutationText(
+                                err,
+                                "The signed copy couldn't be downloaded. Try again in a moment.",
+                              ),
                         );
                       })
-                      .finally(() => setCopyBusy(false));
+                      .finally(() => {
+                        if (copySeq.current === seq) setCopyBusy(false);
+                      });
                   }}
                 >
                   {copyBusy ? "Downloading…" : "Download signed copy"}

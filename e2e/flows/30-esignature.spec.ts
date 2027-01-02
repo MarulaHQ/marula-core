@@ -106,6 +106,7 @@ test("esign settings: connection setup, webhook rotation, export policy and send
     if (existing.length === 0) {
       await authedPage.getByTestId("esign-label").fill(label);
       await authedPage.getByTestId("esign-secret-api_key").fill(dummyKey);
+      await authedPage.getByTestId("esign-secret-webhook_secret").fill(dummyKey);
       await authedPage.getByTestId("esign-test-mode").check();
       await authedPage.getByTestId("esign-create").click();
       await expect(authedPage.getByTestId("esign-settings-notice")).toHaveText(
@@ -121,7 +122,7 @@ test("esign settings: connection setup, webhook rotation, export policy and send
       await expect(row).toContainText("Not tested");
       await expect(row).toContainText("Sending off");
       await expect(row).toContainText("config v1");
-      await expect(row).toContainText("stored (api_key)");
+      await expect(row).toContainText("stored (api_key, webhook_secret)");
       await expect(row).toContainText("Test mode is on.");
       await expect(authedPage.getByText(dummyKey)).toHaveCount(0);
 

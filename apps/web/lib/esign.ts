@@ -542,7 +542,7 @@ export function esignStatusCopy(
     case "created":
       return "The PDF is snapshotted. The provider has not accepted the envelope yet.";
     case "sent":
-      return "Dropbox Sign sent the signing link to the signers. Status updates arrive from its callback or a manual sync.";
+      return "The provider sent the signing link to the signers. Status updates arrive from its callback or a manual sync.";
     case "viewed":
       return "A signer opened the document. Nothing else is needed until everyone finishes.";
     case "signed":
@@ -560,7 +560,7 @@ export function esignStatusCopy(
         ? `The provider did not accept the request: ${request.error_detail}`
         : `The provider did not accept the request (${request.error_code ?? "unknown error"}).`;
     case "submission_uncertain":
-      return "The send timed out with an unknown outcome. Marula will not retry creating the envelope automatically — check Dropbox Sign before sending again.";
+      return "The send timed out with an unknown outcome. Marula will not retry creating the envelope automatically — check the provider before sending again.";
     default:
       return "Status unavailable.";
   }

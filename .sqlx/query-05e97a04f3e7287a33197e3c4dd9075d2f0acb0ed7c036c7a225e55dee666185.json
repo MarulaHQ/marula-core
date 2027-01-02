@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE esign_requests SET status = 'created', submission_uncertain_at = NULL, error_code = NULL, error_detail = NULL WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "05e97a04f3e7287a33197e3c4dd9075d2f0acb0ed7c036c7a225e55dee666185"
+}

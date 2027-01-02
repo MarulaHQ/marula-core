@@ -432,9 +432,11 @@ pub async fn find_request_by_envelope(
 }
 
 /// Claims one `created` request for a send attempt with a single conditional
-/// UPDATE (no row lock held across the provider call). A previous claim older
-/// than five minutes is stale and may be reclaimed — but only for a request
-/// still in `created` with no envelope, never for `submission_uncertain`.
+/// UPDATE (no row lock held across the provider call). Only an unclaimed
+/// `created` request with no envelope can be claimed. A stale claim is never
+/// silently reclaimed: the worker converts it to `submission_uncertain` via
+/// [`expire_stale_send_claim`] so a create that may have reached the provider
+/// is never automatically submitted a second time.
 pub async fn claim_request_for_send(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -443,7 +445,7 @@ pub async fn claim_request_for_send(
     let claim_id = Uuid::now_v7();
     sqlx::query_as!(
         EsignRequestRow,
-        r#"UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND (send_claimed_at IS NULL OR send_claimed_at < now() - interval '5 minutes') RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        r#"UPDATE esign_requests SET send_claimed_at = now(), send_claim_id = $3, send_attempts = send_attempts + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claimed_at IS NULL RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
         org_id,
         id,
         claim_id,
@@ -451,6 +453,27 @@ pub async fn claim_request_for_send(
     .fetch_optional(&mut *conn)
         .await
         .map_err(Into::into)
+}
+
+/// Converts a `created` request whose send claim expired without a recorded
+/// provider result into `submission_uncertain`. The provider may have accepted
+/// the create before the worker stopped, so the request needs an explicit
+/// staff Sync rather than an automatic second create. Returns `None` when the
+/// request is not a stale-claimed `created` request.
+pub async fn expire_stale_send_claim(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    id: Uuid,
+) -> DbResult<Option<EsignRequestRow>> {
+    let row = sqlx::query_as!(
+        EsignRequestRow,
+        r#"UPDATE esign_requests SET status = 'submission_uncertain', submission_uncertain_at = COALESCE(submission_uncertain_at, now()), send_claimed_at = NULL, send_claim_id = NULL, error_code = COALESCE(error_code, 'send_attempt_abandoned'), error_detail = COALESCE(error_detail, 'the send attempt ended before a provider result was recorded'), updated_at = now() WHERE org_id = $1 AND id = $2 AND status = 'created' AND provider_envelope_id IS NULL AND send_claimed_at IS NOT NULL AND send_claimed_at < now() - interval '5 minutes' RETURNING id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at"#,
+        org_id,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
 }
 
 /// Records a successful provider create/send. Conditional on the request still
@@ -680,19 +703,24 @@ pub async fn list_requests(
     Ok(rows)
 }
 
-/// Requests a scheduled reconciliation sweep should poll: unsettled requests
-/// with an envelope id, plus stale `submission_uncertain` ones.
+/// Requests a scheduled reconciliation sweep should poll for one org:
+/// unsettled requests with an envelope id, signed requests missing a copy, and
+/// stale send claims on `created` requests (which are expired to
+/// `submission_uncertain`, never retried automatically). The caller always
+/// supplies the org explicitly as well as through RLS.
 pub async fn requests_for_reconcile(
     conn: &mut PgConnection,
+    org_id: Uuid,
     limit: i64,
 ) -> DbResult<Vec<EsignRequestRow>> {
     let rows = sqlx::query_as!(
         EsignRequestRow,
-        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests r WHERE r.provider_envelope_id IS NOT NULL AND ( (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') OR (r.status = 'signed' AND NOT EXISTS ( SELECT 1 FROM esign_request_files f WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) ) ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $1"#,
+        r#"SELECT id, org_id, connection_id, provider_key, provider_entry_key, status, idempotency_key, provider_envelope_id, snapshot_filename, snapshot_content_type, snapshot_sha256, snapshot_size_bytes, snapshot_storage_key, source_kind, source_document_id, source_document_attachment_id, source_temp_upload_id, client_id, quote_id, contract_id, subject, message, sent_at, viewed_at, signed_at, declined_at, voided_at, expired_at, error_at, submission_uncertain_at, voided_by, void_reason, error_code, error_detail, send_claimed_at, send_claim_id, send_attempts, last_resent_at, resend_count, last_reconciled_at, created_by, created_at, updated_at FROM esign_requests r WHERE r.org_id = $1 AND ( (r.provider_envelope_id IS NOT NULL AND ( (r.status IN ('sent', 'viewed') AND r.updated_at < now() - interval '10 minutes') OR (r.status = 'submission_uncertain' AND r.updated_at < now() - interval '2 minutes') OR (r.status = 'signed' AND NOT EXISTS ( SELECT 1 FROM esign_request_files f WHERE f.request_id = r.id AND f.kind = 'signed_pdf')) )) OR (r.status = 'created' AND r.provider_envelope_id IS NULL AND r.send_claimed_at IS NOT NULL AND r.send_claimed_at < now() - interval '5 minutes') ) ORDER BY COALESCE(r.last_reconciled_at, r.updated_at) ASC, r.id ASC LIMIT $2"#,
+        org_id,
         limit.clamp(1, 200),
     )
     .fetch_all(&mut *conn)
-        .await?;
+    .await?;
     Ok(rows)
 }
 

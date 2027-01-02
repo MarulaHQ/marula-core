@@ -44,7 +44,7 @@ Rotating issues a new URL and invalidates the previous one immediately. Incoming
 
 ## 5. Choose the export policy
 
-Under **Signed copies in org exports**, the switch is off by default. When on, a new org export bundle includes signature-request metadata and sha256 file references for the snapshot, signed PDF and certificate. It never includes credentials, webhook tokens, recipient emails or PDF bytes. Every change needs `esign:manage` and is written to the audit trail.
+Under **Signed copies in org exports**, the switch is off by default. When on, a new org export bundle includes signature-request metadata and sha256 file references for the snapshot, signed PDF and any certificate the provider supplies. It never includes credentials, webhook tokens, recipient emails or PDF bytes. Every change needs `esign:manage` and is written to the audit trail.
 
 ## Related
 

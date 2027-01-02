@@ -139,7 +139,10 @@ export default function EsignSettingsPage() {
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<
-    Record<string, { ok: boolean; account: string | null; detail: string | null }>
+    Record<
+      string,
+      { ok: boolean; account: string | null; detail: string | null; configVersion: number }
+    >
   >({});
 
   // Export policy.
@@ -272,6 +275,11 @@ export default function EsignSettingsPage() {
     setBusy(`test-${connection.id}`);
     setActionError(null);
     setNotice(null);
+    setTestResult((current) => {
+      const next = { ...current };
+      delete next[connection.id];
+      return next;
+    });
     const result = await esignApi.testConnection(connection.id);
     setBusy(null);
     if (!result.ok) {
@@ -284,6 +292,7 @@ export default function EsignSettingsPage() {
         ok: result.data.result.ok,
         account: result.data.result.account_label,
         detail: result.data.result.detail,
+        configVersion: result.data.connection.config_version,
       },
     }));
     await load();
@@ -413,6 +422,9 @@ export default function EsignSettingsPage() {
     setNotice(null);
     const result = await esignApi.updateExportSetting(!exportEnabled);
     setSavingExport(false);
+    // Invalidate any list/detail read that started while this mutation was in
+    // flight so an older policy response cannot overwrite the saved value.
+    exportMutationSeq.current += 1;
     if (!result.ok) {
       setActionError(result.message);
       return;
@@ -614,7 +626,12 @@ export default function EsignSettingsPage() {
               const provider =
                 (providers ?? []).find((p) => p.key === connection.provider_key) ?? null;
               const token = webhookTokens[connection.id];
-              const result = testResult[connection.id];
+              const storedResult = testResult[connection.id];
+              const result =
+                storedResult !== undefined &&
+                storedResult.configVersion === connection.config_version
+                  ? storedResult
+                  : undefined;
               const rowBusy = busy !== null;
               return (
                 <div

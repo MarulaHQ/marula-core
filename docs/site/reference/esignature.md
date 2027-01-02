@@ -17,7 +17,7 @@ Statuses are monotonic. A provider callback or manual sync may advance a request
 | `created` | The immutable snapshot and recipients exist. The send job has not reached the provider. |
 | `sent` | The provider accepted the envelope and sent its signer email. |
 | `viewed` | At least one signer opened the document. |
-| `signed` | Every signer completed. The signed copy and certificate are fetched and stored after this point. |
+| `signed` | Every signer completed. The signed copy, and a certificate when the provider supplies one, are fetched and stored after this point. |
 | `declined` | A signer declined. |
 | `voided` | Staff or the provider cancelled the envelope. |
 | `expired` | The provider expired the envelope. |
@@ -32,11 +32,12 @@ Creating a request enqueues one `esign.send` job (or leaves the request `created
 
 - A confirmed success moves the request to `sent`.
 - A confirmed timeout or network failure (the provider definitely did not accept the create) releases the claim and retries the create with the same idempotency key.
-- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result.
+- An ambiguous timeout or network failure moves it to `submission_uncertain` and never retries the create automatically. An explicit staff **Sync status** re-submits the same stored idempotency key so the provider returns an already-accepted envelope instead of creating a second one; it never creates a duplicate within the provider's idempotency window (24 hours for Dropbox Sign). Past that window Sync refuses and asks staff to check the provider first. Each send attempt carries a claim id, so a stale worker attempt cannot clear a newer claim or overwrite its result.
+- A worker claim that expires without a recorded provider result becomes `submission_uncertain` instead of being reclaimed for an automatic second create; the scheduled sweep also expires stale claims.
 - A non-ambiguous retryable failure (rate limit or provider unavailable) releases the claim and the queue retries with the same key.
 - A definitive refusal moves the request to `error` with a typed code and detail.
 
-A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) and signed requests whose signed copy is still missing, by polling provider status and retrying the file download, and deletes expired temporary PDF uploads. Each poll stamps a reconciliation timestamp so batches cycle fairly across every unsettled request. Staff can request a sync for one request, retry a `created` request whose send job never completed, resolve a `submission_uncertain` request with no envelope id by re-submitting its stored idempotency key, or retry a signed request whose copy or certificate is still being prepared.
+A scheduled worker sweep reconciles unsettled requests (`sent`, `viewed`, stale `submission_uncertain`) and signed requests whose signed copy is still missing, by polling provider status and retrying the file download, and deletes expired temporary PDF uploads. Each poll stamps a reconciliation timestamp so batches cycle fairly across every unsettled request. Staff can request a sync for one request, retry a `created` request whose send job never completed, resolve a `submission_uncertain` request with no envelope id by re-submitting its stored idempotency key within the provider's idempotency window, or retry a signed request whose copy (or supported certificate) is still being prepared.
 
 ## Webhook contract
 
@@ -47,7 +48,7 @@ The public endpoint is `POST /api/v1/webhooks/esign/{token}`. The unversioned `/
 - **Verification.** The provider plugin verifies the signature with `hmac_verify` against the connection's sealed event hash key in constant time. The secret never leaves the parent process and the plugin sees only a boolean. An invalid signature is `401`.
 - **Replay fence.** An event id is claimed once per connection (`esign_webhook_events`). A repeated delivery is recorded as a duplicate and changes nothing.
 - **Dropbox Sign delivery.** Callbacks arrive as `multipart/form-data`; the `json` field is extracted before verification. The `event_hash` is checked in constant time against the stored primary API key using `event_time + event_type`, `event` and `signature_request` are read as sibling fields at the payload root, and successful deliveries are acknowledged with `Hello API Event Received`.
-- **Signed copy readiness.** Dropbox Sign can report completion before the final PDF is ready (`409`). That is treated as a retryable wait; a later webhook, staff sync or reconciliation sweep retries the missing signed PDF and certificate independently, keeping any file already stored.
+- **Signed copy readiness.** Dropbox Sign can report completion before the final PDF is ready (`409`). That is treated as a retryable wait; a later webhook, staff sync or reconciliation sweep retries the missing signed PDF and any supported certificate independently, keeping any file already stored. Dropbox Sign supplies a signed PDF only; a provider declares a separate certificate capability when it offers one.
 - **Application.** The plugin returns zero or more events. An unknown event type is accepted with no events. Each known event is matched to a request by provider envelope id. An unmatched envelope is recorded as `unmatched`. Status application is monotonic, and conflicting terminal states are recorded as `conflict`.
 - **No side effects on commercial records.** A callback never changes a quote or contract status and never touches the ticket `sign_offs` witness feature.
 
@@ -57,8 +58,8 @@ Webhook responses are `200` for accepted, duplicate, stale, ignored or conflict-
 
 - Only PDFs are admitted in v1, at most 16 MiB. The source is either an admitted document attachment or a temporary upload that passed the scan gate. Temporary uploads expire after one day and a cleanup sweep deletes expired rows.
 - Creating a request copies the PDF into the request's immutable snapshot (`snapshot_sha256`, `snapshot_size_bytes`) and registers the file in the object inventory under the shared content-addressed attachment key space. Editing or deleting the source never changes the snapshot.
-- After `signed`, Marula downloads the signed PDF and optional audit certificate through invocation output slots, runs both through the scan gate, stores them under the same content-addressed key space and links them to the request. A scan hold leaves the `signed` status intact, records a timeline event and hides the download until resolved.
-- Downloads are authenticated streams with no presigned links. Staff downloads require `esign:read` plus the permissions for the source document (`documents:view`) and related quote/contract (`commercial:view`), and write an audit row and a `esign.signed_copy_downloaded` event.
+- After `signed`, Marula downloads the signed PDF and, when the provider declares certificate support, the audit certificate through invocation output slots, runs them through the scan gate, stores them under the same content-addressed key space and links them to the request. A scan hold leaves the `signed` status intact, records a timeline event and hides the download until resolved.
+- Downloads are authenticated streams with no presigned links. Staff downloads require `esign:read` plus the permissions for the source document (`documents:view`), related quote/contract (`commercial:view`) and, when the request names a client, `clients:view`; each download writes an audit row and an `esign.signed_copy_downloaded` event.
 - Request history survives deletion of the source document, attachment, quote or contract: those references are set null, not cascaded. A connection with request history cannot be deleted. Disable it instead. Tenant erasure cascades the request tables and object inventory reclaims unreferenced bytes.
 
 ## Permissions
@@ -110,14 +111,14 @@ All staff routes require a bearer session. The webhook route is public by token.
 | `POST` | `/api/v1/esign/uploads` | Upload and scan a temporary PDF (`x-filename`, `application/pdf` octet stream). |
 | `GET`, `POST` | `/api/v1/esign/requests` | List requests by document/quote/contract/client or create one idempotently. |
 | `GET` | `/api/v1/esign/requests/{id}` | Request detail with recipients, files and timeline. |
-| `POST` | `/api/v1/esign/requests/{id}/void`, `/resend`, `/sync` | Void, resend or sync one request. Sync polls status, requeues a `created` request, resolves a `submission_uncertain` request without an envelope id using its stored idempotency key, and retries missing signed-copy files. |
+| `POST` | `/api/v1/esign/requests/{id}/void`, `/resend`, `/sync` | Void, resend or sync one request. Sync polls status, requeues a `created` request, resolves a `submission_uncertain` request without an envelope id using its stored idempotency key within the provider's idempotency window, and retries missing signed-copy files. |
 | `GET` | `/api/v1/esign/requests/{id}/files/{kind}` | Authenticated stream of `snapshot`, `signed_pdf` or `certificate`. |
 | `POST` | `/api/v1/webhooks/esign/{token}` | Public provider webhook. |
 | `GET` | `/api/v1/portal/quotes/{id}/esign/signed-copy` | Portal authenticated stream of the signed PDF for the caller's own quote. |
 
 ## Plugin surface
 
-The provider surface is `esign_provider`, derived from a manifest's `surface_profile.esign_providers` under the `esign.providers` capability. Declared secret fields name an egress profile and an optional injection style (`raw`, `bearer`, `basic`) for headers. A field without an injection is verify-only and is usable only by `hmac_verify`. The bundled Dropbox Sign plugin declares `api_key` (Basic auth) and `webhook_secret` (verify-only, the account's primary API key used for `event_hash`). It targets Dropbox Sign's `/v3` API base, sends `files[0]` as the multipart document field, and sends the request's idempotency key in the `Idempotency-Key` header. The guest receives no credentials and no PDF bytes: the snapshot travels through an invocation-bound input slot, and downloads write into minted output slots. Plugin host entries and limits are documented in [plugin-host-functions.md](../../reference/plugin-host-functions.md).
+The provider surface is `esign_provider`, derived from a manifest's `surface_profile.esign_providers` under the `esign.providers` capability. Declared secret fields name an egress profile and an optional injection style (`raw`, `bearer`, `basic`) for headers. A field without an injection is verify-only and is usable only by `hmac_verify`. A provider declaration may set `supports_certificate` when it offers a separate audit certificate download; the bundled Dropbox Sign plugin does not and returns the signed PDF only. The bundled Dropbox Sign plugin declares `api_key` (Basic auth) and `webhook_secret` (verify-only, the account's primary API key used for `event_hash`). It targets Dropbox Sign's `/v3` API base, sends `files[0]` as the multipart document field, and sends the request's idempotency key in the `Idempotency-Key` header. The guest receives no credentials and no PDF bytes: the snapshot travels through an invocation-bound input slot, and downloads write into minted output slots. Plugin host entries and limits are documented in [plugin-host-functions.md](../../reference/plugin-host-functions.md).
 
 ## Related
 

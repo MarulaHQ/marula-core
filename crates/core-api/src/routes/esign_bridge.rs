@@ -54,7 +54,7 @@ pub const BUNDLED_DROPBOX_PROVIDER_KEY: &str = "dropbox_sign";
 pub const BUNDLED_DROPBOX_VERSION: &str = "1.0.0";
 /// Pinned SHA-256 of `plugins/wasm/dropbox-sign/plugin.wasm`.
 pub const BUNDLED_DROPBOX_MODULE_SHA256: &str =
-    "f37404d8fc20f5502fc9b97dd23b2b53275fc0e14eb4fee3c97537dcdfe56069";
+    "5497daf5b63e8b339e38dea8a2384efac2d17f5bd1ffb3cd454202a988a2ccc4";
 
 const BUNDLED_CATALOG_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0001;
 const BUNDLED_VERSION_ID: u128 = 0x0406_0000_0000_7000_8000_0000_0000_0002;
@@ -94,6 +94,7 @@ pub struct EsignProviderDescriptor {
     pub secret_fields: Vec<SurfaceEsignSecret>,
     pub supports_connection_test: bool,
     pub supports_webhook: bool,
+    pub supports_certificate: bool,
     pub webhook_secret_field: Option<String>,
     pub bundled: bool,
     pub plugin_entry_key: String,
@@ -114,6 +115,7 @@ impl EsignProviderDescriptor {
             secret_fields: declaration.secret_fields.clone(),
             supports_connection_test: declaration.supports_connection_test,
             supports_webhook: declaration.supports_webhook,
+            supports_certificate: declaration.supports_certificate,
             webhook_secret_field: declaration.webhook_secret_field.clone(),
             bundled,
             plugin_entry_key: entry_key,
@@ -808,6 +810,11 @@ impl PluginEsignProvider {
         mut context: InvocationContext,
     ) -> Result<(Value, InvocationContext), ProviderError> {
         let params = self.request_params(method, extra)?;
+        let ambiguous_create = |detail: String| ProviderError::Timeout {
+            detail,
+            ambiguous: true,
+        };
+        let is_create = method == "create_envelope";
         let mut tx = self
             .state
             .pool
@@ -844,30 +851,57 @@ impl PluginEsignProvider {
             Ok(outcome) => outcome,
             Err(error) => {
                 let _ = tx.rollback().await;
-                return Err(ProviderError::Unavailable {
-                    detail: format!("e-sign plugin invocation failed: {error}"),
+                let detail = format!("e-sign plugin invocation failed: {error}");
+                // For a create the provider call may have completed before the
+                // invocation failed; report it as ambiguous so the send path
+                // records submission_uncertain instead of retrying create.
+                return Err(if is_create {
+                    ambiguous_create(detail)
+                } else {
+                    ProviderError::Unavailable { detail }
                 });
             }
         };
         // Persist the plugin audit row even when the guest refused the call.
-        tx.commit()
-            .await
-            .map_err(|error| ProviderError::Unavailable {
-                detail: format!("e-sign plugin audit row did not commit: {error}"),
-            })?;
+        if let Err(error) = tx.commit().await {
+            let detail = format!("e-sign plugin audit row did not commit: {error}");
+            return Err(if is_create {
+                ambiguous_create(detail)
+            } else {
+                ProviderError::Unavailable { detail }
+            });
+        }
         if outcome.outcome != plugin_host::abi::InvocationOutcome::Ok {
             let reason = outcome.reason.unwrap_or("plugin_worker_failed");
+            if is_create && outcome.is_fault() {
+                return Err(ambiguous_create(format!(
+                    "e-sign plugin invocation failed: {reason}"
+                )));
+            }
             return Err(map_surface_refusal(reason, outcome.is_fault()));
         }
-        let output = outcome
-            .output
-            .ok_or_else(|| ProviderError::InvalidResponse {
-                detail: format!("e-sign plugin `{method}` returned no reply payload"),
-            })?;
-        let reply: Value =
-            serde_json::from_slice(&output).map_err(|error| ProviderError::InvalidResponse {
-                detail: format!("e-sign plugin `{method}` returned malformed JSON: {error}"),
-            })?;
+        let output = match outcome.output {
+            Some(output) => output,
+            None => {
+                let detail = format!("e-sign plugin `{method}` returned no reply payload");
+                return Err(if is_create {
+                    ambiguous_create(detail)
+                } else {
+                    ProviderError::InvalidResponse { detail }
+                });
+            }
+        };
+        let reply: Value = match serde_json::from_slice(&output) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let detail = format!("e-sign plugin `{method}` returned malformed JSON: {error}");
+                return Err(if is_create {
+                    ambiguous_create(detail)
+                } else {
+                    ProviderError::InvalidResponse { detail }
+                });
+            }
+        };
         if reply.get("ok").and_then(Value::as_bool) != Some(true) {
             let code = reply
                 .get("error")
@@ -961,7 +995,7 @@ impl EsignProvider for PluginEsignProvider {
             webhooks: webhook_ready,
             resend: true,
             signed_copy: true,
-            certificate: true,
+            certificate: self.descriptor.supports_certificate,
         }
     }
 
@@ -1096,15 +1130,20 @@ impl EsignProvider for PluginEsignProvider {
     }
 
     async fn download_signed_copy(&self, envelope_id: &str) -> Result<SignedCopy, ProviderError> {
-        let context =
-            self.build_context(None, &["signed_pdf".to_string(), "certificate".to_string()])?;
+        let mut outputs = vec!["signed_pdf".to_string()];
+        if self.descriptor.supports_certificate {
+            outputs.push("certificate".to_string());
+        }
+        let context = self.build_context(None, &outputs)?;
         let mut extra = Map::new();
         extra.insert("envelope_id".into(), Value::String(envelope_id.to_string()));
         extra.insert("signed_pdf_slot".into(), Value::String("signed_pdf".into()));
-        extra.insert(
-            "certificate_slot".into(),
-            Value::String("certificate".into()),
-        );
+        if self.descriptor.supports_certificate {
+            extra.insert(
+                "certificate_slot".into(),
+                Value::String("certificate".into()),
+            );
+        }
         let (reply, context) = self
             .invoke_method("download_signed_copy", extra, context)
             .await?;

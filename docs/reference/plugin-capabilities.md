@@ -99,8 +99,8 @@ surface: entries exist only while the install is enabled and the grant stands.
 | Entry | Capability |
 | --- | --- |
 | `log`, `now`, `kv_get`, `kv_put`, `kv_delete`, `kv_list` | none; the install's own scope is the grant |
-| `http_request` with `GET`, `HEAD` or `OPTIONS` | `automation.reads` (or `esign.providers` on an e-signature surface) |
-| `http_request` with any other method | `automation.actions` (or `esign.providers` on an e-signature surface) |
+| `http_request` with `GET`, `HEAD` or `OPTIONS` | `automation.reads` (or `esign.providers` on an e-signature surface; JSON API responses only, PDF bodies are refused) |
+| `http_request` with any other method | `automation.actions` (or `esign.providers` on an e-signature surface; JSON API responses only, PDF bodies are refused) |
 | `hmac_verify` | `esign.providers`, against an invocation-bound verify-only secret |
 | `http_upload`, `http_download` | `esign.providers`, with an invocation-bound input/output slot |
 | `emit_event` | `events.emit`, plus the type must be declared in the manifest |

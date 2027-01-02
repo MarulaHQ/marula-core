@@ -266,6 +266,14 @@ pub struct EsignWebhookTokenResponse {
     pub rotated_at: DateTime<Utc>,
 }
 
+/// The multipart form body Dropbox Sign posts to the public webhook: a single
+/// form field named `json` carrying the event JSON.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EsignWebhookForm {
+    /// JSON event payload carried in the multipart `json` field.
+    pub json: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EsignSecretFieldInput {
     pub name: String,
@@ -861,18 +869,41 @@ fn validate_request_inputs(
 }
 
 async fn read_store_bytes(state: &AppState, key: &str) -> ApiResult<Vec<u8>> {
-    let stored = state
-        .store
-        .get(key)
+    read_snapshot_for_send(state, key)
         .await
-        .map_err(crate::routes::attachments::store_error)?;
+        .map_err(|failure| match failure {
+            SnapshotLoadFailure::Definitive(detail) | SnapshotLoadFailure::Transient(detail) => {
+                ApiError::Internal(anyhow::anyhow!(detail))
+            }
+        })
+}
+
+enum SnapshotLoadFailure {
+    /// The snapshot is missing, its key is invalid, or it exceeds the limit:
+    /// no retry can make it valid.
+    Definitive(String),
+    /// The object store could not serve the bytes right now; retrying the
+    /// send job may succeed without touching the provider.
+    Transient(String),
+}
+
+async fn read_snapshot_for_send(
+    state: &AppState,
+    key: &str,
+) -> Result<Vec<u8>, SnapshotLoadFailure> {
+    let stored = state.store.get(key).await.map_err(|error| match error {
+        core_store::StoreError::NotFound(_) | core_store::StoreError::InvalidKey(_) => {
+            SnapshotLoadFailure::Definitive(error.to_string())
+        }
+        other => SnapshotLoadFailure::Transient(other.to_string()),
+    })?;
     let mut bytes = Vec::new();
     let mut stream = stored.stream;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(crate::routes::attachments::store_error)?;
+        let chunk = chunk.map_err(|error| SnapshotLoadFailure::Transient(error.to_string()))?;
         bytes.extend_from_slice(&chunk);
         if bytes.len() > core_esign::MAX_SNAPSHOT_BYTES {
-            return Err(ApiError::Validation(format!(
+            return Err(SnapshotLoadFailure::Definitive(format!(
                 "snapshot exceeds the {} byte limit",
                 core_esign::MAX_SNAPSHOT_BYTES
             )));
@@ -1126,7 +1157,11 @@ pub async fn update_connection(
         let sealed_update: Option<Option<Vec<u8>>> = match req.secrets {
             Some(input) => {
                 let map = secrets_map(Some(input))?;
-                validate_secrets_against_descriptor(&descriptor, &map)?;
+                // An explicit empty replacement clears stored credentials; a
+                // non-empty replacement must still satisfy the descriptor.
+                if !map.is_empty() {
+                    validate_secrets_against_descriptor(&descriptor, &map)?;
+                }
                 let sealed =
                     seal_connection_secrets(state_ref, org_id, id, &existing.provider_key, &map)?;
                 Some(sealed)
@@ -1615,12 +1650,13 @@ pub async fn update_export_setting(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let (actor, staff_id) = acting_identity(&authed);
-    let before = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
-        let before = esign::signed_copy_export_enabled(&mut *ctx.tx, org_id).await?;
-        Ok((ctx, before))
-    })
-    .await?;
     org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        // Serialize concurrent updates to the same org's policy so the audit
+        // record carries the true previous value.
+        sqlx::query_scalar!(r#"SELECT id FROM orgs WHERE id = $1 FOR UPDATE"#, org_id,)
+            .fetch_one(&mut *ctx.tx)
+            .await?;
+        let before = esign::signed_copy_export_enabled(&mut *ctx.tx, org_id).await?;
         core_db::settings::upsert_org_setting_by(
             &mut ctx.tx,
             org_id,
@@ -1657,7 +1693,9 @@ pub async fn update_export_setting(
 // --- scanned temp PDF upload ---------------------------------------------------
 
 #[utoipa::path(operation_id = "esign_temp_upload", post, path = "/api/v1/esign/uploads", tag = "esign", security(("bearer" = [])),
-    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    summary = "Upload a scanned PDF (raw application/pdf body with x-filename header)",
+    params(("x-filename" = String, Header, description = "Filename for the uploaded PDF")),
+    request_body(content = Vec<u8>, content_type = "application/pdf"),
     responses((status = 200, body = EsignTempUploadView), (status = 422)))]
 pub async fn upload_temp_pdf(
     State(state): State<AppState>,
@@ -1929,10 +1967,7 @@ pub async fn create_request(
             return Ok((ctx, detail));
         }
         let connection = esign::get_connection(&mut ctx.tx, org_id, req.connection_id).await?;
-        if !connection.enabled
-            || connection.status != "connected"
-            || connection.tested_config_version != Some(connection.config_version)
-        {
+        if !connection_is_ready(&connection) {
             return Err(ApiError::Conflict(
                 "the e-signature connection is disabled or needs a successful connection test before sending"
                     .into(),
@@ -2390,6 +2425,10 @@ async fn apply_provider_observation(
     });
     match decision {
         core_esign::StatusDecision::Unchanged => {
+            // The aggregate request status may be unchanged while another
+            // signer advances (for example a second signer views an already
+            // viewed request); recipient progress is monotonic and independent.
+            advance_recipient_statuses(ctx, org_id, request.id, recipient_updates).await?;
             timeline_event(
                 ctx,
                 org_id,
@@ -2454,16 +2493,7 @@ async fn apply_provider_observation(
         core_esign::StatusDecision::Apply(next) => {
             let updated =
                 esign::apply_request_status(&mut ctx.tx, org_id, request.id, next.as_str()).await?;
-            for update in recipient_updates {
-                esign::advance_recipient_status(
-                    &mut ctx.tx,
-                    org_id,
-                    request.id,
-                    &update.email,
-                    update.status.as_str(),
-                )
-                .await?;
-            }
+            advance_recipient_statuses(ctx, org_id, request.id, recipient_updates).await?;
             timeline_event(
                 ctx,
                 org_id,
@@ -2506,6 +2536,25 @@ async fn apply_provider_observation(
             Ok(AppliedOutcome::Applied(next))
         }
     }
+}
+
+async fn advance_recipient_statuses(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    request_id: Uuid,
+    updates: &[core_esign::RecipientUpdate],
+) -> ApiResult<()> {
+    for update in updates {
+        esign::advance_recipient_status(
+            &mut ctx.tx,
+            org_id,
+            request_id,
+            &update.email,
+            update.status.as_str(),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Downloads the completed signed PDF (+ optional certificate) through the
@@ -2825,7 +2874,7 @@ fn require_request_linked_edit(
     if request.source_document_id.is_some() {
         require_permission(principal, documents(Action::Edit))?;
     }
-    if request.client_id.is_some() && request.quote_id.is_none() && request.contract_id.is_none() {
+    if request.client_id.is_some() {
         require_permission(
             principal,
             Permission::Matrix {
@@ -2841,6 +2890,26 @@ fn signed_copy_incomplete(detail: &EsignRequestDetail, certificate_expected: boo
     let has_pdf = detail.files.iter().any(|file| file.kind == "signed_pdf");
     let has_certificate = detail.files.iter().any(|file| file.kind == "certificate");
     !has_pdf || (certificate_expected && !has_certificate)
+}
+
+fn connection_is_ready(connection: &EsignConnectionRow) -> bool {
+    connection.enabled
+        && connection.status == "connected"
+        && connection.tested_config_version == Some(connection.config_version)
+}
+
+async fn load_request(
+    state: &AppState,
+    org_id: Uuid,
+    request_id: Uuid,
+) -> ApiResult<EsignRequestRow> {
+    let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+    core_db::set_org(&mut tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
+    let request = esign::get_request(&mut tx, org_id, request_id).await?;
+    tx.rollback().await.map_err(ApiError::from)?;
+    Ok(request)
 }
 
 async fn load_provider_for_request(
@@ -2895,13 +2964,8 @@ pub async fn void_request(
             "void reason must be at most 500 characters".into(),
         ));
     }
-    let (request, _connection, provider) = load_provider_for_request(&state, org_id, id).await?;
-    if request.quote_id.is_some() || request.contract_id.is_some() {
-        require_permission(&authed.principal, commercial(Action::Edit))?;
-    }
-    if request.source_document_id.is_some() {
-        require_permission(&authed.principal, documents(Action::Edit))?;
-    }
+    let request = load_request(&state, org_id, id).await?;
+    require_request_linked_edit(&authed.principal, &request)?;
     let status = request.status.as_str();
     if status == "created"
         && request
@@ -2915,12 +2979,15 @@ pub async fn void_request(
     }
     match status {
         "created" => {
-            // Nothing reached the provider; void locally.
+            // Nothing reached the provider; void locally without requiring
+            // the provider plugin to be loaded.
         }
         "sent" | "viewed" => {
             let envelope_id = request.provider_envelope_id.as_deref().ok_or_else(|| {
                 ApiError::Conflict("the request has no provider envelope to cancel".into())
             })?;
+            let (_request, _connection, provider) =
+                load_provider_for_request(&state, org_id, id).await?;
             provider
                 .void_envelope(envelope_id, reason.as_deref())
                 .await
@@ -3018,12 +3085,7 @@ pub async fn resend_request(
     let user_id = authed.principal.user.id;
     let (actor, staff_id) = acting_identity(&authed);
     let (request, _connection, provider) = load_provider_for_request(&state, org_id, id).await?;
-    if request.quote_id.is_some() || request.contract_id.is_some() {
-        require_permission(&authed.principal, commercial(Action::Edit))?;
-    }
-    if request.source_document_id.is_some() {
-        require_permission(&authed.principal, documents(Action::Edit))?;
-    }
+    require_request_linked_edit(&authed.principal, &request)?;
     if request.status != "sent" && request.status != "viewed" {
         return Err(ApiError::Conflict(format!(
             "only a sent or viewed request can be resent (current status: {})",
@@ -3104,7 +3166,7 @@ pub async fn sync_request(
     require_permission(&authed.principal, manage_perm())?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let (request, _connection, provider) = load_provider_for_request(&state, org_id, id).await?;
+    let (request, connection, provider) = load_provider_for_request(&state, org_id, id).await?;
 
     if request.status == "created" && request.provider_envelope_id.is_none() {
         require_request_linked_edit(&authed.principal, &request)?;
@@ -3158,6 +3220,24 @@ pub async fn sync_request(
 
     if request.status == "submission_uncertain" && request.provider_envelope_id.is_none() {
         require_request_linked_edit(&authed.principal, &request)?;
+        if !connection_is_ready(&connection) {
+            return Err(ApiError::Conflict(
+                "the e-signature connection is disabled or needs a successful connection test before sending"
+                    .into(),
+            ));
+        }
+        // Dropbox Sign honours an Idempotency-Key for 24 hours. Past that
+        // window resubmitting the same key would create a second envelope, so
+        // refuse automatic/manual resubmission and send staff to the provider.
+        let uncertain_since = request
+            .submission_uncertain_at
+            .unwrap_or(request.updated_at);
+        if Utc::now() - uncertain_since > chrono::Duration::hours(24) {
+            return Err(ApiError::Conflict(
+                "the provider's 24-hour idempotency window for this send has passed; check the provider for an existing envelope before sending a new request"
+                    .into(),
+            ));
+        }
         // Explicit staff recovery for an ambiguous create with no envelope id:
         // re-submit the same request with the SAME stored idempotency key so a
         // provider that accepted the first attempt returns that envelope
@@ -3452,6 +3532,15 @@ pub async fn download_file(
     if request.quote_id.is_some() || request.contract_id.is_some() {
         require_permission(&authed.principal, commercial(Action::View))?;
     }
+    if request.client_id.is_some() {
+        require_permission(
+            &authed.principal,
+            Permission::Matrix {
+                module: Module::Clients,
+                action: Action::View,
+            },
+        )?;
+    }
     stream_request_file(&state, org_id, id, &kind, actor, staff_id).await
 }
 
@@ -3473,8 +3562,9 @@ fn webhook_ack_response(provider_key: &str) -> ApiResult<Response> {
 }
 
 #[utoipa::path(operation_id = "esign_webhook", post, path = "/api/v1/webhooks/esign/{token}", tag = "esign",
+    summary = "Dropbox Sign webhook (multipart/form-data with a json field)",
     params(("token" = String, Path)),
-    request_body(content = Vec<u8>, content_type = "application/json"),
+    request_body(content = EsignWebhookForm, content_type = "multipart/form-data"),
     responses((status = 200, description = "accepted (applied, duplicate, stale, ignored or conflict recorded)"),
               (status = 400, description = "malformed webhook"),
               (status = 401, description = "signature did not verify"),
@@ -3717,26 +3807,92 @@ pub async fn process_send_job(
     org_id: Uuid,
     request_id: Uuid,
 ) -> ApiResult<SendJobOutcome> {
-    let claimed = org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
-        let Some(request) = esign::claim_request_for_send(&mut ctx.tx, org_id, request_id).await?
-        else {
-            return Ok((ctx, None));
+    let (claimed, in_flight) = org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
+        if let Some(request) = esign::claim_request_for_send(&mut ctx.tx, org_id, request_id).await?
+        {
+            let claim_id = request.send_claim_id.ok_or_else(|| {
+                ApiError::Internal(anyhow::anyhow!(
+                    "claimed e-signature request has no attempt claim id"
+                ))
+            })?;
+            let connection =
+                esign::get_connection(&mut ctx.tx, org_id, request.connection_id).await?;
+            let descriptor =
+                esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &connection).await?;
+            let recipients = esign::list_recipients(&mut ctx.tx, org_id, request_id).await?;
+            return Ok((
+                ctx,
+                (
+                    Some((request, claim_id, connection, descriptor, recipients)),
+                    false,
+                ),
+            ));
+        }
+        let current = match esign::get_request(&mut ctx.tx, org_id, request_id).await {
+            Ok(row) => row,
+            Err(core_db::DbError::NotFound) => return Ok((ctx, (None, false))),
+            Err(error) => return Err(error.into()),
         };
-        let claim_id = request.send_claim_id.ok_or_else(|| {
-            ApiError::Internal(anyhow::anyhow!(
-                "claimed e-signature request has no attempt claim id"
-            ))
-        })?;
-        let connection = esign::get_connection(&mut ctx.tx, org_id, request.connection_id).await?;
-        let descriptor =
-            esign_bridge::descriptor_for_connection(&mut ctx.tx, org_id, &connection).await?;
-        let recipients = esign::list_recipients(&mut ctx.tx, org_id, request_id).await?;
-        Ok((
-            ctx,
-            Some((request, claim_id, connection, descriptor, recipients)),
-        ))
+        if current.status == "created" && current.provider_envelope_id.is_none() {
+            if let Some(claimed_at) = current.send_claimed_at {
+                if claimed_at > Utc::now() - chrono::Duration::minutes(5) {
+                    // Another attempt owns a live claim: tell the queue to
+                    // retry later instead of marking this job done.
+                    return Ok((ctx, (None, true)));
+                }
+                if let Some(row) =
+                    esign::expire_stale_send_claim(&mut ctx.tx, org_id, request_id).await?
+                {
+                    timeline_event(
+                        &mut ctx,
+                        org_id,
+                        request_id,
+                        "submission_uncertain",
+                        "worker",
+                        Some("submission_uncertain"),
+                        false,
+                        json!({
+                            "error_code": "send_attempt_abandoned",
+                            "detail": "the send attempt ended before a provider result was recorded",
+                        }),
+                        None,
+                    )
+                    .await?;
+                    core_db::audit::insert(
+                        &mut *ctx.tx,
+                        &audit_event(
+                            org_id,
+                            Actor::System,
+                            "esign.request_state_changed",
+                            ENTITY_REQUEST,
+                            &request_id.to_string(),
+                            json!({
+                                "request_id": request_id,
+                                "connection_id": current.connection_id,
+                                "provider_key": current.provider_key,
+                                "from": "created",
+                                "to": "submission_uncertain",
+                                "error_code": "send_attempt_abandoned",
+                            }),
+                        ),
+                    )
+                    .await?;
+                    ctx.emit(
+                        types::ESIGN_REQUEST_STATE_CHANGED,
+                        ENTITY_REQUEST,
+                        Some(request_id.to_string().as_str()),
+                        &request_changed_event(&row, "submission_uncertain"),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok((ctx, (None, false)))
     })
     .await?;
+    if in_flight {
+        return Ok(SendJobOutcome::Retry);
+    }
     let Some((request, claim_id, connection, descriptor, recipients)) = claimed else {
         return Ok(SendJobOutcome::Done);
     };
@@ -3753,10 +3909,7 @@ pub async fn process_send_job(
         .await?;
         return Ok(SendJobOutcome::Done);
     };
-    if !connection.enabled
-        || connection.status != "connected"
-        || connection.tested_config_version != Some(connection.config_version)
-    {
+    if !connection_is_ready(&connection) {
         mark_send_terminal(
             state,
             org_id,
@@ -3768,19 +3921,46 @@ pub async fn process_send_job(
         .await?;
         return Ok(SendJobOutcome::Done);
     }
-    let snapshot = match read_store_bytes(state, &request.snapshot_storage_key).await {
+    let snapshot = match read_snapshot_for_send(state, &request.snapshot_storage_key).await {
         Ok(bytes) => bytes,
-        Err(error) => {
+        Err(SnapshotLoadFailure::Definitive(detail)) => {
             mark_send_terminal(
                 state,
                 org_id,
                 request_id,
                 claim_id,
                 "snapshot_unavailable",
-                &error.to_string(),
+                &detail,
             )
             .await?;
             return Ok(SendJobOutcome::Done);
+        }
+        Err(SnapshotLoadFailure::Transient(detail)) => {
+            let released = org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
+                let released =
+                    esign::release_send_claim(&mut ctx.tx, org_id, request_id, claim_id).await?;
+                if released {
+                    timeline_event(
+                        &mut ctx,
+                        org_id,
+                        request_id,
+                        "send_retryable_failure",
+                        "worker",
+                        Some("created"),
+                        false,
+                        json!({ "error_code": "snapshot_unavailable", "detail": detail }),
+                        None,
+                    )
+                    .await?;
+                }
+                Ok((ctx, released))
+            })
+            .await?;
+            return Ok(if released {
+                SendJobOutcome::Retry
+            } else {
+                SendJobOutcome::Done
+            });
         }
     };
     if sha256_hex(&snapshot) != request.snapshot_sha256 {
@@ -4124,13 +4304,73 @@ pub async fn process_reconcile_request(
     org_id: Uuid,
     request_id: Uuid,
 ) -> ApiResult<bool> {
+    // Handle envelope-less requests before loading the provider plugin: a
+    // stale send claim becomes submission_uncertain (never an automatic
+    // retry), and other envelope-less rows just advance the fair-selection
+    // timestamp so they cannot occupy every batch.
+    let handled_without_envelope =
+        org_tx::with_org_tx(state, org_id, org_id, |mut ctx| async move {
+            let current = esign::get_request(&mut ctx.tx, org_id, request_id).await?;
+            if current.provider_envelope_id.is_some() {
+                return Ok((ctx, false));
+            }
+            if current.status == "created" {
+                if let Some(row) =
+                    esign::expire_stale_send_claim(&mut ctx.tx, org_id, request_id).await?
+                {
+                    timeline_event(
+                        &mut ctx,
+                        org_id,
+                        request_id,
+                        "submission_uncertain",
+                        "reconcile",
+                        Some("submission_uncertain"),
+                        false,
+                        json!({
+                            "error_code": "send_attempt_abandoned",
+                            "detail": "the send attempt ended before a provider result was recorded",
+                        }),
+                        None,
+                    )
+                    .await?;
+                    core_db::audit::insert(
+                        &mut *ctx.tx,
+                        &audit_event(
+                            org_id,
+                            Actor::System,
+                            "esign.request_state_changed",
+                            ENTITY_REQUEST,
+                            &request_id.to_string(),
+                            json!({
+                                "request_id": request_id,
+                                "connection_id": current.connection_id,
+                                "provider_key": current.provider_key,
+                                "from": "created",
+                                "to": "submission_uncertain",
+                                "error_code": "send_attempt_abandoned",
+                            }),
+                        ),
+                    )
+                    .await?;
+                    ctx.emit(
+                        types::ESIGN_REQUEST_STATE_CHANGED,
+                        ENTITY_REQUEST,
+                        Some(request_id.to_string().as_str()),
+                        &request_changed_event(&row, "submission_uncertain"),
+                    )
+                    .await?;
+                }
+            }
+            esign::mark_request_reconciled(&mut ctx.tx, org_id, request_id).await?;
+            Ok((ctx, true))
+        })
+        .await?;
+    if handled_without_envelope {
+        return Ok(false);
+    }
     let (request, _connection, provider) =
         load_provider_for_request(state, org_id, request_id).await?;
     let Some(envelope_id) = request.provider_envelope_id.clone() else {
-        if request.status == "submission_uncertain" {
-            // Still no envelope id: nothing to poll yet; leave for staff Sync.
-            return Ok(false);
-        }
         return Ok(false);
     };
     let fetched = match provider.fetch_status(&envelope_id).await {

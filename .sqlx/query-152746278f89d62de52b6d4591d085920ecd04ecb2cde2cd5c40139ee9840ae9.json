@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO esign_request_recipients\n             (id, org_id, request_id, name, email, role, routing_order)\n           VALUES ($1, $2, $3, 'Second Signer', 'second@example.test', 'signer', 2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "152746278f89d62de52b6d4591d085920ecd04ecb2cde2cd5c40139ee9840ae9"
+}

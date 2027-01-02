@@ -42,18 +42,18 @@ The **Signatures** panel lists requests for the record. Select one to see its re
 | **Not sent yet** | The snapshot exists and the send job has not reached the provider. | **Retry send** requeues it. |
 | **Sent for signature** | The provider accepted the envelope and emailed the signers. | **Sync status** polls the provider. **Resend** asks it to send the email again. |
 | **Viewed** | A signer opened the document. | Wait, or sync for a fresh status. |
-| **Signed** | Every signer finished. | Download the signed PDF and the certificate when they appear. **Sync status** retries a copy that is still being prepared. |
-| **Declined** | A signer declined. | Nothing is retried automatically. Void it if needed or send a new request. |
+| **Signed** | Every signer finished. | Download the signed PDF (and any certificate the provider supplies) when they appear. **Sync status** retries a copy that is still being prepared. |
+| **Declined** | A signer declined. | Nothing is retried automatically. Send a new request if signatures are still required. |
 | **Voided** | Staff or the provider cancelled the envelope. | Send a new request if the document still needs signatures. |
 | **Expired** | The provider expired the envelope. | Send a new request. |
 | **Could not send** | The provider definitively refused the send, and the detail names why. | Fix the connection, recipient or document, then send a new request. |
-| **Send outcome unknown** | A timeout or network failure left the provider's answer unknown. | **Sync status** resolves the request by re-submitting the same stored idempotency key, so an envelope Dropbox Sign already accepted is attached instead of creating a second one. Marula never retries creating the envelope automatically. |
+| **Send outcome unknown** | A timeout or network failure left the provider's answer unknown. | **Sync status** resolves the request by re-submitting the same stored idempotency key within Dropbox Sign's 24-hour idempotency window, so an envelope it already accepted is attached instead of creating a second one. After that window Sync refuses and asks you to check the provider first. Marula never retries creating the envelope automatically. |
 
 **Void** takes an optional reason (up to 500 characters). A signed, declined or expired request cannot be voided, and a request whose send is still in progress refuses voiding until that attempt finishes. Syncing or voiding while someone else changes the request answers with a conflict. Reload and try again.
 
 ## 4. Download files
 
-The **Files** list shows the snapshot, the signed PDF and the audit certificate. Downloads are authenticated streams with no presigned link, and each download is audited. A signed copy is stored only after `signed`. While it is being fetched or if the scan gate held it, the panel says so and the timeline records the scanner result. The legal signed status stays intact.
+The **Files** list shows the snapshot, the signed PDF and any certificate the provider supplies. Downloads are authenticated streams with no presigned link, and each download is audited. A signed copy is stored only after `signed`. While it is being fetched or if the scan gate held it, the panel says so and the timeline records the scanner result. The legal signed status stays intact.
 
 ## Boundaries
 
