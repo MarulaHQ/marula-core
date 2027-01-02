@@ -2646,6 +2646,7 @@ const SEAM_NODE_IDS: [&str; 34] = [
     "portalUser.disable",
     "apiKey.revokeOwned",
     "user.offboardingInventory",
+    "user.onboardingStatus",
     "user.reassignOpenWork",
     "secret.revokeOwnedShares",
     "backupVerification.open",
@@ -2760,13 +2761,15 @@ fn node_authority(node_id: &str) -> Option<NodeAuthority> {
             },
             board_op: None,
         },
-        "email.send" | "csat.request" | "user.offboardingInventory" => NodeAuthority::Matrix {
-            permission: Permission::Matrix {
-                module: Module::Admin,
-                action: Action::Edit,
-            },
-            board_op: None,
-        },
+        "email.send" | "csat.request" | "user.offboardingInventory" | "user.onboardingStatus" => {
+            NodeAuthority::Matrix {
+                permission: Permission::Matrix {
+                    module: Module::Admin,
+                    action: Action::Edit,
+                },
+                board_op: None,
+            }
+        }
         "plugin.action" => NodeAuthority::InstallGrant,
         "decision.ask" | "ai.completion" | "ai.transcription" => NodeAuthority::Matrix {
             permission: Permission::Matrix {

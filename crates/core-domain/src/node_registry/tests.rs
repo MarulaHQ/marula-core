@@ -119,6 +119,7 @@ fn the_executable_flag_matches_what_the_executor_implements() {
         "portalUser.disable",
         "apiKey.revokeOwned",
         "user.offboardingInventory",
+        "user.onboardingStatus",
         "user.reassignOpenWork",
         "secret.revokeOwnedShares",
         "backupVerification.open",

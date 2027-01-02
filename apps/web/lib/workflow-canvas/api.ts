@@ -526,6 +526,11 @@ export async function listApplicableWorkflows(subjectKind: string, subjectId: st
   return (data as { workflows: ApplicableWorkflowView[] }).workflows;
 }
 
+export interface ManualRunInvite {
+  setup_token: string;
+  expires_at: string;
+}
+
 export async function runWorkflowDocument(
   id: string,
   input: {
@@ -534,7 +539,12 @@ export async function runWorkflowDocument(
     inputs?: Record<string, unknown>;
     idempotency_key?: string;
   },
-): Promise<{ workflow_id: string; status: string; subject_id?: string | null }> {
+): Promise<{
+  workflow_id: string;
+  status: string;
+  subject_id?: string | null;
+  invite?: ManualRunInvite | null;
+}> {
   const { data, error } = await client.POST("/api/v1/workflows/documents/{id}/run", {
     params: { path: { id } },
     body: input,
@@ -542,7 +552,12 @@ export async function runWorkflowDocument(
   if (error !== undefined || data === undefined) {
     throw new CanvasApiError(messageOf(error, "Could not start the workflow."), 0, reasonOf(error));
   }
-  return data as { workflow_id: string; status: string; subject_id?: string | null };
+  return data as {
+    workflow_id: string;
+    status: string;
+    subject_id?: string | null;
+    invite?: ManualRunInvite | null;
+  };
 }
 
 /** The simple-tier dry-run, the only test path the canvas reuses. */

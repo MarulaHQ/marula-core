@@ -226,6 +226,9 @@ pub async fn execute(
         DomainOp::UserReassignOpenWork => {
             user_reassign_open_work(ctx, org_id, actor_id, principal, params, context).await
         }
+        DomainOp::UserOnboardingStatus => {
+            user_onboarding_status(ctx, org_id, actor_id, params, context).await
+        }
         DomainOp::SecretRevokeOwnedShares => {
             secret_revoke_owned_shares(ctx, org_id, actor_id, params, context).await
         }
@@ -1823,6 +1826,136 @@ async fn user_offboarding_inventory(
         "projectTasks": project_tasks,
         "toolCheckouts": tool_checkouts,
         "shareLinks": share_links,
+    }))
+}
+
+async fn user_onboarding_status(
+    ctx: &mut OrgTx<'_>,
+    org_id: Uuid,
+    actor_id: Uuid,
+    params: &Value,
+    context: &Value,
+) -> ApiResult<Value> {
+    let target_id = param_uuid(params, "userId")
+        .or_else(|| context_subject_id(context, "user"))
+        .ok_or_else(|| ApiError::Validation("user.onboardingStatus: userId is required".into()))?;
+    let user = core_db::users::get_user(&mut *ctx.tx, org_id, target_id)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
+    let roles = core_db::users::effective_roles_for_user(&mut *ctx.tx, target_id, org_id).await?;
+    let role_names: Vec<String> = roles
+        .into_iter()
+        .map(|role| match role.builtin {
+            Some(builtin) => builtin.as_str().to_string(),
+            None => role.name,
+        })
+        .collect();
+    let invite_state = if user.is_active { "active" } else { "pending" };
+    let checkouts = core_db::tools::list_checkouts(
+        &mut ctx.tx,
+        org_id,
+        &core_db::tools::CheckoutFilter {
+            status: None,
+            holder_user_id: Some(target_id),
+            kit_id: None,
+            overdue_only: false,
+            limit: 50,
+        },
+    )
+    .await?;
+    let tool_checkouts: Vec<Value> = checkouts
+        .into_iter()
+        .map(|checkout| {
+            json!({
+                "id": checkout.id,
+                "kitId": checkout.kit_id,
+                "fromLocationId": checkout.from_location_id,
+                "dueAt": checkout.due_at,
+                "status": checkout.status,
+            })
+        })
+        .collect();
+    let serials = core_db::tools::serial_whereabouts(
+        &mut ctx.tx,
+        org_id,
+        &core_db::tools::WhereaboutsFilter {
+            stock_item_id: None,
+            location_id: None,
+            status: None,
+            holder_user_id: Some(target_id),
+            is_tool: None,
+            overdue_only: false,
+            limit: 100,
+        },
+    )
+    .await?;
+    let equipment_serials: Vec<Value> = serials
+        .into_iter()
+        .map(|unit| {
+            json!({
+                "serialId": unit.id,
+                "stockItemId": unit.stock_item_id,
+                "itemName": unit.item_name,
+                "serialNumber": unit.serial_number,
+                "isTool": unit.is_tool,
+                "status": unit.status,
+                "checkoutId": unit.checkout_id,
+                "loanId": unit.loan_id,
+                "dueAt": unit.due_at,
+                "expectedReturnAt": unit.expected_return_at,
+                "locationId": unit.location_id,
+                "locationName": unit.location_name,
+                "clientId": unit.serial_client_id,
+            })
+        })
+        .collect();
+    let locations =
+        core_db::stock::list_stock_locations(&mut ctx.tx, org_id, None, true, 200).await?;
+    let assigned: Vec<_> = locations
+        .into_iter()
+        .filter(|location| location.assigned_user_id == Some(target_id))
+        .collect();
+    let assigned_ids: Vec<Uuid> = assigned.iter().map(|location| location.id).collect();
+    let assigned_locations: Vec<Value> = assigned
+        .into_iter()
+        .map(|location| {
+            json!({
+                "id": location.id,
+                "name": location.name,
+                "kind": location.kind,
+                "code": location.code,
+            })
+        })
+        .collect();
+    audit(
+        ctx,
+        org_id,
+        actor_id,
+        "workflow.onboarding_status_read",
+        "user",
+        &target_id.to_string(),
+        json!({
+            "active": user.is_active,
+            "invite_state": invite_state,
+            "roles": role_names,
+            "tool_checkouts": tool_checkouts.len(),
+            "equipment_serials": equipment_serials.len(),
+            "assigned_locations": assigned_locations.len(),
+            "via_workflow": true,
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "userId": user.id,
+        "email": user.email,
+        "displayName": user.display_name,
+        "isActive": user.is_active,
+        "inviteState": invite_state,
+        "roles": role_names,
+        "toolCheckouts": tool_checkouts,
+        "equipmentSerials": equipment_serials,
+        "assignedStockLocationIds": assigned_ids,
+        "assignedStockLocations": assigned_locations,
     }))
 }
 

@@ -41,6 +41,8 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   forbidden: "You don't have permission for this action — ask an owner or admin.",
   validation_failed:
     "Some details are missing or invalid. Check the form and try again.",
+  invalid_org_role:
+    "That org role is not a built-in preset. Choose owner, admin, dispatcher, senior tech, technician, bookkeeper, auditor or read only.",
   conflict:
     "This conflicts with an existing change. Refresh, then try again with an updated value.",
   // Two scanner refusals, one vocabulary (Wave 62 lane `p62-attachment-verdicts`).

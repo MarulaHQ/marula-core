@@ -336,6 +336,12 @@
           "title": "How to run an offboarding workflow"
         },
         {
+          "path": "how-to/admin-workflow-new-hire-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run a new-hire onboarding workflow"
+        },
+        {
           "path": "how-to/admin-workflow-ticket-triage",
           "audience": "admin",
           "updated": "2026-12-31",
@@ -614,6 +620,12 @@
           "audience": "admin",
           "updated": "2026-09-22",
           "title": "How to manage users and invites"
+        },
+        {
+          "path": "how-to/admin-workflow-new-hire-onboarding",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run a new-hire onboarding workflow"
         },
         {
           "path": "how-to/admin-roles-and-permissions",

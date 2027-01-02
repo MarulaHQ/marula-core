@@ -9,5 +9,6 @@
 
 pub mod asset_onboarding;
 pub mod csat;
+pub mod org_invites;
 pub mod tickets;
 pub mod workflow_actions;

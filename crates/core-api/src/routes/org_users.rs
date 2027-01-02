@@ -19,6 +19,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::instant::{self, InstantClaim, MutationOutcome};
 use crate::org_tx;
 use crate::routes::openapi::TokenPair;
+use crate::services::org_invites::{hash_token, invite_user, parse_role, InvitedUser};
 use crate::state::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -29,10 +30,8 @@ use core_db::org_users::OrgUserEntry;
 use core_domain::entities::{Actor, AuditEvent};
 use core_domain::events::types;
 use core_domain::policy::{check_any, BuiltinRole, Permission};
-use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -61,15 +60,6 @@ fn require_manager(principal: &core_domain::entities::Principal) -> ApiResult<()
             "requires manage_users or manage_boards".into(),
         ))
     }
-}
-
-fn parse_role(s: &str) -> ApiResult<BuiltinRole> {
-    BuiltinRole::parse_preset(s).ok_or_else(|| {
-        ApiError::Validation(format!(
-            "unknown org role '{s}': expected one of owner, admin, dispatcher, \
-             senior_tech, technician, bookkeeper, auditor, read_only"
-        ))
-    })
 }
 
 /// Directory view of one staff user (route-level DTO; `org_role` is the
@@ -154,7 +144,7 @@ pub async fn list(
 
 /// The one-time setup token an admin delivers to the invitee (shown once;
 /// only its sha-256 is stored).
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct InviteInfo {
     pub setup_token: String,
     #[schema(value_type = String)]
@@ -200,22 +190,6 @@ pub struct OrgUserMutationResponse {
     pub mutation: instant::MutationMeta,
 }
 
-const INVITE_TTL_SECS: i64 = 7 * 24 * 3600;
-
-pub(crate) fn hash_token(token: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
-pub(crate) fn new_setup_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS CSPRNG unavailable");
-    hex::encode(bytes)
-}
-
 /// POST /api/org/users — invite (create) a staff user. The row lands
 /// INACTIVE with an unusable password; the response carries a one-time
 /// setup token the invitee redeems at `POST /org/users/accept-invite`.
@@ -238,6 +212,7 @@ pub async fn invite(
     let role = parse_role(&req.role)?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let inviter_name = authed.principal.user.display_name.clone();
 
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
@@ -259,102 +234,20 @@ pub async fn invite(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
-        if core_db::org_users::find_any_by_email(&mut *ctx.tx, org_id, &req.email)
-            .await?
-            .is_some()
-        {
-            return Err(ApiError::Conflict(format!(
-                "a user with email {} already exists in this org",
-                req.email
-            )));
-        }
-        let entry = core_db::org_users::create_invited_user(
-            &mut *ctx.tx,
-            Uuid::now_v7(),
-            org_id,
-            req.email.trim(),
-            &display_name,
-        )
-        .await?;
-        let role_id =
-            core_db::org_users::find_builtin_role_id(&mut *ctx.tx, org_id, role.as_str()).await?;
-        core_db::users::assign_role(&mut *ctx.tx, entry.id, role_id).await?;
-
-        let setup_token = new_setup_token();
-        let expires_at = chrono::Utc::now() + chrono::Duration::seconds(INVITE_TTL_SECS);
-        core_db::org_users::insert_invite(
-            &mut *ctx.tx,
-            Uuid::now_v7(),
-            org_id,
-            entry.id,
-            &hash_token(&setup_token),
-            user_id,
+        let InvitedUser {
+            entry,
+            setup_token,
             expires_at,
-        )
-        .await?;
-
-        ctx.emit(
-            types::USER_INVITED,
-            "user",
-            Some(entry.id.to_string().as_str()),
-            &serde_json::to_value(core_domain::events::UserInvited {
-                user_id: entry.id,
-                email: entry.email.clone(),
-                display_name: entry.display_name.clone(),
-                role: role.as_str().to_string(),
-            })
-            .unwrap_or_else(|_| serde_json::json!({})),
-        )
-        .await?;
-        core_db::audit::insert(
-            &mut *ctx.tx,
-            &AuditEvent {
-                id: Uuid::now_v7(),
-                org_id,
-                actor: Actor::Human(user_id),
-                action: "org_user.invited".into(),
-                entity_type: Some("user".into()),
-                entity_id: Some(entry.id.to_string()),
-                detail: serde_json::json!({ "email": entry.email, "role": role.as_str() }),
-                ip: None,
-                occurred_at: chrono::Utc::now(),
-            },
-        )
-        .await?;
-
-        // The invitation email rides the same transaction as the invite
-        // itself: a replayed response must not re-queue a second mail, and
-        // a failed enqueue rolls the whole invite back rather than leaving
-        // an invited user nobody told. The kind renders the branded HTML
-        // part; the text body rides the resolved org envelope like every
-        // other system mail.
-        let org = core_db::orgs::get_org(&mut *ctx.tx, org_id).await?;
-        let invite_url = format!(
-            "{}/accept-invite?token={}",
-            state.config.web_base_url.trim_end_matches('/'),
-            setup_token
-        );
-        crate::email::enqueue_outbound(
-            &mut ctx.tx,
-            crate::email::OutboundEnqueue {
-                mail: &state.mail,
-                org_id,
-                to_addresses: vec![entry.email.clone()],
-                kind: &core_mail::outbound::OutboundKind::UserInvited {
-                    display_name: display_name.clone(),
-                    org_name: org.name,
-                    inviter_name: authed.principal.user.display_name.clone(),
-                    invite_url,
-                    expires_at: expires_at.format("%d %B %Y").to_string(),
-                },
-                in_reply_to: None,
-                references: vec![],
-                ticket_id: None,
-                // The product writes to someone who has never signed in:
-                // the workspace closes the mail, nobody signs it personally.
-                signer: None,
-                overrides: crate::email::EnvelopeOverrides::default(),
-            },
+            ..
+        } = invite_user(
+            &mut ctx,
+            &state,
+            org_id,
+            user_id,
+            &inviter_name,
+            &req.email,
+            &display_name,
+            &[role],
         )
         .await?;
 

@@ -12,7 +12,7 @@
 //! Route handlers added by parallel lanes converge on this envelope for
 //! free: returning `ApiError` from any handler is all it takes. Reason
 //! vocabulary: `not_found`, `rls_sparse`, `unauthorized`, `forbidden`,
-//! `validation_failed`, `conflict`,
+//! `validation_failed`, `invalid_org_role`, `conflict`,
 //! `org_slug_taken`, `edge_source_unknown`, `edge_assertion_invalid`, `edge_identity_unlinked`, `user_email_taken`, `role_name_taken`,
 //! `sku_taken`, `quote_number_taken`, `stage_name_taken`,
 //! `category_name_taken`, `bi_connection_label_taken`, `settings_key_taken`, `alert_source_ref_taken`,
@@ -61,6 +61,11 @@ pub enum ApiError {
     Forbidden(String),
     #[error("validation: {0}")]
     Validation(String),
+    /// Typed 422 for a role preset that is not one of the shipped builtin
+    /// roles. The invite and workflow-start paths share it so an invalid
+    /// role refuses before any user or invite row exists.
+    #[error("unknown org role '{role}': expected one of owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only")]
+    InvalidOrgRole { role: String },
     #[error("conflict: {0}")]
     Conflict(String),
     /// Typed 409 for an accountant package whose rows carry a reporting class
@@ -1006,6 +1011,14 @@ impl IntoResponse for ApiError {
                 m.clone(),
                 None,
             ),
+            ApiError::InvalidOrgRole { role } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_org_role",
+                format!(
+                    "unknown org role '{role}': expected one of owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only"
+                ),
+                None,
+            ),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone(), None),
             ApiError::AccountMappingMissing { classes } => (
                 StatusCode::CONFLICT,
@@ -1436,6 +1449,12 @@ mod tests {
             ),
             (ApiError::NotAcceptable("x".into()), "not_acceptable"),
             (ApiError::Validation("x".into()), "validation_failed"),
+            (
+                ApiError::InvalidOrgRole {
+                    role: "wizard".into(),
+                },
+                "invalid_org_role",
+            ),
             (ApiError::Conflict("x".into()), "conflict"),
             (
                 ApiError::AccountMappingMissing {

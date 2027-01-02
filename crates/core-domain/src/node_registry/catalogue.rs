@@ -1881,6 +1881,19 @@ declare_nodes! {
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to inspect; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
     .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"apiKeys":{"type":"array","items":{"type":"object"}},"openTickets":{"type":"array","items":{"type":"object"}},"projectTasks":{"type":"array","items":{"type":"object"}},"toolCheckouts":{"type":"array","items":{"type":"object"}},"shareLinks":{"type":"array","items":{"type":"object"}}}}"#),
 
+    ACTION_USER_ONBOARDING_STATUS: NodeType::new(
+        "user.onboardingStatus",
+        "Read user onboarding status",
+        "Reads a staff user's active flag, invite state, assigned roles, tool checkouts, equipment serial whereabouts and assigned stock locations for onboarding. Never returns invite tokens, key material or secret values.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::UserOnboardingStatus),
+    )
+    .executable()
+    .idempotent(DomainOp::UserOnboardingStatus.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"userId":{"type":"string","format":"uuid","description":"The staff user to inspect; omit to use the user subject"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"userId":{"type":"string","format":"uuid"},"email":{"type":"string"},"displayName":{"type":"string"},"isActive":{"type":"boolean"},"inviteState":{"type":"string"},"roles":{"type":"array","items":{"type":"string"}},"toolCheckouts":{"type":"array","items":{"type":"object"}},"equipmentSerials":{"type":"array","items":{"type":"object"}},"assignedStockLocationIds":{"type":"array","items":{"type":"string","format":"uuid"}},"assignedStockLocations":{"type":"array","items":{"type":"object"}}}}"#),
+
     ACTION_USER_REASSIGN_OPEN_WORK: NodeType::new(
         "user.reassignOpenWork",
         "Reassign open work",

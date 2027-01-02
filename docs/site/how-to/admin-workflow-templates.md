@@ -42,6 +42,7 @@ All three choices are audited. Nothing is overwritten until you choose Apply or 
 
 ## Related pages
 
+- [Run a new-hire onboarding workflow](admin-workflow-new-hire-onboarding.md)
 - [Ticket lifecycle default workflows](admin-workflow-ticket-lifecycle.md)
 - [CSAT surveys](admin-csat-surveys.md)
 - [Workflow Studio canvas](admin-workflow-studio.md)
