@@ -336,6 +336,12 @@
           "title": "How to triage and route tickets with the built-in workflow"
         },
         {
+          "path": "how-to/admin-workflow-major-incident-comms",
+          "audience": "admin",
+          "updated": "2027-01-02",
+          "title": "How to run major-incident communications"
+        },
+        {
           "path": "how-to/admin-workflow-backup-verification",
           "audience": "admin",
           "updated": "2026-12-31",

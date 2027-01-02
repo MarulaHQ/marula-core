@@ -52,12 +52,12 @@ declare_nodes! {
     TRIGGER_TICKET: NodeType::new(
         "trigger.ticket",
         "Ticket lifecycle",
-        "Starts a run when something happens to a ticket: it is created, its status or priority changes, it is assigned, closed, reverted, moved to another board, tagged, commented on, or a field is set. Choose the moment; an optional board filter narrows it to one board.",
+        "Starts a run when something happens to a ticket: it is created, its status or priority changes, it is assigned, closed, reverted, moved to another board, tagged, commented on, linked to another ticket, or a field is set. Choose the moment; an optional board filter narrows it to one board.",
         NodeFamily::Trigger,
         NodeTier::A,
         ExecutorPath::Trigger,
     )
-    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["ticket.created","ticket.status_changed","ticket.assigned","ticket.closed","ticket.reverted","ticket.board_moved","ticket.updated","ticket.tags_changed","ticket.comment_added","ticket.field_set"]},"boardId":{"type":"string","format":"uuid"}},"required":["eventType"]}"#)
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"eventType":{"type":"string","enum":["ticket.created","ticket.status_changed","ticket.assigned","ticket.closed","ticket.reverted","ticket.board_moved","ticket.updated","ticket.tags_changed","ticket.comment_added","ticket.field_set","ticket.linked"]},"boardId":{"type":"string","format":"uuid"}},"required":["eventType"]}"#)
     .output(r#"{"type":"object","properties":{"eventType":{"type":"string"},"eventId":{"type":"string","format":"uuid"},"ticketId":{"type":"string","format":"uuid"},"boardId":{"type":"string","format":"uuid"},"clientId":{"type":"string","format":"uuid"},"subject":{"type":"object"},"payload":{"type":"object"}}}"#),
 
     /// Client and site records being created or changed.
@@ -1921,6 +1921,33 @@ declare_nodes! {
     .emits(&["workflow.verification_recorded"])
     .input(r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["verification","restore"]},"result":{"type":"string","enum":["pass","fail","not_verified"]},"notes":{"type":"string","maxLength":8000},"evidence":{"type":"string","maxLength":4000},"completedBy":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},"periodId":{"type":"string","format":"uuid"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["kind","result"]}"#)
     .output(r#"{"type":"object","properties":{"periodId":{"type":"string","format":"uuid"},"periodKey":{"type":"string"},"kind":{"type":"string"},"result":{"type":"string"},"followUpId":{"type":"string","format":"uuid"},"ticketId":{"type":"string","format":"uuid"},"resolvedFollowUps":{"type":"integer"}}}"#),
+
+    ACTION_INCIDENT_AUDIENCE: NodeType::new(
+        "incident.audience",
+        "Derive incident audience",
+        "Reads the incident ticket's major-incident member links and derives the member tickets, affected clients and client contacts visible to the run's author. Optional member ticket ids are linked as major-incident members first. Never returns a restricted client outside the author's scope.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::IncidentAudience),
+    )
+    .executable()
+    .idempotent(DomainOp::IncidentAudience.idempotent())
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The incident ticket; omit to use the ticket that triggered the run"},"memberTicketIds":{"type":"string","maxLength":4000,"description":"Optional comma-separated member ticket UUIDs to link as major-incident members under this incident before deriving the audience"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":[]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"memberTicketIds":{"type":"array","items":{"type":"string","format":"uuid"}},"memberCount":{"type":"integer"},"members":{"type":"array","items":{"type":"object"}},"clients":{"type":"array","items":{"type":"object"}},"contacts":{"type":"array","items":{"type":"object"}},"contactEmails":{"type":"array","items":{"type":"string"}},"affectedClients":{"type":"array","items":{"type":"string"}},"affectedServices":{"type":"string"},"summary":{"type":"string"}}}"#),
+
+    ACTION_INCIDENT_RECORD_UPDATE: NodeType::new(
+        "incident.recordUpdate",
+        "Record incident update",
+        "Records one explicit-audience incident communication on the incident ticket: an internal note, an in-house update, or a client-visible update. Client-visible updates may also queue one email per selected contact through the outbound ledger. Internal and in-house updates can never send email. Repeating the same workflow step deduplicates the note and the email message ids.",
+        NodeFamily::Action,
+        NodeTier::A,
+        ExecutorPath::DomainWrapper(DomainOp::IncidentRecordUpdate),
+    )
+    .executable()
+    .idempotent(DomainOp::IncidentRecordUpdate.idempotent())
+    .emits(&["ticket.comment_added"])
+    .input(r#"{"type":"object","additionalProperties":false,"properties":{"ticketId":{"type":"string","format":"uuid","description":"The incident ticket; omit to use the ticket that triggered the run"},"audience":{"type":"string","enum":["internal","in_house_update","client_visible"],"description":"Explicit audience for this update"},"phase":{"type":"string","enum":["initial","status","handoff","resolution","review"],"description":"Timeline phase for the update"},"body":{"type":"string","minLength":1,"maxLength":20000},"authorId":{"type":"string","format":"uuid","description":"Staff author of the update, for example the human task completer"},"emailTo":{"type":"string","maxLength":4000,"description":"Comma, semicolon or newline separated recipient addresses. Allowed only with client_visible."},"emailSubject":{"type":"string","maxLength":400,"description":"Email subject template rendered with the closed ticket email variables"},"emailBody":{"type":"string","maxLength":64000,"description":"Email body; defaults to the ticket update body"},"onError":{"type":"string","enum":["halt","continue","route"]}},"required":["audience","body"]}"#)
+    .output(r#"{"type":"object","properties":{"ticketId":{"type":"string","format":"uuid"},"commentId":{"type":"string","format":"uuid"},"audience":{"type":"string"},"kind":{"type":"string"},"phase":{"type":"string"},"deliveryState":{"type":"string"},"recipients":{"type":"array","items":{"type":"string"}},"messageIds":{"type":"array","items":{"type":"string","format":"uuid"}},"duplicate":{"type":"boolean"}}}"#),
 
     ACTION_PROJECT_TASK_ASSIGN: NodeType::new(
         "projectTask.assign",

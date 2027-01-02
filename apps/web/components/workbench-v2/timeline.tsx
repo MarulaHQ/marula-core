@@ -42,7 +42,7 @@ interface WbEntry {
   at: string;
   kind: WbKind;
   /** Visibility dimension for the chips row (notes only). */
-  visibility: "internal" | "client_visible" | null;
+  visibility: "internal" | "in_house_update" | "client_visible" | null;
   title: string;
   org: string | null;
   tag: string;
@@ -191,14 +191,15 @@ export function WbTimeline({
     const rows: WbEntry[] = [];
     for (const c of comments) {
       const clientVisible = c.kind === "client_visible";
+      const inHouse = c.kind === "in_house_update";
       rows.push({
         id: `note-${c.id}`,
         at: c.created_at,
         kind: clientVisible ? "client" : "internal",
-        visibility: clientVisible ? "client_visible" : "internal",
+        visibility: clientVisible ? "client_visible" : inHouse ? "in_house_update" : "internal",
         title: namesByUser.get(c.author_id ?? "") ?? "Unknown author",
-        org: clientVisible ? "(client-visible)" : "(internal)",
-        tag: clientVisible ? "CLIENT" : "INTERNAL",
+        org: clientVisible ? "(client-visible)" : inHouse ? "(in-house update)" : "(internal)",
+        tag: clientVisible ? "CLIENT" : inHouse ? "IN-HOUSE" : "INTERNAL",
         body: c.body,
         meta: null,
         attachments: attachmentsFor(c.id),
@@ -257,10 +258,10 @@ export function WbTimeline({
         id: `email-${m.id}`,
         at: m.created_at,
         kind: inbound ? "client" : "system",
-        visibility: "internal",
+        visibility: inbound ? "client_visible" : "internal",
         title: inbound ? "Email in" : "Email out",
-        org: null,
-        tag: "EMAIL",
+        org: inbound ? "(client reply)" : "(client-visible email)",
+        tag: "EMAIL · CLIENT",
         body: m.body_text ?? null,
         meta: `${m.subject ?? "(no subject)"} · ${parts.join(" · ")}`,
         attachments: [],

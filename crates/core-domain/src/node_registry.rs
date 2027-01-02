@@ -384,10 +384,13 @@ pub enum DomainOp {
     // backup verification
     BackupVerificationOpen,
     BackupVerificationRecord,
+    // major-incident communications
+    IncidentAudience,
+    IncidentRecordUpdate,
 }
 
 impl DomainOp {
-    pub const ALL: [DomainOp; 80] = [
+    pub const ALL: [DomainOp; 82] = [
         Self::TicketCreate,
         Self::TicketUpdate,
         Self::TicketTransition,
@@ -468,6 +471,8 @@ impl DomainOp {
         Self::UserReassignOpenWork,
         Self::BackupVerificationOpen,
         Self::BackupVerificationRecord,
+        Self::IncidentAudience,
+        Self::IncidentRecordUpdate,
     ];
 
     /// The stable selector name `domain.update`'s `operation` input uses
@@ -554,6 +559,8 @@ impl DomainOp {
             Self::UserReassignOpenWork => "user.reassign_open_work",
             Self::BackupVerificationOpen => "backup_verification.open",
             Self::BackupVerificationRecord => "backup_verification.record",
+            Self::IncidentAudience => "incident.audience",
+            Self::IncidentRecordUpdate => "incident.record_update",
         }
     }
 
@@ -581,7 +588,9 @@ impl DomainOp {
             | Self::TicketSetField
             | Self::TicketApplySla
             | Self::TicketVerifyFirstResponse
-            | Self::TicketSendConfirmation => "ticket",
+            | Self::TicketSendConfirmation
+            | Self::IncidentAudience
+            | Self::IncidentRecordUpdate => "ticket",
             Self::TimeEntryLog | Self::TimeEntryUpdate | Self::TimeEntrySubmitForApproval => {
                 "time_entry"
             }
@@ -642,7 +651,9 @@ impl DomainOp {
             Self::TicketUpdate => "ticket.updated",
             Self::TicketTransition => "ticket.status_changed",
             Self::TicketAssign => "ticket.assigned",
-            Self::TicketComment | Self::TicketInternalNote => "ticket.comment_added",
+            Self::TicketComment | Self::TicketInternalNote | Self::IncidentRecordUpdate => {
+                "ticket.comment_added"
+            }
             Self::TicketSetPriority => "ticket.updated",
             Self::TicketSetTags => "ticket.tags_changed",
             Self::TicketAddChecklistItem | Self::TicketCompleteChecklistItem => {
@@ -711,6 +722,7 @@ impl DomainOp {
             Self::ApiKeyRevokeOwned => "api_key.revoked",
             Self::UserOffboardingInventory => "",
             Self::UserReassignOpenWork => "ticket.assigned",
+            Self::IncidentAudience => "",
             Self::BackupVerificationOpen => "workflow.verification_opened",
             Self::BackupVerificationRecord => "workflow.verification_recorded",
             // No dedicated event today: the write is observable through the

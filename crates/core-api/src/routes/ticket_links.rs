@@ -229,18 +229,30 @@ pub async fn create_link(
             },
         )
         .await?;
+        let mut link_payload = serde_json::to_value(core_domain::events::TicketLinkChanged {
+            from_ticket_id: id,
+            to_ticket_id: req.to_ticket_id,
+            link_type: req.link_type.as_str().to_string(),
+            linked: true,
+            changed_by: Some(user_id),
+        })
+        .unwrap_or_default();
+        // Additive workflow trigger fields: a major-incident link belongs to
+        // the incident ticket (`to_ticket_id`), so a ticket.linked event
+        // starts incident communications on the incident rather than a member.
+        if let Some(object) = link_payload.as_object_mut() {
+            if req.link_type == TicketLinkType::MajorIncident {
+                object.insert("ticket_id".into(), serde_json::json!(req.to_ticket_id));
+                object.insert("member_ticket_id".into(), serde_json::json!(id));
+            } else {
+                object.insert("ticket_id".into(), serde_json::json!(id));
+            }
+        }
         ctx.emit(
             types::TICKET_LINKED,
             "ticket",
             Some(id.to_string().as_str()),
-            &serde_json::to_value(core_domain::events::TicketLinkChanged {
-                from_ticket_id: id,
-                to_ticket_id: req.to_ticket_id,
-                link_type: req.link_type.as_str().to_string(),
-                linked: true,
-                changed_by: Some(user_id),
-            })
-            .unwrap_or_default(),
+            &link_payload,
         )
         .await?;
         let _ = from_ticket;
