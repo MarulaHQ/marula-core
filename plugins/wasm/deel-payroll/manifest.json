@@ -1,0 +1,84 @@
+{
+  "name": "Deel Payroll",
+  "version": "1.0.0",
+  "interface_version": 1,
+  "description": "Deel Time Tracking Shifts payroll provider: maps Marula workers to Deel contract IDs and Marula pay codes to Deel shift types, renders a deterministic approved-shift request plan, submits approved shifts through the Deel REST API and reconciles their status.",
+  "artifact_kind": "wasm",
+  "capabilities": [
+    "payroll.providers"
+  ],
+  "connector_profile": {
+    "outbound_scopes": {
+      "deel_production": [
+        "https://api.letsdeel.com/rest"
+      ],
+      "deel_sandbox": [
+        "https://api-staging.letsdeel.com/rest"
+      ]
+    }
+  },
+  "surface_profile": {
+    "payroll_providers": [
+      {
+        "id": "deel",
+        "display_name": "Deel",
+        "description": "Submits approved time to Deel as approved Time Tracking shifts through the Deel REST API (beta).",
+        "setup_guidance": "Uses the Deel Time Tracking Shifts API with the X-Beta: true header. Create a Deel organization API token with contracts:read, time-tracking:read and time-tracking:write, store it as api_token, and leave the base URL blank for production or set https://api-staging.letsdeel.com/rest for the Deel sandbox. Time tracking must be enabled on each mapped contract. Supported contract types: EOR, PEO, Global Payroll, and HRIS direct employee or contractor. Pay-as-you-go contracts are read-only on this API.",
+        "worker_identifier_label": "Deel contract ID",
+        "worker_identifier_hint": "The Deel contract ID (UUID or identifier) from Deel's contract list, not the worker's email.",
+        "pay_code_hint": "Map each Marula pay code to a Deel shift type: REGULAR, OVERTIME, ON_CALL, KEEP_IN_TOUCH or DAY_TRACKING. Deel's contract policy decides which shift types it accepts.",
+        "handoff_mode": "api_submission",
+        "supports_connection_test": true,
+        "supports_mapping_validation": true,
+        "supports_status_reconciliation": true,
+        "supports_worker_refresh": false,
+        "secret_fields": [
+          "api_token"
+        ],
+        "settings_fields": [],
+        "credential_bindings": [
+          {
+            "field": "api_token",
+            "header_name": "authorization",
+            "prefix": "Bearer ",
+            "profiles": [
+              "deel_production",
+              "deel_sandbox"
+            ],
+            "value_format": "token"
+          }
+        ],
+        "pay_types": [
+          {
+            "code": "REGULAR",
+            "label": "Regular",
+            "column": "Regular hours"
+          },
+          {
+            "code": "OVERTIME",
+            "label": "Overtime",
+            "column": "Overtime hours"
+          },
+          {
+            "code": "ON_CALL",
+            "label": "On-call",
+            "column": "On-call hours"
+          },
+          {
+            "code": "KEEP_IN_TOUCH",
+            "label": "Keep in touch",
+            "column": "Keep-in-touch hours"
+          },
+          {
+            "code": "DAY_TRACKING",
+            "label": "Day tracking",
+            "column": "Day-tracking hours"
+          }
+        ],
+        "worker_identifier_format": "slug",
+        "worker_identifier_max_len": 128,
+        "worker_identifier_safe_prefix": false
+      }
+    ]
+  }
+}
