@@ -150,8 +150,20 @@ async fn windows_notifications_outcome_and_rls() {
     assert_eq!(replay.0.id, window.id);
 
     // Notification rows are unique per window + email and keep the real state.
+    let email_message_id = fixed_uuid(96350);
     {
         let mut tx = org_tx(&db.app, org).await;
+        sqlx::query(
+            "INSERT INTO email_messages (id, org_id, direction, rfc_message_id, from_address,
+                                         scan_status, transport)
+             VALUES ($1, $2, 'outbound', '<patch-window-96350@test>', 'noreply@patch.test',
+                     'clean', 'smtp/test')",
+        )
+        .bind(email_message_id)
+        .bind(org)
+        .execute(&mut *tx)
+        .await
+        .expect("email message for queued notification");
         let row = core_db::patch_window::upsert_notification(
             &mut tx,
             Uuid::now_v7(),
@@ -174,7 +186,7 @@ async fn windows_notifications_outcome_and_rls() {
             None,
             "it@patch.example",
             "queued",
-            Some(Uuid::now_v7()),
+            Some(email_message_id),
             None,
         )
         .await
