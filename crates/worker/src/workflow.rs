@@ -1680,6 +1680,40 @@ fn parse_step_recovery(value: Option<&Value>) -> Result<Option<StepRecovery>, St
     }
 }
 
+/// What a `succeeded` step row with no stored continuation means.
+enum SucceededWithoutRecovery {
+    /// A terminal node (or a foreach whose body ended the run) finishes
+    /// without a continuation of its own.
+    Terminal,
+    /// A row written before migration 0294: restore its output and infer the
+    /// edge outcome the way the executor did before continuations existed.
+    Legacy(Value),
+    /// A non-terminal row has neither a continuation nor a recorded output.
+    Missing,
+}
+
+fn succeeded_without_recovery(node_type: &str, output: Option<&Value>) -> SucceededWithoutRecovery {
+    if workflow_document::is_terminal_node(node_type)
+        || (node_type == FLOW_FOREACH && output.is_none())
+    {
+        return SucceededWithoutRecovery::Terminal;
+    }
+    match output {
+        Some(output) => SucceededWithoutRecovery::Legacy(output.clone()),
+        None => SucceededWithoutRecovery::Missing,
+    }
+}
+
+fn legacy_edge_outcome(output: &Value) -> EdgeOutcome {
+    if let Some(label) = output.get("branch").and_then(Value::as_str) {
+        EdgeOutcome::Labels(vec![label.to_string()])
+    } else if let Some(label) = output.get("case").and_then(Value::as_str) {
+        EdgeOutcome::Labels(vec![label.to_string()])
+    } else {
+        EdgeOutcome::All
+    }
+}
+
 fn apply_continue_recovery(
     cursor: &mut WorkflowCursor,
     doc: &WorkflowDocument,
@@ -1886,15 +1920,40 @@ async fn run_one_node<E: EffectApi>(
                         )),
                     )
                 }
-                // A terminal `flow.stop` (or a foreach body terminating the
-                // run) records success with no continuation.
-                None => {
-                    return NodeFlow::Stop(
-                        RunStatus::Succeeded,
-                        existing.error_code.clone(),
-                        existing.error.clone(),
-                    )
-                }
+                // Migration 0294 leaves existing succeeded rows without a
+                // continuation. Only a known terminal node (or a foreach
+                // whose body ended the run) is terminal success; a legacy
+                // non-terminal step restores its output and inferred edges
+                // instead of skipping the rest of the graph.
+                None => match succeeded_without_recovery(&node.node_type, existing.output.as_ref())
+                {
+                    SucceededWithoutRecovery::Terminal => {
+                        return NodeFlow::Stop(
+                            RunStatus::Succeeded,
+                            existing.error_code.clone(),
+                            existing.error.clone(),
+                        )
+                    }
+                    SucceededWithoutRecovery::Legacy(output) => {
+                        let index = cursor.index;
+                        let last_error = cursor.last_error.clone();
+                        let edges = legacy_edge_outcome(&output);
+                        apply_continue_recovery(
+                            cursor, doc, node, output, index, edges, last_error,
+                        );
+                        return NodeFlow::Continue;
+                    }
+                    SucceededWithoutRecovery::Missing => {
+                        return NodeFlow::Stop(
+                            RunStatus::Failed,
+                            Some("step_recovery_missing".into()),
+                            Some(format!(
+                                "succeeded step {} ({}) has no continuation to restore",
+                                existing.id, node.node_type
+                            )),
+                        )
+                    }
+                },
             },
             StepStatus::Failed => match recovery {
                 Some(StepRecovery::Continue {
@@ -5171,6 +5230,46 @@ mod tests {
                 .contains(&core_domain::workflow_document::edge_key("a", "c", None)),
             "recovery fires only the recorded edge outcome"
         );
+    }
+
+    #[test]
+    fn legacy_succeeded_steps_continue_unless_the_node_is_terminal() {
+        let output = json!({ "value": "legacy" });
+        assert!(matches!(
+            succeeded_without_recovery("flow.stop", None),
+            SucceededWithoutRecovery::Terminal
+        ));
+        assert!(matches!(
+            succeeded_without_recovery(FLOW_FOREACH, None),
+            SucceededWithoutRecovery::Terminal
+        ));
+        assert!(matches!(
+            succeeded_without_recovery("ticket.update", Some(&output)),
+            SucceededWithoutRecovery::Legacy(_)
+        ));
+        assert!(matches!(
+            succeeded_without_recovery("ticket.update", None),
+            SucceededWithoutRecovery::Missing
+        ));
+        // A legacy foreach that finished normally has its recorded output and
+        // resumes with all outgoing edges.
+        let foreach_output = json!({ "processed": 2, "batches": 1 });
+        assert!(matches!(
+            succeeded_without_recovery(FLOW_FOREACH, Some(&foreach_output)),
+            SucceededWithoutRecovery::Legacy(_)
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "branch": "error" })),
+            EdgeOutcome::Labels(labels) if labels == vec!["error".to_string()]
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "case": "vip" })),
+            EdgeOutcome::Labels(labels) if labels == vec!["vip".to_string()]
+        ));
+        assert!(matches!(
+            legacy_edge_outcome(&json!({ "value": "x" })),
+            EdgeOutcome::All
+        ));
     }
 
     #[test]

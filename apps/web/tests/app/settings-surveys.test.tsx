@@ -11,6 +11,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/settings/surveys",
 }));
 
+const inputRef = (key: string) => ({ $ref: { from: "inputs", path: key } });
+
 const DOC = {
   id: "wf-csat",
   name: "CSAT survey on close",
@@ -35,8 +37,21 @@ const DOC = {
       { key: "quiet_until", type: "long_text", default: "" },
       { key: "delay", type: "long_text", default: "" },
     ],
-    nodes: [{ id: "stop", node_type: "flow.stop", params: {} }],
-    edges: [],
+    nodes: [
+      {
+        id: "request_survey",
+        node_type: "csat.request",
+        params: {
+          minIntervalHours: inputRef("min_interval_hours"),
+          tokenTtlDays: inputRef("token_ttl_days"),
+          quietFrom: inputRef("quiet_from"),
+          quietUntil: inputRef("quiet_until"),
+          delay: inputRef("delay"),
+        },
+      },
+      { id: "stop", node_type: "flow.stop", params: {} },
+    ],
+    edges: [{ from: "request_survey", to: "stop" }],
   },
 };
 
@@ -243,6 +258,163 @@ describe("/settings/surveys", () => {
     fail = false;
     fireEvent.click(screen.getByTestId("csat-retry"));
     expect(await screen.findByText("Open in Workflow Studio")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("makes policy fields read-only when csat params no longer reference the seeded inputs", async () => {
+    const mock = new MockApi();
+    const customized = {
+      ...DOC,
+      definition: {
+        ...DOC.definition,
+        nodes: [
+          {
+            id: "request_survey",
+            node_type: "csat.request",
+            params: {
+              minIntervalHours: 48,
+              tokenTtlDays: 14,
+              quietFrom: "",
+              quietUntil: "",
+              delay: "",
+            },
+          },
+          { id: "stop", node_type: "flow.stop", params: {} },
+        ],
+      },
+    };
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["admin:view", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [customized] } }));
+    let patchBody: unknown = null;
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", ({ body }) => {
+      patchBody = body;
+      return {
+        json: {
+          ...customized,
+          ...(body as Record<string, unknown>),
+          revision: 4,
+          lifecycle_state: "active",
+        },
+      };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    expect(screen.getByTestId("csat-customized")).toHaveTextContent(/Workflow Studio/);
+    expect(screen.getByTestId("csat-min-interval")).toBeDisabled();
+    expect(screen.getByTestId("csat-token-ttl")).toBeDisabled();
+    expect(screen.getByTestId("csat-quiet-from")).toBeDisabled();
+    expect(screen.getByTestId("csat-quiet-until")).toBeDisabled();
+    expect(screen.getByTestId("csat-delay")).toBeDisabled();
+
+    // Turning sending on still works, but preserves the stored definition.
+    fireEvent.click(screen.getByTestId("csat-send-on-resolve"));
+    fireEvent.click(screen.getByTestId("csat-save"));
+    await waitFor(() =>
+      expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(1),
+    );
+    expect(patchBody).toEqual({ enabled: true, expected_revision: 3 });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("makes policy fields read-only when seeded input definitions are missing", async () => {
+    const mock = setupApi();
+    const missing = {
+      ...DOC,
+      definition: {
+        ...DOC.definition,
+        inputs: DOC.definition.inputs.filter((input) => input.key !== "delay"),
+      },
+    };
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["admin:view", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [missing] } }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    expect(screen.getByTestId("csat-customized")).toHaveTextContent(/Workflow Studio/);
+    expect(screen.getByTestId("csat-min-interval")).toBeDisabled();
+    expect(screen.getByTestId("csat-delay")).toBeDisabled();
+    cleanup();
+  });
+
+  it("allows disabling an invalid survey draft while preserving the stored definition", async () => {
+    const mock = new MockApi();
+    const active = { ...DOC, enabled: true, lifecycle_state: "active" };
+    mock.on("GET", "/api/v1/me", () => ({
+      json: {
+        user_id: "user-1",
+        org_id: "org-1",
+        email: "owner@marula.test",
+        display_name: "Owner",
+        timezone: "UTC",
+        permissions: ["admin:view", "admin:edit"],
+        roles: ["owner"],
+      },
+    }));
+    mock.on("GET", "/api/v1/settings/org", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/settings/registry", () => ({ json: { settings: [] } }));
+    mock.on("GET", "/api/v1/workflows/documents", () => ({ json: { documents: [active] } }));
+    let patchBody: unknown = null;
+    mock.on("PATCH", "/api/v1/workflows/documents/wf-csat", ({ body }) => {
+      patchBody = body;
+      return {
+        json: { ...active, ...(body as Record<string, unknown>), revision: 4, lifecycle_state: "paused" },
+      };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <SurveysSettingsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Open in Workflow Studio");
+    fireEvent.change(screen.getByTestId("csat-min-interval"), { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("csat-send-on-resolve"));
+    fireEvent.click(screen.getByTestId("csat-save"));
+
+    await waitFor(() =>
+      expect(mock.callsTo("PATCH", "/api/v1/workflows/documents/wf-csat").length).toBe(1),
+    );
+    expect(patchBody).toEqual({ enabled: false, expected_revision: 3 });
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect((screen.getByTestId("csat-min-interval") as HTMLInputElement).value).toBe("168");
+    expect(screen.getByTestId("csat-min-interval")).toBeDisabled();
     cleanup();
   });
 

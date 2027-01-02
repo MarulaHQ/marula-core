@@ -448,11 +448,13 @@ fn validate_node_semantics(node: &WorkflowNode, inputs: &[WorkflowInputDef]) -> 
         crate::csat::parse_delay_secs(delay).map_err(|error| format!("csat.request: {error}"))?;
     }
     if node.params.get("quietFrom").is_some() || node.params.get("quietUntil").is_some() {
-        // Ok(None) means the param is a runtime reference (or an input with
-        // no default) and cannot be checked until the node runs.
+        // Ok(None) means the value is unresolved here: an omitted param
+        // inherits the organization's quiet-hour setting at runtime, just
+        // like a runtime reference or an input with no default. Only validate
+        // the pair when both bounds are statically known.
         let resolve = |key: &str| -> Result<Option<String>, String> {
             if node.params.get(key).is_none() {
-                return Ok(Some(String::new()));
+                return Ok(None);
             }
             match static_param_value(&node.params, key, inputs) {
                 None => Ok(None),
@@ -2919,6 +2921,20 @@ mod tests {
         );
         let error = WorkflowDocument::parse(&one_quiet_bound).expect_err("pair gate");
         assert!(error.to_string().contains("both bounds"), "{error}");
+
+        // An omitted bound inherits the org setting at runtime, so save-time
+        // validation leaves it unresolved instead of treating it as empty.
+        let omitted_until = csat_doc(
+            json!([{ "key": "quiet_from", "type": "long_text", "default": "22:00" }]),
+            json!({ "quietFrom": input_ref("quiet_from") }),
+        );
+        WorkflowDocument::parse(&omitted_until).expect("omitted end inherits org quiet hours");
+        let empty_explicit_with_omitted_until = csat_doc(
+            json!([{ "key": "quiet_from", "type": "long_text", "default": "" }]),
+            json!({ "quietFrom": input_ref("quiet_from") }),
+        );
+        WorkflowDocument::parse(&empty_explicit_with_omitted_until)
+            .expect("omitted end is not an explicit empty pair");
 
         let bad_interval = csat_doc(
             json!([{ "key": "interval", "type": "number", "default": 9000 }]),

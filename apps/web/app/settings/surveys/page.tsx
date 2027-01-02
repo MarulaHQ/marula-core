@@ -58,6 +58,57 @@ function setInputDefault(doc: WorkflowDocumentView, key: string, value: unknown)
   });
 }
 
+const POLICY_BINDINGS = [
+  { input: INPUT_KEYS.interval, param: "minIntervalHours" },
+  { input: INPUT_KEYS.ttl, param: "tokenTtlDays" },
+  { input: INPUT_KEYS.quietFrom, param: "quietFrom" },
+  { input: INPUT_KEYS.quietUntil, param: "quietUntil" },
+  { input: INPUT_KEYS.delay, param: "delay" },
+] as const;
+
+function inputRefTarget(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const ref = (value as { $ref?: unknown }).$ref;
+  if (typeof ref !== "object" || ref === null) return null;
+  const { from, path } = ref as { from?: unknown; path?: unknown };
+  if (from !== "inputs" || typeof path !== "string") return null;
+  return path.split(".")[0] ?? null;
+}
+
+// This editor writes the seeded input defaults and assumes the csat.request
+// node reads every policy field from those inputs. A customization that
+// removes an input definition or replaces a parameter reference with a
+// literal no longer honors those writes; keep the fields read-only and point
+// the administrator at Workflow Studio instead of saving a no-op.
+function workflowSupportsPolicyEditor(doc: WorkflowDocumentView): boolean {
+  const inputs = doc.definition.inputs;
+  if (!Array.isArray(inputs)) return false;
+  const inputKeys = new Set(
+    inputs
+      .map((input) =>
+        typeof input === "object" && input !== null
+          ? (input as { key?: unknown }).key
+          : undefined,
+      )
+      .filter((key): key is string => typeof key === "string"),
+  );
+  if (!POLICY_BINDINGS.every(({ input }) => inputKeys.has(input))) return false;
+  const nodes = doc.definition.nodes;
+  if (!Array.isArray(nodes)) return false;
+  if (!Array.isArray(nodes)) return false;
+  const csatNodes = nodes.filter((node) => node.node_type === "csat.request");
+  if (csatNodes.length === 0) return false;
+  return csatNodes.every((node) => {
+    const params =
+      typeof node.params === "object" && node.params !== null
+        ? (node.params as Record<string, unknown>)
+        : {};
+    return POLICY_BINDINGS.every(
+      ({ input, param }) => inputRefTarget(params[param]) === input,
+    );
+  });
+}
+
 type FieldErrors = Partial<
   Record<"interval" | "ttl" | "quietFrom" | "quietUntil" | "delay", string>
 >;
@@ -113,6 +164,19 @@ export default function SurveysSettingsPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [dirty, setDirty] = useState(false);
 
+  const fillFromDocument = useCallback((doc: WorkflowDocumentView) => {
+    const defInterval = inputDefault(doc, INPUT_KEYS.interval);
+    const defTtl = inputDefault(doc, INPUT_KEYS.ttl);
+    const defQuietFrom = inputDefault(doc, INPUT_KEYS.quietFrom);
+    const defQuietUntil = inputDefault(doc, INPUT_KEYS.quietUntil);
+    const defDelay = inputDefault(doc, INPUT_KEYS.delay);
+    setInterval(String(defInterval ?? 168));
+    setTtl(String(defTtl ?? 14));
+    setQuietFrom(typeof defQuietFrom === "string" ? defQuietFrom : "");
+    setQuietUntil(typeof defQuietUntil === "string" ? defQuietUntil : "");
+    setDelay(typeof defDelay === "string" ? defDelay : "");
+  }, []);
+
   const load = useCallback(async () => {
     if (!authed) return;
     setLoading(true);
@@ -132,16 +196,7 @@ export default function SurveysSettingsPage() {
       setWorkflow(doc);
       if (doc) {
         setSend(doc.enabled);
-        const defInterval = inputDefault(doc, INPUT_KEYS.interval);
-        const defTtl = inputDefault(doc, INPUT_KEYS.ttl);
-        const defQuietFrom = inputDefault(doc, INPUT_KEYS.quietFrom);
-        const defQuietUntil = inputDefault(doc, INPUT_KEYS.quietUntil);
-        const defDelay = inputDefault(doc, INPUT_KEYS.delay);
-        setInterval(String(defInterval ?? 168));
-        setTtl(String(defTtl ?? 14));
-        setQuietFrom(typeof defQuietFrom === "string" ? defQuietFrom : "");
-        setQuietUntil(typeof defQuietUntil === "string" ? defQuietUntil : "");
-        setDelay(typeof defDelay === "string" ? defDelay : "");
+        fillFromDocument(doc);
       }
       const registryRows =
         (transportRes.data as { settings?: Array<{ key: string; default?: unknown }> } | undefined)
@@ -162,7 +217,7 @@ export default function SurveysSettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [authed]);
+  }, [authed, fillFromDocument]);
 
   useEffect(() => {
     void load();
@@ -170,70 +225,88 @@ export default function SurveysSettingsPage() {
 
   async function save() {
     if (!workflow) return;
-    const nextErrors: FieldErrors = {};
-    const intervalText = interval.trim();
-    const intervalNumber = Number(intervalText);
-    if (
-      intervalText === "" ||
-      !Number.isInteger(intervalNumber) ||
-      intervalNumber < 0 ||
-      intervalNumber > 8_760
-    ) {
-      nextErrors.interval = "Enter a whole number of hours from 0 to 8760.";
-    }
-    const ttlText = ttl.trim();
-    const ttlNumber = Number(ttlText);
-    if (
-      ttlText === "" ||
-      !Number.isInteger(ttlNumber) ||
-      ttlNumber < 1 ||
-      ttlNumber > 90
-    ) {
-      nextErrors.ttl = "Enter a whole number of days from 1 to 90.";
-    }
-    const fromError = timeError(quietFrom);
-    const untilError = timeError(quietUntil);
-    if (fromError) nextErrors.quietFrom = fromError;
-    if (untilError) nextErrors.quietUntil = untilError;
-    if (!fromError && !untilError && (quietFrom === "") !== (quietUntil === "")) {
-      if (quietFrom === "") {
-        nextErrors.quietFrom = "Set both quiet-hour bounds or leave both empty.";
-      } else {
-        nextErrors.quietUntil = "Set both quiet-hour bounds or leave both empty.";
+    // Turning sending off (or editing a workflow that no longer binds its
+    // policy to the seeded inputs) must not validate or replace the stored
+    // definition: disabling has to work even when the draft is invalid or the
+    // workflow was customized in Workflow Studio.
+    const definitionUnchanged = !send || !workflowSupportsPolicyEditor(workflow);
+    let intervalNumber = Number(interval.trim());
+    let ttlNumber = Number(ttl.trim());
+    if (!definitionUnchanged) {
+      const nextErrors: FieldErrors = {};
+      const intervalText = interval.trim();
+      intervalNumber = Number(intervalText);
+      if (
+        intervalText === "" ||
+        !Number.isInteger(intervalNumber) ||
+        intervalNumber < 0 ||
+        intervalNumber > 8_760
+      ) {
+        nextErrors.interval = "Enter a whole number of hours from 0 to 8760.";
       }
-    }
-    const delayProblem = delayError(delay);
-    if (delayProblem) nextErrors.delay = delayProblem;
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      setNotice(null);
-      return;
+      const ttlText = ttl.trim();
+      ttlNumber = Number(ttlText);
+      if (
+        ttlText === "" ||
+        !Number.isInteger(ttlNumber) ||
+        ttlNumber < 1 ||
+        ttlNumber > 90
+      ) {
+        nextErrors.ttl = "Enter a whole number of days from 1 to 90.";
+      }
+      const fromError = timeError(quietFrom);
+      const untilError = timeError(quietUntil);
+      if (fromError) nextErrors.quietFrom = fromError;
+      if (untilError) nextErrors.quietUntil = untilError;
+      if (!fromError && !untilError && (quietFrom === "") !== (quietUntil === "")) {
+        if (quietFrom === "") {
+          nextErrors.quietFrom = "Set both quiet-hour bounds or leave both empty.";
+        } else {
+          nextErrors.quietUntil = "Set both quiet-hour bounds or leave both empty.";
+        }
+      }
+      const delayProblem = delayError(delay);
+      if (delayProblem) nextErrors.delay = delayProblem;
+      if (Object.keys(nextErrors).length > 0) {
+        setErrors(nextErrors);
+        setNotice(null);
+        return;
+      }
     }
     setErrors({});
     setBusy(true);
     setNotice(null);
     try {
-      const next: WorkflowDocumentView = {
-        ...workflow,
-        definition: {
-          ...workflow.definition,
-          inputs: Array.isArray(workflow.definition.inputs)
-            ? [...workflow.definition.inputs]
-            : [],
-        },
-      };
-      setInputDefault(next, INPUT_KEYS.interval, intervalNumber);
-      setInputDefault(next, INPUT_KEYS.ttl, ttlNumber);
-      setInputDefault(next, INPUT_KEYS.quietFrom, quietFrom);
-      setInputDefault(next, INPUT_KEYS.quietUntil, quietUntil);
-      setInputDefault(next, INPUT_KEYS.delay, delay);
-      const saved = await updateWorkflowDocument(workflow.id, {
-        definition: next.definition,
-        enabled: send,
-        expected_revision: workflow.revision,
-      });
+      let saved: WorkflowDocumentView;
+      if (definitionUnchanged) {
+        saved = await updateWorkflowDocument(workflow.id, {
+          enabled: send,
+          expected_revision: workflow.revision,
+        });
+      } else {
+        const next: WorkflowDocumentView = {
+          ...workflow,
+          definition: {
+            ...workflow.definition,
+            inputs: Array.isArray(workflow.definition.inputs)
+              ? [...workflow.definition.inputs]
+              : [],
+          },
+        };
+        setInputDefault(next, INPUT_KEYS.interval, intervalNumber);
+        setInputDefault(next, INPUT_KEYS.ttl, ttlNumber);
+        setInputDefault(next, INPUT_KEYS.quietFrom, quietFrom);
+        setInputDefault(next, INPUT_KEYS.quietUntil, quietUntil);
+        setInputDefault(next, INPUT_KEYS.delay, delay);
+        saved = await updateWorkflowDocument(workflow.id, {
+          definition: next.definition,
+          enabled: send,
+          expected_revision: workflow.revision,
+        });
+      }
       setWorkflow(saved);
       setSend(saved.enabled);
+      fillFromDocument(saved);
       setNotice("Saved");
       setDirty(false);
     } catch (error) {
@@ -256,6 +329,8 @@ export default function SurveysSettingsPage() {
 
   const noTransport = transport === "none";
   const quietSet = quietFrom !== "" && quietUntil !== "";
+  const policyEditable = workflow !== null && workflowSupportsPolicyEditor(workflow);
+  const policyReadOnly = workflow !== null && !policyEditable;
 
   return (
     <div className="grid gap-6 max-w-2xl">
@@ -300,6 +375,18 @@ export default function SurveysSettingsPage() {
             workspace yet. Reload after the upgrade sync completes.
           </p>
         )}
+        {policyReadOnly && (
+          <div
+            role="status"
+            data-testid="csat-customized"
+            className="rounded-[var(--m-radius-control)] border p-3 text-[13px]"
+            style={{ borderColor: "var(--m-border)", color: "var(--m-text-muted)" }}
+          >
+            This workflow has been customized beyond the seeded survey inputs.
+            Edit its survey policy in Workflow Studio; this page can only turn
+            sending on or off.
+          </div>
+        )}
         <label className="flex items-center gap-2 text-[13px]">
           <input
             type="checkbox"
@@ -341,7 +428,7 @@ export default function SurveysSettingsPage() {
                 clearError("interval");
                 setDirty(true);
               }}
-              disabled={!isAdmin || !send}
+              disabled={!isAdmin || !send || !policyEditable}
               aria-invalid={Boolean(errors.interval)}
               data-testid="csat-min-interval"
             />
@@ -366,7 +453,7 @@ export default function SurveysSettingsPage() {
                 clearError("ttl");
                 setDirty(true);
               }}
-              disabled={!isAdmin || !send}
+              disabled={!isAdmin || !send || !policyEditable}
               aria-invalid={Boolean(errors.ttl)}
               data-testid="csat-token-ttl"
             />
@@ -393,7 +480,7 @@ export default function SurveysSettingsPage() {
                 clearError("quietUntil");
                 setDirty(true);
               }}
-              disabled={!isAdmin || !send}
+              disabled={!isAdmin || !send || !policyEditable}
               aria-invalid={Boolean(errors.quietFrom)}
               data-testid="csat-quiet-from"
             />
@@ -415,7 +502,7 @@ export default function SurveysSettingsPage() {
                 clearError("quietUntil");
                 setDirty(true);
               }}
-              disabled={!isAdmin || !send}
+              disabled={!isAdmin || !send || !policyEditable}
               aria-invalid={Boolean(errors.quietUntil)}
               data-testid="csat-quiet-until"
             />
@@ -444,7 +531,7 @@ export default function SurveysSettingsPage() {
               clearError("delay");
               setDirty(true);
             }}
-            disabled={!isAdmin || !send}
+            disabled={!isAdmin || !send || !policyEditable}
             aria-invalid={Boolean(errors.delay)}
             data-testid="csat-delay"
           />

@@ -8,7 +8,7 @@
 use core_db::queue::ClaimedJob;
 use core_db::{automations, orgs, users};
 use core_domain::automations::AutomationSubjectKind;
-use core_domain::workflow_document::DOCUMENT_VERSION;
+use core_domain::workflow_document::{WorkflowCursor, DOCUMENT_VERSION};
 use core_domain::workflow_runs::RunStatus;
 use core_domain::workflow_tasks::TaskStatus;
 use serde_json::{json, Value};
@@ -601,4 +601,178 @@ async fn replayed_human_task_wake_recovers_its_running_continuation() {
     .expect("count")
     .unwrap_or(0);
     assert_eq!(children, 1, "a replay never mints a second continuation");
+}
+
+/// Creates the running run plus the first succeeded step a pre-0294 worker
+/// left behind (recovery NULL), then replays its start job so `run_one_node`
+/// recovers that step.
+async fn legacy_replayed_start(
+    pool: &PgPool,
+    fx: &Fixture,
+    definition: &Value,
+    node_type: &str,
+    output: Option<Value>,
+) -> (Uuid, JobOutcome) {
+    let start = job(
+        fx.org,
+        json!({
+            "op": "start",
+            "rule_id": fx.rule,
+            "trigger_kind": "manual",
+            "starter_user_id": fx.author,
+            "subject_kind": "organization",
+            "inputs": {},
+            "event": {},
+            "event_type": "workflow.manual",
+            "event_entity": "organization"
+        }),
+    );
+    enqueue(pool, &start).await;
+    let run_id = {
+        let mut tx = pool.begin().await.expect("tx");
+        let run = core_db::workflow_runs::insert_run(
+            &mut tx,
+            fx.org,
+            &core_db::workflow_runs::NewRun {
+                rule_id: Some(fx.rule),
+                rule_name: "Engine flow".into(),
+                rule_version: 1,
+                rule_definition: definition.clone(),
+                catalogue_version: core_domain::node_registry::CATALOGUE_VERSION.to_string(),
+                trigger: core_domain::workflow_runs::RunTrigger::Manual,
+                trigger_event_id: None,
+                trigger_job_id: Some(start.id),
+                trigger_user_id: Some(fx.author),
+                owner_user_id: Some(fx.author),
+                subject_kind: Some("organization".into()),
+                subject_id: None,
+                inputs: json!({}),
+                schedule_id: None,
+                schedule_slot: None,
+                resumed_from: None,
+                resume_cursor: Some(serde_json::to_value(WorkflowCursor::start()).expect("cursor")),
+            },
+            RunStatus::Running,
+        )
+        .await
+        .expect("legacy run");
+        let step = core_db::workflow_runs::insert_step(
+            &mut tx,
+            fx.org,
+            run.id,
+            &core_db::workflow_runs::NewStep {
+                step_index: 0,
+                node_id: node_type.to_string(),
+                node_label: node_type.to_string(),
+                attempt: 1,
+                iteration: None,
+                input: json!({}),
+            },
+        )
+        .await
+        .expect("legacy step");
+        core_db::workflow_runs::finish_step(
+            &mut tx,
+            fx.org,
+            step.id,
+            core_domain::workflow_runs::StepStatus::Succeeded,
+            output,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("finish legacy step");
+        tx.commit().await.expect("commit");
+        run.id
+    };
+    let effects = RecordingEffectApi::new(EffectOutcome::Applied);
+    let result = process_resume_job(pool, &effects, &start).await;
+    (run_id, result.outcome)
+}
+
+#[tokio::test]
+async fn legacy_succeeded_step_without_recovery_continues_the_run() {
+    let pool = test_pool().await;
+    let definition = doc(
+        json!([
+            { "id": "first", "node_type": "value.literal", "params": { "value": "legacy" } },
+            { "id": "second", "node_type": "value.literal", "params": { "value": "after" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ]),
+        json!([
+            { "from": "first", "to": "second" },
+            { "from": "second", "to": "stop" }
+        ]),
+    );
+    let fx = seed(&pool, 8, "ticket.created", definition.clone()).await;
+    let (run_id, outcome) = legacy_replayed_start(
+        &pool,
+        &fx,
+        &definition,
+        "value.literal",
+        Some(json!({ "value": "legacy" })),
+    )
+    .await;
+    assert!(
+        matches!(outcome, JobOutcome::Done),
+        "legacy replay settles instead of stopping"
+    );
+    let run =
+        core_db::workflow_runs::get_run(&mut pool.acquire().await.expect("conn"), fx.org, run_id)
+            .await
+            .expect("run");
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let steps: Vec<(i32, String)> = sqlx::query_as(
+        "SELECT step_index, node_id FROM workflow_run_steps \
+         WHERE org_id = $1 AND run_id = $2 ORDER BY step_index, attempt",
+    )
+    .bind(fx.org)
+    .bind(run_id)
+    .fetch_all(&pool)
+    .await
+    .expect("steps");
+    assert_eq!(
+        steps,
+        vec![
+            (0, "value.literal".to_string()),
+            (1, "value.literal".to_string()),
+            (2, "flow.stop".to_string()),
+        ],
+        "the legacy step is recovered once and the remaining graph runs"
+    );
+}
+
+#[tokio::test]
+async fn succeeded_nonterminal_step_without_recovery_or_output_fails_clearly() {
+    let pool = test_pool().await;
+    let definition = doc(
+        json!([
+            { "id": "first", "node_type": "value.literal", "params": { "value": "legacy" } },
+            { "id": "stop", "node_type": "flow.stop", "params": {} }
+        ]),
+        json!([{ "from": "first", "to": "stop" }]),
+    );
+    let fx = seed(&pool, 9, "ticket.created", definition.clone()).await;
+    let (run_id, outcome) =
+        legacy_replayed_start(&pool, &fx, &definition, "value.literal", None).await;
+    assert!(
+        matches!(outcome, JobOutcome::Done),
+        "the failed run settles"
+    );
+    let run =
+        core_db::workflow_runs::get_run(&mut pool.acquire().await.expect("conn"), fx.org, run_id)
+            .await
+            .expect("run");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.error_code.as_deref(), Some("step_recovery_missing"));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM workflow_run_steps WHERE org_id = $1 AND run_id = $2",
+    )
+    .bind(fx.org)
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("step count");
+    assert_eq!(count, 1, "no later step runs after a missing continuation");
 }
